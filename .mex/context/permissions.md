@@ -22,7 +22,7 @@ edges:
     condition: when a user is wrongly denied or wrongly granted access
   - target: patterns/add-api-route.md
     condition: when adding a route that needs gating
-last_updated: 2026-12-01
+last_updated: 2026-12-07
 ---
 
 # Permissions
@@ -119,7 +119,7 @@ Student Addition writes deliberately use a stricter gate than `ownsRecord`: admi
 
 - `getUserPermission(email)` — bare row from `user_permission` (only `revoked_at IS NULL`), or `null` for a Blended Learning role (the deny-point above). Use for role/feature checks that don't touch school scope.
 - `getResolvedPermission(email)` — `getUserPermission` **+** `resolveScope`. Use **anywhere school/centre access is actually decided** so centre seats are included. `canAccessSchoolSync` only honours seats when `scope` is populated.
-- **Centre seats** (`centre_positions` → `centres` → `school`/`program`): additive. A seated user reaches that centre's school + program even with empty `school_codes`/`program_ids`. PM/SPM/PH seats at active centres also fill `scope.visitManagedSchools` (read every visit at that School, and the Visit Summary for those Schools; see `context/visits.md`). `resolveScope` degrades to explicit-only **only** on missing-schema errors (42P01/42703); any other DB error propagates (so a seated user is never silently handed an empty scope).
+- **Centre seats** (`centre_positions` → `centres` → `school`/`program`): additive. A seated user reaches that centre's school + program even with empty `school_codes`/`program_ids`. APM/PM/SPM/PH seats at active centres also fill `scope.visitManagedSchools` (read every visit at that School, and the Visit Summary for those Schools; see `context/visits.md`). `resolveScope` degrades to explicit-only **only** on missing-schema errors (42P01/42703); any other DB error propagates (so a seated user is never silently handed an empty scope).
 
 ## The gate — what to call
 
@@ -134,7 +134,7 @@ Student Addition writes deliberately use a stricter gate than `ownsRecord`: admi
 - **Challenge Category Heatmap (#463):** reuses `program_read` and `buildHolisticSchoolScopePredicate` (applied to Mapping Schools before "latest wins"). No new action, matrix entry, policy or Admin role-description change was needed; Teachers are denied by the existing `program_read` rule. All Programs (#464) calls `program_read` without a Program and only ever reads the helper's resolved `programIds`.
 - **Holistic Mentorship tutorial:** `/holistic-mentorship/tutorial` uses `program_read` for the Admin guide. Teacher links add `school_code`, and the same route uses `roster_view` for that School before showing the Teacher guide. Program Managers, Program Admins, and unsupported Teacher School access remain blocked.
 - **School page Academic Mentorship tab:** visibility comes from `academic_mentorship` feature access, so it is hidden while that feature is disabled. Its prior role-based views remain implemented behind the gate.
-- **Visit Summary concern actions (#482):** Resolve / Comment / Reopen on a Visit Concern needs `visits` **edit** (so `read_only` only views) **and** `canViewVisitSummary(actor)` (admin, program admin, or a PM with a visit-manager seat), and the concern's School must be in `buildVisitSummaryScopePredicate` with an active physical Centre. No hardcoded role list: the API (`POST /api/visit-concerns/[id]/events`) and the School page's `canAct` both read `getFeatureAccess(permission, "visits").canEdit`, so a matrix change moves both. See `context/visits.md`.
+- **Visit Summary concern actions (#482):** Resolve / Comment / Reopen on a Visit Concern needs `visits` **edit** (so `read_only` only views) **and** `canViewVisitSummary(actor)` (admin, program admin, or a PM with a visit-manager seat: APM, PM, SPM or PH), and the concern's School must be in `buildVisitSummaryScopePredicate` with an active physical Centre. No hardcoded role list: the API (`POST /api/visit-concerns/[id]/events`) and the School page's `canAct` both read `getFeatureAccess(permission, "visits").canEdit`, so a matrix change moves both. See `context/visits.md`.
 - **Visit routes:** use `src/lib/visits-policy.ts` instead — `requireVisitsAccess(session, "view"|"edit")` then `enforceVisit*`. See `context/visits.md`.
 - **List queries:** scope at the SQL level with `getAccessibleSchoolCodes(email)` (returns `"all"` or `string[]`) or, for visits, `buildVisitScopePredicate(actor)`.
 
