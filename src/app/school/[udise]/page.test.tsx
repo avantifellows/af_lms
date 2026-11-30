@@ -855,6 +855,95 @@ describe("SchoolPage (server component)", () => {
     expect(screen.getByTestId("tab-alumni")).toBeInTheDocument();
   });
 
+  // The tab ids each role sees, in display order, with the real matrix and
+  // Program context. Expected lists are written out literally (captured from
+  // main before the Academic Mentorship removal, #552) — never recomputed from
+  // the matrix — so a change to any role's tabs shows up here.
+  describe("tab list per role", () => {
+    const tabIds = () =>
+      screen
+        .getAllByTestId(/^tab-/)
+        .map((element) => element.dataset.testid!)
+        .filter((id) => !id.startsWith("tab-content-"))
+        .map((id) => id.slice("tab-".length));
+
+    const PMU_SCOPE = { level: 1, school_codes: ["70705"], program_ids: [64] };
+    const GLOBAL_SCOPE = { level: 3, school_codes: null, program_ids: [1, 64] };
+
+    async function setupRolePage(
+      role: string,
+      { nvsOnly }: { nvsOnly: boolean },
+    ) {
+      setupAdminDefaults({ centre_program_ids: nvsOnly ? [64] : [1] });
+      mockSchoolHasAlumni.mockResolvedValue(!nvsOnly);
+      const actual = await vi.importActual<typeof import("@/lib/permissions")>(
+        "@/lib/permissions",
+      );
+      const pmu = role === "pmu_manager" || role === "pmu_govt_school_user";
+      mockGetUserPermission.mockResolvedValue(
+        makePermission({ role, ...(pmu ? PMU_SCOPE : GLOBAL_SCOPE) }),
+      );
+      mockGetFeatureAccess.mockImplementation(actual.getFeatureAccess);
+      mockGetProgramContextSync.mockImplementation(actual.getProgramContextSync);
+      mockProcessStudents.mockResolvedValue({
+        students: [
+          nvsOnly
+            ? makeStudent({ grade: 11, student_program_ids: [64] })
+            : makeStudent({
+                program_id: 1,
+                program_name: "JNV CoE",
+                grade: 11,
+                student_program_ids: [1],
+              }),
+        ],
+        issues: [],
+      });
+    }
+
+    it.each([
+      ["teacher", ["enrollment", "curriculum", "performance", "quiz_sessions"]],
+      ["program_manager", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "visits"]],
+      ["program_admin", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "visits"]],
+      ["admin", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "visits", "alumni"]],
+    ] as const)("CoE School: %s", async (role, expected) => {
+      await setupRolePage(role, { nvsOnly: false });
+
+      await renderPage();
+
+      expect(tabIds()).toEqual(expected);
+    });
+
+    it.each([
+      ["teacher", ["enrollment", "curriculum", "performance", "quiz_sessions"]],
+      ["program_manager", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "visits"]],
+      ["program_admin", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "visits"]],
+      ["admin", ["enrollment", "curriculum", "performance", "test_attendance", "quiz_sessions", "teacher_feedback", "visits"]],
+      ["pmu_manager", ["enrollment", "performance", "test_attendance"]],
+      ["pmu_govt_school_user", ["enrollment", "performance", "test_attendance"]],
+    ] as const)("NVS-only School: %s", async (role, expected) => {
+      await setupRolePage(role, { nvsOnly: true });
+
+      await renderPage();
+
+      expect(tabIds()).toEqual(expected);
+    });
+
+    // Without School Holistic access this role is sent to its console instead.
+    it("Holistic Mentorship Admin with School Holistic access", async () => {
+      await setupRolePage("holistic_mentorship_admin", { nvsOnly: false });
+      mockRequireHolisticMentorshipAccess.mockResolvedValue({
+        ok: true,
+        permission: makePermission({ role: "holistic_mentorship_admin", program_ids: [1] }),
+        school: { id: 20, code: "70705", programId: 1 },
+        canEdit: true,
+      });
+
+      await renderPage("70705", "1", "progress");
+
+      expect(tabIds()).toEqual(["holistic_mentorship"]);
+    });
+  });
+
   it("hides the Alumni tab on a school with no alumni-program students or alumni (NVS-only)", async () => {
     setupAdminDefaults();
     mockSchoolHasAlumni.mockResolvedValue(false);

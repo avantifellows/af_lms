@@ -460,6 +460,33 @@ describe("CentrePage → RosterPage (centre scope)", () => {
     );
   });
 
+  // The tab ids each role sees on a CoE Centre, in display order, with the real
+  // matrix. Expected lists are written out literally (captured from main before
+  // the Academic Mentorship removal, #552). Holistic Mentorship access is
+  // granted by this suite's default. PMU roles get Access Denied here and the
+  // Holistic Mentorship Admin is sent to their console (tests above and below).
+  it.each([
+    ["teacher", ["enrollment", "curriculum", "performance", "quiz_sessions", "holistic_mentorship"]],
+    ["program_manager", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "holistic_mentorship", "visits"]],
+    ["program_admin", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "holistic_mentorship", "visits"]],
+    ["admin", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "holistic_mentorship", "visits"]],
+  ] as const)("shows a %s the expected Centre tabs", async (role, expected) => {
+    const actual = await vi.importActual<typeof import("@/lib/permissions")>(
+      "@/lib/permissions",
+    );
+    setupCentre({}, { role });
+    mockGetFeatureAccess.mockImplementation(actual.getFeatureAccess);
+
+    await renderCentre();
+
+    const tabIds = screen
+      .getAllByTestId(/^tab-/)
+      .map((element) => element.dataset.testid!)
+      .filter((id) => !id.startsWith("tab-content-"))
+      .map((id) => id.slice("tab-".length));
+    expect(tabIds).toEqual(expected);
+  });
+
   it.each(["pmu_manager", "pmu_govt_school_user"] as const)(
     "gives %s Access Denied on a Physical Centre page",
     async (role) => {
