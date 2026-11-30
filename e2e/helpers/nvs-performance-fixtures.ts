@@ -318,3 +318,41 @@ export const NVS_PERFORMANCE_YEAR_STUDENTS_RESPONSE: NvsPerformanceResponse = {
     ...[10, 30, 50].map((marks, index) => outOf100("dev", YEAR_NEET[index], marks)),
   ],
 };
+
+const REPORT_JEE = WEAK_MONTHS.map((month) => paper(month, "JEE", 12, "results"));
+const REPORT_NEET = ["2026-10", "2026-11"].map((month) => paper(month, "NEET", 12, "results"));
+
+/** A result with every overall figure: marks of 100, 50 questions. */
+const sitting = (userId: string, p: NvsPerformancePaper, [marks, correct, attempted, timeSpent]: number[], submitted = true, physics?: number) =>
+  result(userId, p.key, { marks, maxMarks: 100, correct, attempted, questions: 50, timeSpent }, submitted, physics == null ? [] : [subject("Physics", physics, 50)]);
+
+/**
+ * The Student report (PF-I), by hand. Grade 12 JEE Sep–Nov, Grade 12 NEET Oct–Nov.
+ *   Asha (enrolled Sep–Nov), JEE: Sep 0 (10/20 correct, 50m), Oct −5 (5/25, 1h 40m, not submitted), Nov 40 (20/25, 2h 0m)
+ *         NEET: Oct 30 (15/30, 1h 50m), Nov not attempted.
+ *   Bala (joined in November): JEE Nov 20 (10/20, 1h 30m); NEET Nov 50 (25/30, 2h 0m).
+ * Asha on JEE: 3 of 3; Up and down (0 → −5 → 40); Struggled Sep, Oct → Struggling.
+ *   Tiles: (0 − 5 + 40) / 3 = 12%, (50 + 20 + 80) / 3 = 50%, (40 + 50 + 50) / 3 = 47%, 5400 s = 1h 30m.
+ *   Class over the same sittings (Asha ×3, Bala Nov): 55 / 4 = 14%, 50%, 45%, 1h 30m; sittings: Asha 3/3, Bala 1/1 → 100%.
+ *   Sittings: Nov 40% (class (40 + 20) / 2 = 30%, +45 pts); Oct −5% (class −5%, −5 pts); Sep 0% (class 0%).
+ *   Physics: Nov 30/50 = 60% (+70 pts; class (60 + 20) / 2 = 40%), Oct −10% (−10 pts), Sep 0%.
+ * Asha on NEET: 1 of 2; Not enough tests; class: Asha 1/2, Bala 1/1 → 75%.
+ * Students over the year: Struggling 1 (Asha · JEE), All students 4.
+ */
+export const NVS_PERFORMANCE_REPORT_RESPONSE: NvsPerformanceResponse = {
+  ...NVS_PERFORMANCE_RESPONSE,
+  papers: [...REPORT_JEE, ...REPORT_NEET].sort((a, b) => a.month.localeCompare(b.month)),
+  enrolled: WEAK_MONTHS.map((month) => ({ month, grade: 12, userIds: month === "2026-11" ? ["asha", "bala"] : ["asha"] })),
+  students: [
+    { userId: "asha", name: "Asha Bose", studentId: "E2E-NP-1", grade: 12, examPreparingFor: "Engineering" },
+    { userId: "bala", name: "Bala Nair", studentId: "E2E-NP-2", grade: 12, examPreparingFor: "Medical" },
+  ],
+  results: [
+    sitting("asha", REPORT_JEE[0], [0, 10, 20, 3000], true, 0),
+    sitting("asha", REPORT_JEE[1], [-5, 5, 25, 6000], false, -5),
+    sitting("asha", REPORT_JEE[2], [40, 20, 25, 7200], true, 30),
+    sitting("bala", REPORT_JEE[2], [20, 10, 20, 5400], true, 10),
+    sitting("asha", REPORT_NEET[0], [30, 15, 30, 6600]),
+    sitting("bala", REPORT_NEET[1], [50, 25, 30, 7200]),
+  ],
+};

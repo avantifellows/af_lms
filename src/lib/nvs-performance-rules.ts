@@ -1869,3 +1869,201 @@ export function yearStudentFilterOptions(rows: NvsYearStudentRow[]): {
       .map((row) => ({ key: row.seriesKey, label: row.seriesLabel })),
   };
 }
+
+/** A student's or a class's figures on the Student report: shares are fractions, time in seconds, null = no value. */
+export type NvsReportFigures = Pick<NvsMonthTiles, "score" | "accuracy" | "attemptRate" | "timeSpent">;
+
+/** The Student report's tiles (PF-I3). */
+export interface NvsStudentReportTiles {
+  /** Sittings the student attempted, of `held`: the Paper Series' sittings with results since they joined ("4 of 5"). */
+  attempted: number;
+  held: number;
+  /** The class's share of sittings attempted: the mean, over the Paper Series' students, of each one's attempted ÷ held since joining. */
+  classAttemptedShare: number | null;
+  /** The student's averages over the sittings they attempted. */
+  student: NvsReportFigures;
+  /** The class's averages over the same sittings: the mean over the School's student × Paper rows. */
+  class: NvsReportFigures;
+}
+
+/** One sitting of the Student report (PF-I4, PF-I5): one Paper of the series held since the student joined. */
+export interface NvsStudentReportSitting {
+  /** `YYYY-MM`. */
+  month: string;
+  paperKey: string;
+  /** The student opened it, submitted or not. */
+  attempted: boolean;
+  submitted: boolean;
+  marks: number | null;
+  maxMarks: number | null;
+  /** The student's figures; all null when not attempted. */
+  student: NvsReportFigures;
+  /** The class's figures on the sitting: the mean over the School's students who opened it. */
+  class: NvsReportFigures;
+  /** Score change, in whole percentage points of the shown scores, since the student's previous attempted sitting; null on the first or when not attempted. */
+  change: number | null;
+  /** The shown score is below the shown class average (red). */
+  belowClassAverage: boolean;
+  struggled: boolean;
+  under90: boolean;
+}
+
+/** A subject's sitting on the Student report (PF-I6): as on Students over the year opened, with the change. */
+export interface NvsStudentReportSubjectCell extends NvsYearStudentSubjectCell {
+  /** Change, in whole percentage points of the shown scores, since the student's previous sitting with a score on the subject; null on the first. */
+  change: number | null;
+}
+
+export interface NvsStudentReportSubjectRow {
+  subject: string;
+  /** One per sitting, newest first. */
+  cells: NvsStudentReportSubjectCell[];
+}
+
+/** The Student report (PF-I1–PF-I6): one student on one Paper Series. */
+export interface NvsStudentReport {
+  /** The student's Students over the year row: name, IDs, grade, exam, paper, direction and Struggling. */
+  row: NvsYearStudentRow;
+  /** The student's other Paper Series ("Switch to … paper"), by grade, then label. */
+  otherSeries: { seriesKey: string; label: string }[];
+  tiles: NvsStudentReportTiles;
+  /** The sittings, newest first. */
+  sittings: NvsStudentReportSitting[];
+  /** The Paper Series' subjects the student has a result for (paper order), sitting by sitting. */
+  subjects: NvsStudentReportSubjectRow[];
+}
+
+/** Subjects sitting by sitting: Students over the year's subject rows over the report's sittings, each with its change. */
+function reportSubjects(data: Pick<NvsPerformanceResponse, "papers" | "results">, row: NvsYearStudentRow): NvsStudentReportSubjectRow[] {
+  const sittings = { ...row, cells: row.cells.filter((cell) => cell.state !== "blank") };
+  return yearStudentSubjectRows(data, sittings).map(({ subject, cells }) => {
+    let previous: number | null = null;
+    const oldestFirst = [...cells].reverse().map((cell): NvsStudentReportSubjectCell => {
+      const change = cell.state === "score" ? changeOf(cell.score, previous) : null;
+      if (cell.state === "score" && cell.score != null) previous = cell.score;
+      return { ...cell, change };
+    });
+    return { subject, cells: oldestFirst.reverse() };
+  });
+}
+
+const NO_FIGURES: NvsReportFigures = { score: null, accuracy: null, attemptRate: null, timeSpent: null };
+
+/** A whole percentage of a share, as shown; null when none. */
+const shownPercent = (share: number | null) => (share == null || !Number.isFinite(share) ? null : Math.round(share * 100));
+
+/** Change between two shown scores, in whole percentage points; null when either is missing. */
+function changeOf(score: number | null, previous: number | null): number | null {
+  const now = shownPercent(score);
+  const before = shownPercent(previous);
+  return now == null || before == null ? null : now - before;
+}
+
+/** The sittings of a report, newest first, each with the student's and the class's figures. */
+function reportSittings(data: Pick<NvsPerformanceResponse, "papers" | "results">, row: NvsYearStudentRow): NvsStudentReportSitting[] {
+  const sittingOf = new Map(data.papers.filter((paper) => paper.seriesKey === row.seriesKey).map((paper) => [paper.month, paper.key]));
+  const oldestFirst = row.cells
+    .filter((cell) => cell.state !== "blank")
+    .reverse()
+    .map((cell) => {
+      const paperKey = sittingOf.get(cell.month)!;
+      const onPaper = data.results.filter((result) => result.paperKey === paperKey);
+      return { month: cell.month, paperKey, classRows: onPaper, own: onPaper.find((result) => result.userId === row.userId) };
+    });
+  let previousScore: number | null = null;
+  return oldestFirst
+    .map(({ month, paperKey, classRows, own }): NvsStudentReportSitting => {
+      const classFigures = groupFigures(classRows);
+      if (own == null) {
+        return {
+          month,
+          paperKey,
+          attempted: false,
+          submitted: false,
+          marks: null,
+          maxMarks: null,
+          student: NO_FIGURES,
+          class: classFigures,
+          change: null,
+          belowClassAverage: false,
+          struggled: false,
+          under90: false,
+        };
+      }
+      const student = groupFigures([own]);
+      const change = changeOf(student.score, previousScore);
+      if (student.score != null) previousScore = student.score;
+      return {
+        month,
+        paperKey,
+        attempted: true,
+        submitted: own.submitted,
+        marks: own.overall.marks,
+        maxMarks: own.overall.maxMarks,
+        student,
+        class: classFigures,
+        change,
+        belowClassAverage: isBelow(student.score, classFigures.score),
+        struggled: struggled(own),
+        under90: isUnder90(own.overall.timeSpent),
+      };
+    })
+    .reverse();
+}
+
+/** A Change as shown: "+35 pts", "−45 pts", "0 pts"; none is "—". */
+export function changeText(change: number | null): string {
+  if (change == null) return "—";
+  if (change > 0) return `+${change} pts`;
+  return change < 0 ? `−${-change} pts` : "0 pts";
+}
+
+/** A sitting's Notes on the Student report: Struggled, Under 90 min, Not submitted; or Not attempted. */
+export function reportNotes(sitting: Pick<NvsStudentReportSitting, "attempted" | "submitted" | "struggled" | "under90">): string[] {
+  if (!sitting.attempted) return ["Not attempted"];
+  return [sitting.struggled ? "Struggled" : null, sitting.under90 ? "Under 90 min" : null, sitting.submitted ? null : "Not submitted"].filter(
+    (note): note is string => note != null,
+  );
+}
+
+/**
+ * The Student report of one student on one Paper Series, built from the
+ * year response; null when the student has no Students over the year row
+ * for it. Only the series' sittings with results since the student joined
+ * count, as on that row, so Direction and Struggling are the row's.
+ */
+export function studentReport(
+  data: Pick<NvsPerformanceResponse, "papers" | "results" | "students" | "enrolled">,
+  userId: string,
+  seriesKey: string,
+): NvsStudentReport | null {
+  const { rows } = yearStudents(data, "all");
+  const row = rows.find((candidate) => candidate.userId === userId && candidate.seriesKey === seriesKey);
+  if (row == null) return null;
+  const sittingOf = new Map(data.papers.filter((paper) => paper.seriesKey === seriesKey).map((paper) => [paper.month, paper.key]));
+  const held = row.cells.filter((cell) => cell.state !== "blank");
+  const attemptedKeys = new Set(held.filter((cell) => cell.state === "score").map((cell) => sittingOf.get(cell.month)));
+  const onAttempted = data.results.filter((result) => attemptedKeys.has(result.paperKey));
+  const seriesRows = rows.filter((candidate) => candidate.seriesKey === seriesKey);
+  return {
+    row,
+    otherSeries: rows
+      .filter((candidate) => candidate.userId === userId && candidate.seriesKey !== seriesKey)
+      .sort(bySeries)
+      .map((candidate) => ({ seriesKey: candidate.seriesKey, label: candidate.seriesLabel })),
+    tiles: {
+      attempted: attemptedKeys.size,
+      held: held.length,
+      classAttemptedShare: mean(
+        seriesRows.map((candidate) => {
+          const since = candidate.cells.filter((cell) => cell.state !== "blank");
+          return since.length === 0 ? null : since.filter((cell) => cell.state === "score").length / since.length;
+        }),
+      ),
+      student: groupFigures(onAttempted.filter((result) => result.userId === userId)),
+      class: groupFigures(onAttempted),
+    },
+    sittings: reportSittings(data, row),
+    subjects: reportSubjects(data, row),
+  };
+}

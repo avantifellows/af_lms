@@ -13,7 +13,10 @@
 // chapters and download as Excel, built in the browser. A
 // month's chapter and question detail (By paper's chapter counts, a Paper's
 // chapters and questions) loads from its own route when first needed, and is
-// then kept for the tab's life.
+// then kept for the tab's life. On All year, a Students over the year row's
+// Student report opens that student's report in place of the year (no period
+// strip, no Grade filter); the year stays mounted, hidden, so "← Back to All
+// year" finds its list, filters and scroll as they were.
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -21,6 +24,7 @@ import ByPaperTable, { type MonthDetailStatus } from "@/components/nvs-performan
 import CompareControl, { type CompareKey } from "@/components/nvs-performance/CompareControl";
 import MonthTiles, { previousMonthComparison } from "@/components/nvs-performance/MonthTiles";
 import PaperPage from "@/components/nvs-performance/PaperPage";
+import StudentReport from "@/components/nvs-performance/StudentReport";
 import StudentsList from "@/components/nvs-performance/StudentsList";
 import YearPage from "@/components/nvs-performance/YearPage";
 import { Button, Card } from "@/components/ui";
@@ -35,6 +39,7 @@ import {
   monthsWithResults,
   previousMonthTiles,
   scopeLine,
+  studentReport,
   yearScopeLine,
   type NvsGradeFilter,
 } from "@/lib/nvs-performance-rules";
@@ -167,6 +172,10 @@ function LoadedView({ data, schoolUdise, schoolCode }: { data: NvsPerformanceRes
   const [compare, setCompare] = useState<ReadonlySet<CompareKey>>(() => new Set());
   // The Paper whose page is open; null on the whole-school view.
   const [openPaper, setOpenPaper] = useState<string | null>(null);
+  // The Student report open on All year; null on the year itself.
+  const [openReport, setOpenReport] = useState<{ userId: string; seriesKey: string } | null>(null);
+  // Where the page was scrolled when a report opened, to return there.
+  const yearScroll = useRef(0);
   const allYear = picked === ALL_YEAR && months.length > 0;
   const month = picked && months.includes(picked) ? picked : defaultMonth(data.papers);
   const { details, load } = useMonthDetails(schoolUdise);
@@ -225,16 +234,35 @@ function LoadedView({ data, schoolUdise, schoolCode }: { data: NvsPerformanceRes
   );
 
   if (allYear) {
+    const report = openReport == null ? null : studentReport(data, openReport.userId, openReport.seriesKey);
     return (
       <div className="space-y-4">
-        {filters}
-        <p className="text-sm font-medium text-text-primary">{yearScopeLine(data.papers, grade)}</p>
-        <YearPage
-          data={data}
-          grade={grade}
-          onDownloadWeakSubjects={(sheets, viewName) => downloadNvsWorkbook(sheets, schoolCode, weakSubjectsScope(grade, viewName))}
-          onDownloadStudents={(sheets, viewName) => downloadNvsWorkbook(sheets, schoolCode, yearStudentsScope(grade, viewName))}
-        />
+        {report != null && openReport != null && (
+          <StudentReport
+            report={report}
+            onSwitch={(seriesKey) => setOpenReport({ userId: openReport.userId, seriesKey })}
+            onBack={() => {
+              setOpenReport(null);
+              const scrollY = yearScroll.current;
+              if (scrollY > 0) requestAnimationFrame(() => window.scrollTo({ top: scrollY }));
+            }}
+          />
+        )}
+        {/* Kept mounted while a report is open, so the list's view, filters, sort and open rows survive. */}
+        <div hidden={report != null} className="space-y-4">
+          {filters}
+          <p className="text-sm font-medium text-text-primary">{yearScopeLine(data.papers, grade)}</p>
+          <YearPage
+            data={data}
+            grade={grade}
+            onDownloadWeakSubjects={(sheets, viewName) => downloadNvsWorkbook(sheets, schoolCode, weakSubjectsScope(grade, viewName))}
+            onDownloadStudents={(sheets, viewName) => downloadNvsWorkbook(sheets, schoolCode, yearStudentsScope(grade, viewName))}
+            onOpenReport={(userId, seriesKey) => {
+              yearScroll.current = window.scrollY;
+              setOpenReport({ userId, seriesKey });
+            }}
+          />
+        </div>
       </div>
     );
   }

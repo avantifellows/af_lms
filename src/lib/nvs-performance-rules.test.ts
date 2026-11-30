@@ -51,6 +51,9 @@ import {
   yearStudentSubjectRows,
   yearStudentSheets,
   NO_YEAR_STUDENT_FILTERS,
+  changeText,
+  reportNotes,
+  studentReport,
   type NvsYearStudentFilters,
   type NvsYearStudentRow,
   type NvsStudentFilters,
@@ -1956,5 +1959,225 @@ describe("Students over the year: subjects sitting by sitting and the download",
       const [students] = yearStudentSheets(DATA, months, [struggling]);
       expect(students.rows[0].at(-1)).toBe("Struggling · Struggled in Sep, Oct");
     });
+  });
+});
+
+// The Student report (PF-I1–PF-I6): one student on one Paper Series, built
+// from the year response. Every figure below is worked out by hand.
+describe("Student report", () => {
+  // Grade 12 JEE is held July to November; Grade 12 NEET in November. Every
+  // paper has 50 questions and marks out of 100 (so a score is the marks as a
+  // percentage); subjects are out of 50.
+  //
+  //   JEE   student  marks  correct/attempted  time     score  accuracy  attempt rate
+  //   Jul   Asha      40     20/25             2h 00m    40%    80%       50%
+  //         Chen      60     30/40             2h 30m    60%    75%       80%
+  //   Aug   Chen      50     25/30             1h 40m    50%    83.3%     60%   (Asha didn't attempt)
+  //   Sep   Asha      −5      5/25             50m       −5%    20%       50%   (Struggled, Under 90 min)
+  //         Chen      45     20/30             1h 50m    45%    66.7%     60%
+  //   Oct   Asha       0     10/20             1h 30m     0%    50%       40%   (not submitted; Struggled; exactly 90 min is not Under 90)
+  //         Bala      30     15/25             1h 40m    30%    60%       50%
+  //         Chen      60     30/35             2h 10m    60%    85.7%     70%
+  //   Nov   Asha      35     20/30             1h 56m40s 35%    66.7%     60%
+  //         Bala     −10      4/20             1h 06m40s −10%   20%       40%   (Struggled, Under 90 min)
+  //         Chen      55     25/30             2h 13m20s 55%    83.3%     60%
+  //   NEET Nov: Asha 20.
+  //
+  // Class (the School's students on that sitting), score / accuracy / attempt rate / time:
+  //   Jul 50% / 77.5% / 65% / 2h 15m;  Aug 50% / 83.3% / 60% / 1h 40m;  Sep 20% / 43.3% / 55% / 1h 20m;
+  //   Oct 30% / 65.2% / 53.3% / 1h 46m (6400 s);  Nov 26.7% / 56.7% / 53.3% / 1h 45m (6333 s).
+  //
+  // Asha (enrolled Jul–Nov) joined before July; Bala joined in October (enrolled Oct, Nov); Chen enrolled Jul–Nov.
+  const JEE = (month: string) => paper(month, "G12 JEE", 12, "results");
+  const NEET_NOV = paper("2026-11", "G12 NEET", 12, "results");
+  const sat = (
+    userId: string,
+    p: NvsPerformancePaper,
+    [marks, correct, attempted, timeSpent]: [number, number, number, number],
+    subjects: [string, number][] = [],
+    submitted = true,
+  ): NvsPaperResult => ({
+    ...result(userId, p.key, { marks, maxMarks: 100, correct, attempted, questions: 50, timeSpent }, submitted),
+    subjects: subjects.map(([subject, marks]) => ({ subject, ...measures({ marks, maxMarks: 50 }) })),
+  });
+  const DATA = response({
+    papers: [JEE("2026-07"), JEE("2026-08"), JEE("2026-09"), JEE("2026-10"), JEE("2026-11"), NEET_NOV],
+    students: [
+      { userId: "A", name: "Asha", studentId: "S-A", grade: 12, examPreparingFor: "Engineering" },
+      { userId: "B", name: "Bala", studentId: "S-B", grade: 12, examPreparingFor: "Medical" },
+      { userId: "C", name: "Chen", studentId: "S-C", grade: 12, examPreparingFor: null },
+    ],
+    enrolled: [
+      ...["2026-07", "2026-08", "2026-09"].map((month) => ({ month, grade: 12, userIds: ["A", "C"] })),
+      ...["2026-10", "2026-11"].map((month) => ({ month, grade: 12, userIds: ["A", "B", "C"] })),
+    ],
+    results: [
+      sat("A", JEE("2026-07"), [40, 20, 25, 7200], [["Physics", 20], ["Mathematics", 20]]),
+      sat("C", JEE("2026-07"), [60, 30, 40, 9000], [["Physics", 30], ["Mathematics", 30]]),
+      sat("C", JEE("2026-08"), [50, 25, 30, 6000], [["Physics", 25], ["Mathematics", 25]]),
+      sat("A", JEE("2026-09"), [-5, 5, 25, 3000], [["Mathematics", 0], ["Physics", -5]]),
+      sat("C", JEE("2026-09"), [45, 20, 30, 6600], [["Physics", 20], ["Mathematics", 25]]),
+      sat("A", JEE("2026-10"), [0, 10, 20, 5400], [["Physics", 0], ["Mathematics", 0]], false),
+      sat("B", JEE("2026-10"), [30, 15, 25, 6000], [["Physics", 15], ["Mathematics", 15]]),
+      sat("C", JEE("2026-10"), [60, 30, 35, 7800], [["Physics", 30], ["Mathematics", 30]]),
+      sat("A", JEE("2026-11"), [35, 20, 30, 7000], [["Physics", 25], ["Mathematics", 10]]),
+      sat("B", JEE("2026-11"), [-10, 4, 20, 4000], [["Physics", -5], ["Mathematics", -5]]),
+      sat("C", JEE("2026-11"), [55, 25, 30, 8000], [["Physics", 25], ["Mathematics", 30]]),
+      sat("A", NEET_NOV, [20, 10, 20, 6000]),
+    ],
+  });
+
+  describe("header and tiles (PF-I2, PF-I3)", () => {
+    it("names the student and paper, with direction, Struggling and the other Paper Series to switch to", () => {
+      const report = studentReport(DATA, "A", "G12 JEE")!;
+      expect(report.row).toMatchObject({
+        name: "Asha",
+        studentId: "S-A",
+        grade: 12,
+        examPreparingFor: "Engineering",
+        seriesLabel: "Grade 12 · G12 JEE",
+      });
+      // Last 3 attempted: −5%, 0%, 35% → 0% is within 10 points, 35% is not; strictly up → Improving.
+      expect(directionText(report.row.direction)).toBe("Improving");
+      // Last 3 sittings Sep, Oct, Nov: Struggled in Sep and Oct → Struggling.
+      expect(report.row.struggling).toBe(true);
+      expect(report.otherSeries).toEqual([{ seriesKey: "G12 NEET", label: "Grade 12 · G12 NEET" }]);
+    });
+
+    it("gives Sittings attempted and the student's averages over the sittings attempted, each with the class figure", () => {
+      const { tiles } = studentReport(DATA, "A", "G12 JEE")!;
+      // Jul–Nov held since she joined; Aug not attempted.
+      expect([tiles.attempted, tiles.held]).toEqual([4, 5]);
+      // Class: Asha 4 of 5, Bala 2 of 2 (since joining), Chen 5 of 5 → (0.8 + 1 + 1) / 3 = 93%.
+      expect(percentText(tiles.classAttemptedShare)).toBe("93%");
+      // Asha: (40 − 5 + 0 + 35) / 4 = 17.5% → "18%"; (80 + 20 + 50 + 66.7) / 4 = 54.2%; (50 + 50 + 40 + 60) / 4 = 50%;
+      // (7200 + 3000 + 5400 + 7000) / 4 = 5650 s → 1h 34m.
+      expect([tiles.student.score, tiles.student.accuracy, tiles.student.attemptRate].map(percentText)).toEqual(["18%", "54%", "50%"]);
+      expect(durationText(tiles.student.timeSpent)).toBe("1h 34m");
+      // Class over the same sittings (Jul, Sep, Oct, Nov: 10 student rows): scores 310 / 10 = 31%;
+      // accuracy 607.4 / 10 = 61%; attempt rate 560 / 10 = 56%; time 64000 / 10 s = 1h 46m.
+      expect([tiles.class.score, tiles.class.accuracy, tiles.class.attemptRate].map(percentText)).toEqual(["31%", "61%", "56%"]);
+      expect(durationText(tiles.class.timeSpent)).toBe("1h 46m");
+    });
+  });
+
+  /** Sittings as shown: month, Marks, Score (red as "!"), Class avg, Change, Accuracy, Attempt rate, Time spent, Notes. */
+  const sittingsShown = (userId: string) =>
+    studentReport(DATA, userId, "G12 JEE")!.sittings.map((sitting) => [
+      shortMonthName(sitting.month),
+      marksText(sitting.marks, sitting.maxMarks),
+      percentText(sitting.student.score) + (sitting.belowClassAverage ? "!" : ""),
+      percentText(sitting.class.score),
+      changeText(sitting.change),
+      percentText(sitting.student.accuracy),
+      percentText(sitting.student.attemptRate),
+      durationText(sitting.student.timeSpent),
+      reportNotes(sitting).join(", "),
+    ]);
+
+  describe("sitting by sitting (PF-I5)", () => {
+    it("has a column per sitting since joining, newest first; Change since the previous attempted sitting; red below the class average", () => {
+      expect(sittingsShown("A")).toEqual([
+        // 35% − 0% = +35.
+        ["Nov", "35 / 100", "35%", "27%", "+35 pts", "67%", "60%", "1h 56m", ""],
+        // 0% − (−5%) = +5; opened, not submitted; 90 minutes exactly is not Under 90 min.
+        ["Oct", "0 / 100", "0%!", "30%", "+5 pts", "50%", "40%", "1h 30m", "Struggled, Not submitted"],
+        // August not attempted, so −5% − 40% (July) = −45.
+        ["Sep", "−5 / 100", "−5%!", "20%", "−45 pts", "20%", "50%", "50m", "Struggled, Under 90 min"],
+        ["Aug", "—", "—", "50%", "—", "—", "—", "—", "Not attempted"],
+        // The first sitting has no Change.
+        ["Jul", "40 / 100", "40%!", "50%", "—", "80%", "50%", "2h 0m", ""],
+      ]);
+    });
+
+    it("gives each sitting the class's figures, for the charts against the class average (PF-I4)", () => {
+      const classOf = studentReport(DATA, "A", "G12 JEE")!.sittings.map((sitting) => [
+        shortMonthName(sitting.month),
+        percentText(sitting.class.accuracy),
+        percentText(sitting.class.attemptRate),
+        durationText(sitting.class.timeSpent),
+      ]);
+      expect(classOf).toEqual([
+        ["Nov", "57%", "53%", "1h 45m"],
+        ["Oct", "65%", "53%", "1h 46m"],
+        ["Sep", "43%", "55%", "1h 20m"],
+        ["Aug", "83%", "60%", "1h 40m"],
+        ["Jul", "78%", "65%", "2h 15m"],
+      ]);
+    });
+  });
+
+  /** Subject rows as shown: the subject, then each sitting newest first: month, score (red as "!"), change. */
+  const subjectsShown = (userId: string) =>
+    studentReport(DATA, userId, "G12 JEE")!.subjects.map((subject) => [
+      subject.subject,
+      subject.cells
+        .map((cell) => `${shortMonthName(cell.month)} ${yearCellText(cell)}${cell.belowClassAverage ? "!" : ""} ${changeText(cell.change)}`)
+        .join(" | "),
+    ]);
+
+  describe("subjects sitting by sitting (PF-I6)", () => {
+    // Subjects out of 50. Class on Physics: Jul (40 + 60) / 2 = 50%, Aug 50%, Sep (−10 + 40) / 2 = 15%,
+    // Oct (0 + 30 + 60) / 3 = 30%, Nov (50 − 10 + 50) / 3 = 30%. On Mathematics: Jul 50%, Aug 50%,
+    // Sep (0 + 50) / 2 = 25%, Oct 30%, Nov (20 − 10 + 60) / 3 = 23.3% → "23%".
+
+    it("has the paper's subjects in paper order, score and change since the previous sitting, red below the class average", () => {
+      expect(subjectsShown("A")).toEqual([
+        // Nov 50% vs Oct 0%: +50, not below 30%; Oct 0% vs Sep −10%: +10; Sep −10% vs Jul 40% (Aug not attempted): −50.
+        ["Physics", "Nov 50% +50 pts | Oct 0%! +10 pts | Sep −10%! −50 pts | Aug — — | Jul 40%! —"],
+        // Nov 20% below "23%"; Oct 0% vs Sep 0%: 0 points.
+        ["Mathematics", "Nov 20%! +20 pts | Oct 0%! 0 pts | Sep 0%! −40 pts | Aug — — | Jul 40%! —"],
+      ]);
+    });
+  });
+
+  describe("a mid-year joiner", () => {
+    // Bala joined in October: only October and November count.
+    const report = studentReport(DATA, "B", "G12 JEE")!;
+
+    it("counts only the sittings since joining", () => {
+      expect([report.tiles.attempted, report.tiles.held]).toEqual([2, 2]);
+      expect(sittingsShown("B")).toEqual([
+        // −10% − 30% = −40.
+        ["Nov", "−10 / 100", "−10%!", "27%", "−40 pts", "20%", "40%", "1h 6m", "Struggled, Under 90 min"],
+        // 30% is not below the class's 30%.
+        ["Oct", "30 / 100", "30%", "30%", "—", "60%", "50%", "1h 40m", ""],
+      ]);
+    });
+
+    it("averages the student and the class over those sittings only", () => {
+      const { student, class: classFigures } = report.tiles;
+      // Bala: (30 − 10) / 2 = 10%; (60 + 20) / 2 = 40%; (50 + 40) / 2 = 45%; (6000 + 4000) / 2 s = 1h 23m.
+      expect([student.score, student.accuracy, student.attemptRate].map(percentText)).toEqual(["10%", "40%", "45%"]);
+      expect(durationText(student.timeSpent)).toBe("1h 23m");
+      // Class on Oct and Nov (6 rows): 170 / 6 = 28.3%; 365.7 / 6 = 61%; 320 / 6 = 53.3%; 38200 / 6 s = 1h 46m.
+      expect([classFigures.score, classFigures.accuracy, classFigures.attemptRate].map(percentText)).toEqual(["28%", "61%", "53%"]);
+      expect(durationText(classFigures.timeSpent)).toBe("1h 46m");
+    });
+
+    it("judges direction and Struggling on those sittings only, with no other paper to switch to", () => {
+      // 2 attempted → Not enough tests; Struggled in Nov only → not Struggling.
+      expect(directionText(report.row.direction)).toBe("Not enough tests");
+      expect(report.row.struggling).toBe(false);
+      expect(report.otherSeries).toEqual([]);
+      expect(subjectsShown("B")).toEqual([
+        ["Physics", "Nov −10%! −40 pts | Oct 30% —"],
+        ["Mathematics", "Nov −10%! −40 pts | Oct 30% —"],
+      ]);
+    });
+  });
+
+  it("has the same Direction and Struggling as the student's Students over the year row, on any Grade filter", () => {
+    for (const grade of ["all", 12] as const) {
+      for (const row of yearStudents(DATA, grade).rows) {
+        const report = studentReport(DATA, row.userId, row.seriesKey)!;
+        expect([report.row.direction, report.row.struggling, report.row.struggledMonths]).toEqual([row.direction, row.struggling, row.struggledMonths]);
+      }
+    }
+  });
+
+  it("is null for a student with no row on the Paper Series", () => {
+    expect(studentReport(DATA, "C", "G12 NEET")).toBeNull();
+    expect(studentReport(DATA, "nobody", "G12 JEE")).toBeNull();
   });
 });

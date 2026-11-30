@@ -10,6 +10,7 @@ import {
   NVS_PERFORMANCE_BY_PAPER_RESPONSE,
   NVS_PERFORMANCE_EMPTY_RESPONSE,
   NVS_PERFORMANCE_MERGED_RESPONSE,
+  NVS_PERFORMANCE_REPORT_RESPONSE,
   NVS_PERFORMANCE_RESPONSE,
   NVS_PERFORMANCE_WEAK_RESPONSE,
   NVS_PERFORMANCE_YEAR_STUDENTS_RESPONSE,
@@ -237,14 +238,14 @@ async function yearStudentRows(page: Page) {
 
 // Students over the year, by hand (fixture NVS_PERFORMANCE_YEAR_STUDENTS_RESPONSE; columns Nov, Oct, Sep).
 const YEAR_ROWS = {
-  asha: "Asha Bose E2E-NP-1 Grade 12 · Engineering Grade 12 · JEE Up and down 40% −5% 0% Struggling Struggled in Sep, Oct",
+  asha: "Asha Bose E2E-NP-1 Grade 12 · Engineering Grade 12 · JEE Up and down 40% −5% 0% Struggling Struggled in Sep, Oct Open report",
   // Joined in November: Oct and Sep blank.
-  bala: "Bala Nair E2E-NP-2 Grade 12 · Medical Grade 12 · JEE Not enough tests 0% Struggled in Nov",
-  chitra: "Chitra Rao E2E-NP-3 Grade 11 · Medical Grade 11 · NEET Declining 30% 50% 70%",
-  dev: "Dev Shah E2E-NP-4 Grade 11 · Engineering Grade 11 · NEET Improving 50% 30% 10%",
+  bala: "Bala Nair E2E-NP-2 Grade 12 · Medical Grade 12 · JEE Not enough tests 0% Struggled in Nov Open report",
+  chitra: "Chitra Rao E2E-NP-3 Grade 11 · Medical Grade 11 · NEET Declining 30% 50% 70% Open report",
+  dev: "Dev Shah E2E-NP-4 Grade 11 · Engineering Grade 11 · NEET Improving 50% 30% 10% Open report",
   // Held in October but not attempted: "—".
-  esha: "Esha Iyer E2E-NP-5 Grade 12 · Not set Grade 12 · JEE Not enough tests 55% — 50%",
-  struggler: (n: string) => `Student ${n} E2E-NP-S${n} Grade 12 · Engineering Grade 12 · JEE Flat 0% 0% 0% Struggling Struggled in Sep, Oct, Nov`,
+  esha: "Esha Iyer E2E-NP-5 Grade 12 · Not set Grade 12 · JEE Not enough tests 55% — 50% Open report",
+  struggler: (n: string) => `Student ${n} E2E-NP-S${n} Grade 12 · Engineering Grade 12 · JEE Flat 0% 0% 0% Struggling Struggled in Sep, Oct, Nov Open report`,
 };
 
 async function openPerformance(page: Page) {
@@ -884,7 +885,7 @@ test.describe("NVS Performance tab", () => {
     // Chitra's result has no subjects and absent students sat nothing: nothing to open.
     await expect(table.getByRole("button", { name: /Chitra Rao|Dev Shah|Esha Iyer/ })).toHaveCount(0);
 
-    const asha = table.getByRole("button", { name: /Asha Bose/ });
+    const asha = table.getByRole("button", { name: /^Asha Bose/ });
     await expect(asha).toHaveAttribute("aria-expanded", "false");
     await asha.click();
     await expect(asha).toHaveAttribute("aria-expanded", "true");
@@ -919,7 +920,7 @@ test.describe("NVS Performance tab", () => {
     await signInAs(page, TEST_ATTENDANCE_PMU);
     await openPerformance(page);
     const table = page.getByRole("table", { name: "Students" });
-    await table.getByRole("button", { name: /Asha Bose/ }).click();
+    await table.getByRole("button", { name: /^Asha Bose/ }).click();
 
     await expect.poll(() => studentRows(page)).toEqual([ASHA, "Physics 5 / 100 5% 20% — — —", "Chemistry 49 / 250 20% 20% — — —"]);
     await expect(table.getByRole("button", { name: /Physics|Chemistry/ })).toHaveCount(0);
@@ -1162,7 +1163,7 @@ test.describe("NVS Performance tab", () => {
     await expect(views.getByRole("button", { name: "Improving (1)" })).toHaveAttribute("aria-pressed", "false");
     await expect(views.getByRole("button", { name: "All students (31)" })).toHaveAttribute("aria-pressed", "false");
     await expect(section.getByText(/^Struggling: Struggled \(scored 0 or less\) in at least 2 of the paper's last 3 sittings/)).toBeVisible();
-    await expect(section.getByRole("columnheader")).toHaveText(["Student", "Grade · Exam", "Paper", "Direction", "Nov", "Oct", "Sep", "Follow-up"]);
+    await expect(section.getByRole("columnheader")).toHaveText(["Student", "Grade · Exam", "Paper", "Direction", "Nov", "Oct", "Sep", "Follow-up", "Student report"]);
     expect(await yearStudentRows(page)).toEqual([YEAR_ROWS.asha, ...strugglers(1, 24)]);
     await expect(section.getByRole("row", { name: /Asha Bose/ })).toHaveClass(/bg-danger-bg/);
     await section.getByRole("button", { name: "Show all (27)" }).click();
@@ -1219,9 +1220,9 @@ test.describe("NVS Performance tab", () => {
     await section.getByRole("button", { name: "Nov" }).click();
     expect(await yearStudentRows(page)).toEqual([YEAR_ROWS.esha, YEAR_ROWS.asha, YEAR_ROWS.bala]);
     // Bala has no subject results: nothing to open.
-    await expect(section.getByRole("button", { name: /Bala Nair/ })).toHaveCount(0);
+    await expect(section.getByRole("button", { name: /^Bala Nair/ })).toHaveCount(0);
 
-    const asha = section.getByRole("button", { name: /Asha Bose/ });
+    const asha = section.getByRole("button", { name: /^Asha Bose/ });
     await expect(asha).toHaveAttribute("aria-expanded", "false");
     await asha.click();
     await expect(asha).toHaveAttribute("aria-expanded", "true");
@@ -1237,7 +1238,7 @@ test.describe("NVS Performance tab", () => {
     await expect(chemistry.getByText("20%")).toHaveClass(/text-danger/);
 
     // Esha: "—" for October, held but not attempted; 40% below November's 50%.
-    await section.getByRole("button", { name: /Esha Iyer/ }).click();
+    await section.getByRole("button", { name: /^Esha Iyer/ }).click();
     expect(await yearStudentRows(page)).toEqual([
       YEAR_ROWS.esha,
       "Physics 40% — 50%",
@@ -1307,5 +1308,65 @@ test.describe("NVS Performance tab", () => {
       [...who.asha, "Chemistry", "", "20%", "0%", "0%", ""],
       [...who.bala, "", ...line.bala[0], line.bala[1]],
     ]);
+  });
+
+  test("All year → Student report → Switch paper → Back to All year keeps the list as it was", async ({ page }) => {
+    await answerNvsPerformance(page, NVS_PERFORMANCE_REPORT_RESPONSE);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await page.getByRole("group", { name: "Period" }).getByRole("button", { name: "All year" }).click();
+    const section = page.getByRole("region", { name: "Students over the year" });
+    const views = section.getByRole("group", { name: "Students over the year list" });
+    // The list's state: All students, searched "asha".
+    await views.getByRole("button", { name: "All students (4)" }).click();
+    await section.getByLabel("Search name or student ID").fill("asha");
+    await expect(section.getByText("Showing 2 of 4")).toBeVisible();
+    await expect(section.getByRole("columnheader")).toHaveText(["Student", "Grade · Exam", "Paper", "Direction", "Nov", "Oct", "Sep", "Follow-up", "Student report"]);
+    expect(await yearStudentRows(page)).toEqual([
+      "Asha Bose E2E-NP-1 Grade 12 · Engineering Grade 12 · JEE Up and down 40% −5% 0% Struggling Struggled in Sep, Oct Open report",
+      "Asha Bose E2E-NP-1 Grade 12 · Engineering Grade 12 · NEET Not enough tests — 30% Open report",
+    ]);
+
+    await section.getByRole("button", { name: "Open report: Asha Bose, Grade 12 · JEE" }).click();
+
+    // The report: no period strip, no Grade filter, no list.
+    const report = page.getByRole("region", { name: "Student report" });
+    await expect(page.getByRole("group", { name: "Period" })).toHaveCount(0);
+    await expect(page.getByRole("group", { name: "Grade" })).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Students over the year" })).toHaveCount(0);
+    await expect(report.getByRole("heading", { name: "Asha Bose" })).toBeVisible();
+    await expect(report.getByRole("term")).toHaveText(["Grade", "Exam preparing for", "Student ID", "Paper", "Direction"]);
+    await expect(report.getByRole("definition")).toHaveText(["12", "Engineering", "E2E-NP-1", "Grade 12 · JEE", "Up and down"]);
+    await expect(report.getByText("Struggling", { exact: true })).toBeVisible();
+    const tile = async (name: string) => (await report.getByRole("region", { name, exact: true }).innerText()).replace(/\s+/g, " ").trim();
+    expect(await tile("Sittings attempted")).toBe("SITTINGS ATTEMPTED 3 of 3 Class: 100% of sittings");
+    expect(await tile("Average score")).toBe("AVERAGE SCORE 12% Class: 14%");
+    expect(await tile("Accuracy")).toBe("ACCURACY 50% Class: 50%");
+    expect(await tile("Attempt rate")).toBe("ATTEMPT RATE 47% Class: 45%");
+    expect(await tile("Time spent")).toBe("TIME SPENT 1h 30m Class: 1h 30m");
+    const sittings = report.getByRole("table", { name: "Sitting by sitting", exact: true });
+    await expect(sittings.getByRole("columnheader")).toHaveText(["Sitting", "Nov", "Oct", "Sep"]);
+    const line = async (name: string) => (await sittings.getByRole("row", { name: new RegExp(`^${name}`) }).innerText()).replace(/\s+/g, " ").trim();
+    expect(await line("Score")).toBe("Score 40% −5% 0%");
+    expect(await line("Class avg")).toBe("Class avg 30% −5% 0%");
+    expect(await line("Change")).toBe("Change +45 pts −5 pts —");
+    expect(await line("Notes")).toBe("Notes Struggled Not submitted Struggled Under 90 min");
+    const subjects = report.getByRole("table", { name: "Subjects sitting by sitting" });
+    expect((await subjects.getByRole("row", { name: /^Physics/ }).innerText()).replace(/\s+/g, " ").trim()).toBe("Physics 60% +70 pts −10% −10 pts 0% —");
+
+    // Switch to the student's other paper.
+    await report.getByRole("button", { name: "Switch to Grade 12 · NEET paper" }).click();
+    await expect(report.getByRole("definition").nth(3)).toHaveText("Grade 12 · NEET");
+    expect(await tile("Sittings attempted")).toBe("SITTINGS ATTEMPTED 1 of 2 Class: 75% of sittings");
+    await expect(sittings.getByRole("row", { name: /^Notes/ })).toContainText("Not attempted");
+    await expect(report.getByRole("button", { name: "Switch to Grade 12 · JEE paper" })).toBeVisible();
+
+    // Back: the list as it was left.
+    await report.getByRole("button", { name: "← Back to All year" }).click();
+    await expect(page.getByRole("region", { name: "Student report" })).toHaveCount(0);
+    await expect(views.getByRole("button", { name: "All students (4)" })).toHaveAttribute("aria-pressed", "true");
+    await expect(section.getByLabel("Search name or student ID")).toHaveValue("asha");
+    await expect(section.getByText("Showing 2 of 4")).toBeVisible();
+    await expect(page.getByRole("group", { name: "Period" }).getByRole("button", { name: "All year" })).toHaveAttribute("aria-pressed", "true");
   });
 });

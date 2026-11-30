@@ -12,6 +12,8 @@
 // by sitting (red below that sitting's class average); opening never
 // reorders the list. "Download students" saves the rows on screen (view,
 // filters, search and sort; every row) as Students and Students + subjects.
+// The Student report column opens the report on that row's Paper Series
+// (PF-H1, PF-I1); the tab keeps this list as it was for "← Back".
 // Every number and tag comes from the rules module; this component only
 // formats.
 import { Fragment, useId, useMemo, useState, type ReactNode } from "react";
@@ -98,7 +100,27 @@ function StudentName({ row }: { row: NvsYearStudentRow }) {
   );
 }
 
-function columnsFor(months: string[], studentCell: (row: NvsYearStudentRow) => ReactNode): SortableColumn<NvsYearStudentRow>[] {
+/** Opens the Student report on a row's Paper Series. */
+export type OpenStudentReport = (userId: string, seriesKey: string) => void;
+
+function ReportButton({ row, onOpenReport }: { row: NvsYearStudentRow; onOpenReport: OpenStudentReport }) {
+  return (
+    <button
+      type="button"
+      aria-label={`Open report: ${row.name}, ${row.seriesLabel}`}
+      onClick={() => onOpenReport(row.userId, row.seriesKey)}
+      className="min-h-[44px] whitespace-nowrap font-sans text-xs font-bold text-accent hover:underline"
+    >
+      Open report
+    </button>
+  );
+}
+
+function columnsFor(
+  months: string[],
+  studentCell: (row: NvsYearStudentRow) => ReactNode,
+  onOpenReport: OpenStudentReport,
+): SortableColumn<NvsYearStudentRow>[] {
   return [
     { key: "student", header: "Student", rowHeader: true, sortValue: (row) => row.name, cell: studentCell },
     { key: "gradeExam", header: "Grade · Exam", sortValue: studentGradeExamText, cell: studentGradeExamText, className: "font-sans" },
@@ -125,6 +147,7 @@ function columnsFor(months: string[], studentCell: (row: NvsYearStudentRow) => R
       sortValue: (row) => row.struggledMonths.length,
       cell: (row) => <FollowUp row={row} />,
     },
+    { key: "report", header: "Student report", cell: (row) => <ReportButton row={row} onOpenReport={onOpenReport} /> },
   ];
 }
 
@@ -152,11 +175,13 @@ function YearStudentCard({
   months,
   name,
   subjects,
+  onOpenReport,
 }: {
   row: NvsYearStudentRow;
   months: string[];
   name: ReactNode;
   subjects: NvsYearStudentSubjectRow[];
+  onOpenReport: OpenStudentReport;
 }) {
   return (
     <div className={row.struggling ? "space-y-1 border-l-4 border-danger pl-2" : "space-y-1"}>
@@ -175,6 +200,7 @@ function YearStudentCard({
         ))}
       </dl>
       <FollowUp row={row} />
+      <ReportButton row={row} onOpenReport={onOpenReport} />
       {subjects.length > 0 && (
         <div className="space-y-2 pt-1">
           {subjects.map((subject) => (
@@ -204,12 +230,14 @@ function YearStudentsTable({
   rows,
   viewName,
   onDownload,
+  onOpenReport,
 }: {
   data: YearData;
   months: string[];
   rows: NvsYearStudentRow[];
   viewName: string;
   onDownload: (sheets: NvsSheet[], viewName: string) => Promise<void>;
+  onOpenReport: OpenStudentReport;
 }) {
   const { sort, onSort } = useTableSort();
   const [showAll, setShowAll] = useState(false);
@@ -228,7 +256,7 @@ function YearStudentsTable({
     ) : (
       <StudentName row={row} />
     );
-  const columns = columnsFor(months, studentCell);
+  const columns = columnsFor(months, studentCell, onOpenReport);
   const sorted = sortedBy(rows, columns, sort);
   const visible = showAll ? sorted : sorted.slice(0, FIRST_ROWS);
 
@@ -248,6 +276,8 @@ function YearStudentsTable({
               <SubjectCell cell={cell} />
             </td>
           ))}
+          {/* Follow-up and Student report are the student's. */}
+          <td className="py-2 pr-3" />
           <td className="py-2 pr-3" />
         </tr>
       </Fragment>
@@ -269,7 +299,7 @@ function YearStudentsTable({
         onSort={onSort}
         rowClassName={(row) => (row.struggling ? "bg-danger-bg" : undefined)}
         afterRow={afterRow}
-        card={(row) => <YearStudentCard row={row} months={months} name={studentCell(row)} subjects={subjectsOf(row)} />}
+        card={(row) => <YearStudentCard row={row} months={months} name={studentCell(row)} subjects={subjectsOf(row)} onOpenReport={onOpenReport} />}
         howToRead={
           <>
             <p>One row per student per paper they sat this year. A student who sat two papers (say JEE and NEET) has a row for each.</p>
@@ -290,6 +320,7 @@ function YearStudentsTable({
               Click a student to see their subjects on the paper, sitting by sitting: the student&apos;s score on the subject, red when below that sitting&apos;s class
               average on the subject (the average of the students at this school who attempted it).
             </p>
+            <p>Open report shows the student&apos;s report on that paper: every sitting since they joined, against the class.</p>
             <p>Click a column heading to sort: high to low first, then low to high.</p>
           </>
         }
@@ -379,11 +410,13 @@ export default function YearStudents({
   data,
   grade,
   onDownload,
+  onOpenReport,
 }: {
   data: YearData;
   grade: NvsGradeFilter;
   /** Saves the sheets of the view named; rejects when the file cannot be made. */
   onDownload: (sheets: NvsSheet[], viewName: string) => Promise<void>;
+  onOpenReport: OpenStudentReport;
 }) {
   const [view, setView] = useState<NvsYearStudentView>("struggling");
   const [chosen, setChosen] = useState<NvsYearStudentFilters>(NO_YEAR_STUDENT_FILTERS);
@@ -444,6 +477,7 @@ export default function YearStudents({
           rows={shown}
           viewName={VIEWS.find((option) => option.value === view)!.label}
           onDownload={onDownload}
+          onOpenReport={onOpenReport}
         />
       )}
     </Card>

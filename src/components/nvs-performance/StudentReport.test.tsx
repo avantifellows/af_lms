@@ -1,0 +1,103 @@
+import { describe, expect, it, vi } from "vitest";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import StudentReport from "./StudentReport";
+import { studentReport } from "@/lib/nvs-performance-rules";
+import type { NvsPaperResult, NvsPerformancePaper, NvsPerformanceResponse } from "@/types/nvs-performance";
+
+// The Student report (#553, PF-I2–PF-I6): render details only. Results are
+// made up; every figure is worked out by hand beside it.
+
+const paper = (month: string): NvsPerformancePaper => ({
+  key: `${month}/G12 JEE`,
+  month,
+  seriesKey: "G12 JEE",
+  seriesLabel: "Grade 12 · JEE",
+  grade: 12,
+  sessions: [{ quizId: `${month}-JEE`, sessionId: "1", sessionKey: "k", name: "JEE", cmsTestId: null }],
+  opensAt: null,
+  closesAt: null,
+  status: "results",
+});
+
+const SEP = paper("2026-09");
+const OCT = paper("2026-10");
+const NOV = paper("2026-11");
+
+const result = (userId: string, p: NvsPerformancePaper, marks: number, physics: number, timeSpent = 7200): NvsPaperResult => ({
+  userId,
+  paperKey: p.key,
+  quizId: p.key,
+  submitted: true,
+  overall: { marks, maxMarks: 100, correct: null, attempted: null, questions: null, timeSpent },
+  subjects: [{ subject: "Physics", marks: physics, maxMarks: 50, correct: null, attempted: null, questions: null, timeSpent: null }],
+});
+
+// Grade 12 JEE, Sep–Nov; Asha and Bala enrolled throughout.
+//   Sep: Asha 0 (Physics 0 → 0%, 50m), Bala 40 (Physics 20 → 40%): class 20%, Physics 20% → Asha red on both.
+//   Oct: Asha not attempted; Bala 30.
+//   Nov: Asha 39.6 → "40%" vs class (39.6 + 40.4) / 2 = 40% → not red on the shown values.
+//        Physics: Asha 20 → 40%, Bala 20 → 40%: not red; change since Sep +40 pts.
+const DATA: Pick<NvsPerformanceResponse, "papers" | "results" | "students" | "enrolled"> = {
+  papers: [SEP, OCT, NOV],
+  students: [
+    { userId: "A", name: "Asha", studentId: "S-A", grade: 12, examPreparingFor: "Engineering" },
+    { userId: "B", name: "Bala", studentId: "S-B", grade: 12, examPreparingFor: "Medical" },
+  ],
+  enrolled: ["2026-09", "2026-10", "2026-11"].map((month) => ({ month, grade: 12, userIds: ["A", "B"] })),
+  results: [
+    result("A", SEP, 0, 0, 3000),
+    result("B", SEP, 40, 20),
+    result("B", OCT, 30, 15),
+    result("A", NOV, 39.6, 20),
+    result("B", NOV, 40.4, 20),
+  ],
+};
+
+const renderReport = (onSwitch = vi.fn(), onBack = vi.fn()) =>
+  render(<StudentReport report={studentReport(DATA, "A", "G12 JEE")!} onSwitch={onSwitch} onBack={onBack} />);
+
+describe("StudentReport", () => {
+  it("shows the score red below the class average on the shown values, and \"—\" for a sitting not attempted", () => {
+    renderReport();
+    const table = screen.getByRole("table", { name: "Sitting by sitting" });
+    const score = within(table).getByRole("row", { name: /^Score/ });
+    const cells = within(score).getAllByRole("cell");
+    // Columns newest first: Nov, Oct, Sep.
+    expect(cells.map((cell) => cell.textContent)).toEqual(["40%", "—", "0%"]);
+    expect(within(cells[0]).getByText("40%")).not.toHaveClass("text-danger");
+    expect(within(cells[2]).getByText("0%")).toHaveClass("text-danger");
+    const notes = within(table).getByRole("row", { name: /^Notes/ });
+    expect(within(notes).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["", "Not attempted", "StruggledUnder 90 min"]);
+  });
+
+  it("shows subjects red below the class average, with the change since the previous sitting", () => {
+    renderReport();
+    const table = screen.getByRole("table", { name: "Subjects sitting by sitting" });
+    const physics = within(table).getByRole("row", { name: /^Physics/ });
+    const cells = within(physics).getAllByRole("cell");
+    // Nov 40% (+40 pts since Sep), Oct not attempted, Sep 0% below the class's 20%.
+    expect(cells.map((cell) => cell.textContent)).toEqual(["40%+40 pts", "—", "0%—"]);
+    expect(within(cells[0]).getByText("40%")).not.toHaveClass("text-danger");
+    expect(within(cells[2]).getByText("0%")).toHaveClass("text-danger");
+  });
+
+  it("writes each sitting's figure and the class's under the chart, oldest first", () => {
+    renderReport();
+    const chart = screen.getByRole("region", { name: "Average score by sitting" });
+    expect(within(chart).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      // Sep: 0% vs (0 + 40) / 2 = 20%; Oct: Bala alone 30%; Nov: "40%" vs 40%.
+      "Sep0%Class 20%",
+      "Oct—Class 30%",
+      "Nov40%Class 40%",
+    ]);
+  });
+
+  it("goes back to All year", async () => {
+    const onBack = vi.fn();
+    renderReport(vi.fn(), onBack);
+    await userEvent.click(screen.getByRole("button", { name: "← Back to All year" }));
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+});

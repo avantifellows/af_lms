@@ -88,7 +88,7 @@ const cellTexts = (row: HTMLElement) => within(row).getAllByRole("cell").map((ce
 
 describe("YearStudents", () => {
   it("opens on Struggling with its count, and a line defines it", () => {
-    render(<YearStudents data={TWO} grade="all" onDownload={noDownload} />);
+    render(<YearStudents data={TWO} grade="all" onDownload={noDownload} onOpenReport={vi.fn()} />);
 
     expect(screen.getByRole("button", { name: "Struggling (1)" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "Declining (0)" })).toHaveAttribute("aria-pressed", "false");
@@ -100,7 +100,7 @@ describe("YearStudents", () => {
   });
 
   it("shows a score red when Struggled, \"—\" when held but not attempted, and blank before the student joined", async () => {
-    render(<YearStudents data={TWO} grade="all" onDownload={noDownload} />);
+    render(<YearStudents data={TWO} grade="all" onDownload={noDownload} onOpenReport={vi.fn()} />);
     await userEvent.click(screen.getByRole("button", { name: "All students (2)" }));
 
     const table = screen.getByRole("table", { name: TABLE });
@@ -113,18 +113,29 @@ describe("YearStudents", () => {
       "Oct",
       "Sep",
       "Follow-up",
+      "Student report",
     ]);
     const asha = within(table).getByRole("row", { name: /Asha/ });
     const bala = within(table).getByRole("row", { name: /Bala/ });
-    expect(cellTexts(asha)).toEqual(["Grade 12 · Engineering", "Grade 12 · JEE", "Not enough tests", "−3%", "—", "0%", "StrugglingStruggled in Sep, Nov"]);
-    expect(cellTexts(bala)).toEqual(["Grade 12 · Medical", "Grade 12 · JEE", "Not enough tests", "40%", "", "", ""]);
+    expect(cellTexts(asha)).toEqual(["Grade 12 · Engineering", "Grade 12 · JEE", "Not enough tests", "−3%", "—", "0%", "StrugglingStruggled in Sep, Nov", "Open report"]);
+    expect(cellTexts(bala)).toEqual(["Grade 12 · Medical", "Grade 12 · JEE", "Not enough tests", "40%", "", "", "", "Open report"]);
     expect(within(asha).getByText("−3%")).toHaveClass("text-danger");
     expect(within(asha).getByText("0%")).toHaveClass("text-danger");
     expect(within(bala).getByText("40%")).not.toHaveClass("text-danger");
   });
 
+  it("opens the Student report on the row's student and Paper Series", async () => {
+    const onOpenReport = vi.fn();
+    render(<YearStudents data={TWO} grade="all" onDownload={noDownload} onOpenReport={onOpenReport} />);
+    await userEvent.click(screen.getByRole("button", { name: "All students (2)" }));
+
+    const table = screen.getByRole("table", { name: TABLE });
+    await userEvent.click(within(table).getByRole("button", { name: "Open report: Bala, Grade 12 · JEE" }));
+    expect(onOpenReport).toHaveBeenCalledWith("B", "G12 JEE");
+  });
+
   it("highlights Struggling rows", async () => {
-    render(<YearStudents data={TWO} grade="all" onDownload={noDownload} />);
+    render(<YearStudents data={TWO} grade="all" onDownload={noDownload} onOpenReport={vi.fn()} />);
     await userEvent.click(screen.getByRole("button", { name: "All students (2)" }));
 
     const table = screen.getByRole("table", { name: TABLE });
@@ -133,7 +144,7 @@ describe("YearStudents", () => {
   });
 
   it("shows 25 rows, then every row after Show all", async () => {
-    render(<YearStudents data={MANY} grade="all" onDownload={noDownload} />);
+    render(<YearStudents data={MANY} grade="all" onDownload={noDownload} onOpenReport={vi.fn()} />);
 
     const table = screen.getByRole("table", { name: TABLE });
     expect(within(table).getAllByRole("row")).toHaveLength(26); // header + 25
@@ -143,13 +154,13 @@ describe("YearStudents", () => {
   });
 
   it("opens a student's name to that paper's subject rows, sitting by sitting, in place, red below the sitting's class average", async () => {
-    render(<YearStudents data={SUBJECTS} grade="all" onDownload={noDownload} />);
+    render(<YearStudents data={SUBJECTS} grade="all" onDownload={noDownload} onOpenReport={vi.fn()} />);
     await userEvent.click(screen.getByRole("button", { name: "All students (2)" }));
     const table = screen.getByRole("table", { name: TABLE });
     const rowNames = () => within(table).getAllByRole("row").slice(1).map((row) => within(row).getByRole("rowheader").textContent);
     expect(rowNames()).toEqual([expect.stringMatching(/^.?Asha/), expect.stringMatching(/^.?Bala/)]);
 
-    const toggle = within(table).getByRole("button", { name: /Asha/ });
+    const toggle = within(table).getByRole("button", { name: /^Asha/ });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     await userEvent.click(toggle);
 
@@ -157,11 +168,11 @@ describe("YearStudents", () => {
     // Under Asha, before Bala: the order never changes.
     expect(rowNames()).toEqual([expect.stringMatching(/Asha/), "Physics", "Chemistry", expect.stringMatching(/Bala/)]);
     const physics = within(table).getByRole("row", { name: /^Physics/ });
-    expect(cellTexts(physics)).toEqual(["", "", "", "−6%", "—", "0%", ""]);
+    expect(cellTexts(physics)).toEqual(["", "", "", "−6%", "—", "0%", "", ""]);
     expect(within(physics).getByText("−6%")).toHaveClass("text-danger");
     expect(within(physics).getByText("0%")).not.toHaveClass("text-danger");
     const chemistry = within(table).getByRole("row", { name: /^Chemistry/ });
-    expect(cellTexts(chemistry)).toEqual(["", "", "", "0%", "—", "0%", ""]);
+    expect(cellTexts(chemistry)).toEqual(["", "", "", "0%", "—", "0%", "", ""]);
     expect(within(chemistry).getAllByText("0%")[0]).toHaveClass("text-danger");
 
     await userEvent.click(toggle);
@@ -170,7 +181,7 @@ describe("YearStudents", () => {
 
   it("downloads Students and Students + subjects of every row on screen, not only the first 25", async () => {
     const onDownload = vi.fn(async () => {});
-    render(<YearStudents data={MANY} grade="all" onDownload={onDownload} />);
+    render(<YearStudents data={MANY} grade="all" onDownload={onDownload} onOpenReport={vi.fn()} />);
 
     expect(screen.getByText("Students · Students + subjects")).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Download students" }));
@@ -184,7 +195,7 @@ describe("YearStudents", () => {
   });
 
   it("says so beside the button when the file can't be made", async () => {
-    render(<YearStudents data={TWO} grade="all" onDownload={() => Promise.reject(new Error("no"))} />);
+    render(<YearStudents data={TWO} grade="all" onDownload={() => Promise.reject(new Error("no"))} onOpenReport={vi.fn()} />);
     await userEvent.click(screen.getByRole("button", { name: "Download students" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't download this list. Please try again.");
   });
