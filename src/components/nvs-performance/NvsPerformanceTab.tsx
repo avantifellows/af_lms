@@ -130,7 +130,7 @@ function Header() {
   );
 }
 
-function LoadedView({ data, schoolUdise }: { data: NvsPerformanceResponse; schoolUdise: string }) {
+function LoadedView({ data, schoolUdise, schoolCode }: { data: NvsPerformanceResponse; schoolUdise: string; schoolCode: string }) {
   const months = monthsWithResults(data.papers);
   // Null until the viewer picks a month: the latest month with results.
   const [picked, setPicked] = useState<string | null>(null);
@@ -165,6 +165,7 @@ function LoadedView({ data, schoolUdise }: { data: NvsPerformanceResponse; schoo
         data={data}
         paperKey={openPaper}
         schoolUdise={schoolUdise}
+        schoolCode={schoolCode}
         detail={detail?.status === "loaded" ? detail.data : null}
         detailStatus={detail?.status ?? "loading"}
         onRetryDetail={() => paperMonth != null && load(paperMonth, true)}
@@ -219,7 +220,7 @@ function MonthByPaper({
   return <ByPaperTable rows={rows} detail={status} onRetryDetail={onRetry} onOpen={onOpen} />;
 }
 
-export default function NvsPerformanceTab({ schoolUdise }: { schoolUdise: string }) {
+export default function NvsPerformanceTab({ schoolUdise, schoolCode }: { schoolUdise: string; schoolCode: string }) {
   const { state, retry } = useNvsPerformance(schoolUdise);
 
   return (
@@ -234,7 +235,7 @@ export default function NvsPerformanceTab({ schoolUdise }: { schoolUdise: string
           </Button>
         </div>
       )}
-      {state.status === "loaded" && <LoadedView data={state.data} schoolUdise={schoolUdise} />}
+      {state.status === "loaded" && <LoadedView data={state.data} schoolUdise={schoolUdise} schoolCode={schoolCode} />}
     </div>
   );
 }

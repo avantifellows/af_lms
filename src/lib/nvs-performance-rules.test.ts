@@ -14,6 +14,7 @@ import {
   paperTiles,
   percentText,
   scopeLine,
+  teacherSheets,
 } from "@/lib/nvs-performance-rules";
 import type {
   NvsChapterResult,
@@ -585,6 +586,141 @@ describe("paperBreakdown (a Paper's subjects → chapters → questions)", () =>
     ]);
     expect(physics.chapters[1].questions.map((q) => q.questionNumber)).toEqual([4]);
     expect(physics.questions).toEqual([]);
+  });
+
+  describe("teacherSheets (Download for teachers, PF-D7)", () => {
+    // The JEE detail above, with Optics and Waves questions.
+    const withQuestions: NvsMonthResponse = {
+      ...detail,
+      questions: [
+        question("Physics", "Optics", 1, [2, 0, 1, 1]),
+        question("Physics", "Optics", 2, [2, 0, 2, 0]),
+        question("Physics", "Optics", 3, [2, 1, 1, 0]),
+        question("Physics", "Waves", 4, [2, 2, 0, 0]),
+      ],
+    };
+    const sheets = () => teacherSheets(paperBreakdown(data, withQuestions, NOV_JEE.key));
+
+    it("names one sheet per depth, each one level deeper", () => {
+      expect(sheets().map((sheet) => sheet.name)).toEqual(["Subjects", "Subjects + chapters", "Subjects + chapters + questions"]);
+    });
+
+    it("lists the subjects, weakest first, as on screen", () => {
+      const [subjects] = sheets();
+
+      // Physics 20%, accuracy 50%, attempt rate 20%; Chemistry 50% with no accuracy or attempt rate.
+      expect(subjects.header).toEqual(["Subject", "Avg score", "Accuracy", "Attempt rate"]);
+      expect(subjects.rows).toEqual([
+        ["Physics", "20%", "50%", "20%"],
+        ["Chemistry", "50%", "—", "—"],
+      ]);
+    });
+
+    it("lists each subject then its chapters, with Under 20% and the JEE priority", () => {
+      const [, chapters] = sheets();
+
+      // Optics 19% (under 20% on the rounded value), accuracy 50%, attempt rate 25%, JEE High;
+      // Waves 20% (not under); Heat 50%; Atoms 0% (under). Subject rows leave Chapter blank.
+      expect(chapters.header).toEqual(["Subject", "Chapter", "Avg score", "Accuracy", "Attempt rate", "Under 20%", "Priority (JEE)"]);
+      expect(chapters.rows).toEqual([
+        ["Physics", "", "20%", "50%", "20%", "", ""],
+        ["Physics", "Optics", "19%", "50%", "25%", "Yes", "High"],
+        ["Physics", "Waves", "20%", "—", "—", "No", ""],
+        ["Physics", "Heat", "50%", "—", "—", "No", ""],
+        ["Chemistry", "", "50%", "—", "—", "", ""],
+        ["Chemistry", "Atoms", "0%", "—", "—", "Yes", ""],
+      ]);
+    });
+
+    it("lists each chapter's questions under it, most incorrect first, with their counts", () => {
+      const [, , questions] = sheets();
+
+      // [took the test, correct, incorrect, did not attempt]: Optics Q2 (2 incorrect), then Q1 and Q3
+      // (1 each, in question order); Waves Q4. Heat and Atoms have no questions recorded.
+      expect(questions.header).toEqual([
+        "Subject",
+        "Chapter",
+        "Question",
+        "Avg score",
+        "Accuracy",
+        "Attempt rate",
+        "Under 20%",
+        "Priority (JEE)",
+        "Took the test",
+        "Correct",
+        "Incorrect",
+        "Did not attempt",
+      ]);
+      expect(questions.rows).toEqual([
+        ["Physics", "", "", "20%", "50%", "20%", "", "", "", "", "", ""],
+        ["Physics", "Optics", "", "19%", "50%", "25%", "Yes", "High", "", "", "", ""],
+        ["Physics", "Optics", "Q2", "", "", "", "", "", 2, 0, 2, 0],
+        ["Physics", "Optics", "Q1", "", "", "", "", "", 2, 0, 1, 1],
+        ["Physics", "Optics", "Q3", "", "", "", "", "", 2, 1, 1, 0],
+        ["Physics", "Waves", "", "20%", "—", "—", "No", "", "", "", "", ""],
+        ["Physics", "Waves", "Q4", "", "", "", "", "", 2, 2, 0, 0],
+        ["Physics", "Heat", "", "50%", "—", "—", "No", "", "", "", "", ""],
+        ["Chemistry", "", "", "50%", "—", "—", "", "", "", "", "", ""],
+        ["Chemistry", "Atoms", "", "0%", "—", "—", "Yes", "", "", "", "", ""],
+      ]);
+    });
+
+    it("has no chapter sheet or chapter rows on a Paper with no chapter level", () => {
+      // CLAT: Legal Reasoning 1/10 = 10%; English (2/10 + 4/10) / 2 = 30%. No accuracy or attempt rate recorded.
+      const NOV_CLAT = paper("2026-11", "G12 CLAT", 12, "results");
+      const clat = response({
+        papers: [NOV_CLAT],
+        results: [
+          { ...subjectResult("A", [["English", 2, 10], ["Legal Reasoning", 1, 10]]), paperKey: NOV_CLAT.key },
+          { ...subjectResult("B", [["English", 4, 10]]), paperKey: NOV_CLAT.key },
+        ],
+      });
+      const clatDetail: NvsMonthResponse = {
+        month: "2026-11",
+        chapters: [],
+        questions: [
+          question("English", null, 1, [2, 1, 1, 0], NOV_CLAT.key),
+          question("English", null, 2, [2, 0, 2, 0], NOV_CLAT.key),
+          question("Legal Reasoning", null, 3, [1, 0, 0, 1], NOV_CLAT.key),
+        ],
+      };
+
+      const clatSheets = teacherSheets(paperBreakdown(clat, clatDetail, NOV_CLAT.key));
+
+      expect(clatSheets.map((sheet) => sheet.name)).toEqual(["Subjects", "Subjects + questions"]);
+      expect(clatSheets[0].rows).toEqual([
+        ["Legal Reasoning", "10%", "—", "—"],
+        ["English", "30%", "—", "—"],
+      ]);
+      expect(clatSheets[1].header).toEqual([
+        "Subject",
+        "Question",
+        "Avg score",
+        "Accuracy",
+        "Attempt rate",
+        "Took the test",
+        "Correct",
+        "Incorrect",
+        "Did not attempt",
+      ]);
+      expect(clatSheets[1].rows).toEqual([
+        ["Legal Reasoning", "", "10%", "—", "—", "", "", "", ""],
+        ["Legal Reasoning", "Q3", "", "", "", 1, 0, 0, 1],
+        ["English", "", "30%", "—", "—", "", "", "", ""],
+        ["English", "Q2", "", "", "", 2, 0, 2, 0],
+        ["English", "Q1", "", "", "", 2, 1, 1, 0],
+      ]);
+    });
+
+    it("has a Priority column only on JEE and NEET Papers", () => {
+      const ndaDetail: NvsMonthResponse = { ...detail, chapters: detail.chapters.map((c) => ({ ...c, paperKey: NOV_NDA.key })) };
+      const neetDetail: NvsMonthResponse = { ...detail, chapters: detail.chapters.map((c) => ({ ...c, paperKey: NOV_NEET.key })) };
+      const chaptersHeader = (key: string, monthDetail: NvsMonthResponse) =>
+        teacherSheets(paperBreakdown({ ...data, papers: [NOV_JEE, NOV_NEET, NOV_NDA] }, monthDetail, key))[1].header.slice(5);
+
+      expect(chaptersHeader(NOV_NEET.key, neetDetail)).toEqual(["Under 20%", "Priority (NEET)"]);
+      expect(chaptersHeader(NOV_NDA.key, ndaDetail)).toEqual(["Under 20%"]);
+    });
   });
 
   it("goes straight from subjects to questions on a Paper with no chapter level, with no Chapters to focus on", () => {

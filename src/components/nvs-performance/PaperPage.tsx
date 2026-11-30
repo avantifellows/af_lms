@@ -4,7 +4,8 @@
 // (no All year, no Grade filter), the Paper's tiles, the existing combined
 // student reports card (one per underlying session), then where marks were
 // lost: Chapters to focus on and the subjects → chapters → questions table,
-// from its month's detail. Every figure comes from the rules module; this
+// from its month's detail, with "Download for teachers" (built in the
+// browser from that loaded data). Every figure comes from the rules module; this
 // component only formats. View state lives in the tab, not the URL.
 import CombinedReportPanel from "@/components/performance/CombinedReportPanel";
 import type { MonthDetailStatus } from "@/components/nvs-performance/ByPaperTable";
@@ -13,6 +14,7 @@ import PaperBreakdown from "@/components/nvs-performance/PaperBreakdown";
 import { Button } from "@/components/ui";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { PMU_PROGRAM_ID, PROGRAM_ID_TO_LABEL } from "@/lib/constants";
+import { downloadNvsWorkbook } from "@/lib/nvs-performance-export";
 import { monthName, paperBreakdown, paperHeader, paperSittings, paperTiles } from "@/lib/nvs-performance-rules";
 import type { NvsMonthResponse, NvsPerformanceResponse } from "@/types/nvs-performance";
 
@@ -37,6 +39,7 @@ export default function PaperPage({
   data,
   paperKey,
   schoolUdise,
+  schoolCode,
   detail,
   detailStatus,
   onRetryDetail,
@@ -46,6 +49,8 @@ export default function PaperPage({
   data: NvsPerformanceResponse;
   paperKey: string;
   schoolUdise: string;
+  /** For the download's file name. */
+  schoolCode: string;
   /** The Paper's month's chapter and question detail, once loaded. */
   detail: NvsMonthResponse | null;
   detailStatus: MonthDetailStatus;
@@ -91,7 +96,11 @@ export default function PaperPage({
           </section>
         ))}
       {detail ? (
-        <PaperBreakdown key={paperKey} breakdown={paperBreakdown(data, detail, paperKey)} />
+        <PaperBreakdown
+          key={paperKey}
+          breakdown={paperBreakdown(data, detail, paperKey)}
+          onDownload={(sheets) => downloadNvsWorkbook(sheets, schoolCode, paperKey)}
+        />
       ) : detailStatus === "failed" ? (
         <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-text-primary">
           <span>Couldn&apos;t load chapter results. Please try again.</span>

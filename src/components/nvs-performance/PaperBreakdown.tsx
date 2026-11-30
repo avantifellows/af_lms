@@ -6,17 +6,20 @@
 // its questions (most incorrect first), and opening never reorders. A chapter
 // tile opens its chapter's questions and scrolls to them. A Paper with no
 // chapter level has no Chapters to focus on, and its subjects open straight
-// to questions.
+// to questions. "Download for teachers" (PF-D7) saves the table as one sheet
+// per depth (`teacherSheets`), and says so beside the button when it fails.
 import { useEffect, useId, useRef, useState } from "react";
 
-import { Card } from "@/components/ui";
+import { Button, Card } from "@/components/ui";
 import { HowToRead, SortHeader, sortedBy, useTableSort, type SortableColumn } from "@/components/nvs-performance/SortableTable";
 import {
   percentText,
+  teacherSheets,
   type NvsBreakdownChapter,
   type NvsBreakdownQuestion,
   type NvsBreakdownSubject,
   type NvsPaperBreakdown,
+  type NvsSheet,
 } from "@/lib/nvs-performance-rules";
 
 type Row = NvsBreakdownSubject | NvsBreakdownChapter;
@@ -140,7 +143,42 @@ function ChaptersToFocusOn({
   );
 }
 
-export default function PaperBreakdown({ breakdown }: { breakdown: NvsPaperBreakdown }) {
+/** "Download for teachers", the sheets it holds, and a line when the file could not be made. */
+function TeacherDownload({ breakdown, onDownload }: { breakdown: NvsPaperBreakdown; onDownload: (sheets: NvsSheet[]) => Promise<void> }) {
+  const [failed, setFailed] = useState(false);
+  const download = async () => {
+    setFailed(false);
+    try {
+      await onDownload(teacherSheets(breakdown));
+    } catch {
+      setFailed(true);
+    }
+  };
+  return (
+    <div className="space-y-1 text-right">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <span className="text-xs text-text-muted">{teacherSheets(breakdown).map((sheet) => sheet.name).join(" · ")}</span>
+        <Button variant="secondary" onClick={() => void download()}>
+          Download for teachers
+        </Button>
+      </div>
+      {failed && (
+        <p role="alert" className="text-sm text-danger">
+          Couldn&apos;t download this list. Please try again.
+        </p>
+      )}
+    </div>
+  );
+}
+
+export default function PaperBreakdown({
+  breakdown,
+  onDownload,
+}: {
+  breakdown: NvsPaperBreakdown;
+  /** Saves the sheets as a file; rejects when it cannot be made. */
+  onDownload: (sheets: NvsSheet[]) => Promise<void>;
+}) {
   const { sort, onSort } = useTableSort();
   // Subjects start open (a closed one is listed); chapters start closed (an open one is listed).
   const [closedSubjects, setClosedSubjects] = useState<Set<string>>(new Set());
@@ -251,7 +289,10 @@ export default function PaperBreakdown({ breakdown }: { breakdown: NvsPaperBreak
     <div className="space-y-4">
       {breakdown.focus && <ChaptersToFocusOn focus={breakdown.focus} priorityFor={breakdown.priorityFor} onPick={pickChapter} />}
       <Card elevation="sm" className="space-y-3 p-4">
-        <h4 className="text-sm font-bold text-text-primary">{breakdown.chapterLevel ? "Subjects and chapters" : "Subjects and questions"}</h4>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <h4 className="text-sm font-bold text-text-primary">{breakdown.chapterLevel ? "Subjects and chapters" : "Subjects and questions"}</h4>
+          <TeacherDownload breakdown={breakdown} onDownload={onDownload} />
+        </div>
         <HowToRead>
           <p><strong>Avg score</strong>: the average of each student&apos;s marks ÷ maximum marks in the subject or chapter; negative marks count.</p>
           <p><strong>Accuracy</strong>: correct answers ÷ questions attempted. <strong>Attempt rate</strong>: questions attempted ÷ questions.</p>

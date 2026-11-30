@@ -53,7 +53,7 @@ const trimSheetName = (name: string) => name.trim().replace(/^'+|'+$/g, "").trim
  * quote at either end, an empty name or "History". Forbidden characters become
  * spaces, and the name is cut to 31 characters; "Monthly Test" when nothing is left.
  */
-function excelSheetName(label: string): string {
+export function excelSheetName(label: string): string {
   const cleaned = trimSheetName(label.replace(/[*?:\\/[\]]/g, " ").replace(/\s+/g, " "));
   const name = trimSheetName(cleaned.slice(0, SHEET_NAME_MAX));
   return name === "" || name === "History" ? DEFAULT_SHEET_NAME : name;

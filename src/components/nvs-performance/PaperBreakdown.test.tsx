@@ -3,7 +3,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import PaperBreakdown from "./PaperBreakdown";
-import { paperBreakdown } from "@/lib/nvs-performance-rules";
+import { paperBreakdown, type NvsSheet } from "@/lib/nvs-performance-rules";
 import type { NvsChapterResult, NvsMonthResponse, NvsPerformancePaper, NvsQuestionResult } from "@/types/nvs-performance";
 
 // A Paper's Chapters to focus on and subjects → chapters → questions table
@@ -66,8 +66,8 @@ const DETAIL: NvsMonthResponse = {
   ],
 };
 
-function renderJee() {
-  return render(<PaperBreakdown breakdown={paperBreakdown({ papers: [JEE], results: [] }, DETAIL, JEE.key)} />);
+function renderJee(onDownload: (sheets: NvsSheet[]) => Promise<void> = async () => {}) {
+  return render(<PaperBreakdown breakdown={paperBreakdown({ papers: [JEE], results: [] }, DETAIL, JEE.key)} onDownload={onDownload} />);
 }
 
 const table = () => screen.getByRole("table", { name: "Subjects, chapters and questions" });
@@ -113,17 +113,39 @@ describe("PaperBreakdown", () => {
 
   it("says so when no chapter is under 20%", () => {
     const strong = { ...DETAIL, chapters: DETAIL.chapters.filter((c) => c.chapter === "Heat") };
-    render(<PaperBreakdown breakdown={paperBreakdown({ papers: [JEE], results: [] }, strong, JEE.key)} />);
+    render(<PaperBreakdown breakdown={paperBreakdown({ papers: [JEE], results: [] }, strong, JEE.key)} onDownload={async () => {}} />);
 
     expect(screen.getByText("No chapter is under 20% on this paper")).toBeInTheDocument();
   });
 
   it("goes from subjects straight to questions on a Paper with no chapter level, with no Chapters to focus on or priority", () => {
     const detail: NvsMonthResponse = { month: "2026-11", chapters: [], questions: [question(CLAT.key, "English", null, 1, 1)] };
-    render(<PaperBreakdown breakdown={paperBreakdown({ papers: [CLAT], results: [] }, detail, CLAT.key)} />);
+    render(<PaperBreakdown breakdown={paperBreakdown({ papers: [CLAT], results: [] }, detail, CLAT.key)} onDownload={async () => {}} />);
 
     expect(screen.queryByRole("region", { name: /Chapters to focus on/ })).not.toBeInTheDocument();
     expect(within(table()).queryByRole("columnheader", { name: /Priority/ })).not.toBeInTheDocument();
     expect(screen.getByRole("table", { name: "Questions · English" })).toBeInTheDocument();
+  });
+
+  it("names the sheets beside Download for teachers and hands them over on click", async () => {
+    const onDownload = vi.fn<(sheets: NvsSheet[]) => Promise<void>>(async () => {});
+    renderJee(onDownload);
+
+    expect(screen.getByText("Subjects · Subjects + chapters · Subjects + chapters + questions")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Download for teachers" }));
+
+    expect(onDownload).toHaveBeenCalledTimes(1);
+    expect(onDownload.mock.calls[0][0].map((sheet) => sheet.name)).toEqual(["Subjects", "Subjects + chapters", "Subjects + chapters + questions"]);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("says so beside the button when the file cannot be built", async () => {
+    renderJee(async () => {
+      throw new Error("chunk failed");
+    });
+
+    await userEvent.click(screen.getByRole("button", { name: "Download for teachers" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't download this list. Please try again.");
   });
 });

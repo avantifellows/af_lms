@@ -716,6 +716,79 @@ export function paperBreakdown(
   return { chapterLevel, subjects, priorityFor, focus };
 }
 
+/** One sheet of an NVS download: its name, header row and data rows, as on screen. */
+export interface NvsSheet {
+  name: string;
+  header: string[];
+  rows: (string | number)[][];
+}
+
+const FIGURE_HEADER = ["Avg score", "Accuracy", "Attempt rate"];
+
+/**
+ * "Download for teachers" on a Paper's page (PF-D7): one sheet per depth of the
+ * subjects → chapters → questions table, each one level deeper — the rows of
+ * the table opened to that depth, in its order (weakest first; questions most
+ * incorrect first), figures as shown on screen. A Paper with no chapter level
+ * has no chapter sheet and no chapter rows.
+ */
+export function teacherSheets(breakdown: NvsPaperBreakdown): NvsSheet[] {
+  const { chapterLevel, priorityFor } = breakdown;
+  const figures = (row: NvsAverages) => [percentText(row.score), percentText(row.accuracy), percentText(row.attemptRate)];
+  const blankFigures = ["", "", ""];
+  // Under 20% (and the JEE / NEET priority) on chapter rows; blank on other rows.
+  const tagHeader = ["Under 20%", ...(priorityFor ? [`Priority (${priorityFor})`] : [])];
+  const tags = (chapter: NvsBreakdownChapter | null) =>
+    chapter == null ? tagHeader.map(() => "") : [chapter.toFocusOn ? "Yes" : "No", ...(priorityFor ? [chapter.priority ?? ""] : [])];
+  const countHeader = ["Took the test", "Correct", "Incorrect", "Did not attempt"];
+  const noCounts = countHeader.map(() => "");
+  const counts = (q: NvsBreakdownQuestion) => [q.tookTest, q.correct, q.incorrect, q.notAttempted];
+  const questionText = (q: NvsBreakdownQuestion) => (q.questionNumber == null ? "—" : `Q${q.questionNumber}`);
+
+  const subjects: NvsSheet = {
+    name: "Subjects",
+    header: ["Subject", ...FIGURE_HEADER],
+    rows: breakdown.subjects.map((subject) => [subject.subject, ...figures(subject)]),
+  };
+
+  if (!chapterLevel) {
+    return [
+      subjects,
+      {
+        name: "Subjects + questions",
+        header: ["Subject", "Question", ...FIGURE_HEADER, ...countHeader],
+        rows: breakdown.subjects.flatMap((subject) => [
+          [subject.subject, "", ...figures(subject), ...noCounts],
+          ...subject.questions.map((q) => [subject.subject, questionText(q), ...blankFigures, ...counts(q)]),
+        ]),
+      },
+    ];
+  }
+
+  return [
+    subjects,
+    {
+      name: "Subjects + chapters",
+      header: ["Subject", "Chapter", ...FIGURE_HEADER, ...tagHeader],
+      rows: breakdown.subjects.flatMap((subject) => [
+        [subject.subject, "", ...figures(subject), ...tags(null)],
+        ...subject.chapters.map((chapter) => [subject.subject, chapter.chapter, ...figures(chapter), ...tags(chapter)]),
+      ]),
+    },
+    {
+      name: "Subjects + chapters + questions",
+      header: ["Subject", "Chapter", "Question", ...FIGURE_HEADER, ...tagHeader, ...countHeader],
+      rows: breakdown.subjects.flatMap((subject) => [
+        [subject.subject, "", "", ...figures(subject), ...tags(null), ...noCounts],
+        ...subject.chapters.flatMap((chapter) => [
+          [subject.subject, chapter.chapter, "", ...figures(chapter), ...tags(chapter), ...noCounts],
+          ...chapter.questions.map((q) => [subject.subject, chapter.chapter, questionText(q), ...blankFigures, ...tags(null), ...counts(q)]),
+        ]),
+      ]),
+    },
+  ];
+}
+
 /** A share as a whole percentage ("26%"); negatives with a minus sign ("−1%"); a rounded −0 is "0%"; none is "—". */
 export function percentText(share: number | null): string {
   if (share == null || !Number.isFinite(share)) return "—";

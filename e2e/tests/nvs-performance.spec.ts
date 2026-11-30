@@ -1,3 +1,4 @@
+import ExcelJS from "exceljs";
 import type { Page } from "@playwright/test";
 
 import { test, expect, signInAs } from "../fixtures/auth";
@@ -118,6 +119,46 @@ async function breakdownValues(page: Page, name: string) {
     .locator(":scope > tbody > tr")
     .filter({ has: page.getByRole("rowheader", { name, exact: true }) });
   return (await row.locator(":scope > td").allInnerTexts()).map((text) => text.trim());
+}
+
+/** Clicks Download for teachers and reads every sheet of the saved file back as text. */
+async function downloadTeacherSheets(page: Page) {
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download for teachers" }).click()]);
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.readFile(await download.path());
+  const sheets = workbook.worksheets.map((sheet) => {
+    const rows: string[][] = [];
+    sheet.eachRow((row) => {
+      rows.push(Array.from({ length: sheet.columnCount }, (_, i) => String(row.getCell(i + 1).value ?? "")));
+    });
+    return {
+      name: sheet.name,
+      header: rows[0],
+      rows: rows.slice(1),
+      boldHeader: sheet.getRow(1).font?.bold === true,
+      frozen: sheet.views[0]?.state === "frozen",
+    };
+  });
+  return { filename: download.suggestedFilename(), sheets };
+}
+
+/**
+ * The subjects → chapters → questions table as on screen, top to bottom: a
+ * subject or chapter row as its name and value cells; an open chapter's
+ * questions as one row per question (its cells).
+ */
+async function breakdownScreenRows(page: Page) {
+  return page
+    .getByRole("table", { name: "Subjects, chapters and questions" })
+    .locator(":scope > tbody > tr")
+    .evaluateAll((rows) =>
+      rows.flatMap((row) => {
+        const nested = row.querySelector("table");
+        const text = (cell: Element) => (cell.textContent ?? "").replace(/[▾▸]/g, "").trim();
+        if (nested) return Array.from(nested.querySelectorAll(":scope > tbody > tr")).map((q) => Array.from(q.querySelectorAll("th, td")).map(text));
+        return [Array.from(row.querySelectorAll(":scope > th, :scope > td")).map(text)];
+      }),
+    );
 }
 
 /** The old Performance tab's programs list, which decides the Admin's program tabs. */
@@ -477,5 +518,70 @@ test.describe("NVS Performance tab", () => {
     const rowTexts = await table.locator(":scope > tbody > tr").allInnerTexts();
     const optics = rowTexts.findIndex((text) => text.includes("Optics"));
     expect(rowTexts[optics + 1]).toMatch(/Q6/);
+  });
+
+  test("Download for teachers saves one sheet per depth, each equal to the table opened to that depth", async ({ page }) => {
+    await answerNvsPerformance(page);
+    await answerCombinedReports(page);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await openPaper(page, "Grade 11 · JEE");
+    await expect.poll(() => breakdownNames(page)).toEqual(["Chemistry", "Atoms", "Physics", "Optics", "Kinematics"]);
+    await expect(page.getByText("Subjects · Subjects + chapters · Subjects + chapters + questions")).toBeVisible();
+
+    const file = await downloadTeacherSheets(page);
+
+    expect(file.filename).toBe(`nvs-performance-${SCHOOL}-2026-11-g11-jee.xlsx`);
+    expect(file.sheets.map((sheet) => sheet.name)).toEqual(["Subjects", "Subjects + chapters", "Subjects + chapters + questions"]);
+    for (const sheet of file.sheets) expect([sheet.name, sheet.boldHeader, sheet.frozen]).toEqual([sheet.name, true, true]);
+    const [subjects, chapters, questions] = file.sheets;
+
+    // Subjects + chapters = the table as it opens (subjects open, chapters closed).
+    // Screen: name, Avg score, Accuracy, Attempt rate, Priority; the file adds Subject and Under 20%.
+    expect(chapters.header).toEqual(["Subject", "Chapter", "Avg score", "Accuracy", "Attempt rate", "Under 20%", "Priority (JEE)"]);
+    const asScreen = ([subject, chapter, score, accuracy, attemptRate, , priority]: string[]) => [chapter || subject, score, accuracy, attemptRate, priority];
+    expect(chapters.rows.map(asScreen)).toEqual(await breakdownScreenRows(page));
+    // Under 20% by hand: Atoms 19.6% → "20%", no; Optics 0%, yes; Kinematics 25%, no.
+    expect(chapters.rows.map((row) => [row[1], row[5]])).toEqual([
+      ["", ""],
+      ["Atoms", "No"],
+      ["", ""],
+      ["Optics", "Yes"],
+      ["Kinematics", "No"],
+    ]);
+
+    // Subjects + chapters + questions = every chapter opened in place.
+    const table = page.getByRole("table", { name: "Subjects, chapters and questions" });
+    for (const name of ["Atoms", "Optics", "Kinematics"]) await table.getByRole("button", { name, exact: true }).click();
+    await expect(page.getByRole("table", { name: "Questions · Kinematics" })).toBeVisible();
+    const questionsAsScreen = (row: string[]) =>
+      row[2] ? [row[2], ...row.slice(8)] : asScreen([row[0], row[1], ...row.slice(3, 8)]);
+    expect(questions.rows.map(questionsAsScreen)).toEqual(await breakdownScreenRows(page));
+    expect(questions.rows.filter((row) => row[2]).map((row) => [row[1], ...row.slice(2, 3), ...row.slice(8)])).toEqual([
+      ["Atoms", "Q9", "1", "1", "0", "0"],
+      ["Optics", "Q6", "2", "0", "2", "0"],
+      ["Optics", "Q5", "2", "1", "1", "0"],
+      ["Kinematics", "Q1", "2", "1", "1", "0"],
+    ]);
+
+    // Subjects = every subject closed.
+    for (const name of ["Chemistry", "Physics"]) await table.getByRole("button", { name, exact: true }).click();
+    await expect.poll(() => breakdownNames(page)).toEqual(["Chemistry", "Physics"]);
+    expect(subjects.rows.map((row) => [...row, ""])).toEqual(await breakdownScreenRows(page));
+  });
+
+  test("Download for teachers says so beside the button when the file cannot be made", async ({ page }) => {
+    await answerNvsPerformance(page);
+    await answerCombinedReports(page);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await openPaper(page, "Grade 11 · JEE");
+    await expect(page.getByRole("button", { name: "Download for teachers" })).toBeVisible();
+    // ExcelJS is not in the tab's first load: it arrives in its own chunk on the first download. Make that load fail.
+    await page.route("**/_next/static/chunks/**", (route) => route.abort());
+
+    await page.getByRole("button", { name: "Download for teachers" }).click();
+
+    await expect(page.getByRole("alert").filter({ hasText: "Couldn't download this list. Please try again." })).toBeVisible();
   });
 });

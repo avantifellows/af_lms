@@ -84,7 +84,7 @@ const jeeRow = () => within(screen.getByRole("table", { name: "By paper" })).get
 
 describe("NvsPerformanceTab — month detail", () => {
   it("loads the open month's detail for By paper's chapter counts", async () => {
-    render(<NvsPerformanceTab schoolUdise="S1" />);
+    render(<NvsPerformanceTab schoolUdise="S1" schoolCode="14042" />);
 
     await screen.findByRole("table", { name: "By paper" });
     expect(await within(jeeRow()).findByText("1 of 1")).toBeInTheDocument();
@@ -93,7 +93,7 @@ describe("NvsPerformanceTab — month detail", () => {
 
   it("keeps a loaded month for the tab's life", async () => {
     const user = userEvent.setup();
-    render(<NvsPerformanceTab schoolUdise="S1" />);
+    render(<NvsPerformanceTab schoolUdise="S1" schoolCode="14042" />);
     await within(await screen.findByRole("table", { name: "By paper" })).findByText("1 of 1");
     const period = screen.getByRole("group", { name: "Period" });
 
@@ -108,7 +108,7 @@ describe("NvsPerformanceTab — month detail", () => {
   it("says when the detail can't be loaded, and loads it again on Retry", async () => {
     const user = userEvent.setup();
     failNovember = true;
-    render(<NvsPerformanceTab schoolUdise="S1" />);
+    render(<NvsPerformanceTab schoolUdise="S1" schoolCode="14042" />);
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Couldn't load chapter results. Please try again.");
