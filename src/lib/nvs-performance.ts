@@ -1,0 +1,73 @@
+// Server loader for the NVS Performance tab (#553): the single entry point the
+// NVS Performance routes call. Server-only: it ties the Paper catalogue
+// (`session` rule, ADR 0014/0015), the School roster and joining dates (the
+// Test Attendance list and rule) and the warehouse reads (ADR 0016) to the
+// client-safe rules module. The response shape lives in `@/types/nvs-performance`.
+
+import { buildPaperCatalogue } from "@/lib/nvs-paper-series";
+import { enrolledByMonth, papersWithStatus, paperResultsFrom } from "@/lib/nvs-performance-rules";
+import { readResultsAvailable, readSchoolYearResults } from "@/lib/nvs-performance-warehouse";
+import { getSchoolRoster } from "@/lib/school-students";
+import { readNvsJoiningDates } from "@/lib/test-attendance";
+import { examPreparingFor, isTestAttendanceStudent } from "@/lib/test-attendance-rules";
+import { readNvsPapers } from "@/lib/test-set-list";
+import type { NvsPerformanceResponse, NvsPerformanceStudent } from "@/types/nvs-performance";
+
+/** The Test Attendance list of the School, with when each student joined NVS. Throws when a read fails. */
+async function loadListedStudents(schoolId: string | number) {
+  const { students } = await getSchoolRoster(schoolId);
+  const listed: NvsPerformanceStudent[] = students.filter(isTestAttendanceStudent).map((student) => ({
+    userId: String(student.user_id),
+    name: [student.first_name, student.last_name].filter(Boolean).join(" "),
+    studentId: student.student_id?.trim() || null,
+    grade: Number(student.grade),
+    examPreparingFor: examPreparingFor(student.stream),
+  }));
+  const joinedOn = await readNvsJoiningDates(listed.map((student) => student.userId));
+  return { listed, joinedOn };
+}
+
+/**
+ * The tab's year for one School. The caller must already have run the gate.
+ * Only JNV NVS results at this School are read. A failed source throws: the
+ * route answers with an error, never zeros.
+ */
+export async function loadNvsPerformance(
+  school: { schoolId: string | number; udise: string; region: string | null },
+  now: Date = new Date(),
+): Promise<NvsPerformanceResponse> {
+  const [{ listed, joinedOn }, sessions] = await Promise.all([loadListedStudents(school.schoolId), readNvsPapers()]);
+  const { papers } = buildPaperCatalogue(sessions);
+  const quizIds = papers.flatMap((paper) => paper.sessions.map((session) => session.quizId));
+  const [rows, available] = await Promise.all([
+    readSchoolYearResults(school.udise, quizIds),
+    readResultsAvailable(quizIds),
+  ]);
+  const results = paperResultsFrom(papers, rows);
+
+  // A student with a result always shows, even when not on the list.
+  const students = [...listed];
+  const known = new Set(listed.map((student) => student.userId));
+  const gradeOfPaper = new Map(papers.map((paper) => [paper.key, paper.grade]));
+  for (const result of results) {
+    if (known.has(result.userId)) continue;
+    known.add(result.userId);
+    const row = rows.find((candidate) => candidate.userId === result.userId);
+    students.push({
+      userId: result.userId,
+      name: row?.name ?? "",
+      studentId: null,
+      grade: row?.grade ?? gradeOfPaper.get(result.paperKey)!,
+      examPreparingFor: examPreparingFor(row?.stream),
+    });
+  }
+
+  return {
+    papers: papersWithStatus(papers, available, results),
+    enrolled: enrolledByMonth(papers, listed, joinedOn, now),
+    students,
+    results,
+    region: school.region,
+    serverTime: now.toISOString(),
+  };
+}

@@ -206,9 +206,11 @@ vi.mock("@/components/PerformanceTab", () => ({
   default: ({
     schoolUdise,
     lockedProgram,
+    nvsView,
   }: {
     schoolUdise: string;
     lockedProgram?: string;
+    nvsView?: React.ReactNode;
   }) => (
     <div
       data-testid="performance-tab"
@@ -216,6 +218,17 @@ vi.mock("@/components/PerformanceTab", () => ({
       data-locked-program={lockedProgram ?? ""}
     >
       PerformanceTab
+      {nvsView}
+    </div>
+  ),
+}));
+
+// The real NVS Performance tab fetches on mount; its own tests cover it.
+vi.mock("@/components/nvs-performance/NvsPerformanceTab", () => ({
+  __esModule: true,
+  default: ({ schoolUdise }: { schoolUdise: string }) => (
+    <div data-testid="nvs-performance-tab" data-school-udise={schoolUdise}>
+      NvsPerformanceTab
     </div>
   ),
 }));
@@ -1251,6 +1264,98 @@ describe("SchoolPage (server component)", () => {
 
       expect(screen.getByTestId("tab-performance")).toBeInTheDocument();
       expect(screen.queryByTestId("tab-test_attendance")).not.toBeInTheDocument();
+    });
+  });
+
+  // NVS Performance (#553): NVS Schools only. Real matrix, so the
+  // `nvs_performance` row decides the role part of the rule.
+  describe("NVS Performance view", () => {
+    const listedStudent = () =>
+      makeStudent({ group_user_id: "gu-nvs", user_id: "u-nvs", grade: 11, student_program_ids: [64] });
+
+    async function setupViewer(
+      role: string,
+      { schoolOverrides = {}, permissionOverrides = {}, students = [listedStudent()] }: {
+        schoolOverrides?: Record<string, unknown>;
+        permissionOverrides?: Record<string, unknown>;
+        students?: ReturnType<typeof makeStudent>[];
+      } = {},
+    ) {
+      setupAdminDefaults(schoolOverrides);
+      const actual = await vi.importActual<typeof import("@/lib/permissions")>("@/lib/permissions");
+      const pmu = role === "pmu_manager" || role === "pmu_govt_school_user";
+      mockGetUserPermission.mockResolvedValue(
+        makePermission({
+          role,
+          ...(pmu
+            ? { level: 1, school_codes: ["70705"], program_ids: [64] }
+            : { level: 3, school_codes: null, program_ids: [1, 64] }),
+          ...permissionOverrides,
+        }),
+      );
+      mockGetFeatureAccess.mockImplementation(actual.getFeatureAccess);
+      if (pmu) mockGetProgramContextSync.mockImplementation(actual.getProgramContextSync);
+      mockProcessStudents.mockResolvedValue({ students, issues: [] });
+    }
+
+    const performance = () => screen.getByTestId("tab-content-performance");
+
+    it.each([
+      ["pmu_manager", {}],
+      ["pmu_govt_school_user", {}],
+      ["read_only pmu_govt_school_user", { read_only: true }],
+    ] as const)("is the whole Performance tab for %s", async (label, permissionOverrides) => {
+      await setupViewer(label.replace("read_only ", ""), { permissionOverrides });
+
+      await renderPage();
+
+      expect(within(performance()).getByTestId("nvs-performance-tab")).toHaveAttribute("data-school-udise", "24120100101");
+      expect(within(performance()).queryByTestId("performance-tab")).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ["admin", {}],
+      ["read_only admin", { read_only: true }],
+    ] as const)("is the JNV NVS program view of the Performance tab for %s", async (_label, permissionOverrides) => {
+      await setupViewer("admin", { permissionOverrides });
+
+      await renderPage();
+
+      const tab = within(performance()).getByTestId("performance-tab");
+      expect(within(tab).getByTestId("nvs-performance-tab")).toHaveAttribute("data-school-udise", "24120100101");
+    });
+
+    it.each(["teacher", "program_manager", "program_admin"])("is not given to %s (unchanged in this slice)", async (role) => {
+      await setupViewer(role);
+
+      await renderPage();
+
+      expect(within(performance()).getByTestId("performance-tab")).toBeInTheDocument();
+      expect(screen.queryByTestId("nvs-performance-tab")).not.toBeInTheDocument();
+    });
+
+    it("is not shown at a non-JNV School", async () => {
+      await setupViewer("admin", { schoolOverrides: { af_school_category: "Punjab CoE", centre_program_ids: [94] } });
+
+      await renderPage();
+
+      expect(within(performance()).getByTestId("performance-tab")).toBeInTheDocument();
+      expect(screen.queryByTestId("nvs-performance-tab")).not.toBeInTheDocument();
+    });
+
+    it("is not shown at a JNV School whose roster has no student on the Test Attendance list", async () => {
+      await setupViewer("admin", {
+        schoolOverrides: { centre_program_ids: [1, 64] },
+        students: [
+          makeStudent({ group_user_id: "gu-coe", user_id: "u-coe", program_id: 1, program_name: "JNV CoE", student_program_ids: [1] }),
+          makeStudent({ group_user_id: "gu-13", user_id: "u-13", grade: 13, student_program_ids: [64] }),
+        ],
+      });
+
+      await renderPage();
+
+      expect(within(performance()).getByTestId("performance-tab")).toBeInTheDocument();
+      expect(screen.queryByTestId("nvs-performance-tab")).not.toBeInTheDocument();
     });
   });
 

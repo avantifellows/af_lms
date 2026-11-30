@@ -1,0 +1,77 @@
+import type { NvsMeasures, NvsPaperStatus, NvsPerformancePaper, NvsPerformanceResponse } from "../../src/types/nvs-performance";
+
+// NVS Performance tab (#553) fixture. The e2e server cannot read the
+// warehouse, so the spec answers the read route in the browser with these
+// responses (made-up students; they need not match the seeded roster). Every
+// tile figure the spec expects is worked out by hand beside the data.
+
+const paper = (month: string, label: string, grade: number, status: NvsPaperStatus): NvsPerformancePaper => ({
+  key: `${month}/G${grade} ${label}`,
+  month,
+  seriesKey: `G${grade} ${label}`,
+  seriesLabel: `Grade ${grade} · ${label}`,
+  grade,
+  sessions: [{ quizId: `${month}-g${grade}-${label.toLowerCase()}`, sessionId: `${month}-${grade}-${label}`, name: `NVS G${grade} ${label} Test`, cmsTestId: null }],
+  opensAt: `${month}-06T23:30:00.000Z`,
+  closesAt: `${month}-10T18:25:00.000Z`,
+  status,
+});
+
+const OCT_JEE = paper("2026-10", "JEE", 11, "results");
+const NOV_JEE = paper("2026-11", "JEE", 11, "results");
+const NOV_NEET = paper("2026-11", "NEET", 12, "results");
+const NOV_NDA = paper("2026-11", "NDA", 11, "awaiting_results");
+
+const result = (userId: string, paperKey: string, overall: NvsMeasures, submitted = true) => ({
+  userId,
+  paperKey,
+  quizId: paperKey,
+  submitted,
+  overall,
+  subjects: [],
+});
+
+/**
+ * October: Asha alone, full marks in 100 s.
+ * November (the latest month): Asha −3 of 300; Bala opened JEE without
+ * submitting and is not on the enrolled list; Chitra sat NEET, whose maximum
+ * is recorded as 0 (no score). Dev (Grade 11) and Esha (Grade 12) sat nothing.
+ *
+ * November, all grades: Attempted 3 of {Asha, Dev, Chitra, Esha} ∪ {Asha,
+ * Bala, Chitra} = 5 → 60%. Score (−1% + 53%) / 2 = 26%. Accuracy (12/40 +
+ * 30/50 + 20/20) / 3 = 63%. Attempt rate (40/75 + 50/75 + 20/80) / 3 = 48%.
+ * Time (3600 + 7200 + 5400) / 3 s = 1h 30m.
+ * Grade 11: 2 of 3 → 67%; 26%; (0.3 + 0.6) / 2 = 45%; (0.533 + 0.667) / 2 = 60%; 1h 30m.
+ * Grade 12: 1 of 2 → 50%; —; 100%; 25%; 1h 30m.
+ * October: 1 of 2 → 50%; 100%; 100%; 100%; 1m.
+ */
+export const NVS_PERFORMANCE_RESPONSE: NvsPerformanceResponse = {
+  papers: [OCT_JEE, NOV_JEE, NOV_NEET, NOV_NDA],
+  enrolled: [
+    { month: "2026-10", grade: 11, userIds: ["asha", "dev"] },
+    { month: "2026-11", grade: 11, userIds: ["asha", "dev"] },
+    { month: "2026-11", grade: 12, userIds: ["chitra", "esha"] },
+  ],
+  students: [
+    { userId: "asha", name: "Asha Bose", studentId: "E2E-NP-1", grade: 11, examPreparingFor: "Engineering" },
+    { userId: "bala", name: "Bala Nair", studentId: "E2E-NP-2", grade: 11, examPreparingFor: "Engineering" },
+    { userId: "chitra", name: "Chitra Rao", studentId: "E2E-NP-3", grade: 12, examPreparingFor: "Medical" },
+    { userId: "dev", name: "Dev Shah", studentId: "E2E-NP-4", grade: 11, examPreparingFor: "NDA" },
+    { userId: "esha", name: "Esha Iyer", studentId: "E2E-NP-5", grade: 12, examPreparingFor: "Medical" },
+  ],
+  results: [
+    result("asha", OCT_JEE.key, { marks: 300, maxMarks: 300, correct: 75, attempted: 75, questions: 75, timeSpent: 100 }),
+    result("asha", NOV_JEE.key, { marks: -3, maxMarks: 300, correct: 12, attempted: 40, questions: 75, timeSpent: 3600 }),
+    result("bala", NOV_JEE.key, { marks: 159, maxMarks: 300, correct: 30, attempted: 50, questions: 75, timeSpent: 7200 }, false),
+    result("chitra", NOV_NEET.key, { marks: 90, maxMarks: 0, correct: 20, attempted: 20, questions: 80, timeSpent: 5400 }),
+  ],
+  region: "West",
+  serverTime: "2026-11-30T08:30:00.000Z",
+};
+
+/** A year whose only Paper is still waiting for results. */
+export const NVS_PERFORMANCE_EMPTY_RESPONSE: NvsPerformanceResponse = {
+  ...NVS_PERFORMANCE_RESPONSE,
+  papers: [NOV_NDA],
+  results: [],
+};

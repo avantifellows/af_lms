@@ -55,13 +55,15 @@ export type Feature =
   | "blended_learning"
   | "alumni"
   | "test_attendance"
+  | "nvs_performance"
   | "exam_passwords";
 
 // Feature access levels
 export type FeatureAccess = "none" | "view" | "edit";
 
 // Feature permission matrix: feature → role → access level
-// PMU roles (ADR 0007) get students, performance and test_attendance only;
+// PMU roles (ADR 0007) get students, performance, test_attendance and
+// nvs_performance only;
 // every other feature is "none" at every level, whatever their program
 // context says. test_attendance (#517) is view-only and NVS-only by design:
 // the School page and its API add the JNV and NVS-roster checks.
@@ -87,6 +89,11 @@ const FEATURE_PERMISSIONS: Record<Feature, Record<UserRole, FeatureAccess>> = {
   alumni: { teacher: "none", program_manager: "none", program_admin: "none", holistic_mentorship_admin: "none", admin: "edit", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "edit" },
   // Not NVS-gated: it exists for NVS-only users. No edit level, so read_only keeps view.
   test_attendance: { teacher: "none", program_manager: "none", program_admin: "none", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "view", pmu_govt_school_user: "view", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
+  // The NVS Performance tab (#553). Like test_attendance: view-only, not
+  // NVS-gated here; its gate adds the JNV check. Its viewers must stay a
+  // subset of `performance` viewers: the NVS view reuses the combined-reports
+  // routes, which gate on `performance`.
+  nvs_performance: { teacher: "none", program_manager: "none", program_admin: "none", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "view", pmu_govt_school_user: "view", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
   // Revealing a decrypted exam-portal password on the Exams tab. Only "view"
   // means anything; setting or replacing a password rides on `students` edit.
   // School scope comes from canAccessStudent, so a teacher sees their own

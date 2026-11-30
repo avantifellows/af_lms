@@ -53,6 +53,7 @@ import { Badge, Card } from "@/components/ui";
 import CurriculumTab from "@/components/curriculum/CurriculumTab";
 import PerformanceTab from "@/components/PerformanceTab";
 import TestAttendanceTab from "@/components/test-attendance/TestAttendanceTab";
+import NvsPerformanceTab from "@/components/nvs-performance/NvsPerformanceTab";
 import { isTestAttendanceStudent } from "@/lib/test-attendance-rules";
 import VisitsTab from "@/components/VisitsTab";
 import { Batch } from "@/components/EditStudentModal";
@@ -795,6 +796,7 @@ function rosterFeatureAccess(permission: UserPermission) {
     teacherFeedback: getFeatureAccess(permission, "teacher_feedback"),
     alumni: getFeatureAccess(permission, "alumni"),
     testAttendance: getFeatureAccess(permission, "test_attendance"),
+    nvsPerformance: getFeatureAccess(permission, "nvs_performance"),
   };
 }
 
@@ -845,6 +847,31 @@ function testAttendanceContent(
     scope.school.af_school_category === "JNV" &&
     roster.some(isTestAttendanceStudent);
   return show ? <TestAttendanceTab schoolUdise={schoolUdise} schoolCode={scope.school.code} /> : null;
+}
+
+// NVS Performance view audience: NVS Schools only (#553). The same rule as the
+// Test Attendance tab: a School page (never a Centre page) of a JNV School
+// whose roster has at least one Student on the Test Attendance list, for a
+// viewer with `nvs_performance` view. Decided from the roster already loaded
+// here — no extra query. PMU roles get the NVS view as the whole Performance
+// tab; an Admin gets it as the "JNV NVS" program tab (the whole tab when the
+// School has no other program). Other roles keep today's Performance tab.
+function performanceContent(
+  scope: RosterScope,
+  canViewNvs: boolean,
+  isPmu: boolean,
+  roster: Array<Parameters<typeof isTestAttendanceStudent>[0]>,
+  schoolUdise: string,
+  lockedProgram: string | undefined,
+): ReactNode {
+  const showNvs =
+    canViewNvs &&
+    scope.kind === "school" &&
+    scope.school.af_school_category === "JNV" &&
+    roster.some(isTestAttendanceStudent);
+  const nvsView = showNvs ? <NvsPerformanceTab schoolUdise={schoolUdise} /> : undefined;
+  if (nvsView && isPmu) return nvsView;
+  return <PerformanceTab schoolUdise={schoolUdise} lockedProgram={lockedProgram} nvsView={nvsView} />;
 }
 
 async function fetchRosterData(scope: RosterScope) {
@@ -1408,12 +1435,14 @@ export default async function RosterPage({
           programId={centre.programId}
         />
       ),
-      performance: (
-        <PerformanceTab
-          schoolUdise={schoolUdise}
-          // PMU roles see only JNV NVS — the same lock a centre page uses.
-          lockedProgram={isPmu ? PROGRAM_ID_TO_LABEL[PMU_PROGRAM_ID] : centre.programName}
-        />
+      performance: performanceContent(
+        scope,
+        access.nvsPerformance.canView,
+        isPmu,
+        roster.students,
+        schoolUdise,
+        // PMU roles see only JNV NVS — the same lock a centre page uses.
+        isPmu ? PROGRAM_ID_TO_LABEL[PMU_PROGRAM_ID] : centre.programName,
       ),
       testAttendance: testAttendanceContent(scope, access.testAttendance.canView, roster.students, schoolUdise),
       quizSessions: (

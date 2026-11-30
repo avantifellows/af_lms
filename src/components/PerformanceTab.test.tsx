@@ -320,6 +320,52 @@ describe("PerformanceTab", () => {
     });
   });
 
+  // NVS Performance (#553): an Admin at a JNV School with listed NVS students
+  // gets the new NVS view in place of the old JNV NVS program view.
+  describe("with the NVS view", () => {
+    const nvsView = <div data-testid="nvs-view">NVS view</div>;
+
+    it("keeps the program tabs at a School with other programs, and the JNV NVS tab shows the NVS view", async () => {
+      vi.stubGlobal("fetch", mockGradesResponse([11], ["JNV CoE", "JNV NVS"]));
+
+      render(<PerformanceTab schoolUdise="12345" nvsView={nvsView} />);
+
+      fireEvent.click(await screen.findByRole("button", { name: "JNV NVS" }));
+      expect(await screen.findByTestId("nvs-view")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "JNV CoE" })).toBeInTheDocument();
+      expect(screen.queryByTestId("batch-overview")).not.toBeInTheDocument();
+    });
+
+    it("offers the JNV NVS tab before the School has any NVS results", async () => {
+      vi.stubGlobal("fetch", mockGradesResponse([11], ["JNV CoE"]));
+
+      render(<PerformanceTab schoolUdise="12345" nvsView={nvsView} />);
+
+      fireEvent.click(await screen.findByRole("button", { name: "JNV NVS" }));
+      expect(await screen.findByTestId("nvs-view")).toBeInTheDocument();
+    });
+
+    it("keeps the other programs' view on their own tabs", async () => {
+      mockSearchParams = new URLSearchParams("program=JNV CoE");
+      vi.stubGlobal("fetch", mockGradesResponse([11], ["JNV CoE", "JNV NVS"]));
+
+      render(<PerformanceTab schoolUdise="12345" nvsView={nvsView} />);
+
+      expect(await screen.findByTestId("batch-overview")).toBeInTheDocument();
+      expect(screen.queryByTestId("nvs-view")).not.toBeInTheDocument();
+    });
+
+    it.each([[["JNV NVS"]], [[]]])("is the whole tab when the School has no other program (%j)", async (programs) => {
+      vi.stubGlobal("fetch", mockGradesResponse([], programs));
+
+      render(<PerformanceTab schoolUdise="12345" nvsView={nvsView} />);
+
+      expect(await screen.findByTestId("nvs-view")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "JNV NVS" })).not.toBeInTheDocument();
+      expect(screen.queryByText("No quiz data available for this school yet.")).not.toBeInTheDocument();
+    });
+  });
+
   it("does not show program tabs for single program", async () => {
     vi.stubGlobal("fetch", mockGradesResponse([10], ["JNV CoE"]));
 

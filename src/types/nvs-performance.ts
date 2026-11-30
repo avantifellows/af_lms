@@ -68,3 +68,82 @@ export interface PaperCatalogue {
   papers: Paper[];
   series: PaperSeries[];
 }
+
+/**
+ * Whether a Paper's results can be read: `results` (students at this School
+ * opened it), `no_attempts` (results exist elsewhere, nobody here opened it),
+ * `awaiting_results` (no result row in the warehouse yet; results land some
+ * hours after a Paper closes).
+ */
+export type NvsPaperStatus = "results" | "awaiting_results" | "no_attempts";
+
+/** A Paper of the year with its status at this School. */
+export interface NvsPerformancePaper extends Paper {
+  status: NvsPaperStatus;
+}
+
+/** The five Exam Preparing For values (the Test Attendance normaliser's). */
+export type NvsExamPreparingFor = "Engineering" | "Medical" | "CLAT" | "CA" | "NDA";
+
+/** A student the tab can show. Nothing else about the student is sent. */
+export interface NvsPerformanceStudent {
+  /** LMS user id (warehouse `enrollment_user_id`), as a string. */
+  userId: string;
+  name: string;
+  studentId: string | null;
+  grade: number;
+  examPreparingFor: NvsExamPreparingFor | null;
+}
+
+/**
+ * One section's raw figures from the warehouse; null when unknown.
+ * `attempted` = correct + wrong + partially correct questions; `questions` =
+ * questions on the paper (or the subject); `timeSpent` in seconds.
+ */
+export interface NvsMeasures {
+  marks: number | null;
+  maxMarks: number | null;
+  correct: number | null;
+  attempted: number | null;
+  questions: number | null;
+  timeSpent: number | null;
+}
+
+export interface NvsSubjectResult extends NvsMeasures {
+  subject: string;
+}
+
+/**
+ * One student's result on one Paper: the counted-once attempt (the submitted
+ * one; else the later session's). Opened-not-submitted results are included.
+ */
+export interface NvsPaperResult {
+  userId: string;
+  paperKey: string;
+  /** The quiz id of the counted attempt. */
+  quizId: string;
+  submitted: boolean;
+  overall: NvsMeasures;
+  subjects: NvsSubjectResult[];
+}
+
+/** The students counted as enrolled for a month and grade (the Test Attendance rule). */
+export interface NvsEnrolled {
+  /** `YYYY-MM`. */
+  month: string;
+  grade: number;
+  userIds: string[];
+}
+
+/** `GET /api/school/[udise]/nvs-performance` */
+export interface NvsPerformanceResponse {
+  /** The year's Papers, oldest month first. */
+  papers: NvsPerformancePaper[];
+  enrolled: NvsEnrolled[];
+  students: NvsPerformanceStudent[];
+  results: NvsPaperResult[];
+  /** The School's region (`school.region`). */
+  region: string | null;
+  /** When the server built the response (UTC ISO). */
+  serverTime: string;
+}

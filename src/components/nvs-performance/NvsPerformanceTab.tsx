@@ -1,0 +1,132 @@
+"use client";
+
+// The NVS Performance view (#553, NVS Schools only): the School page's
+// Performance tab for JNV NVS. Loads the year from the read endpoint (shape
+// in `@/types/nvs-performance`); every number comes from the client-safe rules
+// module. A failed load shows an error with Retry, never zeros.
+//
+// It opens on the latest month with results, whole school. View state
+// (period, Grade filter) is component state, not the URL.
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+
+import MonthTiles from "@/components/nvs-performance/MonthTiles";
+import { Button, Card } from "@/components/ui";
+import { SegmentedControl } from "@/components/ui/SegmentedControl";
+import {
+  defaultMonth,
+  monthName,
+  monthTiles,
+  monthsWithResults,
+  scopeLine,
+  type NvsGradeFilter,
+} from "@/lib/nvs-performance-rules";
+import type { NvsPerformanceResponse } from "@/types/nvs-performance";
+
+type LoadState =
+  | { status: "loading" }
+  | { status: "failed" }
+  | { status: "loaded"; data: NvsPerformanceResponse };
+
+const GRADE_OPTIONS: { value: NvsGradeFilter; label: string }[] = [
+  { value: "all", label: "All grades" },
+  { value: 11, label: "11" },
+  { value: 12, label: "12" },
+];
+
+/**
+ * Loads the year: once on mount, and again on Retry. A School change or an
+ * unmount aborts the request in flight, so a late answer never lands.
+ */
+function useNvsPerformance(schoolUdise: string) {
+  const [state, setState] = useState<LoadState>({ status: "loading" });
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`/api/school/${encodeURIComponent(schoolUdise)}/nvs-performance`, { signal: controller.signal })
+      .then((response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json() as Promise<NvsPerformanceResponse>;
+      })
+      .then((data) => setState({ status: "loaded", data }))
+      .catch(() => {
+        if (!controller.signal.aborted) setState({ status: "failed" });
+      });
+    return () => controller.abort();
+  }, [schoolUdise, attempt]);
+
+  const retry = useCallback(() => {
+    setState({ status: "loading" });
+    setAttempt((n) => n + 1);
+  }, []);
+
+  return { state, retry };
+}
+
+function Header() {
+  return (
+    <div className="space-y-1">
+      <h2 className="text-lg font-bold text-text-primary">NVS Performance</h2>
+      <p className="text-sm text-text-secondary">
+        Who missed a test or didn&apos;t submit it is on the{" "}
+        <Link href="?tab=test_attendance" className="font-medium text-accent underline">
+          Test Attendance
+        </Link>{" "}
+        tab.
+      </p>
+    </div>
+  );
+}
+
+function LoadedView({ data }: { data: NvsPerformanceResponse }) {
+  const months = monthsWithResults(data.papers);
+  // Null until the viewer picks a month: the latest month with results.
+  const [picked, setPicked] = useState<string | null>(null);
+  const [grade, setGrade] = useState<NvsGradeFilter>("all");
+  const month = picked && months.includes(picked) ? picked : defaultMonth(data.papers);
+
+  if (month == null) {
+    return (
+      <Card elevation="sm" className="p-6 text-center">
+        <p className="text-sm text-text-muted">No tests yet this year</p>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <SegmentedControl label="Grade" options={GRADE_OPTIONS} value={grade} onChange={setGrade} />
+      <SegmentedControl
+        label="Period"
+        hideLabel
+        wrap
+        options={months.map((value) => ({ value, label: monthName(value) }))}
+        value={month}
+        onChange={setPicked}
+      />
+      <p className="text-sm font-medium text-text-primary">{scopeLine(data.papers, month, grade)}</p>
+      <MonthTiles tiles={monthTiles(data, month, grade)} />
+    </div>
+  );
+}
+
+export default function NvsPerformanceTab({ schoolUdise }: { schoolUdise: string }) {
+  const { state, retry } = useNvsPerformance(schoolUdise);
+
+  return (
+    <div className="space-y-4">
+      <Header />
+      {state.status === "loading" && <p className="py-8 text-center text-sm text-text-muted">Loading Performance…</p>}
+      {state.status === "failed" && (
+        <div role="alert" className="flex flex-col items-start gap-3 rounded-lg border border-danger bg-danger-bg p-4">
+          <p className="text-sm text-text-primary">Couldn&apos;t load Performance. Please try again.</p>
+          <Button variant="secondary" onClick={retry}>
+            Retry
+          </Button>
+        </div>
+      )}
+      {state.status === "loaded" && <LoadedView data={state.data} />}
+    </div>
+  );
+}
