@@ -139,6 +139,49 @@ describe("PaperBreakdown", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("downloads the table in the order on screen after a sort", async () => {
+    const onDownload = vi.fn<(sheets: NvsSheet[]) => Promise<void>>(async () => {});
+    renderJee(onDownload);
+    // Default: chapters weakest first (Optics 19%, Waves 20%, Heat 75%); the
+    // subjects carry no score here (no year results), so they keep their order.
+    await userEvent.click(screen.getByRole("button", { name: "Download for teachers" }));
+    expect(onDownload.mock.calls[0][0][1].rows.map((row) => `${row[0]}|${row[1]}`)).toEqual([
+      "Physics|",
+      "Physics|Optics",
+      "Physics|Waves",
+      "Physics|Heat",
+      "Chemistry|",
+      "Chemistry|Atoms",
+    ]);
+
+    // Subject / chapter, A → Z: Chemistry first; Physics' chapters Heat, Optics, Waves.
+    await userEvent.click(within(table()).getByRole("button", { name: /Subject \/ chapter/ }));
+    expect(within(table()).getAllByRole("rowheader").map((cell) => cell.textContent?.replace(/^[▾▸]/, ""))).toEqual([
+      "Chemistry",
+      "Atoms",
+      "Physics",
+      "Heat",
+      "Optics",
+      "Waves",
+    ]);
+    await userEvent.click(screen.getByRole("button", { name: "Download for teachers" }));
+
+    const sorted = onDownload.mock.calls[1][0];
+    expect(sorted[0].rows.map((row) => row[0])).toEqual(["Chemistry", "Physics"]);
+    expect(sorted[1].rows.map((row) => `${row[0]}|${row[1]}`)).toEqual([
+      "Chemistry|",
+      "Chemistry|Atoms",
+      "Physics|",
+      "Physics|Heat",
+      "Physics|Optics",
+      "Physics|Waves",
+    ]);
+    expect(sorted[2].rows.map((row) => `${row[1]}|${row[2]}`).filter((key) => key.endsWith("|Q8") || key.endsWith("|Q7"))).toEqual([
+      "Optics|Q8",
+      "Optics|Q7",
+    ]);
+  });
+
   it("says so beside the button when the file cannot be built", async () => {
     renderJee(async () => {
       throw new Error("chunk failed");

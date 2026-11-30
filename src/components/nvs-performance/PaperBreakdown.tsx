@@ -7,7 +7,8 @@
 // tile opens its chapter's questions and scrolls to them. A Paper with no
 // chapter level has no Chapters to focus on, and its subjects open straight
 // to questions. "Download for teachers" (PF-D7) saves the table as one sheet
-// per depth (`teacherSheets`), and says so beside the button when it fails.
+// per depth (`teacherSheets`), in the order shown (the chosen sort), and says
+// so beside the button when it fails.
 import { useEffect, useId, useRef, useState } from "react";
 
 import SheetsDownload from "@/components/nvs-performance/SheetsDownload";
@@ -144,7 +145,7 @@ function ChaptersToFocusOn({
   );
 }
 
-/** "Download for teachers", the sheets it holds, and a line when the file could not be made. */
+/** "Download for teachers" of the table in its on-screen order, the sheets it holds, and a line when the file could not be made. */
 function TeacherDownload({ breakdown, onDownload }: { breakdown: NvsPaperBreakdown; onDownload: (sheets: NvsSheet[]) => Promise<void> }) {
   return (
     <SheetsDownload
@@ -233,8 +234,16 @@ export default function PaperBreakdown({
     </tr>
   );
 
-  const body = sortedBy<Row>(breakdown.subjects, columns, sort).flatMap((row) => {
-    const subject = row as NvsBreakdownSubject;
+  // The table's order (subjects, and each subject's chapters, by the chosen sort): shown and downloaded.
+  const shown: NvsPaperBreakdown = {
+    ...breakdown,
+    subjects: (sortedBy<Row>(breakdown.subjects, columns, sort) as NvsBreakdownSubject[]).map((subject) => ({
+      ...subject,
+      chapters: sortedBy<Row>(subject.chapters, columns, sort) as NvsBreakdownChapter[],
+    })),
+  };
+
+  const body = shown.subjects.flatMap((subject) => {
     const open = !closedSubjects.has(subject.subject);
     const rows = [
       <tr key={`subject-${subject.subject}`} className="border-b border-border bg-bg-subtle">
@@ -246,7 +255,7 @@ export default function PaperBreakdown({
     ];
     if (!open) return rows;
     if (!breakdown.chapterLevel) return [...rows, questionsRow(subject.subject, `Questions · ${subject.subject}`, subject.questions)];
-    for (const chapter of sortedBy<Row>(subject.chapters, columns, sort) as NvsBreakdownChapter[]) {
+    for (const chapter of subject.chapters) {
       const key = chapterKey(chapter);
       const chapterOpen = openChapters.has(key);
       rows.push(
@@ -275,7 +284,7 @@ export default function PaperBreakdown({
       <Card elevation="sm" className="space-y-3 p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <h4 className="text-sm font-bold text-text-primary">{breakdown.chapterLevel ? "Subjects and chapters" : "Subjects and questions"}</h4>
-          <TeacherDownload breakdown={breakdown} onDownload={onDownload} />
+          <TeacherDownload breakdown={shown} onDownload={onDownload} />
         </div>
         <HowToRead>
           <p><strong>Avg score</strong>: the average of each student&apos;s marks ÷ maximum marks in the subject or chapter; negative marks count.</p>

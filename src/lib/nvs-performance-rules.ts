@@ -1351,7 +1351,8 @@ const FIGURE_HEADER = ["Avg score", "Accuracy", "Attempt rate"];
 /**
  * "Download for teachers" on a Paper's page (PF-D7): one sheet per depth of the
  * subjects → chapters → questions table, each one level deeper — the rows of
- * the table opened to that depth, in its order (weakest first; questions most
+ * the table opened to that depth, in the breakdown's order (the caller passes
+ * it in the order on screen: weakest first unless sorted; questions most
  * incorrect first), figures as shown on screen. A Paper with no chapter level
  * has no chapter sheet and no chapter rows.
  */
