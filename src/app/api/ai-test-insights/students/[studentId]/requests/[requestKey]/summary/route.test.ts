@@ -315,6 +315,18 @@ describe("GET /api/ai-test-insights/students/[studentId]/requests/[requestKey]/s
       expect(reads()).toHaveLength(0);
     });
 
+    it.each(["/", "///", " / "])(
+      "falls back to the default prefix when AI_TEST_INSIGHTS_S3_PREFIX is %j (only slashes)",
+      async (prefix) => {
+        configureReader({ AI_TEST_INSIGHTS_S3_PREFIX: prefix });
+
+        const response = await get("1001", KEY);
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ markdown: MARKDOWN });
+      },
+    );
+
     it("reads through the endpoint override with path-style addressing", async () => {
       configureReader({ AI_TEST_INSIGHTS_S3_ENDPOINT: "http://127.0.0.1:3051", AI_TEST_INSIGHTS_S3_REGION: "us-east-1" });
 
