@@ -124,12 +124,13 @@ describe("DELETE /api/admin/users/[id] — delete and free seats", () => {
     ).toBe(false);
   });
 
-  it("resolves a legacy permission with no user_id by email and frees that user's seats", async () => {
+  it("pins the lookup SQL email join when permission has no user_id and uses the resolved user_id to free seats", async () => {
     const res = await DELETE(deleteRequest() as never, params);
 
     expect(res.status).toBe(200);
     const [lookupSql] = mockQuery.mock.calls[0];
     expect(String(lookupSql)).toContain("COALESCE(up.user_id, u.id) AS user_id");
+    expect(String(lookupSql)).toContain("up.user_id IS NULL");
     expect(String(lookupSql)).toContain("LOWER(u.email) = LOWER(up.email)");
     expect(transactionStatements()).toContainEqual({
       sql: expect.stringContaining("UPDATE centre_positions SET deleted_at = now()"),
