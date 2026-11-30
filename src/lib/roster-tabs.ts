@@ -12,7 +12,6 @@ export const ROSTER_TAB_IDS = [
   "test_attendance",
   "quiz_sessions",
   "teacher_feedback",
-  "mentorship",
   "holistic_mentorship",
   "visits",
   "alumni",

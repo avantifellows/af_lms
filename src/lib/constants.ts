@@ -165,5 +165,3 @@ export function isHolisticHistoricalImportProgramId(
   return typeof value === "number" &&
     HOLISTIC_HISTORICAL_IMPORT_PROGRAM_IDS.some((programId) => programId === value);
 }
-
-export const ACADEMIC_MENTORSHIP_PROGRAM_ALLOWLIST = ["*"] as const;
