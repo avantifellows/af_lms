@@ -57,7 +57,7 @@ function aiTestInsightsArtifactSettings(): AiTestInsightsArtifactSettings | null
   return {
     bucket,
     region: aiTestInsightsSetting("AI_TEST_INSIGHTS_S3_REGION") ?? "ap-south-1",
-    prefix: (aiTestInsightsSetting("AI_TEST_INSIGHTS_S3_PREFIX") ?? "acad-mentorship").replace(/^\/+|\/+$/g, ""),
+    prefix: aiTestInsightsSetting("AI_TEST_INSIGHTS_S3_PREFIX")?.replace(/^\/+|\/+$/g, "") || "acad-mentorship",
     accessKeyId,
     secretAccessKey,
     endpoint: aiTestInsightsSetting("AI_TEST_INSIGHTS_S3_ENDPOINT"),
