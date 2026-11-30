@@ -105,6 +105,21 @@ function openPaper(page: Page, label: string) {
     .click();
 }
 
+/** The subjects → chapters table's subject and chapter names, top to bottom (not its nested questions). */
+async function breakdownNames(page: Page) {
+  const headers = page.getByRole("table", { name: "Subjects, chapters and questions" }).locator(":scope > tbody > tr > th");
+  return (await headers.allInnerTexts()).map((text) => text.replace(/[▾▸]/g, "").trim());
+}
+
+/** A breakdown row's value cells as text: Avg score, Accuracy, Attempt rate, Priority. */
+async function breakdownValues(page: Page, name: string) {
+  const row = page
+    .getByRole("table", { name: "Subjects, chapters and questions" })
+    .locator(":scope > tbody > tr")
+    .filter({ has: page.getByRole("rowheader", { name, exact: true }) });
+  return (await row.locator(":scope > td").allInnerTexts()).map((text) => text.trim());
+}
+
 /** The old Performance tab's programs list, which decides the Admin's program tabs. */
 async function answerPrograms(page: Page, programs: string[]) {
   await page.route("**/api/quiz-analytics/*/grades*", (route) => route.fulfill({ json: { grades: [], programs } }));
@@ -397,5 +412,70 @@ test.describe("NVS Performance tab", () => {
     await expect(cards).toHaveCount(1);
     await expect(cards).toContainText("No reports generated yet for this test.");
     expect(reports.listed).toContain("key-2026-11-g12-neet");
+  });
+
+  test("a Paper's page shows Chapters to focus on and the subjects → chapters table, weakest first, red under 20%", async ({ page }) => {
+    await answerNvsPerformance(page);
+    await answerCombinedReports(page);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await openPaper(page, "Grade 11 · JEE");
+
+    // November JEE (fixture): Optics 0% of Kinematics 25%, Optics 0%, Atoms 19.6% → "1 of 3".
+    const focus = page.getByRole("region", { name: /Chapters to focus on/ });
+    await expect(focus.getByRole("heading", { name: "Chapters to focus on · 1 of 3" })).toBeVisible();
+    await expect(focus.getByRole("heading", { level: 5 })).toHaveText(["Physics"]);
+    await expect(focus.getByRole("button")).toHaveText([/Optics.*Score 0%.*JEE priority High/]);
+    await expect(page.getByText(/reteach/i)).toHaveCount(0);
+
+    // Chemistry 19.6% before Physics 20%; inside Physics, Optics 0% before Kinematics 25%.
+    await expect.poll(() => breakdownNames(page)).toEqual(["Chemistry", "Atoms", "Physics", "Optics", "Kinematics"]);
+    expect(await breakdownValues(page, "Optics")).toEqual(["0%", "—", "—", "High"]);
+    expect(await breakdownValues(page, "Atoms")).toEqual(["20%", "—", "—", ""]);
+    const table = page.getByRole("table", { name: "Subjects, chapters and questions" });
+    await expect(table.getByRole("columnheader", { name: /Priority \(JEE\)/ })).toBeVisible();
+    await expect(table.getByRole("row", { name: /^Optics/ }).getByText("0%")).toHaveClass(/text-danger/);
+    await expect(table.getByRole("row", { name: /^Atoms/ }).getByText("20%")).not.toHaveClass(/text-danger/);
+  });
+
+  test("clicking a chapter tile opens and scrolls to its questions, most incorrect first", async ({ page }) => {
+    await answerNvsPerformance(page);
+    await answerCombinedReports(page);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await openPaper(page, "Grade 11 · JEE");
+    await expect(page.getByRole("table", { name: "Questions · Optics" })).toHaveCount(0);
+
+    await page.getByRole("region", { name: /Chapters to focus on/ }).getByRole("button", { name: /Optics/ }).click();
+
+    const questions = page.getByRole("table", { name: "Questions · Optics" });
+    await expect(questions).toBeInViewport();
+    // Q6: 2 incorrect; Q5: 1.
+    const rows = (await questions.locator("tbody tr").allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim());
+    expect(rows).toEqual(["Q6 2 0 2 0", "Q5 2 1 1 0"]);
+    await expect(questions.getByRole("columnheader")).toHaveText([/Question/, /Took the test/, /Correct/, /Incorrect/, /Did not attempt/]);
+  });
+
+  test("opening a chapter shows its questions in place and never reorders the table", async ({ page }) => {
+    await answerNvsPerformance(page);
+    await answerCombinedReports(page);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await openPaper(page, "Grade 11 · JEE");
+    const table = page.getByRole("table", { name: "Subjects, chapters and questions" });
+
+    // Avg score high → low: Physics 20% before Chemistry 19.6%; Kinematics 25% before Optics 0%.
+    await table.getByRole("button", { name: "Avg score" }).click();
+    await expect.poll(() => breakdownNames(page)).toEqual(["Physics", "Kinematics", "Optics", "Chemistry", "Atoms"]);
+
+    await table.getByRole("button", { name: "Optics", exact: true }).click();
+
+    await expect(page.getByRole("table", { name: "Questions · Optics" })).toBeVisible();
+    await expect(table.getByRole("button", { name: "Optics", exact: true })).toHaveAttribute("aria-expanded", "true");
+    expect(await breakdownNames(page)).toEqual(["Physics", "Kinematics", "Optics", "Chemistry", "Atoms"]);
+    // The questions sit right under their chapter.
+    const rowTexts = await table.locator(":scope > tbody > tr").allInnerTexts();
+    const optics = rowTexts.findIndex((text) => text.includes("Optics"));
+    expect(rowTexts[optics + 1]).toMatch(/Q6/);
   });
 });

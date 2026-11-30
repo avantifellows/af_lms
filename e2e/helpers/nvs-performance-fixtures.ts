@@ -5,6 +5,8 @@ import type {
   NvsPaperStatus,
   NvsPerformancePaper,
   NvsPerformanceResponse,
+  NvsQuestionResult,
+  NvsSubjectResult,
 } from "../../src/types/nvs-performance";
 
 // NVS Performance tab (#553) fixture. The e2e server cannot read the
@@ -29,13 +31,23 @@ const NOV_JEE = paper("2026-11", "JEE", 11, "results");
 const NOV_NEET = paper("2026-11", "NEET", 12, "results");
 const NOV_NDA = paper("2026-11", "NDA", 11, "awaiting_results");
 
-const result = (userId: string, paperKey: string, overall: NvsMeasures, submitted = true) => ({
+const result = (userId: string, paperKey: string, overall: NvsMeasures, submitted = true, subjects: NvsSubjectResult[] = []) => ({
   userId,
   paperKey,
   quizId: paperKey,
   submitted,
   overall,
-  subjects: [],
+  subjects,
+});
+
+const subject = (name: string, marks: number, maxMarks: number): NvsSubjectResult => ({
+  subject: name,
+  marks,
+  maxMarks,
+  correct: null,
+  attempted: null,
+  questions: null,
+  timeSpent: null,
 });
 
 /**
@@ -51,6 +63,9 @@ const result = (userId: string, paperKey: string, overall: NvsMeasures, submitte
  * Grade 11: 2 of 3 → 67%; 26%; (0.3 + 0.6) / 2 = 45%; (0.533 + 0.667) / 2 = 60%; 1h 30m.
  * Grade 12: 1 of 2 → 50%; —; 100%; 25%; 1h 30m.
  * October: 1 of 2 → 50%; 100%; 100%; 100%; 1m.
+ *
+ * November JEE subjects: Physics (5/100 + 35/100) / 2 = 20%; Chemistry, Asha
+ * alone, 49/250 = 19.6% → "20%" (weaker, so listed first).
  */
 export const NVS_PERFORMANCE_RESPONSE: NvsPerformanceResponse = {
   papers: [OCT_JEE, NOV_JEE, NOV_NEET, NOV_NDA],
@@ -68,8 +83,13 @@ export const NVS_PERFORMANCE_RESPONSE: NvsPerformanceResponse = {
   ],
   results: [
     result("asha", OCT_JEE.key, { marks: 300, maxMarks: 300, correct: 75, attempted: 75, questions: 75, timeSpent: 100 }),
-    result("asha", NOV_JEE.key, { marks: -3, maxMarks: 300, correct: 12, attempted: 40, questions: 75, timeSpent: 3600 }),
-    result("bala", NOV_JEE.key, { marks: 159, maxMarks: 300, correct: 30, attempted: 50, questions: 75, timeSpent: 7200 }, false),
+    result("asha", NOV_JEE.key, { marks: -3, maxMarks: 300, correct: 12, attempted: 40, questions: 75, timeSpent: 3600 }, true, [
+      subject("Physics", 5, 100),
+      subject("Chemistry", 49, 250),
+    ]),
+    result("bala", NOV_JEE.key, { marks: 159, maxMarks: 300, correct: 30, attempted: 50, questions: 75, timeSpent: 7200 }, false, [
+      subject("Physics", 35, 100),
+    ]),
     result("chitra", NOV_NEET.key, { marks: 90, maxMarks: 0, correct: 20, attempted: 20, questions: 80, timeSpent: 5400 }),
   ],
   region: "West",
@@ -94,10 +114,18 @@ export const NVS_PERFORMANCE_BY_PAPER_RESPONSE: NvsPerformanceResponse = {
   papers: [...NVS_PERFORMANCE_RESPONSE.papers, NOV_CLAT],
 };
 
-const chapter = (userId: string, paperKey: string, subject: string, name: string, marks: number, maxMarks: number): NvsChapterResult => ({
+const chapter = (
+  userId: string,
+  paperKey: string,
+  subjectName: string,
+  name: string,
+  marks: number,
+  maxMarks: number,
+  engineering: string | null = null,
+): NvsChapterResult => ({
   userId,
   paperKey,
-  subject,
+  subject: subjectName,
   chapter: name,
   marks,
   maxMarks,
@@ -106,7 +134,19 @@ const chapter = (userId: string, paperKey: string, subject: string, name: string
   questions: null,
   timeSpent: null,
   chapterOrder: null,
-  priority: { engineering: null, medical: null },
+  priority: { engineering, medical: null },
+});
+
+/** One question's counts at the School: [took the test, correct, incorrect, did not attempt]. */
+const question = (paperKey: string, subjectName: string, name: string, questionNumber: number, counts: [number, number, number, number]): NvsQuestionResult => ({
+  paperKey,
+  subject: subjectName,
+  chapter: name,
+  questionNumber,
+  tookTest: counts[0],
+  correct: counts[1],
+  incorrect: counts[2],
+  notAttempted: counts[3],
 });
 
 /**
@@ -114,19 +154,26 @@ const chapter = (userId: string, paperKey: string, subject: string, name: string
  * JEE: Kinematics (0/12 + 6/12) / 2 = 25%; Optics (−1/4 + 1/4) / 2 = 0% (to
  * focus on); Atoms 49/250 = 19.6% → "20%", not under 20% → "1 of 3".
  * NEET: Cells 1/10 = 10% (to focus on); Plants 9/10 = 90% → "1 of 2".
+ * JEE's Optics has JEE (engineering) priority High. Optics questions: Q6 has
+ * 2 incorrect, Q5 1, so Q6 comes first.
  */
 export const NVS_NOVEMBER_DETAIL: NvsMonthResponse = {
   month: "2026-11",
   chapters: [
     chapter("asha", NOV_JEE.key, "Physics", "Kinematics", 0, 12),
     chapter("bala", NOV_JEE.key, "Physics", "Kinematics", 6, 12),
-    chapter("asha", NOV_JEE.key, "Physics", "Optics", -1, 4),
-    chapter("bala", NOV_JEE.key, "Physics", "Optics", 1, 4),
+    chapter("asha", NOV_JEE.key, "Physics", "Optics", -1, 4, "High"),
+    chapter("bala", NOV_JEE.key, "Physics", "Optics", 1, 4, "High"),
     chapter("asha", NOV_JEE.key, "Chemistry", "Atoms", 49, 250),
     chapter("chitra", NOV_NEET.key, "Biology", "Cells", 1, 10),
     chapter("chitra", NOV_NEET.key, "Biology", "Plants", 9, 10),
   ],
-  questions: [],
+  questions: [
+    question(NOV_JEE.key, "Physics", "Kinematics", 1, [2, 1, 1, 0]),
+    question(NOV_JEE.key, "Physics", "Optics", 5, [2, 1, 1, 0]),
+    question(NOV_JEE.key, "Physics", "Optics", 6, [2, 0, 2, 0]),
+    question(NOV_JEE.key, "Chemistry", "Atoms", 9, [1, 1, 0, 0]),
+  ],
 };
 
 /**

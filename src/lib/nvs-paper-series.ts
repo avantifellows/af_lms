@@ -52,6 +52,15 @@ function seriesOf(row: NvsPaperSession): { key: string; label: string } {
 }
 
 /**
+ * The exam whose chapter priority a Paper shows (PF-D3, PF-D5): JEE for the
+ * JEE label, NEET for the NEET label; none for every other Paper.
+ */
+export function priorityExamOf(paper: Pick<Paper, "seriesKey" | "grade">): "JEE" | "NEET" | null {
+  for (const exam of ["JEE", "NEET"] as const) if (paper.seriesKey === `G${paper.grade} ${exam}`) return exam;
+  return null;
+}
+
+/**
  * The year's catalogue from the reader's rows (in start-time order): one
  * Paper per month and Paper Series, oldest month first, and each Paper Series
  * with its Papers oldest first. Sessions of one month with the same grade and

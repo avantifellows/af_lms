@@ -7,6 +7,7 @@
 import { buildPaperCatalogue } from "@/lib/nvs-paper-series";
 import { enrolledByMonth, monthDetailFrom, papersWithStatus, paperResultsFrom } from "@/lib/nvs-performance-rules";
 import {
+  readChapterNames,
   readResultsAvailable,
   readSchoolChapterResults,
   readSchoolQuestionResults,
@@ -90,9 +91,10 @@ export async function loadNvsMonth(
   const { papers } = buildPaperCatalogue(await readNvsPapers());
   const quizIds = papers.filter((paper) => paper.month === month).flatMap((paper) => paper.sessions.map((s) => s.quizId));
   if (quizIds.length === 0) return null;
-  const [chapters, questions] = await Promise.all([
+  const [chapters, questions, names] = await Promise.all([
     readSchoolChapterResults(school.udise, quizIds),
     readSchoolQuestionResults(school.udise, quizIds),
+    readChapterNames(quizIds),
   ]);
-  return monthDetailFrom(month, papers, chapters, questions);
+  return monthDetailFrom(month, papers, chapters, questions, names);
 }

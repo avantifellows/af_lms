@@ -1,16 +1,20 @@
 // A Paper's page on the NVS Performance tab (#553, PF-C2, PF-D1, PF-D2,
-// PF-B2): reached from By paper's Open. Its header (name, questions, marks,
-// months held), a strip of only its Paper Series' sittings (no All year, no
-// Grade filter), the Paper's tiles, and the existing combined student reports
-// card, one per underlying session. Every figure comes from the rules module;
-// this component only formats. View state lives in the tab, not the URL.
+// PF-B2, PF-D0, PF-D3–PF-D6): reached from By paper's Open. Its header (name,
+// questions, marks, months held), a strip of only its Paper Series' sittings
+// (no All year, no Grade filter), the Paper's tiles, the existing combined
+// student reports card (one per underlying session), then where marks were
+// lost: Chapters to focus on and the subjects → chapters → questions table,
+// from its month's detail. Every figure comes from the rules module; this
+// component only formats. View state lives in the tab, not the URL.
 import CombinedReportPanel from "@/components/performance/CombinedReportPanel";
+import type { MonthDetailStatus } from "@/components/nvs-performance/ByPaperTable";
 import { PaperTiles } from "@/components/nvs-performance/MonthTiles";
+import PaperBreakdown from "@/components/nvs-performance/PaperBreakdown";
 import { Button } from "@/components/ui";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { PMU_PROGRAM_ID, PROGRAM_ID_TO_LABEL } from "@/lib/constants";
-import { monthName, paperHeader, paperSittings, paperTiles } from "@/lib/nvs-performance-rules";
-import type { NvsPerformanceResponse } from "@/types/nvs-performance";
+import { monthName, paperBreakdown, paperHeader, paperSittings, paperTiles } from "@/lib/nvs-performance-rules";
+import type { NvsMonthResponse, NvsPerformanceResponse } from "@/types/nvs-performance";
 
 /** The program the combined reports narrow the roster to. */
 const NVS_PROGRAM = PROGRAM_ID_TO_LABEL[PMU_PROGRAM_ID];
@@ -33,12 +37,19 @@ export default function PaperPage({
   data,
   paperKey,
   schoolUdise,
+  detail,
+  detailStatus,
+  onRetryDetail,
   onPick,
   onBack,
 }: {
   data: NvsPerformanceResponse;
   paperKey: string;
   schoolUdise: string;
+  /** The Paper's month's chapter and question detail, once loaded. */
+  detail: NvsMonthResponse | null;
+  detailStatus: MonthDetailStatus;
+  onRetryDetail: () => void;
   /** Switches to another sitting's Paper. */
   onPick: (paperKey: string) => void;
   onBack: () => void;
@@ -79,6 +90,18 @@ export default function PaperPage({
             />
           </section>
         ))}
+      {detail ? (
+        <PaperBreakdown key={paperKey} breakdown={paperBreakdown(data, detail, paperKey)} />
+      ) : detailStatus === "failed" ? (
+        <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-text-primary">
+          <span>Couldn&apos;t load chapter results. Please try again.</span>
+          <Button variant="secondary" onClick={onRetryDetail}>
+            Retry
+          </Button>
+        </div>
+      ) : (
+        <p className="py-4 text-center text-sm text-text-muted">Loading chapters and questions…</p>
+      )}
     </div>
   );
 }

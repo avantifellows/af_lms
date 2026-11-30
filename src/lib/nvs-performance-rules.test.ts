@@ -4,8 +4,10 @@ import {
   byPaperRows,
   defaultMonth,
   durationText,
+  hasChapterLevel,
   monthTiles,
   monthsWithResults,
+  paperBreakdown,
   paperResultsFrom,
   paperHeader,
   paperSittings,
@@ -21,6 +23,7 @@ import type {
   NvsPaperStatus,
   NvsPerformancePaper,
   NvsPerformanceResponse,
+  NvsQuestionResult,
 } from "@/types/nvs-performance";
 
 // Hand-built fixtures. Every expected value below is worked out by hand in
@@ -401,5 +404,216 @@ describe("a Paper's page: sittings and header", () => {
   it("has no questions or marks when no result says", () => {
     const data = response({ papers: PAPERS, results: [result("A", NOV_NEET.key, { maxMarks: 0 })] });
     expect(paperHeader(data, NOV_NEET.key)).toMatchObject({ questions: null, maxMarks: null, monthsHeld: ["2026-11"] });
+  });
+});
+
+describe("hasChapterLevel (PF-D0: a Paper with no chapter level)", () => {
+  const JEE = paper("2026-11", "G11 JEE", 11, "results", ["jee-a", "jee-b"]);
+  const name = (quizId: string, section: string, chapter: string) => ({ quizId, section, chapter });
+
+  it("has a chapter level when a section has more than 2 chapter names", () => {
+    const names = [
+      name("jee-a", "Physics", "Kinematics"),
+      name("jee-a", "Physics", "Optics"),
+      name("jee-a", "Physics", "Waves"),
+      name("jee-a", "Chemistry", "Chemistry"),
+    ];
+
+    expect(hasChapterLevel(JEE, names)).toBe(true);
+  });
+
+  it("has no chapter level on a placeholder Paper with one chapter per section, named after the subject", () => {
+    const names = [name("jee-a", "English", "English"), name("jee-a", "NDA Maths", "NDA Maths")];
+
+    expect(hasChapterLevel(JEE, names)).toBe(false);
+  });
+
+  it("has no chapter level on a placeholder Paper with 2 chapter names in a section", () => {
+    const names = [
+      name("jee-a", "Legal Reasoning", "Legal Reasoning"),
+      name("jee-a", "Legal Reasoning", "NVS G11 CLAT November Test"),
+      name("jee-a", "English", "English"),
+    ];
+
+    expect(hasChapterLevel(JEE, names)).toBe(false);
+  });
+
+  it("has no chapter level when the Paper has no chapter rows at all (other Papers' rows don't count)", () => {
+    const names = ["Kinematics", "Optics", "Waves"].map((chapter) => name("other-quiz", "Physics", chapter));
+
+    expect(hasChapterLevel(JEE, [])).toBe(false);
+    expect(hasChapterLevel(JEE, names)).toBe(false);
+  });
+
+  it("counts a section's chapter names over all the sessions of a merged Paper, once each", () => {
+    // Session a: Kinematics, Optics; session b: Optics again (one name), Waves → 3.
+    const names = [
+      name("jee-a", "Physics", "Kinematics"),
+      name("jee-a", "Physics", "Optics"),
+      name("jee-b", "Physics", "Optics"),
+      name("jee-b", "Physics", "Waves"),
+    ];
+
+    expect(hasChapterLevel(JEE, names)).toBe(true);
+    expect(hasChapterLevel(JEE, names.slice(0, 3))).toBe(false);
+  });
+});
+
+describe("paperBreakdown (a Paper's subjects → chapters → questions)", () => {
+  const subjectResult = (userId: string, subjects: [string, number, number, Partial<NvsMeasures>?][]): NvsPaperResult => ({
+    ...result(userId, NOV_JEE.key, { marks: 0, maxMarks: 300 }),
+    subjects: subjects.map(([subject, marks, maxMarks, more]) => ({ subject, ...measures({ marks, maxMarks, ...more }) })),
+  });
+  const chapter = (
+    userId: string,
+    subject: string,
+    name: string,
+    values: Partial<NvsMeasures>,
+    priority: NvsChapterResult["priority"] = { engineering: null, medical: null },
+  ): NvsChapterResult => ({ userId, paperKey: NOV_JEE.key, subject, chapter: name, ...measures(values), chapterOrder: null, priority });
+  const question = (subject: string, chapterName: string | null, questionNumber: number, counts: [number, number, number, number], paperKey = NOV_JEE.key): NvsQuestionResult => ({
+    paperKey,
+    subject,
+    chapter: chapterName,
+    questionNumber,
+    tookTest: counts[0],
+    correct: counts[1],
+    incorrect: counts[2],
+    notAttempted: counts[3],
+  });
+
+  // November Grade 11 JEE, students A and B.
+  // Subjects: Physics (10/100 + 30/100) / 2 = 20%; Chemistry (60 + 40) / 2 = 50%.
+  // Physics chapters: Optics (97/250 + 0/250) / 2 = 19.4% → "19%" (to focus on);
+  //   Waves 49/250 = 19.6% → "20%" (not); Heat (1/4 + 3/4) / 2 = 50%.
+  // Chemistry: Atoms 0/4 = 0% (to focus on).
+  const data = response({
+    papers: [NOV_JEE, NOV_NEET],
+    results: [
+      subjectResult("A", [["Physics", 10, 100, { correct: 5, attempted: 10, questions: 25 }], ["Chemistry", 60, 100]]),
+      subjectResult("B", [["Physics", 30, 100, { correct: 0, attempted: 0, questions: 25 }], ["Chemistry", 40, 100]]),
+    ],
+  });
+  const detail: NvsMonthResponse = {
+    month: "2026-11",
+    chapters: [
+      chapter("A", "Physics", "Heat", { marks: 1, maxMarks: 4 }),
+      chapter("B", "Physics", "Heat", { marks: 3, maxMarks: 4 }),
+      // Optics accuracy: A 1 of 2 = 50%, B attempted none (no accuracy) → 50%;
+      // attempt rate (2/4 + 0/4) / 2 = 25%.
+      chapter("A", "Physics", "Optics", { marks: 97, maxMarks: 250, correct: 1, attempted: 2, questions: 4 }, { engineering: "High", medical: "Low" }),
+      chapter("B", "Physics", "Optics", { marks: 0, maxMarks: 250, correct: 0, attempted: 0, questions: 4 }, { engineering: "High", medical: "Low" }),
+      chapter("A", "Physics", "Waves", { marks: 49, maxMarks: 250 }),
+      chapter("A", "Chemistry", "Atoms", { marks: 0, maxMarks: 4 }),
+    ],
+    questions: [],
+  };
+
+  it("gives subject and chapter School averages, weakest first, chapters to focus on decided on the rounded value", () => {
+    const breakdown = paperBreakdown(data, detail, NOV_JEE.key);
+
+    expect(breakdown.chapterLevel).toBe(true);
+    expect(breakdown.subjects.map((s) => [s.subject, percentText(s.score)])).toEqual([
+      ["Physics", "20%"],
+      ["Chemistry", "50%"],
+    ]);
+    expect(breakdown.subjects[0].accuracy).toBeCloseTo(0.5); // A 5/10; B attempted none.
+    expect(breakdown.subjects[0].attemptRate).toBeCloseTo(0.2); // (10/25 + 0/25) / 2.
+    expect(breakdown.subjects.map((s) => s.chapters.map((c) => [c.chapter, percentText(c.score), c.toFocusOn]))).toEqual([
+      [
+        ["Optics", "19%", true],
+        ["Waves", "20%", false],
+        ["Heat", "50%", false],
+      ],
+      [["Atoms", "0%", true]],
+    ]);
+    const optics = breakdown.subjects[0].chapters[0];
+    expect([optics.accuracy, optics.attemptRate]).toEqual([0.5, 0.25]);
+  });
+
+  it("lists the Chapters to focus on grouped by subject, with how many of the Paper's chapters they are", () => {
+    const { focus } = paperBreakdown(data, detail, NOV_JEE.key);
+
+    // Optics and Atoms of Optics, Waves, Heat and Atoms: "2 of 4".
+    expect(focus).toMatchObject({ count: 2, total: 4 });
+    expect(focus?.subjects.map((group) => [group.subject, group.chapters.map((c) => c.chapter)])).toEqual([
+      ["Physics", ["Optics"]],
+      ["Chemistry", ["Atoms"]],
+    ]);
+  });
+
+  it("has no Chapters to focus on when no chapter is under 20%", () => {
+    const strong: NvsMonthResponse = { ...detail, chapters: detail.chapters.filter((c) => c.chapter === "Waves" || c.chapter === "Heat") };
+
+    expect(paperBreakdown(data, strong, NOV_JEE.key).focus).toEqual({ count: 0, total: 2, subjects: [] });
+  });
+
+  it("gives a JEE Paper's chapters the engineering priority and a NEET Paper's the medical one; other Papers none", () => {
+    const neetDetail: NvsMonthResponse = { ...detail, chapters: detail.chapters.map((c) => ({ ...c, paperKey: NOV_NEET.key })) };
+    const ndaDetail: NvsMonthResponse = { ...detail, chapters: detail.chapters.map((c) => ({ ...c, paperKey: NOV_NDA.key })) };
+    const priorities = (key: string, monthDetail: NvsMonthResponse) => {
+      const breakdown = paperBreakdown({ ...data, papers: [NOV_JEE, NOV_NEET, NOV_NDA] }, monthDetail, key);
+      return [breakdown.priorityFor, breakdown.subjects[0].chapters.map((c) => c.priority)];
+    };
+
+    // Optics High / Low; Waves and Heat carry none (a blank priority, still chapters).
+    expect(priorities(NOV_JEE.key, detail)).toEqual(["JEE", ["High", null, null]]);
+    expect(priorities(NOV_NEET.key, neetDetail)).toEqual(["NEET", ["Low", null, null]]);
+    expect(priorities(NOV_NDA.key, ndaDetail)).toEqual([null, [null, null, null]]);
+  });
+
+  it("lists each chapter's questions with their counts, most incorrect first", () => {
+    const withQuestions: NvsMonthResponse = {
+      ...detail,
+      questions: [
+        // [took the test, correct, incorrect, did not attempt]
+        question("Physics", "Optics", 1, [2, 0, 1, 1]),
+        question("Physics", "Optics", 2, [2, 0, 2, 0]),
+        question("Physics", "Optics", 3, [2, 1, 1, 0]),
+        question("Physics", "Waves", 4, [2, 2, 0, 0]),
+        question("Physics", "Optics", 9, [1, 0, 1, 0], NOV_NEET.key),
+      ],
+    };
+
+    const [physics] = paperBreakdown(data, withQuestions, NOV_JEE.key).subjects;
+
+    // Q2 has 2 incorrect; Q1 and Q3 tie on 1, in question order.
+    expect(physics.chapters[0].questions).toEqual([
+      { questionNumber: 2, tookTest: 2, correct: 0, incorrect: 2, notAttempted: 0 },
+      { questionNumber: 1, tookTest: 2, correct: 0, incorrect: 1, notAttempted: 1 },
+      { questionNumber: 3, tookTest: 2, correct: 1, incorrect: 1, notAttempted: 0 },
+    ]);
+    expect(physics.chapters[1].questions.map((q) => q.questionNumber)).toEqual([4]);
+    expect(physics.questions).toEqual([]);
+  });
+
+  it("goes straight from subjects to questions on a Paper with no chapter level, with no Chapters to focus on", () => {
+    // CLAT: English (2/10 + 4/10) / 2 = 30%; Legal Reasoning 1/10 = 10%.
+    const NOV_CLAT = paper("2026-11", "G12 CLAT", 12, "results");
+    const clat = response({
+      papers: [NOV_CLAT],
+      results: [
+        { ...subjectResult("A", [["English", 2, 10], ["Legal Reasoning", 1, 10]]), paperKey: NOV_CLAT.key },
+        { ...subjectResult("B", [["English", 4, 10]]), paperKey: NOV_CLAT.key },
+      ],
+    });
+    const clatDetail: NvsMonthResponse = {
+      month: "2026-11",
+      chapters: [],
+      questions: [
+        question("English", null, 1, [2, 1, 1, 0], NOV_CLAT.key),
+        question("English", null, 2, [2, 0, 2, 0], NOV_CLAT.key),
+        question("Legal Reasoning", null, 3, [1, 0, 0, 1], NOV_CLAT.key),
+      ],
+    };
+
+    const breakdown = paperBreakdown(clat, clatDetail, NOV_CLAT.key);
+
+    expect(breakdown.chapterLevel).toBe(false);
+    expect(breakdown.focus).toBeNull();
+    expect(breakdown.subjects.map((s) => [s.subject, percentText(s.score), s.chapters.length, s.questions.map((q) => q.questionNumber)])).toEqual([
+      ["Legal Reasoning", "10%", 0, [3]],
+      ["English", "30%", 0, [2, 1]],
+    ]);
   });
 });

@@ -8,8 +8,9 @@
 // It opens on the latest month with results, whole school. View state
 // (period, Grade filter, the open Paper's page) is component state, not the
 // URL; "← Back to whole school" returns to the month and Grade it left. A
-// month's chapter and question detail loads from its own route when first
-// needed, and is then kept for the tab's life.
+// month's chapter and question detail (By paper's chapter counts, a Paper's
+// chapters and questions) loads from its own route when first needed, and is
+// then kept for the tab's life.
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -138,10 +139,16 @@ function LoadedView({ data, schoolUdise }: { data: NvsPerformanceResponse; schoo
   const [openPaper, setOpenPaper] = useState<string | null>(null);
   const month = picked && months.includes(picked) ? picked : defaultMonth(data.papers);
   const { details, load } = useMonthDetails(schoolUdise);
+  // The open Paper's month: its page needs that month's chapter and question detail.
+  const paperMonth = openPaper == null ? null : (data.papers.find((paper) => paper.key === openPaper)?.month ?? null);
 
   useEffect(() => {
     if (month != null) load(month);
   }, [month, load]);
+
+  useEffect(() => {
+    if (paperMonth != null) load(paperMonth);
+  }, [paperMonth, load]);
 
   if (month == null) {
     return (
@@ -152,11 +159,15 @@ function LoadedView({ data, schoolUdise }: { data: NvsPerformanceResponse; schoo
   }
 
   if (openPaper != null) {
+    const detail = paperMonth == null ? undefined : details[paperMonth];
     return (
       <PaperPage
         data={data}
         paperKey={openPaper}
         schoolUdise={schoolUdise}
+        detail={detail?.status === "loaded" ? detail.data : null}
+        detailStatus={detail?.status ?? "loading"}
+        onRetryDetail={() => paperMonth != null && load(paperMonth, true)}
         onPick={setOpenPaper}
         onBack={() => setOpenPaper(null)}
       />

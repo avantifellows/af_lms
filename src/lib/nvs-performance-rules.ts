@@ -4,7 +4,7 @@
 // tab; components only format. Client-safe: no database, permission or
 // network imports here.
 
-import { countedOnceAttempt } from "@/lib/nvs-paper-series";
+import { countedOnceAttempt, priorityExamOf } from "@/lib/nvs-paper-series";
 import { testAttendanceFrom } from "@/lib/test-attendance-rules";
 import type {
   NvsChapterPriority,
@@ -93,7 +93,6 @@ export interface NvsChapterRowInput {
   submitted: boolean | null;
   measures: NvsMeasures;
   priority: NvsChapterPriority;
-  curriculumChapter: boolean;
 }
 
 /** One student × quiz × question row of the warehouse month question read. */
@@ -108,6 +107,34 @@ export interface NvsQuestionRowInput {
   correct: boolean;
   timeSpent: number | null;
   submitted: boolean | null;
+}
+
+/** One distinct quiz × section × `chapter_name` of the month's Papers, over every JNV NVS student (not one School). */
+export interface NvsChapterNameInput {
+  quizId: string;
+  section: string;
+  chapter: string;
+}
+
+/**
+ * Whether a Paper has a chapter level (PF-D0). CA, CLAT, NDA and CUET Papers
+ * carry placeholder chapters, one or two per section, named after the subject
+ * or the paper; real Papers have four or more. So a Paper has no chapter level
+ * when every one of its sections (over all its sessions) has 2 or fewer
+ * distinct chapter names, counted over every JNV NVS student. No chapter rows
+ * at all: no chapter level. Decided from the data, never a list of names.
+ */
+export function hasChapterLevel(paper: Pick<Paper, "sessions">, names: NvsChapterNameInput[]): boolean {
+  const quizzes = new Set(paper.sessions.map((session) => session.quizId));
+  const bySection = new Map<string, Set<string>>();
+  for (const row of names) {
+    if (!quizzes.has(row.quizId)) continue;
+    const section = row.section.trim().toLowerCase();
+    const chapters = bySection.get(section) ?? new Set<string>();
+    chapters.add(row.chapter.trim().toLowerCase());
+    bySection.set(section, chapters);
+  }
+  return [...bySection.values()].some((chapters) => chapters.size > 2);
 }
 
 /** Nulls last; otherwise ascending. */
@@ -189,17 +216,18 @@ function questionCounts(
 /**
  * A month's chapter and question detail: for each student and Paper only the
  * counted-once attempt (the submitted one; if both or neither, the later
- * session's), opened-not-submitted included. A Paper has a chapter level only
- * when one of its chapters is a curriculum chapter (data-driven; today CA,
- * CLAT, NDA and CUET papers carry none): other Papers get no chapter rows and
- * their questions no chapter. A chapter's time is the sum of its questions'
- * time; its order is the number of its first question.
+ * session's), opened-not-submitted included. A Paper without a chapter level
+ * (`hasChapterLevel` over every JNV's chapter names; today CA, CLAT, NDA and
+ * CUET papers) gets no chapter rows and its questions no chapter. A chapter's
+ * time is the sum of its questions' time; its order is the number of its
+ * first question.
  */
 export function monthDetailFrom(
   month: string,
   papers: Paper[],
   chapterRows: NvsChapterRowInput[],
   questionRows: NvsQuestionRowInput[],
+  chapterNames: NvsChapterNameInput[],
 ): NvsMonthResponse {
   const monthPapers = papers.filter((paper) => paper.month === month);
   const paperOfQuiz: PaperOfQuiz = new Map(monthPapers.flatMap((paper) => paper.sessions.map((s) => [s.quizId, paper] as const)));
@@ -207,7 +235,7 @@ export function monthDetailFrom(
   const counted = countedAttempts(monthPapers, paperOfQuiz, [...chapterRows, ...questionRows]);
   const isCounted = (row: Attempt) => paperOfQuiz.has(row.quizId) && counted.has(`${row.userId}|${row.quizId}`);
   const chapterPapers = new Set(
-    chapterRows.filter((row) => row.curriculumChapter).flatMap((row) => paperOfQuiz.get(row.quizId)?.key ?? []),
+    monthPapers.filter((paper) => hasChapterLevel(paper, chapterNames)).map((paper) => paper.key),
   );
   const answers = questionRows.filter(isCounted);
   const { firstPosition, time } = chapterPlaceAndTime(answers, paperOfQuiz);
@@ -536,15 +564,9 @@ export interface NvsByPaperRow {
 
 /** Chapters to focus on (School average under 20%, rounded) of the Paper's chapters; null when it has none. */
 function chapterCount(detail: NvsMonthResponse, paperKey: string): NvsByPaperRow["chapters"] {
-  const scores = new Map<string, (number | null)[]>();
-  for (const row of detail.chapters) {
-    if (row.paperKey !== paperKey) continue;
-    const key = `${row.subject}|${row.chapter}`;
-    scores.set(key, [...(scores.get(key) ?? []), scoreOf(row)]);
-  }
-  if (scores.size === 0) return null;
-  const toFocusOn = [...scores.values()].filter((values) => isUnder20(mean(values))).length;
-  return { toFocusOn, total: scores.size };
+  const chapters = chapterFigures(detail, paperKey);
+  if (chapters.length === 0) return null;
+  return { toFocusOn: chapters.filter((chapter) => chapter.toFocusOn).length, total: chapters.length };
 }
 
 /**
@@ -573,6 +595,125 @@ export function byPaperRows(
         struggled: rows.filter(struggled).length,
       };
     });
+}
+
+/** A group's School averages: the mean over its students of each student's value. Shares are fractions; null = no value. */
+interface NvsAverages {
+  score: number | null;
+  accuracy: number | null;
+  attemptRate: number | null;
+}
+
+const averagesOf = (rows: NvsMeasures[]): NvsAverages => ({
+  score: mean(rows.map(scoreOf)),
+  accuracy: mean(rows.map(accuracyOf)),
+  attemptRate: mean(rows.map(attemptRateOf)),
+});
+
+/** One question of a Paper at the School (PF-D6): counts of its students. */
+export type NvsBreakdownQuestion = Pick<NvsQuestionResult, "questionNumber" | "tookTest" | "correct" | "incorrect" | "notAttempted">;
+
+/** One chapter of a Paper at the School (PF-D3, PF-D5). */
+export interface NvsBreakdownChapter extends NvsAverages {
+  subject: string;
+  chapter: string;
+  /** A Chapter To Focus On: School average under 20%, on the rounded value. */
+  toFocusOn: boolean;
+  /** Its priority for the Paper's exam (JEE: engineering, NEET: medical); null when none or another Paper. */
+  priority: string | null;
+  /** Its questions, most incorrect first. */
+  questions: NvsBreakdownQuestion[];
+}
+
+/** One subject of a Paper at the School, with its chapters weakest first (PF-D5). */
+export interface NvsBreakdownSubject extends NvsAverages {
+  subject: string;
+  chapters: NvsBreakdownChapter[];
+  /** On a Paper with no chapter level, the subject's questions (most incorrect first); else empty. */
+  questions: NvsBreakdownQuestion[];
+}
+
+/** A Paper's subjects → chapters → questions (PF-D0, PF-D3–PF-D6). */
+export interface NvsPaperBreakdown {
+  /** False on a Paper with no chapter level (PF-D0): its subjects go straight to questions. */
+  chapterLevel: boolean;
+  /** Subjects, weakest first. */
+  subjects: NvsBreakdownSubject[];
+  /** The exam whose priority its chapters show: JEE and NEET Papers only. */
+  priorityFor: "JEE" | "NEET" | null;
+  /**
+   * Chapters to focus on (PF-D3): "count of total" chapters, and the ones under
+   * 20% grouped by subject, both weakest first; null on a Paper with no chapter level.
+   */
+  focus: { count: number; total: number; subjects: { subject: string; chapters: NvsBreakdownChapter[] }[] } | null;
+}
+
+/** Weakest first: lower score first, no score last; ties keep their order. */
+const weakestFirst = (a: { score: number | null }, b: { score: number | null }) => byNullableNumber(a.score, b.score);
+
+/** The Paper's questions in `subject` and `chapter`, most incorrect first (ties in question order). */
+function questionsIn(detail: NvsMonthResponse, paperKey: string, subject: string, chapter: string | null): NvsBreakdownQuestion[] {
+  return detail.questions
+    .filter((q) => q.paperKey === paperKey && q.subject === subject && q.chapter === chapter)
+    .sort((a, b) => b.incorrect - a.incorrect || byNullableNumber(a.questionNumber, b.questionNumber))
+    .map(({ questionNumber, tookTest, correct, incorrect, notAttempted }) => ({ questionNumber, tookTest, correct, incorrect, notAttempted }));
+}
+
+/** Each chapter of the Paper with its School averages and its priority for `exam`, in the detail's order. */
+function chapterFigures(detail: NvsMonthResponse, paperKey: string, exam: "JEE" | "NEET" | null = null): NvsBreakdownChapter[] {
+  const groups = new Map<string, NvsChapterResult[]>();
+  for (const row of detail.chapters) {
+    if (row.paperKey !== paperKey) continue;
+    const key = `${row.subject}|${row.chapter}`;
+    groups.set(key, [...(groups.get(key) ?? []), row]);
+  }
+  return [...groups.values()].map((rows) => {
+    const averages = averagesOf(rows);
+    const side = exam === "JEE" ? "engineering" : "medical";
+    const priority = exam == null ? null : (rows.find((row) => row.priority[side] != null)?.priority[side] ?? null);
+    const { subject, chapter } = rows[0];
+    return { subject, chapter, ...averages, toFocusOn: isUnder20(averages.score), priority, questions: questionsIn(detail, paperKey, subject, chapter) };
+  });
+}
+
+/**
+ * A Paper's breakdown at the School: each subject's School average (from the
+ * year's per-subject results) and each chapter's (from the month's detail),
+ * both weakest first. Shares are means over the Paper's students.
+ */
+export function paperBreakdown(
+  data: Pick<NvsPerformanceResponse, "papers" | "results">,
+  detail: NvsMonthResponse,
+  paperKey: string,
+): NvsPaperBreakdown {
+  const paper = data.papers.find((candidate) => candidate.key === paperKey);
+  const priorityFor = paper ? priorityExamOf(paper) : null;
+  const chapters = chapterFigures(detail, paperKey, priorityFor);
+  const subjectRows = new Map<string, NvsMeasures[]>();
+  for (const result of data.results) {
+    if (result.paperKey !== paperKey) continue;
+    for (const subject of result.subjects) subjectRows.set(subject.subject, [...(subjectRows.get(subject.subject) ?? []), subject]);
+  }
+  const chapterLevel = chapters.length > 0;
+  const named = chapterLevel ? chapters : detail.questions.filter((q) => q.paperKey === paperKey);
+  for (const row of named) if (!subjectRows.has(row.subject)) subjectRows.set(row.subject, []);
+  const subjects = [...subjectRows].map(([subject, rows]) => ({
+    subject,
+    ...averagesOf(rows),
+    chapters: chapters.filter((chapter) => chapter.subject === subject).sort(weakestFirst),
+    questions: chapterLevel ? [] : questionsIn(detail, paperKey, subject, null),
+  }));
+  subjects.sort(weakestFirst);
+  const focus = chapterLevel
+    ? {
+        count: chapters.filter((chapter) => chapter.toFocusOn).length,
+        total: chapters.length,
+        subjects: subjects
+          .map((subject) => ({ subject: subject.subject, chapters: subject.chapters.filter((chapter) => chapter.toFocusOn) }))
+          .filter((group) => group.chapters.length > 0),
+      }
+    : null;
+  return { chapterLevel, subjects, priorityFor, focus };
 }
 
 /** A share as a whole percentage ("26%"); negatives with a minus sign ("−1%"); a rounded −0 is "0%"; none is "—". */

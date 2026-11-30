@@ -22,7 +22,7 @@ export interface SortableColumn<Row> {
 }
 
 type Direction = "descending" | "ascending";
-interface SortState {
+export interface SortState {
   key: string;
   direction: Direction;
 }
@@ -37,7 +37,7 @@ function compare(a: number | string | null, b: number | string | null, direction
 }
 
 /** The rows in the chosen order; a grouped table sorts inside each group (groups keep their order). */
-function sortRows<Row>(
+export function sortRows<Row>(
   rows: Row[],
   column: SortableColumn<Row> | undefined,
   direction: Direction,
@@ -58,12 +58,55 @@ function sortRows<Row>(
     .map(({ row }) => row);
 }
 
-function HowToRead({ children }: { children: ReactNode }) {
+export function HowToRead({ children }: { children: ReactNode }) {
   return (
     <details className="text-sm text-text-secondary">
       <summary className="cursor-pointer font-medium text-text-primary">How to read this table</summary>
       <div className="mt-2 space-y-1">{children}</div>
     </details>
+  );
+}
+
+/** A table's sort: none until a header is clicked; the first click high → low, the second low → high. */
+export function useTableSort() {
+  const [sort, setSort] = useState<SortState | null>(null);
+  const onSort = (key: string) =>
+    setSort((current) =>
+      current?.key === key && current.direction === "descending"
+        ? { key, direction: "ascending" }
+        : { key, direction: "descending" },
+    );
+  return { sort, onSort };
+}
+
+/** The rows sorted by the column the sort names (unsorted when none). */
+export function sortedBy<Row>(rows: Row[], columns: SortableColumn<Row>[], sort: SortState | null, groupOf?: (row: Row) => string) {
+  return sortRows(rows, columns.find((column) => column.key === sort?.key), sort?.direction ?? "descending", groupOf);
+}
+
+/** A column header: a sort button with its arrow, or, for an action column, a hidden name. */
+export function SortHeader<Row>({ column, sort, onSort }: { column: SortableColumn<Row>; sort: SortState | null; onSort: (key: string) => void }) {
+  const direction = sort?.key === column.key ? sort.direction : undefined;
+  if (!column.sortValue) {
+    return (
+      <th scope="col" className="py-2 pr-3 align-bottom font-medium">
+        <span className="sr-only">{column.header}</span>
+      </th>
+    );
+  }
+  return (
+    <th scope="col" aria-sort={direction ?? "none"} className="py-2 pr-3 align-bottom font-medium">
+      <button
+        type="button"
+        onClick={() => onSort(column.key)}
+        className="inline-flex items-end gap-1 text-left uppercase tracking-wide hover:text-text-primary"
+      >
+        {column.header}
+        <span aria-hidden="true" className="w-3 shrink-0">
+          {direction === "descending" ? "↓" : direction === "ascending" ? "↑" : ""}
+        </span>
+      </button>
+    </th>
   );
 }
 
@@ -89,22 +132,10 @@ export default function SortableTable<Row>({
   /** A message shown across the value columns in place of the row's values (such as "No students attempted"). */
   rowMessage?: (row: Row) => string | null;
 }) {
-  const [sort, setSort] = useState<SortState | null>(null);
-  const sorted = sortRows(
-    rows,
-    columns.find((column) => column.key === sort?.key),
-    sort?.direction ?? "descending",
-    groupOf,
-  );
+  const { sort, onSort } = useTableSort();
+  const sorted = sortedBy(rows, columns, sort, groupOf);
   const headerColumns = columns.filter((column) => column.rowHeader);
   const valueColumns = columns.filter((column) => !column.rowHeader);
-
-  const onSort = (key: string) =>
-    setSort((current) =>
-      current?.key === key && current.direction === "descending"
-        ? { key, direction: "ascending" }
-        : { key, direction: "descending" },
-    );
 
   const cellFor = (column: SortableColumn<Row>, row: Row) =>
     column.rowHeader ? (
@@ -135,30 +166,9 @@ export default function SortableTable<Row>({
         <table aria-label={label} className="w-full text-sm">
           <thead>
             <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-text-muted">
-              {columns.map((column) => {
-                const direction = sort?.key === column.key ? sort.direction : undefined;
-                if (!column.sortValue) {
-                  return (
-                    <th key={column.key} scope="col" className="py-2 pr-3 align-bottom font-medium">
-                      <span className="sr-only">{column.header}</span>
-                    </th>
-                  );
-                }
-                return (
-                  <th key={column.key} scope="col" aria-sort={direction ?? "none"} className="py-2 pr-3 align-bottom font-medium">
-                    <button
-                      type="button"
-                      onClick={() => onSort(column.key)}
-                      className="inline-flex items-end gap-1 text-left uppercase tracking-wide hover:text-text-primary"
-                    >
-                      {column.header}
-                      <span aria-hidden="true" className="w-3 shrink-0">
-                        {direction === "descending" ? "↓" : direction === "ascending" ? "↑" : ""}
-                      </span>
-                    </button>
-                  </th>
-                );
-              })}
+              {columns.map((column) => (
+                <SortHeader key={column.key} column={column} sort={sort} onSort={onSort} />
+              ))}
             </tr>
           </thead>
           <tbody>

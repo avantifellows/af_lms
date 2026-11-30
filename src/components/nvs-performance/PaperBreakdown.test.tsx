@@ -1,0 +1,129 @@
+import { describe, expect, it, vi } from "vitest";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import PaperBreakdown from "./PaperBreakdown";
+import { paperBreakdown } from "@/lib/nvs-performance-rules";
+import type { NvsChapterResult, NvsMonthResponse, NvsPerformancePaper, NvsQuestionResult } from "@/types/nvs-performance";
+
+// A Paper's Chapters to focus on and subjects → chapters → questions table
+// (#553, PF-D0, PF-D3–PF-D6): render details only. Rows are made up; every
+// figure is worked out by hand beside it.
+
+const paper = (label: string, grade: number): NvsPerformancePaper => ({
+  key: `2026-11/G${grade} ${label}`,
+  month: "2026-11",
+  seriesKey: `G${grade} ${label}`,
+  seriesLabel: `Grade ${grade} · ${label}`,
+  grade,
+  sessions: [{ quizId: `q-${label}`, sessionId: "1", sessionKey: "k", name: label, cmsTestId: null }],
+  opensAt: null,
+  closesAt: null,
+  status: "results",
+});
+const JEE = paper("JEE", 11);
+const CLAT = paper("CLAT", 12);
+
+const chapter = (userId: string, subject: string, name: string, marks: number, maxMarks: number, engineering: string | null = null): NvsChapterResult => ({
+  userId,
+  paperKey: JEE.key,
+  subject,
+  chapter: name,
+  marks,
+  maxMarks,
+  correct: null,
+  attempted: null,
+  questions: null,
+  timeSpent: null,
+  chapterOrder: null,
+  priority: { engineering, medical: null },
+});
+const question = (paperKey: string, subject: string, name: string | null, questionNumber: number, incorrect: number): NvsQuestionResult => ({
+  paperKey,
+  subject,
+  chapter: name,
+  questionNumber,
+  tookTest: 2,
+  correct: 2 - incorrect,
+  incorrect,
+  notAttempted: 0,
+});
+
+// Physics: Optics 97/500 = 19.4% → "19%" (red, to focus on); Waves 49/250 =
+// 19.6% → "20%" (not red); Heat 3/4 = 75%. Chemistry: Atoms 0/4 = 0%.
+const DETAIL: NvsMonthResponse = {
+  month: "2026-11",
+  chapters: [
+    chapter("A", "Physics", "Heat", 3, 4),
+    chapter("A", "Physics", "Optics", 97, 500, "High"),
+    chapter("A", "Physics", "Waves", 49, 250),
+    chapter("A", "Chemistry", "Atoms", 0, 4),
+  ],
+  questions: [
+    question(JEE.key, "Physics", "Optics", 7, 1),
+    question(JEE.key, "Physics", "Optics", 8, 2),
+    question(JEE.key, "Chemistry", "Atoms", 20, 2),
+  ],
+};
+
+function renderJee() {
+  return render(<PaperBreakdown breakdown={paperBreakdown({ papers: [JEE], results: [] }, DETAIL, JEE.key)} />);
+}
+
+const table = () => screen.getByRole("table", { name: "Subjects, chapters and questions" });
+const rowOf = (name: string) => within(table()).getByRole("row", { name: new RegExp(`^${name}\\b`) });
+
+describe("PaperBreakdown", () => {
+  it("marks a chapter red on its rounded value: 19% is, 20% is not", () => {
+    renderJee();
+
+    expect(within(rowOf("Optics")).getByText("19%")).toHaveClass("text-danger");
+    expect(within(rowOf("Waves")).getByText("20%")).not.toHaveClass("text-danger");
+  });
+
+  it("heads Chapters to focus on with the count and groups the tiles by subject, never saying reteach", () => {
+    renderJee();
+
+    const section = screen.getByRole("region", { name: /Chapters to focus on/ });
+    expect(within(section).getByRole("heading", { level: 4, name: "Chapters to focus on · 2 of 4" })).toBeInTheDocument();
+    expect(within(section).getAllByRole("heading", { level: 5 }).map((h) => h.textContent)).toEqual(["Physics", "Chemistry"]);
+    expect(within(section).getByRole("button", { name: /Optics/ })).toHaveTextContent(/19%.*High/);
+    expect(document.body.textContent).not.toMatch(/reteach/i);
+  });
+
+  it("opens a chapter's questions, most incorrect first, from its tile", async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    renderJee();
+    expect(screen.queryByRole("table", { name: "Questions · Optics" })).not.toBeInTheDocument();
+
+    await userEvent.click(within(screen.getByRole("region", { name: /Chapters to focus on/ })).getByRole("button", { name: /Optics/ }));
+
+    const questions = screen.getByRole("table", { name: "Questions · Optics" });
+    expect(within(questions).getAllByRole("rowheader").map((cell) => cell.textContent)).toEqual(["Q8", "Q7"]);
+    expect(scrollIntoView).toHaveBeenCalled();
+  });
+
+  it("shows a priority column on a JEE Paper", () => {
+    renderJee();
+
+    expect(within(table()).getByRole("columnheader", { name: /Priority/ })).toBeInTheDocument();
+    expect(within(rowOf("Optics")).getByText("High")).toBeInTheDocument();
+  });
+
+  it("says so when no chapter is under 20%", () => {
+    const strong = { ...DETAIL, chapters: DETAIL.chapters.filter((c) => c.chapter === "Heat") };
+    render(<PaperBreakdown breakdown={paperBreakdown({ papers: [JEE], results: [] }, strong, JEE.key)} />);
+
+    expect(screen.getByText("No chapter is under 20% on this paper")).toBeInTheDocument();
+  });
+
+  it("goes from subjects straight to questions on a Paper with no chapter level, with no Chapters to focus on or priority", () => {
+    const detail: NvsMonthResponse = { month: "2026-11", chapters: [], questions: [question(CLAT.key, "English", null, 1, 1)] };
+    render(<PaperBreakdown breakdown={paperBreakdown({ papers: [CLAT], results: [] }, detail, CLAT.key)} />);
+
+    expect(screen.queryByRole("region", { name: /Chapters to focus on/ })).not.toBeInTheDocument();
+    expect(within(table()).queryByRole("columnheader", { name: /Priority/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Questions · English" })).toBeInTheDocument();
+  });
+});

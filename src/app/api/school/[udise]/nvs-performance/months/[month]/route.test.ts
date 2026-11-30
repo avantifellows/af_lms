@@ -29,6 +29,7 @@ let school: Record<string, unknown> | null;
 let sessionRows: Record<string, unknown>[];
 let chapterRows: Record<string, unknown>[];
 let questionRows: Record<string, unknown>[];
+let chapterNameRows: Record<string, unknown>[];
 
 function row(role: string, overrides: Record<string, unknown> = {}) {
   return {
@@ -45,8 +46,11 @@ function row(role: string, overrides: Record<string, unknown> = {}) {
 }
 
 const isSessionRead = (sql: string) => /FROM\s+session\b/.test(sql);
-const isChapterRead = (sql: string) => sql.includes("fact_student_test_results_chapter_level");
-const isQuestionRead = (sql: string) => !isChapterRead(sql) && sql.includes("fact_student_test_results_question_level");
+const isChapterTable = (sql: string) => sql.includes("fact_student_test_results_chapter_level");
+// The School's chapter results, and the chapter names across every JNV (not bound to the School).
+const isChapterRead = (sql: string) => isChapterTable(sql) && sql.includes("@udise");
+const isChapterNamesRead = (sql: string) => isChapterTable(sql) && !sql.includes("@udise");
+const isQuestionRead = (sql: string) => sql.includes("fact_student_test_results_question_level");
 
 async function get(month = "2026-11", udise = "JNV001") {
   return GET(new NextRequest(`http://localhost/api/school/${udise}/nvs-performance/months/${month}`), {
@@ -91,9 +95,11 @@ const chapterRow = (user_id: string, quiz_id: string, section: string, chapter: 
   has_quiz_ended: true,
   priority_engineering: null,
   priority_medical: null,
-  curriculum_chapter: true,
   ...values,
 });
+
+// One distinct quiz × section × chapter name over every JNV NVS student, as the chapter names read returns it.
+const chapterName = (quiz_id: string, section: string, chapter: string) => ({ quiz_id, section, chapter });
 
 // One warehouse row per student × quiz × question, as the question read returns it.
 const questionRow = (user_id: string, quiz_id: string, section: string, chapter: string, position: number, values: Record<string, unknown> = {}) => ({
@@ -117,9 +123,12 @@ beforeEach(async () => {
   sessionRows = SESSIONS;
   chapterRows = [];
   questionRows = [];
+  chapterNameRows = [];
   permissionRow = row("pmu_govt_school_user");
   mockGetServerSession.mockResolvedValue({ user: { email } });
-  mockBigQuery.mockImplementation(async ({ query }: { query: string }) => [isChapterRead(query) ? chapterRows : questionRows]);
+  mockBigQuery.mockImplementation(async ({ query }: { query: string }) => [
+    isChapterRead(query) ? chapterRows : isChapterNamesRead(query) ? chapterNameRows : questionRows,
+  ]);
   mockQuery.mockImplementation(async (sql: string) => {
     if (sql.includes("FROM user_permission")) return permissionRow ? [permissionRow] : [];
     if (sql.includes("FROM school WHERE")) return school ? [school] : [];
@@ -227,16 +236,23 @@ describe("GET /api/school/[udise]/nvs-performance/months/[month] — the month",
     expect(mockBigQuery).not.toHaveBeenCalled();
   });
 
-  it("binds both reads to the School, JNV NVS and the month's quiz ids, with no submitted-only filter, percentage or academic year", async () => {
+  it("binds the School reads to the School, JNV NVS and the month's quiz ids, and the chapter names read to JNV NVS and the quiz ids, with no submitted-only filter, percentage or academic year", async () => {
     await get();
 
     const calls = mockBigQuery.mock.calls.map(([options]) => options);
     const chapter = calls.find((options) => isChapterRead(options.query));
     const question = calls.find((options) => isQuestionRead(options.query));
+    const names = calls.find((options) => isChapterNamesRead(options.query));
     const quizIds = ["nov-g11-jee-a", "nov-g11-jee-b", "nov-g12-clat"];
-    for (const read of [chapter, question]) {
-      expect(read.params).toEqual({ udise: "JNV001", program: "JNV NVS", quizIds });
-      expect(read.query).toMatch(/student_school_udise_code = @udise/);
+    expect(calls).toHaveLength(3);
+    expect(names.params).toEqual({ program: "JNV NVS", quizIds });
+    expect(names.query).toMatch(/SELECT DISTINCT/);
+    expect(names.query).not.toMatch(/enrollment_user_id|student_full_name|marks_scored/);
+    for (const read of [chapter, question, names]) {
+      if (read !== names) {
+        expect(read.params).toEqual({ udise: "JNV001", program: "JNV NVS", quizIds });
+        expect(read.query).toMatch(/student_school_udise_code = @udise/);
+      }
       expect(read.query).toMatch(/student_program = @program/);
       expect(read.query).toMatch(/IN UNNEST\(@quizIds\)/);
       expect(read.query).not.toMatch(/has_quiz_ended\s*(IS|=|!=|<>)/i);
@@ -251,7 +267,7 @@ describe("GET /api/school/[udise]/nvs-performance/months/[month] — the month",
     await get();
     await get();
 
-    expect(mockBigQuery).toHaveBeenCalledTimes(2);
+    expect(mockBigQuery).toHaveBeenCalledTimes(3);
   });
 
   it("answers 500 and logs only the error message when a warehouse read fails", async () => {
@@ -287,16 +303,25 @@ describe("GET /api/school/[udise]/nvs-performance/months/[month] — the month",
   //   only b counts.
   // - Ravi (12) opened session a only, without submitting: a counts.
   // Physics: Kinematics is questions 1–3, Laws of Motion question 4.
-  // November Grade 12 CLAT: its "chapter" is not a curriculum chapter, so the
-  // Paper has no chapter level.
+  // Chapter level (PF-D0), over every JNV: JEE Physics has 3 chapter names
+  // (Work and Energy only at other Schools), so JEE has chapters even though
+  // this School's students met only 2; CLAT has one placeholder chapter per
+  // section ("English"), so CLAT has no chapter level.
   function useNovember() {
+    chapterNameRows = [
+      chapterName("nov-g11-jee-a", "Physics", "Kinematics"),
+      chapterName("nov-g11-jee-a", "Physics", "Laws of Motion"),
+      chapterName("nov-g11-jee-b", "Physics", "Kinematics"),
+      chapterName("nov-g11-jee-b", "Physics", "Work and Energy"),
+      chapterName("nov-g12-clat", "English", "English"),
+    ];
     chapterRows = [
       chapterRow("10", "nov-g11-jee-a", "Physics", "Kinematics", { marks: 4, max_marks: 12, num_correct: 1, questions: 3, has_quiz_ended: false }),
       chapterRow("10", "nov-g11-jee-b", "Physics", "Kinematics", { marks: 8, max_marks: 12, num_correct: 2, num_wrong: 1, questions: 3, priority_engineering: "High" }),
       chapterRow("10", "nov-g11-jee-b", "Physics", "Laws of Motion", { marks: -1, max_marks: 4, num_wrong: 1, questions: 1 }),
       chapterRow("12", "nov-g11-jee-a", "Physics", "Kinematics", { marks: 0, max_marks: 12, num_correct: null, num_wrong: null, num_partially_correct: null, questions: 3, has_quiz_ended: false, priority_engineering: "High" }),
       chapterRow("12", "nov-g11-jee-a", "Physics", "Laws of Motion", { marks: 0, max_marks: 4, has_quiz_ended: false }),
-      chapterRow("14", "nov-g12-clat", "English", "English", { marks: 1, max_marks: 1, num_correct: 1, curriculum_chapter: false }),
+      chapterRow("14", "nov-g12-clat", "English", "English", { marks: 1, max_marks: 1, num_correct: 1 }),
     ];
     questionRows = [
       questionRow("10", "nov-g11-jee-a", "Physics", "Kinematics", 0, { is_answered: true, is_correct: 1, time_spent: 99, has_quiz_ended: false }),
@@ -327,6 +352,17 @@ describe("GET /api/school/[udise]/nvs-performance/months/[month] — the month",
     ]);
   });
 
+  it("gives a Paper no chapter level when every section has 2 or fewer chapter names across all JNVs", async () => {
+    useNovember();
+    // Without Work and Energy, JEE Physics has only 2 chapter names anywhere.
+    chapterNameRows = chapterNameRows.filter((row) => row.chapter !== "Work and Energy");
+
+    const body = await (await get()).json();
+
+    expect(body.chapters).toEqual([]);
+    expect(body.questions.map((question: { chapter: string | null }) => question.chapter)).toEqual([null, null, null, null, null]);
+  });
+
   it("returns each question's counts at the School, counting a student once per Paper", async () => {
     useNovember();
 
@@ -338,7 +374,7 @@ describe("GET /api/school/[udise]/nvs-performance/months/[month] — the month",
       { paperKey: "2026-11/G11 JEE", subject: "Physics", chapter: "Kinematics", questionNumber: 2, tookTest: 2, correct: 1, incorrect: 0, notAttempted: 1 },
       { paperKey: "2026-11/G11 JEE", subject: "Physics", chapter: "Kinematics", questionNumber: 3, tookTest: 2, correct: 0, incorrect: 1, notAttempted: 1 },
       { paperKey: "2026-11/G11 JEE", subject: "Physics", chapter: "Laws of Motion", questionNumber: 4, tookTest: 2, correct: 0, incorrect: 1, notAttempted: 1 },
-      // CLAT's questions carry no curriculum chapter.
+      // CLAT has no chapter level: its questions carry no chapter.
       { paperKey: "2026-11/G12 CLAT", subject: "English", chapter: null, questionNumber: 1, tookTest: 1, correct: 1, incorrect: 0, notAttempted: 0 },
     ]);
   });
