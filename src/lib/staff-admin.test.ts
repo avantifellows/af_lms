@@ -453,6 +453,161 @@ describe("updateTeacherRecord", () => {
   });
 });
 
+// Parity tests for Teacher exit: the database mock answers by SQL text (any
+// query it doesn't recognise gets no rows), so adding or removing a read never
+// shifts the answers the other reads get.
+describe("updateTeacherRecord — Teacher exit and access revoke", () => {
+  const EXIT_DATE = "2026-06-12";
+  let teacherRows: { id: number; user_id: number | null }[];
+  let clashRows: { id: number }[];
+  let mockFetch: ReturnType<typeof vi.fn>;
+
+  function rowsForSql(sql: unknown): unknown[] {
+    const text = String(sql);
+    if (text.includes("information_schema.columns")) return SCHEMA_ROWS;
+    if (text.includes("FROM teacher WHERE id = $1")) return teacherRows;
+    if (text.includes("FROM teacher WHERE teacher_id = $1")) return clashRows;
+    return [];
+  }
+
+  function transactionStatements() {
+    return mockClientQuery.mock.calls.map(([sql, params]) => ({
+      sql: String(sql).replace(/\s+/g, " "),
+      params,
+    }));
+  }
+
+  function patchedBody() {
+    const [, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    return JSON.parse(String(init.body));
+  }
+
+  beforeEach(() => {
+    teacherRows = [{ id: 1, user_id: 70 }];
+    clashRows = [];
+    mockQuery.mockImplementation(async (sql: unknown) => rowsForSql(sql));
+    mockClientQuery.mockImplementation(async (sql: unknown) => ({ rows: rowsForSql(sql) }));
+    mockFetch = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", mockFetch);
+    vi.stubEnv("DB_SERVICE_URL", "https://db.example/api");
+    vi.stubEnv("DB_SERVICE_TOKEN", "token");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("exits the Teacher, then ends Holistic Mappings, vacates seats and revokes access in one transaction", async () => {
+    const result = await updateTeacherRecord({ id: 1, body: { exit_date: EXIT_DATE } });
+
+    expect(result).toEqual({ ok: true });
+    expect(mockFetch).toHaveBeenCalledOnce();
+    expect(mockFetch.mock.calls[0][0]).toBe("https://db.example/api/teacher/1");
+    expect(mockFetch.mock.calls[0][1]).toMatchObject({ method: "PATCH" });
+    expect(patchedBody()).toEqual({ exit_date: EXIT_DATE });
+
+    expect(mockWithTransaction).toHaveBeenCalledOnce();
+    const statements = transactionStatements();
+    expect(statements).toContainEqual({
+      sql: expect.stringContaining("UPDATE holistic_mentorship_mentor_mentee_mappings"),
+      params: [70, "af_lms_staff_management", "mentor_exit", true, expect.any(Array)],
+    });
+    expect(statements).toContainEqual({
+      sql: expect.stringContaining("UPDATE centre_positions SET user_id = NULL"),
+      params: [70],
+    });
+    expect(statements).toContainEqual({
+      sql: expect.stringContaining("UPDATE user_permission SET revoked_at = now()"),
+      params: [70],
+    });
+  });
+
+  it("exits a Teacher with no linked user without opening a transaction", async () => {
+    teacherRows = [{ id: 1, user_id: null }];
+
+    const result = await updateTeacherRecord({ id: 1, body: { exit_date: EXIT_DATE } });
+
+    expect(result).toEqual({ ok: true });
+    expect(patchedBody()).toEqual({ exit_date: EXIT_DATE });
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+  });
+
+  it("returns validation errors without exiting the Teacher", async () => {
+    expect(
+      await updateTeacherRecord({ id: 1, body: { exit_date: "12-06-2026" } })
+    ).toEqual({
+      ok: false,
+      status: 422,
+      error: "Validation failed",
+      fields: { exit_date: "Exit date must be YYYY-MM-DD" },
+    });
+    expect(await updateTeacherRecord({ id: 1, body: {} })).toEqual({
+      ok: false,
+      status: 422,
+      error: "Nothing to update",
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 for an unknown Teacher without exiting anyone", async () => {
+    teacherRows = [];
+
+    expect(
+      await updateTeacherRecord({ id: 1, body: { exit_date: EXIT_DATE } })
+    ).toEqual({ ok: false, status: 404, error: "Teacher not found" });
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+  });
+
+  it("returns 409 when the new employee code belongs to another Teacher, without exiting", async () => {
+    clashRows = [{ id: 2 }];
+
+    expect(
+      await updateTeacherRecord({
+        id: 1,
+        body: { teacher_id: "af55", exit_date: EXIT_DATE },
+      })
+    ).toEqual({
+      ok: false,
+      status: 409,
+      error: "Employee code AF55 is already used by another teacher",
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+  });
+
+  it("returns 422 when the DB Service rejects the exit, and revokes nothing", async () => {
+    mockFetch.mockResolvedValue(new Response("changeset error", { status: 422 }));
+
+    expect(
+      await updateTeacherRecord({ id: 1, body: { exit_date: EXIT_DATE } })
+    ).toEqual({
+      ok: false,
+      status: 422,
+      error: "DB service rejected the teacher update: changeset error",
+    });
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+  });
+
+  it("returns 502 when the DB Service is unreachable or not configured, and revokes nothing", async () => {
+    mockFetch.mockRejectedValue(new Error("down"));
+    expect(
+      await updateTeacherRecord({ id: 1, body: { exit_date: EXIT_DATE } })
+    ).toEqual({ ok: false, status: 502, error: "DB service is unreachable" });
+
+    vi.stubEnv("DB_SERVICE_TOKEN", "");
+    expect(
+      await updateTeacherRecord({ id: 1, body: { exit_date: EXIT_DATE } })
+    ).toEqual({
+      ok: false,
+      status: 502,
+      error: "DB service is not configured (DB_SERVICE_URL / DB_SERVICE_TOKEN)",
+    });
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+  });
+});
+
 describe("createStaffMember", () => {
   it("validates the body", async () => {
     mockSchemaReady();
