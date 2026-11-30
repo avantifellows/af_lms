@@ -1234,7 +1234,7 @@ describe("SchoolPage (server component)", () => {
 
         await renderPage();
 
-        expect(screen.getByTestId("tab-performance")).toBeInTheDocument();
+        expect(screen.getByTestId("tab-enrollment")).toBeInTheDocument();
         expect(screen.queryByTestId("tab-test_attendance")).not.toBeInTheDocument();
       },
     );
@@ -1325,13 +1325,53 @@ describe("SchoolPage (server component)", () => {
       expect(within(tab).getByTestId("nvs-performance-tab")).toHaveAttribute("data-school-udise", "24120100101");
     });
 
-    it.each(["teacher", "program_manager", "program_admin"])("is not given to %s (unchanged in this slice)", async (role) => {
-      await setupViewer(role);
+    // Teachers, Program Managers and program admins lose the NVS view (#553):
+    // an NVS-only School hides Performance for them; a mixed School keeps it
+    // for its other programs (the grades route drops JNV NVS from their
+    // program tabs); a physical-centre School is unchanged.
+    describe.each(["teacher", "program_manager", "program_admin"])("for %s", (role) => {
+      const coeStudent = () =>
+        makeStudent({ group_user_id: "gu-coe", user_id: "u-coe", program_id: 1, program_name: "JNV CoE", student_program_ids: [1] });
 
-      await renderPage();
+      it("hides the Performance tab at a JNV School whose roster has only NVS students", async () => {
+        await setupViewer(role, {
+          students: [
+            listedStudent(),
+            makeStudent({ group_user_id: "gu-nvs-12", user_id: "u-nvs-12", grade: 12, student_program_ids: [64] }),
+            makeStudent({ group_user_id: "gu-nvs-drop", user_id: "u-nvs-drop", status: "dropout", student_program_ids: [], dropout_program_ids: [64] }),
+          ],
+        });
 
-      expect(within(performance()).getByTestId("performance-tab")).toBeInTheDocument();
-      expect(screen.queryByTestId("nvs-performance-tab")).not.toBeInTheDocument();
+        await renderPage();
+
+        expect(screen.queryByTestId("tab-performance")).not.toBeInTheDocument();
+        expect(screen.getByTestId("tab-enrollment")).toBeInTheDocument();
+      });
+
+      it("keeps the old Performance tab, with no NVS view, at a mixed JNV School", async () => {
+        await setupViewer(role, {
+          schoolOverrides: { centre_program_ids: [1, 64] },
+          students: [listedStudent(), coeStudent()],
+        });
+
+        await renderPage();
+
+        expect(within(performance()).getByTestId("performance-tab")).toBeInTheDocument();
+        expect(screen.queryByTestId("nvs-performance-tab")).not.toBeInTheDocument();
+      });
+
+      it("keeps the Performance tab at a physical-centre School", async () => {
+        await setupViewer(role, {
+          schoolOverrides: { af_school_category: "Punjab CoE", centre_program_ids: [74] },
+          students: [
+            makeStudent({ program_id: 74, program_name: "Punjab CoE", student_program_ids: [74] }),
+          ],
+        });
+
+        await renderPage();
+
+        expect(within(performance()).getByTestId("performance-tab")).toBeInTheDocument();
+      });
     });
 
     it("is not shown at a non-JNV School", async () => {

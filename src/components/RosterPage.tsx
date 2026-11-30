@@ -849,21 +849,35 @@ function testAttendanceContent(
   return show ? <TestAttendanceTab schoolUdise={schoolUdise} schoolCode={scope.school.code} /> : null;
 }
 
+/** A Student in (or dropped from) a Program other than JNV NVS. */
+function inNonNvsProgram(s: RosterStudent): boolean {
+  const ids = [
+    ...(Array.isArray(s.student_program_ids) ? s.student_program_ids : [s.program_id]),
+    ...(s.dropout_program_ids ?? []),
+  ];
+  return ids.some((id) => id != null && Number(id) !== PMU_PROGRAM_ID);
+}
+
 // NVS Performance view audience: NVS Schools only (#553). The same rule as the
 // Test Attendance tab: a School page (never a Centre page) of a JNV School
 // whose roster has at least one Student on the Test Attendance list, for a
 // viewer with `nvs_performance` view. Decided from the roster already loaded
 // here — no extra query. PMU roles get the NVS view as the whole Performance
 // tab; an Admin gets it as the "JNV NVS" program tab (the whole tab when the
-// School has no other program). Other roles keep today's Performance tab.
+// School has no other program). A viewer without `nvs_performance` (teachers,
+// Program Managers, program admins) gets no Performance tab (null) on a School
+// page whose roster has only NVS Students; elsewhere they keep the old tab,
+// whose program list no longer offers JNV NVS to them.
 function performanceContent(
   scope: RosterScope,
   canViewNvs: boolean,
   isPmu: boolean,
-  roster: Array<Parameters<typeof isTestAttendanceStudent>[0]>,
+  roster: RosterStudent[],
   schoolUdise: string,
   lockedProgram: string | undefined,
 ): ReactNode {
+  const nvsOnlyRoster = roster.some(isNvsStudent) && !roster.some(inNonNvsProgram);
+  if (!canViewNvs && scope.kind === "school" && nvsOnlyRoster) return null;
   const showNvs =
     canViewNvs &&
     scope.kind === "school" &&
@@ -1241,7 +1255,8 @@ function visibleRosterTabs({
       id: "performance",
       label: "Performance",
       content: programScoped(content.performance),
-      show: access.performance.canView,
+      // Hidden when RosterPage passes no content (see performanceContent).
+      show: access.performance.canView && content.performance != null,
     },
     // Shown only when RosterPage passes content (see testAttendanceContent).
     {

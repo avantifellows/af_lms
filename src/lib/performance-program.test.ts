@@ -16,6 +16,12 @@ describe("performancePrograms", () => {
     expect(performancePrograms({ role: "program_manager", program_ids: null } as never)).toEqual(new Set());
   });
 
+  it("never gives JNV NVS to a caller without nvs_performance (#553)", () => {
+    for (const role of ["teacher", "program_manager", "program_admin"]) {
+      expect(performancePrograms({ role, program_ids: [1, 64] } as never)).toEqual(new Set(["JNV CoE"]));
+    }
+  });
+
   it("adds the program of each centre seat, as getProgramContextSync does", () => {
     const seated = (program_ids: number[] | null) =>
       ({ role: "teacher", program_ids, scope: { schools: new Set(), centres: new Set([9]), programs: new Set([74]) } }) as never;
