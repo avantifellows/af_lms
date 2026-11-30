@@ -1,12 +1,13 @@
 // Warehouse reads for the NVS Performance tab (#553, ADR 0016). Server-only
 // (BigQuery). Every read is parameterised and bound to the program label
-// "JNV NVS" and the year's quiz ids (`test_id` = `session.platform_id`); the
-// year read is also bound to the School. Never: a submitted-only filter
+// "JNV NVS" and the year's (or a month's) quiz ids (`test_id` =
+// `session.platform_id`); the School reads are also bound to the School.
+// Never: a submitted-only filter
 // (opened-not-submitted attempts count), the `percentage` column (it floors
 // negative scores to 0), or the `academic_year` column (the year's Papers
 // come from the `session` rule, ADR 0014).
 //
-// Both reads are cached for 60 seconds per School (the year read) and set of
+// Every read is cached for 60 seconds per School (the School reads) and set of
 // quiz ids, so several viewers and Retry don't multiply warehouse queries.
 
 import { createHash } from "node:crypto";
@@ -14,9 +15,12 @@ import { createHash } from "node:crypto";
 import { getBigQueryClient } from "@/lib/bigquery";
 import { PMU_PROGRAM_ID, PROGRAM_ID_TO_LABEL } from "@/lib/constants";
 import { ttlCache } from "@/lib/ttl-cache";
-import type { NvsMeasures } from "@/types/nvs-performance";
+import type { NvsChapterPriority, NvsMeasures } from "@/types/nvs-performance";
 
 const RESULTS_TABLE = "`avantifellows.production_dbt_final.fact_student_test_results_overall`";
+const CHAPTER_RESULTS_TABLE = "`avantifellows.production_dbt_final.fact_student_test_results_chapter_level`";
+const QUESTION_RESULTS_TABLE = "`avantifellows.production_dbt_final.fact_student_test_results_question_level`";
+const CURRICULUM_CHAPTER_TABLE = "`avantifellows.production_dbt_final.dim_chapter_curriculum`";
 
 /** The warehouse `student_program` of JNV NVS students. */
 const NVS_PROGRAM_LABEL = PROGRAM_ID_TO_LABEL[PMU_PROGRAM_ID];
@@ -61,10 +65,25 @@ function toNumber(value: unknown): number | null {
 }
 
 /** Correct + wrong + partially correct; null when none of them is known. */
-function attemptedOf(row: YearRow): number | null {
+function attemptedOf(row: Pick<YearRow, "num_correct" | "num_wrong" | "num_partially_correct">): number | null {
   const parts = [row.num_correct, row.num_wrong, row.num_partially_correct].map(toNumber);
   if (parts.every((part) => part == null)) return null;
   return parts.reduce<number>((sum, part) => sum + (part ?? 0), 0);
+}
+
+/** A row's raw figures, with the time given. */
+function measuresOf(
+  row: Pick<YearRow, "marks" | "max_marks" | "num_correct" | "num_wrong" | "num_partially_correct" | "questions">,
+  timeSpent: number | null,
+): NvsMeasures {
+  return {
+    marks: toNumber(row.marks),
+    maxMarks: toNumber(row.max_marks),
+    correct: toNumber(row.num_correct),
+    attempted: attemptedOf(row),
+    questions: toNumber(row.questions),
+    timeSpent,
+  };
 }
 
 /**
@@ -109,14 +128,7 @@ async function readYear(udise: string, quizIds: string[]): Promise<NvsResultRow[
     quizId: String(row.quiz_id),
     section: String(row.section ?? ""),
     submitted: row.has_quiz_ended ?? null,
-    measures: {
-      marks: toNumber(row.marks),
-      maxMarks: toNumber(row.max_marks),
-      correct: toNumber(row.num_correct),
-      attempted: attemptedOf(row),
-      questions: toNumber(row.questions),
-      timeSpent: toNumber(row.time_spent),
-    },
+    measures: measuresOf(row, toNumber(row.time_spent)),
     name: row.name?.trim() || null,
     grade: toNumber(row.grade),
     stream: row.stream ?? null,
@@ -159,4 +171,175 @@ export function readResultsAvailable(quizIds: string[]): Promise<string[]> {
   const quizzes = sortedUnique(quizIds);
   if (quizzes.length === 0) return Promise.resolve([]);
   return cachedAvailable(digest(quizzes), () => readQuizIdsWithResults(quizzes));
+}
+
+/** One student × quiz × subject × chapter row of the month's chapter read. */
+export interface NvsChapterRow {
+  userId: string;
+  quizId: string;
+  section: string;
+  chapter: string;
+  /** `has_quiz_ended`: null when the warehouse does not know. */
+  submitted: boolean | null;
+  /** `timeSpent` is always null here: the chapter table carries no time; it comes from the questions. */
+  measures: NvsMeasures;
+  priority: NvsChapterPriority;
+  /** Whether the chapter resolves to a curriculum chapter (`dim_chapter_curriculum`). */
+  curriculumChapter: boolean;
+}
+
+/** One student × quiz × question row of the month's question read. */
+export interface NvsQuestionRow {
+  userId: string;
+  quizId: string;
+  section: string;
+  chapter: string | null;
+  questionId: string | null;
+  /** 0-based place of the question in the paper; null when unknown. */
+  position: number | null;
+  answered: boolean;
+  correct: boolean;
+  /** Seconds; null when unknown. */
+  timeSpent: number | null;
+  submitted: boolean | null;
+}
+
+interface ChapterRow {
+  user_id: string;
+  quiz_id: string;
+  section: string | null;
+  chapter: string | null;
+  marks: unknown;
+  max_marks: unknown;
+  num_correct: unknown;
+  num_wrong: unknown;
+  num_partially_correct: unknown;
+  questions: unknown;
+  has_quiz_ended: boolean | null;
+  priority_engineering: string | null;
+  priority_medical: string | null;
+  curriculum_chapter: boolean | null;
+}
+
+interface QuestionRow {
+  user_id: string;
+  quiz_id: string;
+  section: string | null;
+  chapter: string | null;
+  question_id?: string | null;
+  position: unknown;
+  is_answered: boolean | null;
+  is_correct: unknown;
+  time_spent: unknown;
+  has_quiz_ended: boolean | null;
+}
+
+const textOrNull = (value: string | null | undefined) => value?.trim() || null;
+
+/**
+ * The School's JNV NVS chapter results on a month's Papers: one row per
+ * student, quiz id, subject and chapter. Chapter priority is the curriculum's
+ * engineering / medical priority (the chapter table has no generic `priority`
+ * column). Throws when the warehouse can't be read.
+ */
+async function readChapters(udise: string, quizIds: string[]): Promise<NvsChapterRow[]> {
+  const [rows] = await getBigQueryClient().query({
+    query: `
+      WITH curriculum AS (SELECT DISTINCT pk_chapter_id FROM ${CURRICULUM_CHAPTER_TABLE})
+      SELECT CAST(c.enrollment_user_id AS STRING) AS user_id,
+             CAST(c.test_id AS STRING) AS quiz_id,
+             TRIM(c.section) AS section,
+             TRIM(c.chapter_name) AS chapter,
+             c.marks_scored AS marks,
+             c.max_marks_possible AS max_marks,
+             c.num_correct,
+             c.num_wrong,
+             c.num_partially_correct,
+             c.total_questions AS questions,
+             c.has_quiz_ended,
+             c.priority_engineering,
+             c.priority_medical,
+             EXISTS (
+               SELECT 1 FROM UNNEST(SPLIT(c.chapter_id, ',')) AS id
+                 JOIN curriculum k ON k.pk_chapter_id = TRIM(id)
+             ) AS curriculum_chapter
+        FROM ${CHAPTER_RESULTS_TABLE} c
+       WHERE c.student_school_udise_code = @udise
+         AND c.student_program = @program
+         AND CAST(c.test_id AS STRING) IN UNNEST(@quizIds)
+         AND c.enrollment_user_id IS NOT NULL
+         AND c.section IS NOT NULL
+         AND c.chapter_name IS NOT NULL
+    `,
+    params: { udise, program: NVS_PROGRAM_LABEL, quizIds },
+    types: { udise: "STRING", program: "STRING", quizIds: ["STRING"] },
+  });
+  return (rows as ChapterRow[]).map((row) => ({
+    userId: String(row.user_id),
+    quizId: String(row.quiz_id),
+    section: String(row.section ?? ""),
+    chapter: String(row.chapter ?? ""),
+    submitted: row.has_quiz_ended ?? null,
+    measures: measuresOf(row, null),
+    priority: { engineering: textOrNull(row.priority_engineering), medical: textOrNull(row.priority_medical) },
+    curriculumChapter: row.curriculum_chapter === true,
+  }));
+}
+
+/**
+ * The School's JNV NVS answers on a month's Papers: one row per student, quiz
+ * id and question. Throws when the warehouse can't be read.
+ */
+async function readQuestions(udise: string, quizIds: string[]): Promise<NvsQuestionRow[]> {
+  const [rows] = await getBigQueryClient().query({
+    query: `
+      SELECT CAST(enrollment_user_id AS STRING) AS user_id,
+             CAST(test_id AS STRING) AS quiz_id,
+             TRIM(section) AS section,
+             TRIM(chapter_name) AS chapter,
+             question_id,
+             question_position_index AS position,
+             is_answered,
+             is_correct,
+             time_spent,
+             has_quiz_ended
+        FROM ${QUESTION_RESULTS_TABLE}
+       WHERE student_school_udise_code = @udise
+         AND student_program = @program
+         AND CAST(test_id AS STRING) IN UNNEST(@quizIds)
+         AND enrollment_user_id IS NOT NULL
+         AND question_id IS NOT NULL
+    `,
+    params: { udise, program: NVS_PROGRAM_LABEL, quizIds },
+    types: { udise: "STRING", program: "STRING", quizIds: ["STRING"] },
+  });
+  return (rows as QuestionRow[]).map((row) => ({
+    userId: String(row.user_id),
+    quizId: String(row.quiz_id),
+    section: String(row.section ?? ""),
+    chapter: textOrNull(row.chapter),
+    questionId: row.question_id == null ? null : String(row.question_id),
+    position: toNumber(row.position),
+    answered: row.is_answered === true,
+    correct: toNumber(row.is_correct) === 1,
+    timeSpent: toNumber(row.time_spent),
+    submitted: row.has_quiz_ended ?? null,
+  }));
+}
+
+const cachedChapters = ttlCache<NvsChapterRow[]>(60 * 1000);
+const cachedQuestions = ttlCache<NvsQuestionRow[]>(60 * 1000);
+
+/** The School's chapter results on these quiz ids, cached for 60 seconds per School and set of quiz ids. */
+export function readSchoolChapterResults(udise: string, quizIds: string[]): Promise<NvsChapterRow[]> {
+  const quizzes = sortedUnique(quizIds);
+  if (quizzes.length === 0) return Promise.resolve([]);
+  return cachedChapters(`${udise}:${digest(quizzes)}`, () => readChapters(udise, quizzes));
+}
+
+/** The School's answers on these quiz ids, cached for 60 seconds per School and set of quiz ids. */
+export function readSchoolQuestionResults(udise: string, quizIds: string[]): Promise<NvsQuestionRow[]> {
+  const quizzes = sortedUnique(quizIds);
+  if (quizzes.length === 0) return Promise.resolve([]);
+  return cachedQuestions(`${udise}:${digest(quizzes)}`, () => readQuestions(udise, quizzes));
 }

@@ -147,3 +147,47 @@ export interface NvsPerformanceResponse {
   /** When the server built the response (UTC ISO). */
   serverTime: string;
 }
+
+/** A chapter's priority from the curriculum (such as "High"); null when not set. */
+export interface NvsChapterPriority {
+  engineering: string | null;
+  medical: string | null;
+}
+
+/**
+ * One student's result on one chapter of a Paper (the counted-once attempt).
+ * Only Papers whose chapters are curriculum chapters have chapter rows.
+ * `timeSpent` is the sum of the chapter's per-question time.
+ */
+export interface NvsChapterResult extends NvsMeasures {
+  userId: string;
+  paperKey: string;
+  subject: string;
+  chapter: string;
+  /** The chapter's place in the Paper: the number of its first question; null when unknown. */
+  chapterOrder: number | null;
+  priority: NvsChapterPriority;
+}
+
+/** One question of a Paper at the School: how many students took the test, and how they answered it. */
+export interface NvsQuestionResult {
+  paperKey: string;
+  subject: string;
+  /** Null on a Paper with no chapter level. */
+  chapter: string | null;
+  /** 1-based; null when the warehouse doesn't know the question's place. */
+  questionNumber: number | null;
+  tookTest: number;
+  correct: number;
+  /** Answered and not fully correct (a partly correct answer counts here). */
+  incorrect: number;
+  notAttempted: number;
+}
+
+/** `GET /api/school/[udise]/nvs-performance/months/[month]`: chapter and question detail of a month's Papers. */
+export interface NvsMonthResponse {
+  /** `YYYY-MM`. */
+  month: string;
+  chapters: NvsChapterResult[];
+  questions: NvsQuestionResult[];
+}

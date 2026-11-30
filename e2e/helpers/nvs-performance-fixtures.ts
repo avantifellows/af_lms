@@ -1,4 +1,11 @@
-import type { NvsMeasures, NvsPaperStatus, NvsPerformancePaper, NvsPerformanceResponse } from "../../src/types/nvs-performance";
+import type {
+  NvsChapterResult,
+  NvsMeasures,
+  NvsMonthResponse,
+  NvsPaperStatus,
+  NvsPerformancePaper,
+  NvsPerformanceResponse,
+} from "../../src/types/nvs-performance";
 
 // NVS Performance tab (#553) fixture. The e2e server cannot read the
 // warehouse, so the spec answers the read route in the browser with these
@@ -74,4 +81,50 @@ export const NVS_PERFORMANCE_EMPTY_RESPONSE: NvsPerformanceResponse = {
   ...NVS_PERFORMANCE_RESPONSE,
   papers: [NOV_NDA],
   results: [],
+};
+
+/** A month with no chapter or question detail. */
+export const emptyMonthDetail = (month: string): NvsMonthResponse => ({ month, chapters: [], questions: [] });
+
+const NOV_CLAT = paper("2026-11", "CLAT", 12, "no_attempts");
+
+/** The year above with a November Grade 12 CLAT Paper that nobody at the School opened. */
+export const NVS_PERFORMANCE_BY_PAPER_RESPONSE: NvsPerformanceResponse = {
+  ...NVS_PERFORMANCE_RESPONSE,
+  papers: [...NVS_PERFORMANCE_RESPONSE.papers, NOV_CLAT],
+};
+
+const chapter = (userId: string, paperKey: string, subject: string, name: string, marks: number, maxMarks: number): NvsChapterResult => ({
+  userId,
+  paperKey,
+  subject,
+  chapter: name,
+  marks,
+  maxMarks,
+  correct: null,
+  attempted: null,
+  questions: null,
+  timeSpent: null,
+  chapterOrder: null,
+  priority: { engineering: null, medical: null },
+});
+
+/**
+ * November's chapter detail.
+ * JEE: Kinematics (0/12 + 6/12) / 2 = 25%; Optics (−1/4 + 1/4) / 2 = 0% (to
+ * focus on); Atoms 49/250 = 19.6% → "20%", not under 20% → "1 of 3".
+ * NEET: Cells 1/10 = 10% (to focus on); Plants 9/10 = 90% → "1 of 2".
+ */
+export const NVS_NOVEMBER_DETAIL: NvsMonthResponse = {
+  month: "2026-11",
+  chapters: [
+    chapter("asha", NOV_JEE.key, "Physics", "Kinematics", 0, 12),
+    chapter("bala", NOV_JEE.key, "Physics", "Kinematics", 6, 12),
+    chapter("asha", NOV_JEE.key, "Physics", "Optics", -1, 4),
+    chapter("bala", NOV_JEE.key, "Physics", "Optics", 1, 4),
+    chapter("asha", NOV_JEE.key, "Chemistry", "Atoms", 49, 250),
+    chapter("chitra", NOV_NEET.key, "Biology", "Cells", 1, 10),
+    chapter("chitra", NOV_NEET.key, "Biology", "Plants", 9, 10),
+  ],
+  questions: [],
 };

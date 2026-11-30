@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  byPaperRows,
   defaultMonth,
   durationText,
   monthTiles,
@@ -10,7 +11,9 @@ import {
   scopeLine,
 } from "@/lib/nvs-performance-rules";
 import type {
+  NvsChapterResult,
   NvsMeasures,
+  NvsMonthResponse,
   NvsPaperResult,
   NvsPaperStatus,
   NvsPerformancePaper,
@@ -230,5 +233,104 @@ describe("scopeLine", () => {
   it("follows the Grade filter", () => {
     expect(scopeLine(NOVEMBER.papers, "2026-11", 12)).toBe("November · 1 paper · Grade 12");
     expect(scopeLine(NOVEMBER.papers, "2026-11", 11)).toBe("November · 1 paper · Grade 11 · 1 more paper waiting for results");
+  });
+});
+
+// One student's chapter row on a Paper (only marks and maximum matter to By paper).
+const chapterResult = (userId: string, paperKey: string, subject: string, chapter: string, marks: number, maxMarks: number): NvsChapterResult => ({
+  userId,
+  paperKey,
+  subject,
+  chapter,
+  ...measures({ marks, maxMarks }),
+  chapterOrder: null,
+  priority: { engineering: null, medical: null },
+});
+
+const monthDetail = (chapters: NvsChapterResult[]): NvsMonthResponse => ({ month: "2026-11", chapters, questions: [] });
+
+describe("byPaperRows (By paper)", () => {
+  it("lists every Paper of the month, with a status row for one nobody here opened or still waiting", () => {
+    const NOV_CLAT = paper("2026-11", "G12 CLAT", 12, "no_attempts");
+    const data = response({ ...NOVEMBER, papers: [...NOVEMBER.papers, NOV_CLAT] });
+
+    const rows = byPaperRows(data, "2026-11", "all", null);
+
+    expect(rows.map((row) => [row.label, row.status])).toEqual([
+      ["Grade 11 · G11 JEE", "results"],
+      ["Grade 12 · G12 NEET", "results"],
+      ["Grade 11 · G11 NDA", "awaiting_results"],
+      ["Grade 12 · G12 CLAT", "no_attempts"],
+    ]);
+    expect(rows[2]).toMatchObject({ attempted: 0, score: null, accuracy: null, attemptRate: null, timeSpent: null, struggled: 0, chapters: null });
+  });
+
+  it("lists a Paper of two sessions once", () => {
+    const merged = paper("2026-11", "G11 JEE", 11, "results", ["nov-a", "nov-b"]);
+
+    expect(byPaperRows(response({ papers: [merged] }), "2026-11", "all", null)).toHaveLength(1);
+  });
+
+  it("narrows to the chosen grade", () => {
+    expect(byPaperRows(NOVEMBER, "2026-11", 12, null).map((row) => row.paperKey)).toEqual([NOV_NEET.key]);
+  });
+
+  it("gives each Paper's own figures", () => {
+    const [jee] = byPaperRows(NOVEMBER, "2026-11", "all", null);
+
+    expect(jee).toMatchObject({
+      paperKey: NOV_JEE.key,
+      attempted: 2, // A and B (B opened without submitting)
+      score: expect.closeTo(0.26, 10), // (−3/300 + 159/300) / 2 = 156/600
+      accuracy: expect.closeTo(0.45, 10), // (12/40 + 30/50) / 2
+      attemptRate: expect.closeTo(0.6, 10), // (40/75 + 50/75) / 2
+      timeSpent: 5400, // (3600 + 7200) / 2
+    });
+  });
+
+  it("counts Struggled: opened and marks 0 or below, submitted or not", () => {
+    const data = response({
+      papers: [NOV_JEE],
+      results: [
+        result("zero", NOV_JEE.key, { marks: 0, maxMarks: 300 }),
+        result("negative", NOV_JEE.key, { marks: -4, maxMarks: 300 }),
+        result("open-zero", NOV_JEE.key, { marks: 0, maxMarks: 300 }, false),
+        result("open-scored", NOV_JEE.key, { marks: 30, maxMarks: 300 }, false),
+        result("scored", NOV_JEE.key, { marks: 1, maxMarks: 300 }),
+      ],
+    });
+
+    const [row] = byPaperRows(data, "2026-11", "all", null);
+
+    // zero, negative and open-zero: "3 of 5".
+    expect([row.struggled, row.attempted]).toEqual([3, 5]);
+  });
+
+  it("counts Chapters to focus on by the School average under 20%, decided on the rounded value", () => {
+    const detail = monthDetail([
+      // Optics: (97/250 + 0/250) / 2 = 0.194 → "19%": to focus on.
+      chapterResult("A", NOV_JEE.key, "Physics", "Optics", 97, 250),
+      chapterResult("B", NOV_JEE.key, "Physics", "Optics", 0, 250),
+      // Waves: 49/250 = 0.196 → "20%": not.
+      chapterResult("A", NOV_JEE.key, "Physics", "Waves", 49, 250),
+      // Heat: (1/4 + 3/4) / 2 = 50%: not.
+      chapterResult("A", NOV_JEE.key, "Physics", "Heat", 1, 4),
+      chapterResult("B", NOV_JEE.key, "Physics", "Heat", 3, 4),
+      // Optics in Chemistry is another chapter: 0% → to focus on.
+      chapterResult("A", NOV_JEE.key, "Chemistry", "Optics", 0, 4),
+    ]);
+
+    const [jee] = byPaperRows(NOVEMBER, "2026-11", "all", detail);
+
+    expect(jee.chapters).toEqual({ toFocusOn: 2, total: 4 });
+  });
+
+  it("shows no chapter count for a Paper whose questions carry no chapter", () => {
+    const detail = monthDetail([chapterResult("A", NOV_JEE.key, "Physics", "Optics", 0, 4)]);
+
+    const rows = byPaperRows(NOVEMBER, "2026-11", "all", detail);
+
+    // NEET has results, but no chapter rows.
+    expect(rows.find((row) => row.paperKey === NOV_NEET.key)?.chapters).toBeNull();
   });
 });

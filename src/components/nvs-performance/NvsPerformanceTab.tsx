@@ -6,14 +6,18 @@
 // module. A failed load shows an error with Retry, never zeros.
 //
 // It opens on the latest month with results, whole school. View state
-// (period, Grade filter) is component state, not the URL.
+// (period, Grade filter) is component state, not the URL. A month's chapter
+// and question detail loads from its own route when first needed, and is then
+// kept for the tab's life.
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
+import ByPaperTable, { type MonthDetailStatus } from "@/components/nvs-performance/ByPaperTable";
 import MonthTiles from "@/components/nvs-performance/MonthTiles";
 import { Button, Card } from "@/components/ui";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import {
+  byPaperRows,
   defaultMonth,
   monthName,
   monthTiles,
@@ -21,7 +25,7 @@ import {
   scopeLine,
   type NvsGradeFilter,
 } from "@/lib/nvs-performance-rules";
-import type { NvsPerformanceResponse } from "@/types/nvs-performance";
+import type { NvsMonthResponse, NvsPerformanceResponse } from "@/types/nvs-performance";
 
 type LoadState =
   | { status: "loading" }
@@ -64,6 +68,50 @@ function useNvsPerformance(schoolUdise: string) {
   return { state, retry };
 }
 
+type MonthDetailState = { status: "loading" } | { status: "failed" } | { status: "loaded"; data: NvsMonthResponse };
+
+/**
+ * A month's chapter and question detail, loaded when first asked for and kept
+ * for the tab's life; a failed month can be asked for again. A School change
+ * or an unmount aborts the requests in flight.
+ */
+function useMonthDetails(schoolUdise: string) {
+  const [details, setDetails] = useState<Record<string, MonthDetailState>>({});
+  const requests = useRef(new Map<string, AbortController>());
+
+  useEffect(() => {
+    const inFlight = requests.current;
+    return () => {
+      for (const controller of inFlight.values()) controller.abort();
+      inFlight.clear();
+      setDetails({});
+    };
+  }, [schoolUdise]);
+
+  const load = useCallback(
+    (month: string, again = false) => {
+      if (requests.current.has(month) && !again) return;
+      const controller = new AbortController();
+      requests.current.set(month, controller);
+      setDetails((current) => ({ ...current, [month]: { status: "loading" } }));
+      fetch(`/api/school/${encodeURIComponent(schoolUdise)}/nvs-performance/months/${encodeURIComponent(month)}`, {
+        signal: controller.signal,
+      })
+        .then((response) => {
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          return response.json() as Promise<NvsMonthResponse>;
+        })
+        .then((data) => setDetails((current) => ({ ...current, [month]: { status: "loaded", data } })))
+        .catch(() => {
+          if (!controller.signal.aborted) setDetails((current) => ({ ...current, [month]: { status: "failed" } }));
+        });
+    },
+    [schoolUdise],
+  );
+
+  return { details, load };
+}
+
 function Header() {
   return (
     <div className="space-y-1">
@@ -79,12 +127,17 @@ function Header() {
   );
 }
 
-function LoadedView({ data }: { data: NvsPerformanceResponse }) {
+function LoadedView({ data, schoolUdise }: { data: NvsPerformanceResponse; schoolUdise: string }) {
   const months = monthsWithResults(data.papers);
   // Null until the viewer picks a month: the latest month with results.
   const [picked, setPicked] = useState<string | null>(null);
   const [grade, setGrade] = useState<NvsGradeFilter>("all");
   const month = picked && months.includes(picked) ? picked : defaultMonth(data.papers);
+  const { details, load } = useMonthDetails(schoolUdise);
+
+  useEffect(() => {
+    if (month != null) load(month);
+  }, [month, load]);
 
   if (month == null) {
     return (
@@ -107,8 +160,27 @@ function LoadedView({ data }: { data: NvsPerformanceResponse }) {
       />
       <p className="text-sm font-medium text-text-primary">{scopeLine(data.papers, month, grade)}</p>
       <MonthTiles tiles={monthTiles(data, month, grade)} />
+      <MonthByPaper data={data} month={month} grade={grade} detail={details[month]} onRetry={() => load(month, true)} />
     </div>
   );
+}
+
+function MonthByPaper({
+  data,
+  month,
+  grade,
+  detail,
+  onRetry,
+}: {
+  data: NvsPerformanceResponse;
+  month: string;
+  grade: NvsGradeFilter;
+  detail: MonthDetailState | undefined;
+  onRetry: () => void;
+}) {
+  const status: MonthDetailStatus = detail?.status ?? "loading";
+  const rows = byPaperRows(data, month, grade, detail?.status === "loaded" ? detail.data : null);
+  return <ByPaperTable rows={rows} detail={status} onRetryDetail={onRetry} />;
 }
 
 export default function NvsPerformanceTab({ schoolUdise }: { schoolUdise: string }) {
@@ -126,7 +198,7 @@ export default function NvsPerformanceTab({ schoolUdise }: { schoolUdise: string
           </Button>
         </div>
       )}
-      {state.status === "loaded" && <LoadedView data={state.data} />}
+      {state.status === "loaded" && <LoadedView data={state.data} schoolUdise={schoolUdise} />}
     </div>
   );
 }

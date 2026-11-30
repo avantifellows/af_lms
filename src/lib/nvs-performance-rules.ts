@@ -7,13 +7,17 @@
 import { countedOnceAttempt } from "@/lib/nvs-paper-series";
 import { testAttendanceFrom } from "@/lib/test-attendance-rules";
 import type {
+  NvsChapterPriority,
+  NvsChapterResult,
   NvsEnrolled,
   NvsMeasures,
+  NvsMonthResponse,
   NvsPaperResult,
   NvsPaperStatus,
   NvsPerformancePaper,
   NvsPerformanceResponse,
   NvsPerformanceStudent,
+  NvsQuestionResult,
   Paper,
 } from "@/types/nvs-performance";
 import type { PaperWindow, TestSet } from "@/types/test-attendance";
@@ -78,6 +82,170 @@ export function paperResultsFrom(papers: Paper[], rows: NvsResultRowInput[]): Nv
     }
   }
   return results;
+}
+
+/** One student × quiz × subject × chapter row of the warehouse month chapter read. */
+export interface NvsChapterRowInput {
+  userId: string;
+  quizId: string;
+  section: string;
+  chapter: string;
+  submitted: boolean | null;
+  measures: NvsMeasures;
+  priority: NvsChapterPriority;
+  curriculumChapter: boolean;
+}
+
+/** One student × quiz × question row of the warehouse month question read. */
+export interface NvsQuestionRowInput {
+  userId: string;
+  quizId: string;
+  section: string;
+  chapter: string | null;
+  questionId: string | null;
+  position: number | null;
+  answered: boolean;
+  correct: boolean;
+  timeSpent: number | null;
+  submitted: boolean | null;
+}
+
+/** Nulls last; otherwise ascending. */
+const byNullableNumber = (a: number | null, b: number | null) =>
+  a == null ? (b == null ? 0 : 1) : b == null ? -1 : a - b;
+
+type PaperOfQuiz = ReadonlyMap<string, Paper>;
+type Attempt = { userId: string; quizId: string; submitted: boolean | null };
+
+/** `user|quiz` of each student's counted-once attempt on each Paper (the submitted one; else the later session's). */
+function countedAttempts(papers: Paper[], paperOfQuiz: PaperOfQuiz, rows: Attempt[]): Set<string> {
+  // paper key → user id → quiz id → submitted.
+  const attempts = new Map<string, Map<string, Map<string, boolean>>>();
+  for (const row of rows) {
+    const paper = paperOfQuiz.get(row.quizId);
+    if (!paper) continue;
+    const users = attempts.get(paper.key) ?? new Map<string, Map<string, boolean>>();
+    const quizzes = users.get(row.userId) ?? new Map<string, boolean>();
+    quizzes.set(row.quizId, quizzes.get(row.quizId) === true || row.submitted === true);
+    users.set(row.userId, quizzes);
+    attempts.set(paper.key, users);
+  }
+  const counted = new Set<string>();
+  for (const paper of papers) {
+    for (const [userId, quizzes] of attempts.get(paper.key) ?? []) {
+      const chosen = countedOnceAttempt(paper, [...quizzes].map(([quizId, submitted]) => ({ quizId, submitted })));
+      if (chosen) counted.add(`${userId}|${chosen.quizId}`);
+    }
+  }
+  return counted;
+}
+
+const chapterKey = (paperKey: string, subject: string, chapter: string | null) => `${paperKey}|${subject}|${chapter}`;
+
+/** Each chapter's first question (0-based) and each student's time on it, from the counted answers. */
+function chapterPlaceAndTime(answers: NvsQuestionRowInput[], paperOfQuiz: PaperOfQuiz) {
+  const firstPosition = new Map<string, number>();
+  const time = new Map<string, number>();
+  for (const answer of answers) {
+    const key = chapterKey(paperOfQuiz.get(answer.quizId)!.key, answer.section, answer.chapter);
+    if (answer.position != null) firstPosition.set(key, Math.min(firstPosition.get(key) ?? Infinity, answer.position));
+    if (answer.timeSpent != null) {
+      const userKey = `${answer.userId}|${key}`;
+      time.set(userKey, (time.get(userKey) ?? 0) + answer.timeSpent);
+    }
+  }
+  return { firstPosition, time };
+}
+
+/** Each question once per Paper (keyed by its place, else its id), with how the counted students answered it. */
+function questionCounts(
+  answers: NvsQuestionRowInput[],
+  paperOfQuiz: PaperOfQuiz,
+  chapterPapers: ReadonlySet<string>,
+): NvsQuestionResult[] {
+  const questions = new Map<string, NvsQuestionResult>();
+  for (const answer of answers) {
+    const paperKey = paperOfQuiz.get(answer.quizId)!.key;
+    const key = `${paperKey}|${answer.position != null ? `#${answer.position}` : `id:${answer.questionId}`}`;
+    const question = questions.get(key) ?? {
+      paperKey,
+      subject: answer.section,
+      chapter: chapterPapers.has(paperKey) ? answer.chapter : null,
+      questionNumber: answer.position == null ? null : answer.position + 1,
+      tookTest: 0,
+      correct: 0,
+      incorrect: 0,
+      notAttempted: 0,
+    };
+    question.tookTest += 1;
+    if (!answer.answered) question.notAttempted += 1;
+    else if (answer.correct) question.correct += 1;
+    else question.incorrect += 1;
+    questions.set(key, question);
+  }
+  return [...questions.values()];
+}
+
+/**
+ * A month's chapter and question detail: for each student and Paper only the
+ * counted-once attempt (the submitted one; if both or neither, the later
+ * session's), opened-not-submitted included. A Paper has a chapter level only
+ * when one of its chapters is a curriculum chapter (data-driven; today CA,
+ * CLAT, NDA and CUET papers carry none): other Papers get no chapter rows and
+ * their questions no chapter. A chapter's time is the sum of its questions'
+ * time; its order is the number of its first question.
+ */
+export function monthDetailFrom(
+  month: string,
+  papers: Paper[],
+  chapterRows: NvsChapterRowInput[],
+  questionRows: NvsQuestionRowInput[],
+): NvsMonthResponse {
+  const monthPapers = papers.filter((paper) => paper.month === month);
+  const paperOfQuiz: PaperOfQuiz = new Map(monthPapers.flatMap((paper) => paper.sessions.map((s) => [s.quizId, paper] as const)));
+  const paperIndex = new Map(monthPapers.map((paper, index) => [paper.key, index]));
+  const counted = countedAttempts(monthPapers, paperOfQuiz, [...chapterRows, ...questionRows]);
+  const isCounted = (row: Attempt) => paperOfQuiz.has(row.quizId) && counted.has(`${row.userId}|${row.quizId}`);
+  const chapterPapers = new Set(
+    chapterRows.filter((row) => row.curriculumChapter).flatMap((row) => paperOfQuiz.get(row.quizId)?.key ?? []),
+  );
+  const answers = questionRows.filter(isCounted);
+  const { firstPosition, time } = chapterPlaceAndTime(answers, paperOfQuiz);
+
+  const firstSeen = new Map<string, number>();
+  const chapters: NvsChapterResult[] = chapterRows
+    .filter((row) => isCounted(row) && chapterPapers.has(paperOfQuiz.get(row.quizId)!.key))
+    .map((row) => {
+      if (!firstSeen.has(row.userId)) firstSeen.set(row.userId, firstSeen.size);
+      const paperKey = paperOfQuiz.get(row.quizId)!.key;
+      const key = chapterKey(paperKey, row.section, row.chapter);
+      const first = firstPosition.get(key);
+      return {
+        userId: row.userId,
+        paperKey,
+        subject: row.section,
+        chapter: row.chapter,
+        ...row.measures,
+        timeSpent: time.get(`${row.userId}|${key}`) ?? null,
+        chapterOrder: first == null ? null : first + 1,
+        priority: row.priority,
+      };
+    });
+  const paperOrder = (a: { paperKey: string }, b: { paperKey: string }) =>
+    paperIndex.get(a.paperKey)! - paperIndex.get(b.paperKey)!;
+
+  return {
+    month,
+    chapters: chapters.sort(
+      (a, b) =>
+        paperOrder(a, b) ||
+        firstSeen.get(a.userId)! - firstSeen.get(b.userId)! ||
+        byNullableNumber(a.chapterOrder, b.chapterOrder),
+    ),
+    questions: questionCounts(answers, paperOfQuiz, chapterPapers).sort(
+      (a, b) => paperOrder(a, b) || byNullableNumber(a.questionNumber, b.questionNumber),
+    ),
+  };
 }
 
 /**
@@ -235,6 +403,16 @@ function mean(values: (number | null)[]): number | null {
   return known.length === 0 ? null : known.reduce((sum, value) => sum + value, 0) / known.length;
 }
 
+/** A group's figures: the mean over its student × Paper rows of each student's value. */
+function groupFigures(rows: NvsPaperResult[]): Pick<NvsMonthTiles, "score" | "accuracy" | "attemptRate" | "timeSpent"> {
+  return {
+    score: mean(rows.map((result) => scoreOf(result.overall))),
+    accuracy: mean(rows.map((result) => accuracyOf(result.overall))),
+    attemptRate: mean(rows.map((result) => attemptRateOf(result.overall))),
+    timeSpent: mean(rows.map((result) => result.overall.timeSpent)),
+  };
+}
+
 /**
  * The whole-school tiles for a month: every Paper with results that month (in
  * the grade, when one is chosen), each student × Paper counted once. Group
@@ -254,14 +432,77 @@ export function monthTiles(
   for (const group of data.enrolled) {
     if (group.month === month && inGrade(group.grade, grade)) group.userIds.forEach((userId) => base.add(userId));
   }
-  return {
-    attempted: attempted.size,
-    base: base.size,
-    score: mean(rows.map((result) => scoreOf(result.overall))),
-    accuracy: mean(rows.map((result) => accuracyOf(result.overall))),
-    attemptRate: mean(rows.map((result) => attemptRateOf(result.overall))),
-    timeSpent: mean(rows.map((result) => result.overall.timeSpent)),
-  };
+  return { attempted: attempted.size, base: base.size, ...groupFigures(rows) };
+}
+
+/** Under 20%, decided on the shown, rounded value (19.6% → "20%" is not; 19.4% → "19%" is). */
+function isUnder20(share: number | null): boolean {
+  return share != null && Number.isFinite(share) && Math.round(share * 100) < 20;
+}
+
+/** Struggled on one Paper: opened it and scored marks 0 or below, submitted or not. */
+function struggled(result: NvsPaperResult): boolean {
+  return result.overall.marks != null && result.overall.marks <= 0;
+}
+
+/** One row of the By paper table (PF-C1). Shares are fractions; time in seconds; null = no value. */
+export interface NvsByPaperRow {
+  paperKey: string;
+  /** "Grade 12 · JEE". */
+  label: string;
+  status: NvsPaperStatus;
+  /** Students with a result on the Paper (opened, submitted or not). */
+  attempted: number;
+  score: number | null;
+  accuracy: number | null;
+  attemptRate: number | null;
+  /** Mean Time spent, seconds. */
+  timeSpent: number | null;
+  /** "4 of 15"; null when the Paper has no chapter level or the month's detail isn't loaded. */
+  chapters: { toFocusOn: number; total: number } | null;
+  /** Students who Struggled on it, of `attempted`. */
+  struggled: number;
+}
+
+/** Chapters to focus on (School average under 20%, rounded) of the Paper's chapters; null when it has none. */
+function chapterCount(detail: NvsMonthResponse, paperKey: string): NvsByPaperRow["chapters"] {
+  const scores = new Map<string, (number | null)[]>();
+  for (const row of detail.chapters) {
+    if (row.paperKey !== paperKey) continue;
+    const key = `${row.subject}|${row.chapter}`;
+    scores.set(key, [...(scores.get(key) ?? []), scoreOf(row)]);
+  }
+  if (scores.size === 0) return null;
+  const toFocusOn = [...scores.values()].filter((values) => isUnder20(mean(values))).length;
+  return { toFocusOn, total: scores.size };
+}
+
+/**
+ * The By paper table: one row per Paper held for the grade that month (merged
+ * sessions are one Paper), in catalogue order, including Papers nobody here
+ * opened and Papers still waiting for results. Figures as in the tiles, for
+ * the Paper alone. Chapter counts need the month's detail.
+ */
+export function byPaperRows(
+  data: Pick<NvsPerformanceResponse, "papers" | "results">,
+  month: string,
+  grade: NvsGradeFilter,
+  detail: NvsMonthResponse | null,
+): NvsByPaperRow[] {
+  return data.papers
+    .filter((paper) => paper.month === month && inGrade(paper.grade, grade))
+    .map((paper) => {
+      const rows = data.results.filter((result) => result.paperKey === paper.key);
+      return {
+        paperKey: paper.key,
+        label: paper.seriesLabel,
+        status: paper.status,
+        attempted: new Set(rows.map((result) => result.userId)).size,
+        ...groupFigures(rows),
+        chapters: detail && rows.length > 0 ? chapterCount(detail, paper.key) : null,
+        struggled: rows.filter(struggled).length,
+      };
+    });
 }
 
 /** A share as a whole percentage ("26%"); negatives with a minus sign ("−1%"); a rounded −0 is "0%"; none is "—". */

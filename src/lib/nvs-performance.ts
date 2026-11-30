@@ -5,13 +5,18 @@
 // client-safe rules module. The response shape lives in `@/types/nvs-performance`.
 
 import { buildPaperCatalogue } from "@/lib/nvs-paper-series";
-import { enrolledByMonth, papersWithStatus, paperResultsFrom } from "@/lib/nvs-performance-rules";
-import { readResultsAvailable, readSchoolYearResults } from "@/lib/nvs-performance-warehouse";
+import { enrolledByMonth, monthDetailFrom, papersWithStatus, paperResultsFrom } from "@/lib/nvs-performance-rules";
+import {
+  readResultsAvailable,
+  readSchoolChapterResults,
+  readSchoolQuestionResults,
+  readSchoolYearResults,
+} from "@/lib/nvs-performance-warehouse";
 import { getSchoolRoster } from "@/lib/school-students";
 import { readNvsJoiningDates } from "@/lib/test-attendance";
 import { examPreparingFor, isTestAttendanceStudent } from "@/lib/test-attendance-rules";
 import { readNvsPapers } from "@/lib/test-set-list";
-import type { NvsPerformanceResponse, NvsPerformanceStudent } from "@/types/nvs-performance";
+import type { NvsMonthResponse, NvsPerformanceResponse, NvsPerformanceStudent } from "@/types/nvs-performance";
 
 /** The Test Attendance list of the School, with when each student joined NVS. Throws when a read fails. */
 async function loadListedStudents(schoolId: string | number) {
@@ -70,4 +75,24 @@ export async function loadNvsPerformance(
     region: school.region,
     serverTime: now.toISOString(),
   };
+}
+
+/**
+ * A month's chapter and question detail for one School, or null when the
+ * month has no Papers in the year's catalogue (checked before any warehouse
+ * read). The caller must already have run the gate. Only JNV NVS results at
+ * this School on the month's Papers are read. A failed source throws.
+ */
+export async function loadNvsMonth(
+  school: { udise: string },
+  month: string,
+): Promise<NvsMonthResponse | null> {
+  const { papers } = buildPaperCatalogue(await readNvsPapers());
+  const quizIds = papers.filter((paper) => paper.month === month).flatMap((paper) => paper.sessions.map((s) => s.quizId));
+  if (quizIds.length === 0) return null;
+  const [chapters, questions] = await Promise.all([
+    readSchoolChapterResults(school.udise, quizIds),
+    readSchoolQuestionResults(school.udise, quizIds),
+  ]);
+  return monthDetailFrom(month, papers, chapters, questions);
 }
