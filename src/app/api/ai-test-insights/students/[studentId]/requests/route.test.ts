@@ -904,4 +904,23 @@ describe("POST /api/ai-test-insights/students/[studentId]/requests", () => {
       expect(inserts()).toHaveLength(0);
     });
   });
+
+  it("answers a JSON 500 when the database fails during the access check, and logs one line", async () => {
+    const base = mockQuery.getMockImplementation()!;
+    mockQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes("FROM user_permission")) {
+        throw Object.assign(new Error("connection refused for staff@avantifellows.org"), { name: "DatabaseError" });
+      }
+      return base(sql, params);
+    });
+
+    const response = await post("1001", { selectedTestIds: ["T9"] });
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "The AI Summary could not be requested" });
+    expect(inserts()).toHaveLength(0);
+    const logged = vi.mocked(console.error).mock.calls.flat().map(String).join(" ");
+    expect(logged).toContain("student=unresolved status=500 error=DatabaseError");
+    expect(logged).not.toContain("staff@");
+  });
 });

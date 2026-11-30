@@ -13,10 +13,11 @@ export async function GET(
   { params }: { params: Promise<{ udise: string }> },
 ) {
   const { udise } = await params;
-  const scope = await resolveAiTestInsightsListScope(udise, request.nextUrl.searchParams.get("centre_id"));
-  if (!scope.authorized) return scope.response;
-
   try {
+    // Inside the try: a database error while resolving access answers the same 500.
+    const scope = await resolveAiTestInsightsListScope(udise, request.nextUrl.searchParams.get("centre_id"));
+    if (!scope.authorized) return scope.response;
+
     const body: AiTestInsightsListResponse = { students: await listAiTestInsightsStudents(scope.centreIds) };
     return NextResponse.json(body);
   } catch (error) {
