@@ -5,8 +5,9 @@
 // stay at the bottom either way; a grouped table sorts inside its groups and
 // keeps the groups in their order. A collapsed "How to read this table" sits
 // above it. Below `sm` the same rows, in the same order, are a list of cards,
-// so the table never scrolls sideways.
-import { useState, type ReactNode } from "react";
+// so the table never scrolls sideways. A table can open a row in place: rows
+// it gives after a row sit under it and never change the order.
+import { Fragment, useState, type ReactNode } from "react";
 
 import { Card } from "@/components/ui";
 
@@ -119,6 +120,9 @@ export default function SortableTable<Row>({
   howToRead,
   groupOf,
   rowMessage,
+  sort: controlledSort,
+  onSort: controlledOnSort,
+  afterRow,
 }: {
   /** The table's accessible name (and its card list's). */
   label: string;
@@ -131,8 +135,15 @@ export default function SortableTable<Row>({
   groupOf?: (row: Row) => string;
   /** A message shown across the value columns in place of the row's values (such as "No students attempted"). */
   rowMessage?: (row: Row) => string | null;
+  /** The sort, when the caller keeps it (`useTableSort`), such as to save the rows in the order shown. */
+  sort?: SortState | null;
+  onSort?: (key: string) => void;
+  /** Table rows shown under a row (an opened row's parts); they don't sort. */
+  afterRow?: (row: Row) => ReactNode;
 }) {
-  const { sort, onSort } = useTableSort();
+  const ownSort = useTableSort();
+  const sort = controlledOnSort ? (controlledSort ?? null) : ownSort.sort;
+  const onSort = controlledOnSort ?? ownSort.onSort;
   const sorted = sortedBy(rows, columns, sort, groupOf);
   const headerColumns = columns.filter((column) => column.rowHeader);
   const valueColumns = columns.filter((column) => !column.rowHeader);
@@ -175,16 +186,19 @@ export default function SortableTable<Row>({
             {sorted.map((row) => {
               const message = rowMessage?.(row) ?? null;
               return (
-                <tr key={rowKey(row)} className="border-b border-border last:border-0">
-                  {headerColumns.map((column) => cellFor(column, row))}
-                  {message == null ? (
-                    valueColumns.map((column) => cellFor(column, row))
-                  ) : (
-                    <td colSpan={valueColumns.length} className="py-2 pr-3 text-text-muted">
-                      {message}
-                    </td>
-                  )}
-                </tr>
+                <Fragment key={rowKey(row)}>
+                  <tr className="border-b border-border last:border-0">
+                    {headerColumns.map((column) => cellFor(column, row))}
+                    {message == null ? (
+                      valueColumns.map((column) => cellFor(column, row))
+                    ) : (
+                      <td colSpan={valueColumns.length} className="py-2 pr-3 text-text-muted">
+                        {message}
+                      </td>
+                    )}
+                  </tr>
+                  {afterRow?.(row)}
+                </Fragment>
               );
             })}
           </tbody>

@@ -24,6 +24,7 @@ const row = (over: Partial<NvsStudentRow>): NvsStudentRow => ({
   maxMarks: null,
   score: null,
   classAverage: null,
+  belowClassAverage: false,
   accuracy: null,
   attemptRate: null,
   timeSpent: null,
@@ -31,6 +32,9 @@ const row = (over: Partial<NvsStudentRow>): NvsStudentRow => ({
   under90: false,
   ...over,
 });
+
+// No subject results and no month detail: nothing to open, download off.
+const NO_DETAIL = { data: { results: [] }, detail: null, onDownload: async () => {} };
 
 const ROWS: NvsStudentRow[] = [
   row({ userId: "asha", name: "Asha Bose", studentId: "ID-1", examPreparingFor: "Engineering", marks: -3, maxMarks: 300, score: -0.01, struggled: true, under90: true, timeSpent: 3600 }),
@@ -40,7 +44,7 @@ const ROWS: NvsStudentRow[] = [
 
 describe("StudentsList", () => {
   it("shows the same rows as phone cards, in the same order, absent students last", async () => {
-    render(<StudentsList rows={ROWS} placement="school" />);
+    render(<StudentsList rows={ROWS} placement="school" {...NO_DETAIL} />);
     await userEvent.click(screen.getByRole("button", { name: "All students (3)" }));
 
     const cards = within(screen.getByRole("list", { name: "Students" })).getAllByRole("listitem");
@@ -52,7 +56,7 @@ describe("StudentsList", () => {
   });
 
   it("shows — for a missing student ID and Not set for a missing exam", async () => {
-    render(<StudentsList rows={ROWS} placement="school" />);
+    render(<StudentsList rows={ROWS} placement="school" {...NO_DETAIL} />);
     await userEvent.click(screen.getByRole("button", { name: "All students (3)" }));
 
     const bala = within(screen.getByRole("table", { name: "Students" })).getByRole("row", { name: /Bala Nair/ });
@@ -61,7 +65,7 @@ describe("StudentsList", () => {
   });
 
   it("says so when a tab has no students", async () => {
-    render(<StudentsList rows={ROWS.slice(1)} placement="paper" />);
+    render(<StudentsList rows={ROWS.slice(1)} placement="paper" {...NO_DETAIL} />);
 
     expect(screen.getByRole("button", { name: "Struggled (0)" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("No students in this list.")).toBeInTheDocument();

@@ -539,6 +539,11 @@ function isUnder20(share: number | null): boolean {
   return share != null && Number.isFinite(share) && Math.round(share * 100) < 20;
 }
 
+/** Below the class average, decided on the shown, rounded values ("10%" is not below "10%"). */
+function isBelow(score: number | null, average: number | null): boolean {
+  return score != null && average != null && Math.round(score * 100) < Math.round(average * 100);
+}
+
 /** Struggled on one Paper: opened it and scored marks 0 or below, submitted or not. */
 function struggled(result: NvsPaperResult): boolean {
   return result.overall.marks != null && result.overall.marks <= 0;
@@ -739,6 +744,8 @@ export interface NvsStudentRow {
   score: number | null;
   /** The Paper's School average score. */
   classAverage: number | null;
+  /** The shown score is below the shown class average (red). */
+  belowClassAverage: boolean;
   accuracy: number | null;
   attemptRate: number | null;
   timeSpent: number | null;
@@ -781,6 +788,7 @@ function studentRowsOf(data: Pick<NvsPerformanceResponse, "papers" | "results" |
         maxMarks: result.overall.maxMarks,
         score: scoreOf(result.overall),
         classAverage,
+        belowClassAverage: isBelow(scoreOf(result.overall), classAverage),
         accuracy: accuracyOf(result.overall),
         attemptRate: attemptRateOf(result.overall),
         timeSpent: result.overall.timeSpent,
@@ -827,6 +835,7 @@ export function monthStudentRows(
       maxMarks: null,
       score: null,
       classAverage: null,
+      belowClassAverage: false,
       accuracy: null,
       attemptRate: null,
       timeSpent: null,
@@ -915,6 +924,96 @@ export function studentsInTab(rows: NvsStudentRow[], tab: NvsStudentTab): NvsStu
   ];
 }
 
+/** One subject or chapter of a student's Paper row (PF-E3): the list's figures for that part of the Paper. */
+export interface NvsStudentPartRow {
+  /** The subject or chapter. */
+  name: string;
+  marks: number | null;
+  maxMarks: number | null;
+  /** Shares are fractions; time in seconds; null = no value. */
+  score: number | null;
+  /** The School average score of the Paper's students on this subject or chapter. */
+  classAverage: number | null;
+  accuracy: number | null;
+  attemptRate: number | null;
+  timeSpent: number | null;
+  /** The shown score is below the shown class average (red). */
+  belowClassAverage: boolean;
+}
+
+/** A subject of a student's Paper row, with its chapters in paper order (none on a Paper with no chapter level). */
+export interface NvsStudentSubjectRow extends NvsStudentPartRow {
+  chapters: NvsStudentPartRow[];
+}
+
+const partRow = (name: string, own: NvsMeasures, classAverage: number | null): NvsStudentPartRow => {
+  const score = scoreOf(own);
+  return {
+    name,
+    marks: own.marks,
+    maxMarks: own.maxMarks,
+    score,
+    classAverage,
+    accuracy: accuracyOf(own),
+    attemptRate: attemptRateOf(own),
+    timeSpent: own.timeSpent,
+    belowClassAverage: isBelow(score, classAverage),
+  };
+};
+
+/**
+ * A student's chapters of one subject of a Paper, in paper order (each
+ * chapter's first question; unknown last), each with the class average of the
+ * Paper's students on that chapter. The month's detail has chapter rows only
+ * for Papers with a chapter level (`hasChapterLevel`), so a Paper without one
+ * has none; nor has any Paper before the detail loads.
+ */
+function studentChapters(detail: NvsMonthResponse | null, row: NvsStudentRow, subject: string): NvsStudentPartRow[] {
+  const rows = (detail?.chapters ?? []).filter((chapter) => chapter.paperKey === row.paperKey && chapter.subject === subject);
+  return rows
+    .filter((chapter) => chapter.userId === row.userId)
+    .map((chapter, index) => ({ chapter, index }))
+    .sort((a, b) => byNullableNumber(a.chapter.chapterOrder, b.chapter.chapterOrder) || a.index - b.index)
+    .map(({ chapter }) =>
+      partRow(chapter.chapter, chapter, mean(rows.filter((other) => other.chapter === chapter.chapter).map(scoreOf))),
+    );
+}
+
+/**
+ * A student's Paper row opened (PF-E3): its subjects (from the year's
+ * per-subject results) in paper order — by each subject's first question in
+ * the month's detail, unknown last — each with the class average of the
+ * Paper's students on that subject. An Absent row has none.
+ */
+export function studentSubjectRows(
+  data: Pick<NvsPerformanceResponse, "results">,
+  detail: NvsMonthResponse | null,
+  row: NvsStudentRow,
+): NvsStudentSubjectRow[] {
+  if (row.paperKey == null) return [];
+  const results = data.results.filter((result) => result.paperKey === row.paperKey);
+  const own = results.find((result) => result.userId === row.userId);
+  if (!own) return [];
+  const firstQuestion = new Map<string, number>();
+  for (const question of detail?.questions ?? []) {
+    if (question.paperKey !== row.paperKey || question.questionNumber == null) continue;
+    firstQuestion.set(question.subject, Math.min(firstQuestion.get(question.subject) ?? Infinity, question.questionNumber));
+  }
+  return own.subjects
+    .map((subject) => {
+      const classAverage = mean(
+        results.map((result) => {
+          const theirs = result.subjects.find((candidate) => candidate.subject === subject.subject);
+          return theirs ? scoreOf(theirs) : null;
+        }),
+      );
+      return { ...partRow(subject.subject, subject, classAverage), chapters: studentChapters(detail, row, subject.subject) };
+    })
+    .map((subject, index) => ({ subject, index }))
+    .sort((a, b) => byNullableNumber(firstQuestion.get(a.subject.name) ?? null, firstQuestion.get(b.subject.name) ?? null) || a.index - b.index)
+    .map(({ subject }) => subject);
+}
+
 /** One sheet of an NVS download: its name, header row and data rows, as on screen. */
 export interface NvsSheet {
   name: string;
@@ -986,6 +1085,97 @@ export function teacherSheets(breakdown: NvsPaperBreakdown): NvsSheet[] {
       ]),
     },
   ];
+}
+
+/** Where a Students list sits: the whole-school month (Grade · Exam and Paper columns) or a Paper's page (Exam). */
+export type NvsStudentsPlacement = "school" | "paper";
+
+/** A row's Exam preparing for; "Not set" when none is recorded. */
+export function studentExamText(row: Pick<NvsStudentRow, "examPreparingFor">): string {
+  return row.examPreparingFor ?? "Not set";
+}
+
+/** "Grade 11 · Engineering"; the exam alone when the grade is unknown. */
+export function studentGradeExamText(row: Pick<NvsStudentRow, "grade" | "examPreparingFor">): string {
+  return row.grade == null ? studentExamText(row) : `Grade ${row.grade} · ${studentExamText(row)}`;
+}
+
+/** A row's notes (PF-E2): Absent; else Struggled, Under 90 min and Not submitted, as they apply. */
+export function studentNotes(row: NvsStudentRow): string[] {
+  if (row.absent) return ["Absent"];
+  return [row.struggled && "Struggled", row.under90 && "Under 90 min", !row.submitted && "Not submitted"].filter(
+    (note): note is string => Boolean(note),
+  );
+}
+
+/** Whether any of the rows' Papers has chapter rows in the month's detail (only Papers with a chapter level do). */
+function anyChapters(rows: NvsStudentRow[], detail: NvsMonthResponse | null): boolean {
+  const paperKeys = new Set(rows.map((row) => row.paperKey));
+  return (detail?.chapters ?? []).some((chapter) => paperKeys.has(chapter.paperKey));
+}
+
+/** The names of the sheets `studentSheets` gives for these rows, without building them (for the button). */
+export function studentSheetNames(rows: NvsStudentRow[], detail: NvsMonthResponse | null): string[] {
+  return ["Students", "Students + subjects", ...(anyChapters(rows, detail) ? ["Students + chapters"] : [])];
+}
+
+/**
+ * The Students download (PF-E7): Students; Students + subjects; Students +
+ * chapters — the rows given (the on-screen rows, in their order: tab, filters,
+ * search and sort applied, every row, not one page) opened to each depth, each
+ * one level deeper, figures as on screen. A child row repeats its parents'
+ * names; notes are on student rows only. Papers with no chapter level have no
+ * chapter rows; when none of the rows' Papers has one, there is no chapter sheet.
+ */
+export function studentSheets(
+  rows: NvsStudentRow[],
+  data: Pick<NvsPerformanceResponse, "results">,
+  detail: NvsMonthResponse | null,
+  placement: NvsStudentsPlacement,
+): NvsSheet[] {
+  const whoHeader = ["Student", "Student ID", ...(placement === "school" ? ["Grade · Exam", "Paper"] : ["Exam"])];
+  const who = (row: NvsStudentRow) => [
+    row.name,
+    row.studentId ?? "—",
+    ...(placement === "school" ? [studentGradeExamText(row), row.paperLabel ?? "—"] : [studentExamText(row)]),
+  ];
+  const figuresHeader = ["Marks", "Score", "Class avg", "Accuracy", "Attempt rate", "Time spent", "Notes"];
+  const figures = (part: Omit<NvsStudentPartRow, "name" | "belowClassAverage">, notes: string) => [
+    marksText(part.marks, part.maxMarks),
+    percentText(part.score),
+    percentText(part.classAverage),
+    percentText(part.accuracy),
+    percentText(part.attemptRate),
+    durationText(part.timeSpent),
+    notes,
+  ];
+  const opened = rows.map((row) => ({ row, subjects: studentSubjectRows(data, detail, row) }));
+  const studentLine = (row: NvsStudentRow, blanks: number) => [...who(row), ...Array<string>(blanks).fill(""), ...figures(row, studentNotes(row).join(", "))];
+
+  const sheets: NvsSheet[] = [
+    { name: "Students", header: [...whoHeader, ...figuresHeader], rows: rows.map((row) => studentLine(row, 0)) },
+    {
+      name: "Students + subjects",
+      header: [...whoHeader, "Subject", ...figuresHeader],
+      rows: opened.flatMap(({ row, subjects }) => [
+        studentLine(row, 1),
+        ...subjects.map((subject) => [...who(row), subject.name, ...figures(subject, "")]),
+      ]),
+    },
+  ];
+  if (!anyChapters(rows, detail)) return sheets;
+  sheets.push({
+    name: "Students + chapters",
+    header: [...whoHeader, "Subject", "Chapter", ...figuresHeader],
+    rows: opened.flatMap(({ row, subjects }) => [
+      studentLine(row, 2),
+      ...subjects.flatMap((subject) => [
+        [...who(row), subject.name, "", ...figures(subject, "")],
+        ...subject.chapters.map((chapter) => [...who(row), subject.name, chapter.name, ...figures(chapter, "")]),
+      ]),
+    ]),
+  });
+  return sheets;
 }
 
 /** A share as a whole percentage ("26%"); negatives with a minus sign ("−1%"); a rounded −0 is "0%"; none is "—". */

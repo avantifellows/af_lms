@@ -10,7 +10,8 @@
 // per depth (`teacherSheets`), and says so beside the button when it fails.
 import { useEffect, useId, useRef, useState } from "react";
 
-import { Button, Card } from "@/components/ui";
+import SheetsDownload from "@/components/nvs-performance/SheetsDownload";
+import { Card } from "@/components/ui";
 import { HowToRead, SortHeader, sortedBy, useTableSort, type SortableColumn } from "@/components/nvs-performance/SortableTable";
 import {
   percentText,
@@ -145,29 +146,12 @@ function ChaptersToFocusOn({
 
 /** "Download for teachers", the sheets it holds, and a line when the file could not be made. */
 function TeacherDownload({ breakdown, onDownload }: { breakdown: NvsPaperBreakdown; onDownload: (sheets: NvsSheet[]) => Promise<void> }) {
-  const [failed, setFailed] = useState(false);
-  const download = async () => {
-    setFailed(false);
-    try {
-      await onDownload(teacherSheets(breakdown));
-    } catch {
-      setFailed(true);
-    }
-  };
   return (
-    <div className="space-y-1 text-right">
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <span className="text-xs text-text-muted">{teacherSheets(breakdown).map((sheet) => sheet.name).join(" · ")}</span>
-        <Button variant="secondary" onClick={() => void download()}>
-          Download for teachers
-        </Button>
-      </div>
-      {failed && (
-        <p role="alert" className="text-sm text-danger">
-          Couldn&apos;t download this list. Please try again.
-        </p>
-      )}
-    </div>
+    <SheetsDownload
+      label="Download for teachers"
+      sheetNames={teacherSheets(breakdown).map((sheet) => sheet.name)}
+      onDownload={() => onDownload(teacherSheets(breakdown))}
+    />
   );
 }
 

@@ -113,7 +113,14 @@ export default function PaperPage({
       ) : (
         <p className="py-4 text-center text-sm text-text-muted">Loading chapters and questions…</p>
       )}
-      <StudentsList key={paperKey} rows={paperStudentRows(data, paperKey)} placement="paper" />
+      <StudentsList
+        key={paperKey}
+        rows={paperStudentRows(data, paperKey)}
+        placement="paper"
+        data={data}
+        detail={detail}
+        onDownload={(sheets, listName) => downloadNvsWorkbook(sheets, schoolCode, `${paperKey}-students-${listName}`)}
+      />
     </div>
   );
 }

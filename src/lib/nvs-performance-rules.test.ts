@@ -21,6 +21,9 @@ import {
   percentText,
   scopeLine,
   studentsInTab,
+  studentSheetNames,
+  studentSheets,
+  studentSubjectRows,
   studentFilterOptions,
   studentTabCounts,
   teacherSheets,
@@ -891,6 +894,14 @@ describe("Students in a month (PF-E1, PF-E2, PF-E4–PF-E6)", () => {
     expect(shown(row("gopal"))).toEqual(["Gopal Das", "ID-gopal", 11, "Engineering", null, null, null, "—", "—", "—", "—", "—", false]);
   });
 
+  it("marks a student's score red when it is below the Paper's class average, on the shown values", () => {
+    const rows = monthStudentRows(MONTH, "2026-11", "all");
+
+    // JEE class average 5.4% → "5%": Dev −2%, Bala −1%, Asha 0% below; Chitra 10%, Esha 20% not.
+    // Farah alone on NEET: 25% = 25%. Absent Gopal and Hari: no score.
+    expect(rows.filter((row) => row.belowClassAverage).map((row) => row.userId).sort()).toEqual(["asha", "bala", "dev"]);
+  });
+
   it("counts each tab", () => {
     // Struggled: Dev, Bala, Asha. Under 90 min: Esha, Asha. All: 6 with results + Gopal and Hari absent.
     expect(studentTabCounts(monthStudentRows(MONTH, "2026-11", "all"))).toEqual({ struggled: 3, under90: 2, all: 8 });
@@ -967,6 +978,232 @@ describe("Students in a month (PF-E1, PF-E2, PF-E4–PF-E6)", () => {
       expect(hasStudentFilters({ ...NO_STUDENT_FILTERS, search: "a" })).toBe(true);
       expect(hasStudentFilters({ ...NO_STUDENT_FILTERS, exam: "CA" })).toBe(true);
       expect(hasStudentFilters({ ...NO_STUDENT_FILTERS, paperKey: JEE.key })).toBe(true);
+    });
+  });
+});
+
+describe("a student's subjects and chapters (PF-E3)", () => {
+  // November Grade 11 JEE, by hand (subject maximum 100, except Chemistry 1000):
+  //   Asha  Physics 30 → 30%   Chemistry 102 → 10.2% ("10%")   Maths −5 → −5%
+  //   Bala  Physics 50 → 50%   Chemistry 106 → 10.6% ("11%")   Maths 20 → 20%
+  // Class averages: Physics 40%; Chemistry 10.4% → "10%"; Maths 7.5% → "8%".
+  // Red = the shown score below the shown class average: Asha Physics (30 < 40)
+  // and Maths (−5 < 8); not Chemistry ("10%" = "10%", though 10.2 < 10.4).
+  // Paper order from the month's questions: Maths Q1, Physics Q31, Chemistry Q61.
+  // Chapters (Physics): Kinematics from Q31, Optics from Q40.
+  //   Asha  Kinematics 2/20 → 10%   Optics 5/10 → 50%
+  //   Bala  Kinematics 10/20 → 50%  Optics 3/10 → 30%
+  // Class averages: Kinematics 30%, Optics 40%; Asha's Kinematics red.
+  // NDA (no chapter level): no chapter rows in the month detail.
+  const JEE = paper("2026-11", "G11 JEE", 11, "results");
+  const NDA = paper("2026-11", "G11 NDA", 11, "results");
+  const subject = (name: string, values: Partial<NvsMeasures>) => ({ subject: name, ...measures(values) });
+  const withSubjects = (userId: string, paperKey: string, subjects: ReturnType<typeof subject>[]): NvsPaperResult => ({
+    ...result(userId, paperKey, { marks: 0, maxMarks: 300 }),
+    subjects,
+  });
+  const DATA = response({
+    papers: [JEE, NDA],
+    enrolled: [{ month: "2026-11", grade: 11, userIds: ["asha", "bala", "gopal"] }],
+    students: [
+      { userId: "asha", name: "Asha Bose", studentId: "ID-asha", grade: 11, examPreparingFor: "Engineering" },
+      { userId: "bala", name: "Bala Nair", studentId: "ID-bala", grade: 11, examPreparingFor: "NDA" },
+      { userId: "gopal", name: "Gopal Das", studentId: "ID-gopal", grade: 11, examPreparingFor: null },
+    ],
+    results: [
+      withSubjects("asha", JEE.key, [
+        subject("Physics", { marks: 30, maxMarks: 100, correct: 6, attempted: 10, questions: 25, timeSpent: 1800 }),
+        subject("Chemistry", { marks: 102, maxMarks: 1000 }),
+        subject("Maths", { marks: -5, maxMarks: 100 }),
+      ]),
+      withSubjects("bala", JEE.key, [
+        subject("Physics", { marks: 50, maxMarks: 100 }),
+        subject("Chemistry", { marks: 106, maxMarks: 1000 }),
+        subject("Maths", { marks: 20, maxMarks: 100 }),
+      ]),
+      withSubjects("bala", NDA.key, [subject("GAT", { marks: 40, maxMarks: 200 }), subject("Maths", { marks: 10, maxMarks: 100 })]),
+    ],
+  });
+  const chapter = (userId: string, name: string, marks: number, maxMarks: number, chapterOrder: number, timeSpent: number | null = null): NvsChapterResult => ({
+    userId,
+    paperKey: JEE.key,
+    subject: "Physics",
+    chapter: name,
+    ...measures({ marks, maxMarks, correct: 1, attempted: 4, questions: 5, timeSpent }),
+    chapterOrder,
+    priority: { engineering: null, medical: null },
+  });
+  const question = (paperKey: string, subjectName: string, questionNumber: number): NvsQuestionResult => ({
+    paperKey,
+    subject: subjectName,
+    chapter: null,
+    questionNumber,
+    tookTest: 2,
+    correct: 1,
+    incorrect: 1,
+    notAttempted: 0,
+  });
+  const DETAIL: NvsMonthResponse = {
+    month: "2026-11",
+    chapters: [
+      chapter("asha", "Optics", 5, 10, 40),
+      chapter("asha", "Kinematics", 2, 20, 31, 600),
+      chapter("bala", "Optics", 3, 10, 40),
+      chapter("bala", "Kinematics", 10, 20, 31),
+    ],
+    questions: [
+      question(JEE.key, "Chemistry", 61),
+      question(JEE.key, "Physics", 31),
+      question(JEE.key, "Maths", 1),
+      question(NDA.key, "GAT", 1),
+      question(NDA.key, "Maths", 51),
+    ],
+  };
+  const rows = monthStudentRows(DATA, "2026-11", "all");
+  const rowOf = (userId: string, paperKey: string | null) => rows.find((r) => r.userId === userId && r.paperKey === paperKey)!;
+  const shown = (r: { name: string; score: number | null; classAverage: number | null; belowClassAverage: boolean }) => [
+    r.name,
+    percentText(r.score),
+    percentText(r.classAverage),
+    r.belowClassAverage,
+  ];
+
+  it("opens a student's Paper row to its subjects in paper order, each with its class average and red below it", () => {
+    const subjects = studentSubjectRows(DATA, DETAIL, rowOf("asha", JEE.key));
+
+    expect(subjects.map(shown)).toEqual([
+      ["Maths", "−5%", "8%", true],
+      ["Physics", "30%", "40%", true],
+      ["Chemistry", "10%", "10%", false],
+    ]);
+    // Physics: 6 of 10 attempted correct = 60%; 10 of 25 attempted = 40%; 1800 s = 30m.
+    const physics = subjects[1];
+    expect([marksText(physics.marks, physics.maxMarks), percentText(physics.accuracy), percentText(physics.attemptRate), durationText(physics.timeSpent)]).toEqual([
+      "30 / 100",
+      "60%",
+      "40%",
+      "30m",
+    ]);
+  });
+
+  it("opens a subject to its chapters in paper order, each with its class average and red below it", () => {
+    const physics = studentSubjectRows(DATA, DETAIL, rowOf("asha", JEE.key)).find((s) => s.name === "Physics")!;
+
+    expect(physics.chapters.map(shown)).toEqual([
+      ["Kinematics", "10%", "30%", true],
+      ["Optics", "50%", "40%", false],
+    ]);
+    // Kinematics: 2 / 20; 1 of 4 = 25%; 4 of 5 = 80%; 600 s = 10m.
+    const kinematics = physics.chapters[0];
+    expect([marksText(kinematics.marks, kinematics.maxMarks), percentText(kinematics.accuracy), percentText(kinematics.attemptRate), durationText(kinematics.timeSpent)]).toEqual([
+      "2 / 20",
+      "25%",
+      "80%",
+      "10m",
+    ]);
+    // Only Physics has chapters in the detail.
+    expect(studentSubjectRows(DATA, DETAIL, rowOf("asha", JEE.key)).map((s) => [s.name, s.chapters.length])).toEqual([
+      ["Maths", 0],
+      ["Physics", 2],
+      ["Chemistry", 0],
+    ]);
+  });
+
+  it("gives a Paper with no chapter level subjects and no chapter rows", () => {
+    const subjects = studentSubjectRows(DATA, DETAIL, rowOf("bala", NDA.key));
+
+    // Bala alone on NDA: GAT 40/200 = 20%, Maths 10%, each its own class average.
+    expect(subjects.map(shown)).toEqual([
+      ["GAT", "20%", "20%", false],
+      ["Maths", "10%", "10%", false],
+    ]);
+    expect(subjects.flatMap((s) => s.chapters)).toEqual([]);
+  });
+
+  it("gives an Absent row nothing to open, and keeps the results' order and no chapters before the month's detail loads", () => {
+    expect(studentSubjectRows(DATA, DETAIL, rowOf("gopal", null))).toEqual([]);
+    expect(studentSubjectRows(DATA, null, rowOf("asha", JEE.key)).map((s) => [s.name, s.chapters.length])).toEqual([
+      ["Physics", 0],
+      ["Chemistry", 0],
+      ["Maths", 0],
+    ]);
+  });
+
+  describe("studentSheets (the Students download, PF-E7)", () => {
+    // The on-screen rows, in their on-screen order: Asha on JEE, Bala on NDA, Gopal absent.
+    // Each overall result is 0 of 300 → 0%, class average 0%, Struggled; time unknown.
+    const ON_SCREEN = [rowOf("asha", JEE.key), rowOf("bala", NDA.key), rowOf("gopal", null)];
+    const ASHA = ["Asha Bose", "ID-asha", "Grade 11 · Engineering", "Grade 11 · G11 JEE"];
+    const BALA = ["Bala Nair", "ID-bala", "Grade 11 · NDA", "Grade 11 · G11 NDA"];
+    const GOPAL = ["Gopal Das", "ID-gopal", "Grade 11 · Not set", "—"];
+    const OVERALL = ["0 / 300", "0%", "0%", "—", "—", "—", "Struggled"];
+    const ABSENT = ["—", "—", "—", "—", "—", "—", "Absent"];
+    const FIGURES = ["Marks", "Score", "Class avg", "Accuracy", "Attempt rate", "Time spent", "Notes"];
+
+    it("gives Students, Students + subjects and Students + chapters, each one level deeper, rows as on screen", () => {
+      const [students, subjects, chapters] = studentSheets(ON_SCREEN, DATA, DETAIL, "school");
+
+      expect(students).toEqual({
+        name: "Students",
+        header: ["Student", "Student ID", "Grade · Exam", "Paper", ...FIGURES],
+        rows: [
+          [...ASHA, ...OVERALL],
+          [...BALA, ...OVERALL],
+          [...GOPAL, ...ABSENT],
+        ],
+      });
+      expect(subjects).toEqual({
+        name: "Students + subjects",
+        header: ["Student", "Student ID", "Grade · Exam", "Paper", "Subject", ...FIGURES],
+        rows: [
+          [...ASHA, "", ...OVERALL],
+          [...ASHA, "Maths", "−5 / 100", "−5%", "8%", "—", "—", "—", ""],
+          [...ASHA, "Physics", "30 / 100", "30%", "40%", "60%", "40%", "30m", ""],
+          [...ASHA, "Chemistry", "102 / 1000", "10%", "10%", "—", "—", "—", ""],
+          [...BALA, "", ...OVERALL],
+          [...BALA, "GAT", "40 / 200", "20%", "20%", "—", "—", "—", ""],
+          [...BALA, "Maths", "10 / 100", "10%", "10%", "—", "—", "—", ""],
+          [...GOPAL, "", ...ABSENT],
+        ],
+      });
+      // NDA has no chapter level: Bala's subjects have no chapter rows.
+      expect(chapters).toEqual({
+        name: "Students + chapters",
+        header: ["Student", "Student ID", "Grade · Exam", "Paper", "Subject", "Chapter", ...FIGURES],
+        rows: [
+          [...ASHA, "", "", ...OVERALL],
+          [...ASHA, "Maths", "", "−5 / 100", "−5%", "8%", "—", "—", "—", ""],
+          [...ASHA, "Physics", "", "30 / 100", "30%", "40%", "60%", "40%", "30m", ""],
+          [...ASHA, "Physics", "Kinematics", "2 / 20", "10%", "30%", "25%", "80%", "10m", ""],
+          [...ASHA, "Physics", "Optics", "5 / 10", "50%", "40%", "25%", "80%", "—", ""],
+          [...ASHA, "Chemistry", "", "102 / 1000", "10%", "10%", "—", "—", "—", ""],
+          [...BALA, "", "", ...OVERALL],
+          [...BALA, "GAT", "", "40 / 200", "20%", "20%", "—", "—", "—", ""],
+          [...BALA, "Maths", "", "10 / 100", "10%", "10%", "—", "—", "—", ""],
+          [...GOPAL, "", "", ...ABSENT],
+        ],
+      });
+    });
+
+    it("on a Paper's page names the Exam in place of Grade · Exam and Paper", () => {
+      const [students] = studentSheets([rowOf("asha", JEE.key)], DATA, DETAIL, "paper");
+
+      expect(students.header).toEqual(["Student", "Student ID", "Exam", ...FIGURES]);
+      expect(students.rows).toEqual([["Asha Bose", "ID-asha", "Engineering", ...OVERALL]]);
+    });
+
+    it("has no chapter sheet when none of the listed Papers has a chapter level", () => {
+      expect(studentSheets([rowOf("bala", NDA.key)], DATA, DETAIL, "paper").map((sheet) => sheet.name)).toEqual([
+        "Students",
+        "Students + subjects",
+      ]);
+    });
+
+    it("names the sheets the download will hold, without building it", () => {
+      expect(studentSheetNames(ON_SCREEN, DETAIL)).toEqual(["Students", "Students + subjects", "Students + chapters"]);
+      expect(studentSheetNames([rowOf("bala", NDA.key)], DETAIL)).toEqual(["Students", "Students + subjects"]);
+      // Before the month's detail loads no Paper is known to have chapters.
+      expect(studentSheetNames(ON_SCREEN, null)).toEqual(["Students", "Students + subjects"]);
     });
   });
 });

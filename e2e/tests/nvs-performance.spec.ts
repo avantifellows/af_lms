@@ -6,6 +6,7 @@ import { getTestPool } from "../helpers/db";
 import {
   emptyMonthDetail,
   NVS_NOVEMBER_DETAIL,
+  NVS_NOVEMBER_DETAIL_NO_JEE_CHAPTERS,
   NVS_PERFORMANCE_BY_PAPER_RESPONSE,
   NVS_PERFORMANCE_EMPTY_RESPONSE,
   NVS_PERFORMANCE_MERGED_RESPONSE,
@@ -26,16 +27,16 @@ import {
 
 const SCHOOL = TEST_ATTENDANCE_SCHOOL_CODE;
 
-async function answerNvsPerformance(page: Page, body: unknown = NVS_PERFORMANCE_RESPONSE) {
+async function answerNvsPerformance(page: Page, body: unknown = NVS_PERFORMANCE_RESPONSE, november: unknown = NVS_NOVEMBER_DETAIL) {
   await page.route("**/api/school/*/nvs-performance", (route) => route.fulfill({ json: body }));
-  await answerMonthDetail(page);
+  await answerMonthDetail(page, november);
 }
 
 /** The month detail route: November's chapters, an empty detail for any other month. */
-async function answerMonthDetail(page: Page) {
+async function answerMonthDetail(page: Page, november: unknown = NVS_NOVEMBER_DETAIL) {
   await page.route("**/api/school/*/nvs-performance/months/*", (route) => {
     const month = new URL(route.request().url()).pathname.split("/").pop()!;
-    return route.fulfill({ json: month === "2026-11" ? NVS_NOVEMBER_DETAIL : emptyMonthDetail(month) });
+    return route.fulfill({ json: month === "2026-11" ? november : emptyMonthDetail(month) });
   });
 }
 
@@ -122,8 +123,13 @@ async function breakdownValues(page: Page, name: string) {
 }
 
 /** Clicks Download for teachers and reads every sheet of the saved file back as text. */
-async function downloadTeacherSheets(page: Page) {
-  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download for teachers" }).click()]);
+function downloadTeacherSheets(page: Page) {
+  return downloadSheets(page, "Download for teachers");
+}
+
+/** Clicks a download button and reads every sheet of the saved file back as text. */
+async function downloadSheets(page: Page, button: string) {
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: button }).click()]);
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.readFile(await download.path());
   const sheets = workbook.worksheets.map((sheet) => {
@@ -161,10 +167,10 @@ async function breakdownScreenRows(page: Page) {
     );
 }
 
-/** The Students table's rows as text, top to bottom. */
+/** The Students table's rows as text, top to bottom (open subject and chapter rows included, without the ▸ / ▾ toggles). */
 async function studentRows(page: Page) {
   const rows = page.getByRole("table", { name: "Students" }).locator("tbody tr");
-  return (await rows.allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim());
+  return (await rows.allInnerTexts()).map((text) => text.replace(/[▾▸]/g, "").replace(/\s+/g, " ").trim());
 }
 
 /** The Students list's tab buttons. */
@@ -716,5 +722,113 @@ test.describe("NVS Performance tab", () => {
     // No filters on a Paper's page.
     await expect(page.getByLabel("Exam preparing for")).toHaveCount(0);
     await expect(page.getByLabel("Search name or student ID")).toHaveCount(0);
+  });
+
+  test("a student's row opens in place to subjects in paper order, and a subject to chapters, never reordering; red below the class average", async ({ page }) => {
+    await answerNvsPerformance(page);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await studentTabs(page).getByRole("button", { name: /All students/ }).click();
+    const table = page.getByRole("table", { name: "Students" });
+    await table.getByRole("columnheader", { name: "Score", exact: true }).getByRole("button").click();
+    await expect.poll(() => studentRows(page)).toEqual([BALA, ASHA, CHITRA, DEV, ESHA]);
+    // Chitra's result has no subjects and absent students sat nothing: nothing to open.
+    await expect(table.getByRole("button", { name: /Chitra Rao|Dev Shah|Esha Iyer/ })).toHaveCount(0);
+
+    const asha = table.getByRole("button", { name: /Asha Bose/ });
+    await expect(asha).toHaveAttribute("aria-expanded", "false");
+    await asha.click();
+    await expect(asha).toHaveAttribute("aria-expanded", "true");
+    // Physics (from Q1) before Chemistry (from Q9), under Asha's row; the list keeps its order.
+    const PHYSICS = "Physics 5 / 100 5% 20% — — —";
+    const CHEMISTRY = "Chemistry 49 / 250 20% 20% — — —";
+    await expect.poll(() => studentRows(page)).toEqual([BALA, ASHA, PHYSICS, CHEMISTRY, CHITRA, DEV, ESHA]);
+    await expect(table.getByRole("row", { name: /^Physics/ }).getByText("5%", { exact: true })).toHaveClass(/text-danger/);
+    await expect(table.getByRole("row", { name: /^Chemistry/ }).getByText("20%").first()).not.toHaveClass(/text-danger/);
+
+    await table.getByRole("button", { name: "Physics", exact: true }).click();
+    await expect.poll(() => studentRows(page)).toEqual([
+      BALA,
+      ASHA,
+      PHYSICS,
+      "Kinematics 0 / 12 0% 25% — — —",
+      "Optics −1 / 4 −25% 0% — — —",
+      CHEMISTRY,
+      CHITRA,
+      DEV,
+      ESHA,
+    ]);
+    await expect(table.getByRole("row", { name: /^Optics/ }).getByText("−25%")).toHaveClass(/text-danger/);
+
+    // Closing the student closes its rows; the list never moved.
+    await asha.click();
+    await expect.poll(() => studentRows(page)).toEqual([BALA, ASHA, CHITRA, DEV, ESHA]);
+  });
+
+  test("a Paper with no chapter level opens a student to subjects only", async ({ page }) => {
+    await answerNvsPerformance(page, NVS_PERFORMANCE_RESPONSE, NVS_NOVEMBER_DETAIL_NO_JEE_CHAPTERS);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    const table = page.getByRole("table", { name: "Students" });
+    await table.getByRole("button", { name: /Asha Bose/ }).click();
+
+    await expect.poll(() => studentRows(page)).toEqual([ASHA, "Physics 5 / 100 5% 20% — — —", "Chemistry 49 / 250 20% 20% — — —"]);
+    await expect(table.getByRole("button", { name: /Physics|Chemistry/ })).toHaveCount(0);
+    await expect(page.getByText("Students · Students + subjects", { exact: true })).toBeVisible();
+  });
+
+  test("Download students saves Students, + subjects and + chapters, equal to the rows on screen under a filter and sort", async ({ page }) => {
+    await answerNvsPerformance(page);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await studentTabs(page).getByRole("button", { name: /All students/ }).click();
+    await page.getByLabel("Paper", { exact: true }).selectOption({ label: "Grade 11 · JEE" });
+    const table = page.getByRole("table", { name: "Students" });
+    await table.getByRole("columnheader", { name: "Score", exact: true }).getByRole("button").click();
+    await expect.poll(() => studentRows(page)).toEqual([BALA, ASHA]);
+    await expect(page.getByText("Students · Students + subjects · Students + chapters", { exact: true })).toBeVisible();
+
+    const file = await downloadSheets(page, "Download students");
+
+    expect(file.filename).toBe(`nvs-performance-${SCHOOL}-2026-11-students-all-students.xlsx`);
+    const who = { bala: ["Bala Nair", "E2E-NP-2", "Grade 11 · Engineering", "Grade 11 · JEE"], asha: ["Asha Bose", "E2E-NP-1", "Grade 11 · Engineering", "Grade 11 · JEE"] };
+    const overall = {
+      bala: ["159 / 300", "53%", "26%", "60%", "67%", "2h 0m", "Not submitted"],
+      asha: ["−3 / 300", "−1%", "26%", "30%", "53%", "1h 0m", "Struggled, Under 90 min"],
+    };
+    const part = (marks: string, score: string, average: string) => [marks, score, average, "—", "—", "—", ""];
+    const figures = ["Marks", "Score", "Class avg", "Accuracy", "Attempt rate", "Time spent", "Notes"];
+    expect(file.sheets.map((sheet) => [sheet.name, sheet.boldHeader, sheet.frozen])).toEqual([
+      ["Students", true, true],
+      ["Students + subjects", true, true],
+      ["Students + chapters", true, true],
+    ]);
+    // The on-screen rows, in the on-screen order (Score high → low): Bala, then Asha.
+    expect(file.sheets[0].header).toEqual(["Student", "Student ID", "Grade · Exam", "Paper", ...figures]);
+    expect(file.sheets[0].rows).toEqual([
+      [...who.bala, ...overall.bala],
+      [...who.asha, ...overall.asha],
+    ]);
+    expect(file.sheets[1].header).toEqual(["Student", "Student ID", "Grade · Exam", "Paper", "Subject", ...figures]);
+    expect(file.sheets[1].rows).toEqual([
+      [...who.bala, "", ...overall.bala],
+      [...who.bala, "Physics", ...part("35 / 100", "35%", "20%")],
+      [...who.asha, "", ...overall.asha],
+      [...who.asha, "Physics", ...part("5 / 100", "5%", "20%")],
+      [...who.asha, "Chemistry", ...part("49 / 250", "20%", "20%")],
+    ]);
+    expect(file.sheets[2].header).toEqual(["Student", "Student ID", "Grade · Exam", "Paper", "Subject", "Chapter", ...figures]);
+    expect(file.sheets[2].rows).toEqual([
+      [...who.bala, "", "", ...overall.bala],
+      [...who.bala, "Physics", "", ...part("35 / 100", "35%", "20%")],
+      [...who.bala, "Physics", "Kinematics", ...part("6 / 12", "50%", "25%")],
+      [...who.bala, "Physics", "Optics", ...part("1 / 4", "25%", "0%")],
+      [...who.asha, "", "", ...overall.asha],
+      [...who.asha, "Physics", "", ...part("5 / 100", "5%", "20%")],
+      [...who.asha, "Physics", "Kinematics", ...part("0 / 12", "0%", "25%")],
+      [...who.asha, "Physics", "Optics", ...part("−1 / 4", "−25%", "0%")],
+      [...who.asha, "Chemistry", "", ...part("49 / 250", "20%", "20%")],
+      [...who.asha, "Chemistry", "Atoms", ...part("49 / 250", "20%", "20%")],
+    ]);
   });
 });

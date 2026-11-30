@@ -66,6 +66,8 @@ const subject = (name: string, marks: number, maxMarks: number): NvsSubjectResul
  *
  * November JEE subjects: Physics (5/100 + 35/100) / 2 = 20%; Chemistry, Asha
  * alone, 49/250 = 19.6% → "20%" (weaker, so listed first).
+ * Asha's subjects on the Students list: Physics 5% (class average 20%, red),
+ * Chemistry 20% (class average 20%, not red).
  */
 export const NVS_PERFORMANCE_RESPONSE: NvsPerformanceResponse = {
   papers: [OCT_JEE, NOV_JEE, NOV_NEET, NOV_NDA],
@@ -84,8 +86,9 @@ export const NVS_PERFORMANCE_RESPONSE: NvsPerformanceResponse = {
   results: [
     result("asha", OCT_JEE.key, { marks: 300, maxMarks: 300, correct: 75, attempted: 75, questions: 75, timeSpent: 100 }),
     result("asha", NOV_JEE.key, { marks: -3, maxMarks: 300, correct: 12, attempted: 40, questions: 75, timeSpent: 3600 }, true, [
-      subject("Physics", 5, 100),
+      // Listed Chemistry first; the paper (Physics from Q1, Chemistry from Q9) puts Physics first.
       subject("Chemistry", 49, 250),
+      subject("Physics", 5, 100),
     ]),
     result("bala", NOV_JEE.key, { marks: 159, maxMarks: 300, correct: 30, attempted: 50, questions: 75, timeSpent: 7200 }, false, [
       subject("Physics", 35, 100),
@@ -122,6 +125,7 @@ const chapter = (
   marks: number,
   maxMarks: number,
   engineering: string | null = null,
+  chapterOrder: number | null = null,
 ): NvsChapterResult => ({
   userId,
   paperKey,
@@ -133,7 +137,7 @@ const chapter = (
   attempted: null,
   questions: null,
   timeSpent: null,
-  chapterOrder: null,
+  chapterOrder,
   priority: { engineering, medical: null },
 });
 
@@ -155,16 +159,20 @@ const question = (paperKey: string, subjectName: string, name: string, questionN
  * focus on); Atoms 49/250 = 19.6% → "20%", not under 20% → "1 of 3".
  * NEET: Cells 1/10 = 10% (to focus on); Plants 9/10 = 90% → "1 of 2".
  * JEE's Optics has JEE (engineering) priority High. Optics questions: Q6 has
- * 2 incorrect, Q5 1, so Q6 comes first.
+ * 2 incorrect, Q5 1, so Q6 comes first. Chapter order (first question):
+ * Kinematics Q1, Optics Q5, Atoms Q9.
+ * A student's chapters on the Students list, against the class average:
+ * Asha Kinematics 0% (25%, red), Optics −25% (0%, red), Atoms 20% (20%);
+ * Bala Kinematics 50% (25%), Optics 25% (0%).
  */
 export const NVS_NOVEMBER_DETAIL: NvsMonthResponse = {
   month: "2026-11",
   chapters: [
-    chapter("asha", NOV_JEE.key, "Physics", "Kinematics", 0, 12),
-    chapter("bala", NOV_JEE.key, "Physics", "Kinematics", 6, 12),
-    chapter("asha", NOV_JEE.key, "Physics", "Optics", -1, 4, "High"),
-    chapter("bala", NOV_JEE.key, "Physics", "Optics", 1, 4, "High"),
-    chapter("asha", NOV_JEE.key, "Chemistry", "Atoms", 49, 250),
+    chapter("asha", NOV_JEE.key, "Physics", "Kinematics", 0, 12, null, 1),
+    chapter("bala", NOV_JEE.key, "Physics", "Kinematics", 6, 12, null, 1),
+    chapter("asha", NOV_JEE.key, "Physics", "Optics", -1, 4, "High", 5),
+    chapter("bala", NOV_JEE.key, "Physics", "Optics", 1, 4, "High", 5),
+    chapter("asha", NOV_JEE.key, "Chemistry", "Atoms", 49, 250, null, 9),
     chapter("chitra", NOV_NEET.key, "Biology", "Cells", 1, 10),
     chapter("chitra", NOV_NEET.key, "Biology", "Plants", 9, 10),
   ],
@@ -174,6 +182,16 @@ export const NVS_NOVEMBER_DETAIL: NvsMonthResponse = {
     question(NOV_JEE.key, "Physics", "Optics", 6, [2, 0, 2, 0]),
     question(NOV_JEE.key, "Chemistry", "Atoms", 9, [1, 1, 0, 0]),
   ],
+};
+
+/**
+ * November's detail with no chapter level on the Grade 11 JEE Paper (as on a
+ * CA, CLAT, NDA or CUET Paper): no chapter rows, questions without a chapter.
+ */
+export const NVS_NOVEMBER_DETAIL_NO_JEE_CHAPTERS: NvsMonthResponse = {
+  month: "2026-11",
+  chapters: NVS_NOVEMBER_DETAIL.chapters.filter((row) => row.paperKey !== NOV_JEE.key),
+  questions: NVS_NOVEMBER_DETAIL.questions.map((row) => (row.paperKey === NOV_JEE.key ? { ...row, chapter: null } : row)),
 };
 
 /**

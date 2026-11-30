@@ -8,7 +8,8 @@
 // It opens on the latest month with results, whole school. View state
 // (period, Grade filter, the open Paper's page) is component state, not the
 // URL; "← Back to whole school" returns to the month and Grade it left. The
-// month ends with its Students list (PF-E). A
+// month ends with its Students list (PF-E), whose rows open to subjects and
+// chapters and download as Excel, built in the browser. A
 // month's chapter and question detail (By paper's chapter counts, a Paper's
 // chapters and questions) loads from its own route when first needed, and is
 // then kept for the tab's life.
@@ -21,6 +22,7 @@ import PaperPage from "@/components/nvs-performance/PaperPage";
 import StudentsList from "@/components/nvs-performance/StudentsList";
 import { Button, Card } from "@/components/ui";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
+import { downloadNvsWorkbook } from "@/lib/nvs-performance-export";
 import {
   byPaperRows,
   defaultMonth,
@@ -133,6 +135,11 @@ function Header() {
   );
 }
 
+/** The Students download's file-name scope: "2026-11-grade-11-students-All students" (made file-name safe on save). */
+function studentsScope(month: string, grade: NvsGradeFilter, listName: string): string {
+  return `${month}${grade === "all" ? "" : `-grade-${grade}`}-students-${listName}`;
+}
+
 function LoadedView({ data, schoolUdise, schoolCode }: { data: NvsPerformanceResponse; schoolUdise: string; schoolCode: string }) {
   const months = monthsWithResults(data.papers);
   // Null until the viewer picks a month: the latest month with results.
@@ -178,6 +185,7 @@ function LoadedView({ data, schoolUdise, schoolCode }: { data: NvsPerformanceRes
     );
   }
 
+  const monthDetail = details[month];
   return (
     <div className="space-y-4">
       <SegmentedControl label="Grade" options={GRADE_OPTIONS} value={grade} onChange={setGrade} />
@@ -195,12 +203,19 @@ function LoadedView({ data, schoolUdise, schoolCode }: { data: NvsPerformanceRes
         data={data}
         month={month}
         grade={grade}
-        detail={details[month]}
+        detail={monthDetail}
         onRetry={() => load(month, true)}
         onOpen={setOpenPaper}
       />
       {/* A new month opens on Struggled; the Grade filter keeps the list's tab and filters. */}
-      <StudentsList key={month} rows={monthStudentRows(data, month, grade)} placement="school" />
+      <StudentsList
+        key={month}
+        rows={monthStudentRows(data, month, grade)}
+        placement="school"
+        data={data}
+        detail={monthDetail?.status === "loaded" ? monthDetail.data : null}
+        onDownload={(sheets, listName) => downloadNvsWorkbook(sheets, schoolCode, studentsScope(month, grade, listName))}
+      />
     </div>
   );
 }
