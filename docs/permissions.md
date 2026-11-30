@@ -285,6 +285,9 @@ Learning roles and the Alumni Manager). It is NVS-gated, so a user with only JNV
 - **AI Summary PDF route** `GET /api/ai-test-insights/students/[studentId]/requests/[requestKey]/pdf`
   (#565) runs the same Student access, in the same order, and is a read: every viewer may download
   the PDF of a completed request of a Student they may open. A request key of another Student is 404.
+- **A database error during the access check** (the permission, seat or listed-Student read) is
+  handled like any other on every AI Test Insights route: a JSON 500 and one log line with the
+  error name and, for a Student route, `student=unresolved`. No email, name or row value is logged.
 
 ### NVS-Only Users
 

@@ -186,4 +186,23 @@ describe("GET /api/ai-test-insights/students/[studentId]/tests", () => {
     expect(logged).toContain("TypeError");
     expect(logged).not.toContain("5001");
   });
+
+  it("answers a JSON 500 when the database fails during the access check, and logs one line", async () => {
+    const base = mockQuery.getMockImplementation()!;
+    mockQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes("FROM user_permission")) {
+        throw Object.assign(new Error("connection refused for staff@avantifellows.org"), { name: "DatabaseError" });
+      }
+      return base(sql, params);
+    });
+
+    const response = await get("1001");
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "Tests could not be loaded" });
+    expect(mockBigQuery).not.toHaveBeenCalled();
+    const logged = vi.mocked(console.error).mock.calls.flat().map(String).join(" ");
+    expect(logged).toContain("student=unresolved status=500 error=DatabaseError");
+    expect(logged).not.toContain("staff@");
+  });
 });

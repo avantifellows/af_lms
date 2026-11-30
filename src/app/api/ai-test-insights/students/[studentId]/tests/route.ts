@@ -9,13 +9,22 @@ import { readAiTestInsightsTests } from "@/lib/ai-test-insights-tests";
 // Student's submitted Major, Full Syllabus and Mock tests of this year, newest
 // first. Student access gates before the warehouse is read: 401 no session,
 // 422 bad id, 403 no `ai_test_insights` view, 404 Student missing, not listed
-// or out of scope. Viewers may read it too. A failed warehouse read is 502.
+// or out of scope. Viewers may read it too. A database error during that
+// check is 500; a failed warehouse read is 502.
 export async function GET(
   _request: NextRequest,
   { params }: { params: Promise<{ studentId: string }> },
 ) {
   const { studentId } = await params;
-  const access = await resolveAiTestInsightsStudentAccess(studentId);
+  let access;
+  try {
+    access = await resolveAiTestInsightsStudentAccess(studentId);
+  } catch (error) {
+    console.error(
+      `AI Test Insights test picker access failed: student=unresolved status=500 error=${errorName(error)}`,
+    );
+    return NextResponse.json({ error: "Tests could not be loaded" }, { status: 500 });
+  }
   if (!access.authorized) return access.response;
 
   try {

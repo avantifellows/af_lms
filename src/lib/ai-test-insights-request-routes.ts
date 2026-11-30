@@ -5,10 +5,13 @@
 // Student access gates first, as a read, with the page's `centre`: 401 no
 // session, 422 bad id, 403 no `ai_test_insights` view, 404 Student missing,
 // not listed or out of scope. Then the request by its key, which must be that
-// Student's; otherwise the route's own 404.
+// Student's; otherwise the route's own 404. A database error in either read
+// answers 500 and logs only the Student's `student.id` (`unresolved` before
+// access found the Student) and the error name.
 import { NextResponse, type NextRequest } from "next/server";
 
 import { resolveAiTestInsightsStudentAccess, type AiTestInsightsStudentContext } from "@/lib/ai-test-insights-access";
+import { errorName } from "@/lib/ai-test-insights-env";
 import { requestByKey } from "@/lib/ai-test-insights-requests";
 import { NOT_CONFIGURED_CODE, type InsightRequestView } from "@/lib/ai-test-insights-shared";
 
@@ -23,17 +26,31 @@ type InsightRequestHandler = (
 ) => Promise<Response>;
 type InsightRequestRoute = (request: NextRequest, context: InsightRequestRouteContext) => Promise<Response>;
 
-/** The Student access refusal, or the Student and their request (null when the key is not theirs). */
+/**
+ * The Student access refusal, or the Student and their request (null when the
+ * key is not theirs); a 500 when the database fails either read.
+ */
 async function openInsightRequest(
   request: NextRequest,
   params: InsightRequestRouteContext["params"],
 ): Promise<Response | { student: AiTestInsightsStudentContext; found: InsightRequestView | null }> {
   const { studentId, requestKey } = await params;
-  const access = await resolveAiTestInsightsStudentAccess(studentId, {
-    centre: request.nextUrl.searchParams.get("centre"),
-  });
-  if (!access.authorized) return access.response;
-  return { student: access.student, found: await requestByKey(access.student.studentId, requestKey) };
+  let resolvedStudentId: number | null = null;
+  try {
+    const access = await resolveAiTestInsightsStudentAccess(studentId, {
+      centre: request.nextUrl.searchParams.get("centre"),
+    });
+    if (!access.authorized) return access.response;
+    resolvedStudentId = access.student.studentId;
+    return { student: access.student, found: await requestByKey(access.student.studentId, requestKey) };
+  } catch (error) {
+    console.error(
+      `AI Test Insights request read failed: student=${resolvedStudentId ?? "unresolved"} status=500 error=${
+        errorName(error)
+      }`,
+    );
+    return NextResponse.json({ error: "The request could not be read" }, { status: 500, headers: NO_STORE });
+  }
 }
 
 /** A GET of one Insight Request in any state; 404 `notFoundError` when the key is not the Student's. */

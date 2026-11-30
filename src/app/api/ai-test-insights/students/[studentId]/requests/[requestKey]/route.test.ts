@@ -481,4 +481,40 @@ describe("GET /api/ai-test-insights/students/[studentId]/requests/[requestKey]",
       expect(logged).not.toContain("T9");
     });
   });
+
+  it("answers a JSON 500 when the database fails during the access check, and logs one line", async () => {
+    const base = mockQuery.getMockImplementation()!;
+    mockQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes("FROM user_permission")) {
+        throw Object.assign(new Error("connection refused for staff@avantifellows.org"), { name: "DatabaseError" });
+      }
+      return base(sql, params);
+    });
+
+    const response = await get("1001", KEY);
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "The request could not be read" });
+    const logged = vi.mocked(console.error).mock.calls.flat().map(String).join(" ");
+    expect(logged).toContain("student=unresolved status=500 error=DatabaseError");
+    expect(logged).not.toContain("staff@");
+  });
+
+  it("answers a JSON 500 when reading the request fails, and logs the Student's id and the error name", async () => {
+    const base = mockQuery.getMockImplementation()!;
+    mockQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes("FROM ai_test_insight_requests") && sql.includes("request_key = $2")) {
+        throw Object.assign(new Error('could not read "T9"'), { name: "DatabaseError" });
+      }
+      return base(sql, params);
+    });
+
+    const response = await get("1001", KEY);
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "The request could not be read" });
+    const logged = vi.mocked(console.error).mock.calls.flat().map(String).join(" ");
+    expect(logged).toContain("student=1001 status=500 error=DatabaseError");
+    expect(logged).not.toContain("T9");
+  });
 });

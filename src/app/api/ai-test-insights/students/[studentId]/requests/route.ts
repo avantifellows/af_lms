@@ -51,17 +51,20 @@ export async function POST(
   { params }: { params: Promise<{ studentId: string }> },
 ) {
   const { studentId } = await params;
-  const access = await resolveAiTestInsightsStudentAccess(studentId, {
-    centre: request.nextUrl.searchParams.get("centre"),
-    write: true,
-  });
-  if (!access.authorized) return access.response;
-  const { student } = access;
-
-  const body = parseBody(await request.json().catch(() => null));
-  if (!body) return NextResponse.json({ error: "Invalid request body" }, { status: 422 });
-
+  // The Student's `student.id` once access resolved it; a failure before that logs `unresolved`.
+  let resolvedStudentId: number | null = null;
   try {
+    const access = await resolveAiTestInsightsStudentAccess(studentId, {
+      centre: request.nextUrl.searchParams.get("centre"),
+      write: true,
+    });
+    if (!access.authorized) return access.response;
+    const { student } = access;
+    resolvedStudentId = student.studentId;
+
+    const body = parseBody(await request.json().catch(() => null));
+    if (!body) return NextResponse.json({ error: "Invalid request body" }, { status: 422 });
+
     const actorUser = await actorUserId(access.actor.email, access.actor.linkedUserId);
     if (actorUser === null) {
       return NextResponse.json(
@@ -82,7 +85,7 @@ export async function POST(
   } catch (error) {
     // Only the Student's id and the error name: a database message can quote values.
     console.error(
-      `AI Test Insights request create failed: student=${student.studentId} status=500 error=${
+      `AI Test Insights request create failed: student=${resolvedStudentId ?? "unresolved"} status=500 error=${
         errorName(error)
       }`,
     );

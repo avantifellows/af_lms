@@ -454,4 +454,24 @@ describe("GET /api/school/[udise]/ai-test-insights — response", () => {
     expect(logged).not.toContain("Asha");
     consoleError.mockRestore();
   });
+
+  it("answers a JSON 500 when the database fails during the access check, and logs only the error name", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const base = mockQuery.getMockImplementation()!;
+    mockQuery.mockImplementation(async (sql: string, params: unknown[]) => {
+      if (sql.includes("FROM user_permission")) {
+        throw Object.assign(new Error("connection refused for staff@avantifellows.org"), { name: "DatabaseError" });
+      }
+      return base(sql, params);
+    });
+
+    const response = await get();
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "Failed to load AI Test Insights" });
+    const logged = JSON.stringify(consoleError.mock.calls);
+    expect(logged).toContain("DatabaseError");
+    expect(logged).not.toContain("staff@");
+    consoleError.mockRestore();
+  });
 });
