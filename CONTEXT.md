@@ -428,6 +428,12 @@ _Avoid_: Student Profile, Holistic Student Profile
 The per-Student link from the Profile Dashboard Sheet's Screener Form column, shown to whoever handles a Mentor Flag.
 _Avoid_: Screener Form (as a Quiz Form), Holistic Student Profile Questionnaire
 
+### Product Updates
+
+**New chip**:
+A small "New" mark on a tab, sub-tab, header link or card that tells a user something there was added recently. It shows for 30 days from release, and stops for that user once they have opened the place where the new thing lives.
+_Avoid_: New badge, New tag, What's new, NEW!
+
 ## Relationships
 
 - A **School** has many **Students** (via `group` → `group_user`)
