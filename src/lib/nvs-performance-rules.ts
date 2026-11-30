@@ -9,6 +9,8 @@ import { testAttendanceFrom } from "@/lib/test-attendance-rules";
 import type {
   NvsChapterPriority,
   NvsChapterResult,
+  NvsComparisons,
+  NvsComparisonScope,
   NvsEnrolled,
   NvsExamPreparingFor,
   NvsMeasures,
@@ -620,6 +622,99 @@ export function previousPaperTiles(
   const series = { key: paper.seriesKey, grade: paper.grade, label: paper.seriesLabel, papers: sittings };
   const previous = previousSitting({ papers: sittings, series: [series] }, paper);
   return previous == null ? null : { paperKey: previous.key, month: previous.month, tiles: paperTiles(data, previous.key) };
+}
+
+/**
+ * Compare → All JNVs / JNVs in our region on the whole-school tiles: the
+ * group's pooled figures and its Attempted share (a fraction, shown as a
+ * percentage only); null = no value.
+ */
+export interface NvsComparisonTiles extends NvsReportFigures {
+  attempted: number | null;
+}
+
+/** sum ÷ count; null when no student has the value. */
+const pooledMean = (sum: number, count: number) => (count > 0 ? sum / count : null);
+
+/**
+ * A group's pooled figures over these quiz ids: the sums and the counts are
+ * added first, then divided — the mean over every student × quiz row, the
+ * same definition as the School's own figures (not an average of School or
+ * Paper averages).
+ */
+function pooledFigures(comparisons: NvsComparisons, quizIds: ReadonlySet<string>, scope: NvsComparisonScope): NvsReportFigures {
+  const total = { score: [0, 0], accuracy: [0, 0], attemptRate: [0, 0], timeSpent: [0, 0] };
+  for (const row of comparisons.papers) {
+    if (row.scope !== scope || !quizIds.has(row.quizId)) continue;
+    total.score[0] += row.sumScore;
+    total.score[1] += row.scoreStudentCount;
+    total.accuracy[0] += row.sumAccuracy;
+    total.accuracy[1] += row.accuracyStudentCount;
+    total.attemptRate[0] += row.sumAttemptRate;
+    total.attemptRate[1] += row.attemptRateStudentCount;
+    total.timeSpent[0] += row.sumTimeSpentSeconds;
+    total.timeSpent[1] += row.timeStudentCount;
+  }
+  return {
+    score: pooledMean(total.score[0], total.score[1]),
+    accuracy: pooledMean(total.accuracy[0], total.accuracy[1]),
+    attemptRate: pooledMean(total.attemptRate[0], total.attemptRate[1]),
+    timeSpent: pooledMean(total.timeSpent[0], total.timeSpent[1]),
+  };
+}
+
+/** The comparison figures for a group, or null when they can't be shown ("Comparison not available yet"). */
+function comparisonsFor(data: Pick<NvsPerformanceResponse, "comparisons" | "region">, scope: NvsComparisonScope) {
+  if (data.comparisons == null) return null;
+  if (scope === "region" && data.region == null) return null;
+  return data.comparisons;
+}
+
+const quizIdsOf = (papers: Pick<Paper, "sessions">[]) => new Set(papers.flatMap((paper) => paper.sessions.map((session) => session.quizId)));
+
+/**
+ * Compare → All JNVs (`all`) or JNVs in our region (`region`) on the
+ * whole-school tiles (PF-B3): the group pooled over the same Papers as the
+ * tiles (the month's Papers with results, in the Grade filter), and the
+ * group's Attempted share for the month and grade (distinct students, from
+ * the monthly summary). Null when the figures couldn't be read, or for the
+ * region when the School has none. Only adds a line: never changes a tile,
+ * tag or count.
+ */
+export function comparisonMonthTiles(
+  data: Pick<NvsPerformanceResponse, "papers" | "comparisons" | "region">,
+  month: string,
+  grade: NvsGradeFilter,
+  scope: NvsComparisonScope,
+): NvsComparisonTiles | null {
+  const comparisons = comparisonsFor(data, scope);
+  if (comparisons == null) return null;
+  const papers = data.papers.filter((paper) => paper.month === month && inGrade(paper.grade, grade) && hasResults(paper));
+  const gradeOfRow = grade === "all" ? null : grade;
+  const attempted = comparisons.months.find(
+    (row) => row.month === month && row.grade === gradeOfRow && row.scope === scope,
+  );
+  const base = attempted?.enrolledOrAttemptedStudentCount ?? null;
+  return {
+    attempted: attempted == null || base == null ? null : pooledMean(attempted.attemptedStudentCount, base),
+    ...pooledFigures(comparisons, quizIdsOf(papers), scope),
+  };
+}
+
+/**
+ * Compare → All JNVs or JNVs in our region on a Paper's tiles (PF-B3): that
+ * Paper, every session's sums added. No Attempted figure: a Paper's Attempted
+ * tile has no group line (PF-B2). Null when unavailable, as above.
+ */
+export function comparisonPaperTiles(
+  data: Pick<NvsPerformanceResponse, "papers" | "comparisons" | "region">,
+  paperKey: string,
+  scope: NvsComparisonScope,
+): NvsReportFigures | null {
+  const comparisons = comparisonsFor(data, scope);
+  if (comparisons == null) return null;
+  const paper = data.papers.filter((candidate) => candidate.key === paperKey);
+  return pooledFigures(comparisons, quizIdsOf(paper), scope);
 }
 
 /**

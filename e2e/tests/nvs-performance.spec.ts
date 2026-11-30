@@ -345,8 +345,6 @@ test.describe("NVS Performance tab", () => {
     const STUDENT_TABS = ["Struggled (1)", "Under 90 min (1)", "All students (5)"];
 
     await expect(previous).not.toBeChecked();
-    // Only Previous for now: All JNVs and JNVs in our region come later.
-    await expect(compare.getByRole("checkbox")).toHaveCount(1);
     expect(await tiles(page)).toEqual(NOVEMBER_TILES);
 
     await previous.check();
@@ -422,6 +420,98 @@ test.describe("NVS Performance tab", () => {
       ["Accuracy", "ACCURACY 100%"],
       ["Attempt rate", "ATTEMPT RATE 100%"],
       ["Time spent", "TIME SPENT 1m"],
+    ]);
+  });
+
+  test("Compare → All JNVs and JNVs in our region are off by default and add pooled figures under every whole-school tile, following the Grade filter", async ({ page }) => {
+    await answerNvsPerformance(page);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    const compare = page.getByRole("group", { name: "Compare" });
+    const allJnvs = compare.getByRole("checkbox", { name: "All JNVs" });
+    const region = compare.getByRole("checkbox", { name: "JNVs in our region" });
+    const BY_PAPER = [JEE_ROW, NEET_ROW, NDA_ROW];
+    const STUDENT_TABS = ["Struggled (1)", "Under 90 min (1)", "All students (5)"];
+
+    await expect(compare.getByRole("checkbox")).toHaveCount(3);
+    await expect(allJnvs).not.toBeChecked();
+    await expect(region).not.toBeChecked();
+
+    await allJnvs.check();
+    await region.check();
+    // By hand (fixture NVS_COMPARISONS): a percentage only on Attempted.
+    expect(await tiles(page)).toEqual([
+      ["Attempted", "ATTEMPTED 60% 3 of 5 enrolled All JNVs: 89% attempted JNVs in our region: 88% attempted"],
+      ["Average score", "AVERAGE SCORE 26% All JNVs: 46% JNVs in our region: 20%"],
+      ["Accuracy", "ACCURACY 63% All JNVs: 54% JNVs in our region: 50%"],
+      ["Attempt rate", "ATTEMPT RATE 48% All JNVs: 75% JNVs in our region: 60%"],
+      ["Time spent", "TIME SPENT 1h 30m All JNVs: 1h 33m JNVs in our region: 1h 15m"],
+    ]);
+    // Comparing never changes a count or a tag.
+    expect(await byPaperRows(page)).toEqual(BY_PAPER);
+    await expect(studentTabs(page).getByRole("button")).toHaveText(STUDENT_TABS);
+
+    // Grade 11: the JEE Paper only.
+    await region.uncheck();
+    await page.getByRole("group", { name: "Grade" }).getByRole("button", { name: "11" }).click();
+    expect(await tiles(page)).toEqual([
+      ["Attempted", "ATTEMPTED 67% 2 of 3 enrolled All JNVs: 90% attempted"],
+      ["Average score", "AVERAGE SCORE 26% All JNVs: 50%"],
+      ["Accuracy", "ACCURACY 45% All JNVs: 50%"],
+      ["Attempt rate", "ATTEMPT RATE 60% All JNVs: 80%"],
+      ["Time spent", "TIME SPENT 1h 30m All JNVs: 1h 40m"],
+    ]);
+
+    await page.getByRole("group", { name: "Grade" }).getByRole("button", { name: "All grades" }).click();
+    await allJnvs.uncheck();
+    expect(await tiles(page)).toEqual([
+      ["Attempted", "ATTEMPTED 60% 3 of 5 enrolled"],
+      ["Average score", "AVERAGE SCORE 26%"],
+      ["Accuracy", "ACCURACY 63%"],
+      ["Attempt rate", "ATTEMPT RATE 48%"],
+      ["Time spent", "TIME SPENT 1h 30m"],
+    ]);
+    expect(await byPaperRows(page)).toEqual(BY_PAPER);
+    await expect(studentTabs(page).getByRole("button")).toHaveText(STUDENT_TABS);
+  });
+
+  test("Compare → All JNVs and JNVs in our region on a Paper's page show that Paper, with no line on Attempted", async ({ page }) => {
+    await answerNvsPerformance(page);
+    await answerCombinedReports(page);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await openPaper(page, "Grade 11 · JEE");
+    const compare = page.getByRole("group", { name: "Compare" });
+
+    await compare.getByRole("checkbox", { name: "All JNVs" }).check();
+    await compare.getByRole("checkbox", { name: "JNVs in our region" }).check();
+    // November JEE, by hand (fixture NVS_COMPARISONS).
+    expect(await tiles(page)).toEqual([
+      ["Attempted", "ATTEMPTED 2"],
+      ["Average score", "AVERAGE SCORE 26% All JNVs: 50% JNVs in our region: 20%"],
+      ["Accuracy", "ACCURACY 45% All JNVs: 50% JNVs in our region: 50%"],
+      ["Attempt rate", "ATTEMPT RATE 60% All JNVs: 80% JNVs in our region: 60%"],
+      ["Time spent", "TIME SPENT 1h 30m All JNVs: 1h 40m JNVs in our region: 1h 15m"],
+    ]);
+    await expect(studentTabs(page).getByRole("button")).toHaveText(["Struggled (1)", "Under 90 min (1)", "All students (2)"]);
+
+    // The ticks carry back to the whole school.
+    await page.getByRole("button", { name: "← Back to whole school" }).click();
+    await expect(page.getByRole("region", { name: "Average score" })).toHaveText(/AVERAGE SCORE\s*26%\s*All JNVs: 46%\s*JNVs in our region: 20%$/i);
+  });
+
+  test("Compare says Comparison not available yet when the all-JNV figures can't be read, and the tab still loads", async ({ page }) => {
+    await answerNvsPerformance(page, { ...NVS_PERFORMANCE_RESPONSE, comparisons: null });
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+
+    await page.getByRole("group", { name: "Compare" }).getByRole("checkbox", { name: "All JNVs" }).check();
+    expect(await tiles(page)).toEqual([
+      ["Attempted", "ATTEMPTED 60% 3 of 5 enrolled All JNVs: Comparison not available yet"],
+      ["Average score", "AVERAGE SCORE 26% All JNVs: Comparison not available yet"],
+      ["Accuracy", "ACCURACY 63% All JNVs: Comparison not available yet"],
+      ["Attempt rate", "ATTEMPT RATE 48% All JNVs: Comparison not available yet"],
+      ["Time spent", "TIME SPENT 1h 30m All JNVs: Comparison not available yet"],
     ]);
   });
 

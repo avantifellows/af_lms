@@ -12,7 +12,7 @@
 import CombinedReportPanel from "@/components/performance/CombinedReportPanel";
 import type { MonthDetailStatus } from "@/components/nvs-performance/ByPaperTable";
 import CompareControl, { type CompareKey } from "@/components/nvs-performance/CompareControl";
-import { PaperTiles, previousSittingComparison } from "@/components/nvs-performance/MonthTiles";
+import { PaperTiles, paperComparisons } from "@/components/nvs-performance/MonthTiles";
 import PaperBreakdown from "@/components/nvs-performance/PaperBreakdown";
 import StudentsList from "@/components/nvs-performance/StudentsList";
 import { Button } from "@/components/ui";
@@ -26,7 +26,6 @@ import {
   paperSittings,
   paperStudentRows,
   paperTiles,
-  previousPaperTiles,
 } from "@/lib/nvs-performance-rules";
 import type { NvsMonthResponse, NvsPerformanceResponse } from "@/types/nvs-performance";
 
@@ -101,7 +100,7 @@ export default function PaperPage({
       <CompareControl value={compare} onChange={onCompareChange} />
       <PaperTiles
         tiles={paperTiles(data, paperKey)}
-        comparisons={compare.has("previous") ? [previousSittingComparison(previousPaperTiles(data, paperKey))] : []}
+        comparisons={paperComparisons(compare, data, paperKey)}
       />
       {paper &&
         sessions.map((session) => (

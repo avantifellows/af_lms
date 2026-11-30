@@ -1,5 +1,7 @@
 import type {
   NvsChapterResult,
+  NvsComparisonPaper,
+  NvsComparisons,
   NvsMeasures,
   NvsMonthResponse,
   NvsPaperStatus,
@@ -50,6 +52,53 @@ const subject = (name: string, marks: number, maxMarks: number): NvsSubjectResul
   timeSpent: null,
 });
 
+// Pooled sums for one quiz id and group, as the nightly summary table holds them.
+const pooled = (
+  quizId: string,
+  scope: "all" | "region",
+  [scoreStudentCount, sumScore]: [number, number],
+  [accuracyStudentCount, sumAccuracy]: [number, number],
+  [attemptRateStudentCount, sumAttemptRate]: [number, number],
+  [timeStudentCount, sumTimeSpentSeconds]: [number, number],
+): NvsComparisonPaper => ({
+  quizId,
+  scope,
+  scoreStudentCount,
+  sumScore,
+  accuracyStudentCount,
+  sumAccuracy,
+  attemptRateStudentCount,
+  sumAttemptRate,
+  timeStudentCount,
+  sumTimeSpentSeconds,
+});
+
+/**
+ * Compare → All JNVs / JNVs in our region (West), November.
+ * All JNVs: Grade 11 JEE pooled over 9 students (sum of scores 4.5); Grade 12
+ * NEET sat by one student at a tiny School (10%).
+ * Whole school, all grades: score (4.5 + 0.1) / 10 = 46% (the two Papers'
+ * averages 50% and 10% would wrongly give 30%); accuracy (4.0 + 0.9) / 9 =
+ * 54%; attempt rate (7.2 + 0.3) / 10 = 75%; time (54000 + 1800) / 10 = 5580 s
+ * = 1h 33m; Attempted 890 of 1000 = 89%.
+ * Grade 11 (and the JEE Paper's page): 4.5 / 9 = 50%, 4.0 / 8 = 50%, 7.2 / 9 =
+ * 80%, 54000 / 9 = 6000 s = 1h 40m; Attempted 450 of 500 = 90%.
+ * West: JEE only, 2 students: 0.4 / 2 = 20%, 1.0 / 2 = 50%, 1.2 / 2 = 60%,
+ * 9000 / 2 = 4500 s = 1h 15m; Attempted 70 of 80 = 87.5% → 88%.
+ */
+export const NVS_COMPARISONS: NvsComparisons = {
+  papers: [
+    pooled(NOV_JEE.sessions[0].quizId, "all", [9, 4.5], [8, 4.0], [9, 7.2], [9, 54000]),
+    pooled(NOV_NEET.sessions[0].quizId, "all", [1, 0.1], [1, 0.9], [1, 0.3], [1, 1800]),
+    pooled(NOV_JEE.sessions[0].quizId, "region", [2, 0.4], [2, 1.0], [2, 1.2], [2, 9000]),
+  ],
+  months: [
+    { month: "2026-11", grade: null, scope: "all", attemptedStudentCount: 890, enrolledOrAttemptedStudentCount: 1000 },
+    { month: "2026-11", grade: 11, scope: "all", attemptedStudentCount: 450, enrolledOrAttemptedStudentCount: 500 },
+    { month: "2026-11", grade: null, scope: "region", attemptedStudentCount: 70, enrolledOrAttemptedStudentCount: 80 },
+  ],
+};
+
 /**
  * October: Asha alone, full marks in 100 s.
  * November (the latest month): Asha −3 of 300; Bala opened JEE without
@@ -96,6 +145,7 @@ export const NVS_PERFORMANCE_RESPONSE: NvsPerformanceResponse = {
     result("chitra", NOV_NEET.key, { marks: 90, maxMarks: 0, correct: 20, attempted: 20, questions: 80, timeSpent: 5400 }),
   ],
   region: "West",
+  comparisons: NVS_COMPARISONS,
   serverTime: "2026-11-30T08:30:00.000Z",
 };
 

@@ -33,6 +33,7 @@ const YEAR: NvsPerformanceResponse = {
     { userId: "a", paperKey: NOV.key, quizId: "q", submitted: true, overall: { marks: 10, maxMarks: 100, correct: 1, attempted: 2, questions: 4, timeSpent: 60 }, subjects: [] },
   ],
   region: null,
+  comparisons: null,
   serverTime: "2026-11-30T08:30:00.000Z",
 };
 

@@ -8,6 +8,7 @@ import { buildPaperCatalogue } from "@/lib/nvs-paper-series";
 import { enrolledByMonth, monthDetailFrom, papersWithStatus, paperResultsFrom } from "@/lib/nvs-performance-rules";
 import {
   readChapterNames,
+  readComparisons,
   readResultsAvailable,
   readSchoolChapterResults,
   readSchoolQuestionResults,
@@ -17,7 +18,21 @@ import { getSchoolRoster } from "@/lib/school-students";
 import { readNvsJoiningDates } from "@/lib/test-attendance";
 import { examPreparingFor, isTestAttendanceStudent } from "@/lib/test-attendance-rules";
 import { readNvsPapers } from "@/lib/test-set-list";
-import type { NvsMonthResponse, NvsPerformanceResponse, NvsPerformanceStudent } from "@/types/nvs-performance";
+import type { NvsComparisons, NvsMonthResponse, NvsPerformanceResponse, NvsPerformanceStudent } from "@/types/nvs-performance";
+
+/**
+ * The all-JNV and School-region figures (#597), or null when a summary table
+ * is missing or can't be read: the tab still loads and says "Comparison not
+ * available yet". Logs the error message only.
+ */
+async function loadComparisons(quizIds: string[], months: string[], region: string | null): Promise<NvsComparisons | null> {
+  try {
+    return await readComparisons(quizIds, months, region);
+  } catch (error) {
+    console.error("NVS Performance comparisons unavailable:", error instanceof Error ? error.message : "unknown error");
+    return null;
+  }
+}
 
 /** The Test Attendance list of the School, with when each student joined NVS. Throws when a read fails. */
 async function loadListedStudents(schoolId: string | number) {
@@ -45,9 +60,11 @@ export async function loadNvsPerformance(
   const [{ listed, joinedOn }, sessions] = await Promise.all([loadListedStudents(school.schoolId), readNvsPapers()]);
   const { papers } = buildPaperCatalogue(sessions);
   const quizIds = papers.flatMap((paper) => paper.sessions.map((session) => session.quizId));
-  const [rows, available] = await Promise.all([
+  const months = papers.map((paper) => paper.month);
+  const [rows, available, comparisons] = await Promise.all([
     readSchoolYearResults(school.udise, quizIds),
     readResultsAvailable(quizIds),
+    loadComparisons(quizIds, months, school.region),
   ]);
   const results = paperResultsFrom(papers, rows);
 
@@ -74,6 +91,7 @@ export async function loadNvsPerformance(
     students,
     results,
     region: school.region,
+    comparisons,
     serverTime: now.toISOString(),
   };
 }

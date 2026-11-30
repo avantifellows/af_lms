@@ -3,7 +3,8 @@
 // "JNV NVS" and the year's (or a month's) quiz ids (`test_id` =
 // `session.platform_id`); the School reads are also bound to the School. The
 // two all-JNV reads (which quiz ids have results; each Paper's chapter names)
-// return no student data.
+// return no student data, nor do the comparison reads of the nightly summary
+// tables (bound to the year's quiz ids or months and the School's region).
 // Never: a submitted-only filter
 // (opened-not-submitted attempts count), the `percentage` column (it floors
 // negative scores to 0), or the `academic_year` column (the year's Papers
@@ -17,7 +18,14 @@ import { createHash } from "node:crypto";
 import { getBigQueryClient } from "@/lib/bigquery";
 import { PMU_PROGRAM_ID, PROGRAM_ID_TO_LABEL } from "@/lib/constants";
 import { ttlCache } from "@/lib/ttl-cache";
-import type { NvsChapterPriority, NvsMeasures } from "@/types/nvs-performance";
+import type {
+  NvsChapterPriority,
+  NvsComparisonMonth,
+  NvsComparisonPaper,
+  NvsComparisons,
+  NvsComparisonScope,
+  NvsMeasures,
+} from "@/types/nvs-performance";
 
 const RESULTS_TABLE = "`avantifellows.production_dbt_final.fact_student_test_results_overall`";
 const CHAPTER_RESULTS_TABLE = "`avantifellows.production_dbt_final.fact_student_test_results_chapter_level`";
@@ -376,4 +384,155 @@ export function readSchoolQuestionResults(udise: string, quizIds: string[]): Pro
   const quizzes = sortedUnique(quizIds);
   if (quizzes.length === 0) return Promise.resolve([]);
   return cachedQuestions(`${udise}:${digest(quizzes)}`, () => readQuestions(udise, quizzes));
+}
+
+// ---------------------------------------------------------------------------
+// Compare → All JNVs / JNVs in our region (#597, ADR 0016): the nightly
+// summary tables built in etl-next (avantifellows/etl-next#250). Every table
+// and column name the reads use is here, so a rename is a one-place change.
+// The reads hold pooled sums over JNV NVS students, never student data; they
+// are bound to the year's quiz ids (or months) and the School's region.
+
+const NVS_SUMMARY = {
+  papers: {
+    table: "`avantifellows.production_dbt_final.fact_nvs_test_results_summary_overall`",
+    quizId: "test_id",
+    section: "section",
+    overallSection: "overall",
+    scopeType: "scope_type",
+    region: "region",
+    scoreStudentCount: "score_student_count",
+    sumScore: "sum_score",
+    accuracyStudentCount: "accuracy_student_count",
+    sumAccuracy: "sum_accuracy",
+    attemptRateStudentCount: "attempt_rate_student_count",
+    sumAttemptRate: "sum_attempt_rate",
+    timeStudentCount: "time_student_count",
+    sumTimeSpentSeconds: "sum_time_spent_seconds",
+  },
+  months: {
+    table: "`avantifellows.production_dbt_final.fact_nvs_test_results_summary_monthly`",
+    gradeType: "grade_type",
+    grade: "test_grade",
+    month: "test_month",
+    scopeType: "scope_type",
+    region: "region",
+    attemptedStudentCount: "attempted_student_count",
+    enrolledOrAttemptedStudentCount: "enrolled_or_attempted_student_count",
+  },
+} as const;
+
+interface SummaryPaperRow {
+  quiz_id: string;
+  scope_type: string;
+  score_student_count: unknown;
+  sum_score: unknown;
+  accuracy_student_count: unknown;
+  sum_accuracy: unknown;
+  attempt_rate_student_count: unknown;
+  sum_attempt_rate: unknown;
+  time_student_count: unknown;
+  sum_time_spent_seconds: unknown;
+}
+
+interface SummaryMonthRow {
+  month: string;
+  grade_type: string;
+  test_grade: unknown;
+  scope_type: string;
+  attempted_student_count: unknown;
+  enrolled_or_attempted_student_count: unknown;
+}
+
+const scopeOf = (value: string): NvsComparisonScope => (value === "region" ? "region" : "all");
+
+/**
+ * Each quiz id's pooled overall sums for every JNV and for the School's
+ * region (none when the region is null). Throws when the table can't be read.
+ */
+async function readSummaryPapers(quizIds: string[], region: string | null): Promise<NvsComparisonPaper[]> {
+  const t = NVS_SUMMARY.papers;
+  const [rows] = await getBigQueryClient().query({
+    query: `
+      SELECT CAST(${t.quizId} AS STRING) AS quiz_id,
+             ${t.scopeType} AS scope_type,
+             ${t.scoreStudentCount} AS score_student_count,
+             ${t.sumScore} AS sum_score,
+             ${t.accuracyStudentCount} AS accuracy_student_count,
+             ${t.sumAccuracy} AS sum_accuracy,
+             ${t.attemptRateStudentCount} AS attempt_rate_student_count,
+             ${t.sumAttemptRate} AS sum_attempt_rate,
+             ${t.timeStudentCount} AS time_student_count,
+             ${t.sumTimeSpentSeconds} AS sum_time_spent_seconds
+        FROM ${t.table}
+       WHERE CAST(${t.quizId} AS STRING) IN UNNEST(@quizIds)
+         AND LOWER(TRIM(${t.section})) = '${t.overallSection}'
+         AND (${t.scopeType} = 'all' OR (${t.scopeType} = 'region' AND ${t.region} = @region))
+    `,
+    params: { quizIds, region },
+    types: { quizIds: ["STRING"], region: "STRING" },
+  });
+  return (rows as SummaryPaperRow[]).map((row) => ({
+    quizId: String(row.quiz_id),
+    scope: scopeOf(row.scope_type),
+    scoreStudentCount: toNumber(row.score_student_count) ?? 0,
+    sumScore: toNumber(row.sum_score) ?? 0,
+    accuracyStudentCount: toNumber(row.accuracy_student_count) ?? 0,
+    sumAccuracy: toNumber(row.sum_accuracy) ?? 0,
+    attemptRateStudentCount: toNumber(row.attempt_rate_student_count) ?? 0,
+    sumAttemptRate: toNumber(row.sum_attempt_rate) ?? 0,
+    timeStudentCount: toNumber(row.time_student_count) ?? 0,
+    sumTimeSpentSeconds: toNumber(row.sum_time_spent_seconds) ?? 0,
+  }));
+}
+
+/**
+ * Each month's attempted and enrolled-or-attempted students (per grade and
+ * both grades) for every JNV and for the School's region. Months are
+ * `YYYY-MM`. Throws when the table can't be read.
+ */
+async function readSummaryMonths(months: string[], region: string | null): Promise<NvsComparisonMonth[]> {
+  const t = NVS_SUMMARY.months;
+  const [rows] = await getBigQueryClient().query({
+    query: `
+      SELECT FORMAT_DATE('%Y-%m', ${t.month}) AS month,
+             ${t.gradeType} AS grade_type,
+             ${t.grade} AS test_grade,
+             ${t.scopeType} AS scope_type,
+             ${t.attemptedStudentCount} AS attempted_student_count,
+             ${t.enrolledOrAttemptedStudentCount} AS enrolled_or_attempted_student_count
+        FROM ${t.table}
+       WHERE FORMAT_DATE('%Y-%m', ${t.month}) IN UNNEST(@months)
+         AND (${t.scopeType} = 'all' OR (${t.scopeType} = 'region' AND ${t.region} = @region))
+    `,
+    params: { months, region },
+    types: { months: ["STRING"], region: "STRING" },
+  });
+  return (rows as SummaryMonthRow[]).map((row) => ({
+    month: String(row.month),
+    grade: row.grade_type === "grade" ? toNumber(row.test_grade) : null,
+    scope: scopeOf(row.scope_type),
+    attemptedStudentCount: toNumber(row.attempted_student_count) ?? 0,
+    enrolledOrAttemptedStudentCount: toNumber(row.enrolled_or_attempted_student_count),
+  }));
+}
+
+const cachedSummaryPapers = ttlCache<NvsComparisonPaper[]>(60 * 1000);
+const cachedSummaryMonths = ttlCache<NvsComparisonMonth[]>(60 * 1000);
+
+/**
+ * The all-JNV and School-region comparison figures for the year's quiz ids
+ * and months, cached for 60 seconds per region and set of ids. Throws when a
+ * summary table can't be read (the caller decides what the tab shows).
+ */
+export async function readComparisons(quizIds: string[], months: string[], region: string | null): Promise<NvsComparisons> {
+  const quizzes = sortedUnique(quizIds);
+  const monthList = sortedUnique(months);
+  if (quizzes.length === 0) return { papers: [], months: [] };
+  const regionKey = JSON.stringify(region);
+  const [papers, monthRows] = await Promise.all([
+    cachedSummaryPapers(`${regionKey}:${digest(quizzes)}`, () => readSummaryPapers(quizzes, region)),
+    cachedSummaryMonths(`${regionKey}:${digest(monthList)}`, () => readSummaryMonths(monthList, region)),
+  ]);
+  return { papers, months: monthRows };
 }

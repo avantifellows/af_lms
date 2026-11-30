@@ -1,12 +1,16 @@
 // The Compare control of the NVS Performance tiles (#553, PF-B3): checkboxes,
-// all off by default; each ticked one adds a line under every tile. Only
-// Previous ships now; All JNVs and JNVs in our region (phase 3) join
-// COMPARE_OPTIONS. Comparing never changes a tag or a count.
+// all off by default; each ticked one adds a line under every tile, in this
+// order: Previous, All JNVs, JNVs in our region (#597). Comparing never
+// changes a tag or a count.
 
-/** A comparison the viewer can tick. Phase 3 adds "allJnvs" and "region". */
-export type CompareKey = "previous";
+/** A comparison the viewer can tick. */
+export type CompareKey = "previous" | "allJnvs" | "region";
 
-const COMPARE_OPTIONS: { key: CompareKey; label: string }[] = [{ key: "previous", label: "Previous" }];
+export const COMPARE_OPTIONS: { key: CompareKey; label: string }[] = [
+  { key: "previous", label: "Previous" },
+  { key: "allJnvs", label: "All JNVs" },
+  { key: "region", label: "JNVs in our region" },
+];
 
 export default function CompareControl({
   value,

@@ -22,7 +22,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import ByPaperTable, { type MonthDetailStatus } from "@/components/nvs-performance/ByPaperTable";
 import CompareControl, { type CompareKey } from "@/components/nvs-performance/CompareControl";
-import MonthTiles, { previousMonthComparison } from "@/components/nvs-performance/MonthTiles";
+import MonthTiles, { monthComparisons } from "@/components/nvs-performance/MonthTiles";
 import PaperPage from "@/components/nvs-performance/PaperPage";
 import StudentReport from "@/components/nvs-performance/StudentReport";
 import StudentsList from "@/components/nvs-performance/StudentsList";
@@ -37,7 +37,6 @@ import {
   monthStudentRows,
   monthTiles,
   monthsWithResults,
-  previousMonthTiles,
   scopeLine,
   studentReport,
   yearScopeLine,
@@ -274,7 +273,7 @@ function LoadedView({ data, schoolUdise, schoolCode }: { data: NvsPerformanceRes
       <CompareControl value={compare} onChange={setCompare} />
       <MonthTiles
         tiles={monthTiles(data, month, grade)}
-        comparisons={compare.has("previous") ? [previousMonthComparison(previousMonthTiles(data, month, grade))] : []}
+        comparisons={monthComparisons(compare, data, month, grade)}
       />
       <MonthByPaper
         data={data}

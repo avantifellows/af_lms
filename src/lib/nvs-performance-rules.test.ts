@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   byPaperRows,
+  comparisonMonthTiles,
+  comparisonPaperTiles,
   defaultMonth,
   durationText,
   filterStudentRows,
@@ -62,6 +64,7 @@ import {
 } from "@/lib/nvs-performance-rules";
 import type {
   NvsChapterResult,
+  NvsComparisonPaper,
   NvsExamPreparingFor,
   NvsMeasures,
   NvsMonthResponse,
@@ -113,6 +116,7 @@ const response = (over: Partial<NvsPerformanceResponse>): NvsPerformanceResponse
   students: [],
   results: [],
   region: "South",
+  comparisons: null,
   serverTime: "2026-11-30T08:30:00.000Z",
   ...over,
 });
@@ -404,6 +408,145 @@ describe("Compare → Previous (PF-B3)", () => {
         month: "2026-09",
         tiles: { attempted: 0, score: null, accuracy: null, attemptRate: null, timeSpent: null },
       });
+    });
+  });
+});
+
+describe("Compare → All JNVs and JNVs in our region (PF-B3)", () => {
+  // Pooled sums for one quiz id and group, as the nightly summary table holds them.
+  const pooled = (
+    quizId: string,
+    scope: "all" | "region",
+    [scoreStudentCount, sumScore]: [number, number],
+    [accuracyStudentCount, sumAccuracy]: [number, number],
+    [attemptRateStudentCount, sumAttemptRate]: [number, number],
+    [timeStudentCount, sumTimeSpentSeconds]: [number, number],
+  ): NvsComparisonPaper => ({
+    quizId,
+    scope,
+    scoreStudentCount,
+    sumScore,
+    accuracyStudentCount,
+    sumAccuracy,
+    attemptRateStudentCount,
+    sumAttemptRate,
+    timeStudentCount,
+    sumTimeSpentSeconds,
+  });
+  const JEE = NOV_JEE.sessions[0].quizId;
+  const NEET = NOV_NEET.sessions[0].quizId;
+  const OCT = OCT_JEE.sessions[0].quizId;
+
+  // November, every JNV: Grade 11 JEE pooled over 9 students (50% each on
+  // average) and Grade 12 NEET sat by a single student at a tiny School (10%).
+  // October JEE must never leak into November.
+  const ALL_NOVEMBER = [
+    pooled(JEE, "all", [9, 4.5], [8, 4.0], [9, 7.2], [9, 54000]),
+    pooled(NEET, "all", [1, 0.1], [1, 0.9], [1, 0.3], [1, 1800]),
+    pooled(OCT, "all", [5, 5], [5, 5], [5, 5], [5, 500]),
+    // The region: JEE 2 students (0.4 → 20%), NEET 1 student (−0.05).
+    pooled(JEE, "region", [2, 0.4], [2, 1.0], [2, 1.2], [2, 9000]),
+    pooled(NEET, "region", [1, -0.05], [0, 0], [1, 0.1], [1, 600]),
+  ];
+  const DATA = response({
+    ...NOVEMBER,
+    comparisons: {
+      papers: ALL_NOVEMBER,
+      months: [
+        { month: "2026-11", grade: null, scope: "all", attemptedStudentCount: 890, enrolledOrAttemptedStudentCount: 1000 },
+        { month: "2026-11", grade: 11, scope: "all", attemptedStudentCount: 450, enrolledOrAttemptedStudentCount: 500 },
+        { month: "2026-11", grade: 12, scope: "all", attemptedStudentCount: 440, enrolledOrAttemptedStudentCount: 500 },
+        { month: "2026-11", grade: null, scope: "region", attemptedStudentCount: 70, enrolledOrAttemptedStudentCount: 80 },
+        { month: "2026-11", grade: 11, scope: "region", attemptedStudentCount: 40, enrolledOrAttemptedStudentCount: null },
+        { month: "2026-10", grade: null, scope: "all", attemptedStudentCount: 1, enrolledOrAttemptedStudentCount: 1 },
+      ],
+    },
+  });
+
+  describe("whole school: pooled over the month's Papers with results, following the Grade filter", () => {
+    it("adds the Papers' sums and counts first, so a tiny School's Paper does not weigh like a big one", () => {
+      // Score (4.5 + 0.1) / (9 + 1) = 46% (averaging the two Papers' 50% and
+      // 10% would wrongly give 30%). Accuracy (4.0 + 0.9) / 9 = 54.4%. Attempt
+      // rate (7.2 + 0.3) / 10 = 75%. Time (54000 + 1800) / 10 = 5580 s.
+      // Attempted: 890 of 1000 enrolled or attempted = 89%.
+      expect(comparisonMonthTiles(DATA, "2026-11", "all", "all")).toEqual({
+        attempted: 0.89,
+        score: expect.closeTo(0.46, 10),
+        accuracy: expect.closeTo(4.9 / 9, 10),
+        attemptRate: expect.closeTo(0.75, 10),
+        timeSpent: 5580,
+      });
+    });
+
+    it("follows the Grade filter: only the grade's Papers and the grade's Attempted row", () => {
+      // Grade 11: JEE alone, 4.5 / 9 = 50%, 4.0 / 8 = 50%, 7.2 / 9 = 80%, 6000 s; 450 / 500 = 90%.
+      expect(comparisonMonthTiles(DATA, "2026-11", 11, "all")).toEqual({
+        attempted: 0.9,
+        score: expect.closeTo(0.5, 10),
+        accuracy: expect.closeTo(0.5, 10),
+        attemptRate: expect.closeTo(0.8, 10),
+        timeSpent: 6000,
+      });
+    });
+
+    it("reads the School's region rows for JNVs in our region", () => {
+      // Score (0.4 − 0.05) / 3 = 11.7%. Accuracy 1.0 / 2 = 50% (NEET has no
+      // student with an accuracy). Attempt rate (1.2 + 0.1) / 3. Time 9600 / 3 = 3200 s. 70 / 80 = 87.5%.
+      expect(comparisonMonthTiles(DATA, "2026-11", "all", "region")).toEqual({
+        attempted: 0.875,
+        score: expect.closeTo(0.35 / 3, 10),
+        accuracy: expect.closeTo(0.5, 10),
+        attemptRate: expect.closeTo(1.3 / 3, 10),
+        timeSpent: 3200,
+      });
+    });
+
+    it("has no figure where the group has no students or no known base", () => {
+      // Grade 11, region: the base is unknown; Grade 12, region: no Attempted row at all.
+      expect(comparisonMonthTiles(DATA, "2026-11", 11, "region")?.attempted).toBeNull();
+      expect(comparisonMonthTiles(DATA, "2026-11", 12, "region")).toEqual({
+        attempted: null,
+        score: expect.closeTo(-0.05, 10),
+        accuracy: null,
+        attemptRate: expect.closeTo(0.1, 10),
+        timeSpent: 600,
+      });
+    });
+
+    it("is not available when the comparison figures could not be read, or the School has no region", () => {
+      expect(comparisonMonthTiles({ ...DATA, comparisons: null }, "2026-11", "all", "all")).toBeNull();
+      expect(comparisonMonthTiles({ ...DATA, region: null }, "2026-11", "all", "region")).toBeNull();
+      expect(comparisonMonthTiles({ ...DATA, region: null }, "2026-11", "all", "all")).not.toBeNull();
+    });
+  });
+
+  describe("a Paper's page: that Paper, every session's sums added", () => {
+    it("pools a Paper of two sessions from both quiz ids", () => {
+      const merged = paper("2026-11", "G11 JEE", 11, "results", ["jee-a", "jee-b"]);
+      const data = response({
+        papers: [merged],
+        comparisons: {
+          // Session A: 3 students, 0.9 (30%); session B: 1 student, 0.1 (10%).
+          papers: [
+            pooled("jee-a", "all", [3, 0.9], [3, 1.5], [3, 2.4], [3, 21600]),
+            pooled("jee-b", "all", [1, 0.1], [1, 0.1], [1, 0.4], [1, 3600]),
+          ],
+          months: [],
+        },
+      });
+      // (0.9 + 0.1) / 4 = 25% (not the sessions' 20% average); 1.6 / 4 = 40%; 2.8 / 4 = 70%; 25200 / 4 = 6300 s.
+      expect(comparisonPaperTiles(data, merged.key, "all")).toEqual({
+        score: expect.closeTo(0.25, 10),
+        accuracy: expect.closeTo(0.4, 10),
+        attemptRate: expect.closeTo(0.7, 10),
+        timeSpent: 6300,
+      });
+    });
+
+    it("gives the region's figures, and none when unavailable", () => {
+      // November NEET, region: one student, −5%, no accuracy, 10%, 600 s.
+      expect(comparisonPaperTiles(DATA, NOV_NEET.key, "region")).toEqual({ score: expect.closeTo(-0.05, 10), accuracy: null, attemptRate: expect.closeTo(0.1, 10), timeSpent: 600 });
+      expect(comparisonPaperTiles({ ...DATA, comparisons: null }, NOV_NEET.key, "all")).toBeNull();
     });
   });
 });

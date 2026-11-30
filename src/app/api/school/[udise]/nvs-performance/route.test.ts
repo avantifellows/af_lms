@@ -66,6 +66,8 @@ let sessionRows: Record<string, unknown>[];
 let joiningRows: Record<string, unknown>[];
 let yearRows: Record<string, unknown>[];
 let availableRows: Record<string, unknown>[];
+let summaryPaperRows: Record<string, unknown>[];
+let summaryMonthRows: Record<string, unknown>[];
 
 function row(role: string, overrides: Record<string, unknown> = {}) {
   return {
@@ -85,6 +87,16 @@ const isRosterRead = (sql: string) => sql.includes("program_dropout_audits");
 const isSessionRead = (sql: string) => /FROM\s+session\b/.test(sql);
 const isJoiningRead = (sql: string) => sql.includes("enrollment_record er");
 const isYearRead = (sql: string) => sql.includes("@udise");
+const isSummaryPaperRead = (sql: string) => sql.includes("fact_nvs_test_results_summary_overall");
+const isSummaryMonthRead = (sql: string) => sql.includes("fact_nvs_test_results_summary_monthly");
+const isAvailableRead = (sql: string) => !isYearRead(sql) && !isSummaryPaperRead(sql) && !isSummaryMonthRead(sql);
+
+function answerBigQuery({ query }: { query: string }) {
+  if (isYearRead(query)) return [yearRows];
+  if (isSummaryPaperRead(query)) return [summaryPaperRows];
+  if (isSummaryMonthRead(query)) return [summaryMonthRows];
+  return [availableRows];
+}
 
 async function get(udise = "JNV001") {
   return GET(new NextRequest(`http://localhost/api/school/${udise}/nvs-performance`), {
@@ -105,9 +117,11 @@ beforeEach(async () => {
   joiningRows = [];
   yearRows = [];
   availableRows = [];
+  summaryPaperRows = [];
+  summaryMonthRows = [];
   permissionRow = row("pmu_govt_school_user");
   mockGetServerSession.mockResolvedValue({ user: { email } });
-  mockBigQuery.mockImplementation(async ({ query }: { query: string }) => [isYearRead(query) ? yearRows : availableRows]);
+  mockBigQuery.mockImplementation(async (options: { query: string }) => answerBigQuery(options));
   mockQuery.mockImplementation(async (sql: string) => {
     if (sql.includes("FROM user_permission")) return permissionRow ? [permissionRow] : [];
     if (sql.includes("FROM school WHERE")) return school ? [school] : [];
@@ -291,6 +305,7 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
       ],
       results: [],
       region: "South",
+      comparisons: { papers: [], months: [] },
       serverTime: "2026-11-30T08:30:00.000Z",
     });
     expect(mockBigQuery).not.toHaveBeenCalled();
@@ -392,7 +407,7 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
 
     const calls = mockBigQuery.mock.calls.map(([options]) => options);
     const year = calls.find((options) => isYearRead(options.query));
-    const available = calls.find((options) => !isYearRead(options.query));
+    const available = calls.find((options) => isAvailableRead(options.query));
     const quizIds = ["nov-g11-jee-a", "nov-g11-jee-b", "nov-g12-neet", "oct-g11-jee", "oct-g12-neet"];
     expect(year.params).toEqual({ udise: "JNV001", program: "JNV NVS", quizIds });
     expect(year.query).toMatch(/student_school_udise_code = @udise/);
@@ -423,7 +438,8 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
     await get();
     await get();
 
-    expect(mockBigQuery).toHaveBeenCalledTimes(2);
+    // The year, which quiz ids have results, and the two comparison reads.
+    expect(mockBigQuery).toHaveBeenCalledTimes(4);
   });
 
   it("answers 500 and logs only the error message when a warehouse read fails", async () => {
@@ -436,6 +452,81 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
     expect(await response.json()).toEqual({ error: "Failed to load NVS Performance" });
     const logged = JSON.stringify(consoleError.mock.calls);
     expect(logged).toContain("quota exceeded");
+    expect(logged).not.toMatch(/Nisha|NVS001|"10"/);
+    consoleError.mockRestore();
+  });
+
+  it("returns the all-JNV and School-region comparison figures for the year's Papers", async () => {
+    summaryPaperRows = [
+      { quiz_id: "oct-g11-jee", scope_type: "all", score_student_count: 9, sum_score: 4.6, accuracy_student_count: 8, sum_accuracy: 4.0, attempt_rate_student_count: 9, sum_attempt_rate: 7.2, time_student_count: 9, sum_time_spent_seconds: 54000 },
+      // BigQuery may send NUMERIC as a string.
+      { quiz_id: "oct-g11-jee", scope_type: "region", score_student_count: 1, sum_score: "-0.05", accuracy_student_count: 0, sum_accuracy: 0, attempt_rate_student_count: 1, sum_attempt_rate: 0.1, time_student_count: 1, sum_time_spent_seconds: 600 },
+    ];
+    summaryMonthRows = [
+      { month: "2026-10", grade_type: "all", test_grade: null, scope_type: "all", attempted_student_count: 890, enrolled_or_attempted_student_count: 1000 },
+      { month: "2026-10", grade_type: "grade", test_grade: 11, scope_type: "region", attempted_student_count: 40, enrolled_or_attempted_student_count: null },
+    ];
+
+    const body = await (await get()).json();
+
+    expect(body.comparisons).toEqual({
+      papers: [
+        { quizId: "oct-g11-jee", scope: "all", scoreStudentCount: 9, sumScore: 4.6, accuracyStudentCount: 8, sumAccuracy: 4, attemptRateStudentCount: 9, sumAttemptRate: 7.2, timeStudentCount: 9, sumTimeSpentSeconds: 54000 },
+        { quizId: "oct-g11-jee", scope: "region", scoreStudentCount: 1, sumScore: -0.05, accuracyStudentCount: 0, sumAccuracy: 0, attemptRateStudentCount: 1, sumAttemptRate: 0.1, timeStudentCount: 1, sumTimeSpentSeconds: 600 },
+      ],
+      months: [
+        { month: "2026-10", grade: null, scope: "all", attemptedStudentCount: 890, enrolledOrAttemptedStudentCount: 1000 },
+        { month: "2026-10", grade: 11, scope: "region", attemptedStudentCount: 40, enrolledOrAttemptedStudentCount: null },
+      ],
+    });
+  });
+
+  it("binds the comparison reads to the year's quiz ids, its months and the School's region, never interpolated", async () => {
+    await get();
+
+    const calls = mockBigQuery.mock.calls.map(([options]) => options);
+    const papers = calls.find((options) => isSummaryPaperRead(options.query));
+    const months = calls.find((options) => isSummaryMonthRead(options.query));
+    expect(papers.params).toEqual({ quizIds: ["nov-g11-jee-a", "nov-g11-jee-b", "nov-g12-neet", "oct-g11-jee", "oct-g12-neet"], region: "South" });
+    expect(papers.query).toMatch(/IN UNNEST\(@quizIds\)/);
+    expect(papers.query).toMatch(/region = @region/);
+    expect(papers.query).toMatch(/'overall'/);
+    expect(months.params).toEqual({ months: ["2026-10", "2026-11"], region: "South" });
+    expect(months.query).toMatch(/IN UNNEST\(@months\)/);
+    expect(months.query).toMatch(/region = @region/);
+    for (const { query } of [papers, months]) {
+      expect(query).not.toContain("South");
+      expect(query).not.toContain("oct-g11-jee");
+      expect(query).not.toContain("2026-10");
+    }
+  });
+
+  it("binds a School with no region as a null region, so only the all-JNV rows come back", async () => {
+    school = { ...jnvSchool, region: null };
+
+    await get();
+
+    const papers = mockBigQuery.mock.calls.map(([options]) => options).find((options) => isSummaryPaperRead(options.query));
+    expect(papers.params.region).toBeNull();
+    expect(papers.types.region).toBe("STRING");
+  });
+
+  it("still loads the year, with comparisons not available, when a comparison read fails (the tables may not exist yet)", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    yearRows = [resultRow("10", "oct-g11-jee", "overall")];
+    mockBigQuery.mockImplementation(async (options: { query: string }) => {
+      if (isSummaryMonthRead(options.query)) throw new Error("Not found: Table fact_nvs_test_results_summary_monthly");
+      return answerBigQuery(options);
+    });
+
+    const response = await get();
+
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.comparisons).toBeNull();
+    expect(body.results).toHaveLength(1);
+    const logged = JSON.stringify(consoleError.mock.calls);
+    expect(logged).toContain("Not found");
     expect(logged).not.toMatch(/Nisha|NVS001|"10"/);
     consoleError.mockRestore();
   });

@@ -142,6 +142,50 @@ export interface NvsEnrolled {
   userIds: string[];
 }
 
+/** A comparison group: every JNV (`all`), or the JNVs of the School's region (`region`). */
+export type NvsComparisonScope = "all" | "region";
+
+/**
+ * One quiz id's pooled overall figures over a comparison group's JNV NVS
+ * students who opened it (submitted or not), from the nightly summary table.
+ * Each mean is `sum ÷ count`; to combine quiz ids add the sums and the counts.
+ * Shares are fractions; time in seconds.
+ */
+export interface NvsComparisonPaper {
+  quizId: string;
+  scope: NvsComparisonScope;
+  scoreStudentCount: number;
+  sumScore: number;
+  accuracyStudentCount: number;
+  sumAccuracy: number;
+  attemptRateStudentCount: number;
+  sumAttemptRate: number;
+  timeStudentCount: number;
+  sumTimeSpentSeconds: number;
+}
+
+/**
+ * A month's attempted and enrolled-or-attempted students in a comparison
+ * group, for one grade or (grade null) both grades, from the nightly summary
+ * table. Distinct students, so never added up from the per-Paper counts.
+ */
+export interface NvsComparisonMonth {
+  /** `YYYY-MM`. */
+  month: string;
+  /** 11 or 12; null = both grades combined. */
+  grade: number | null;
+  scope: NvsComparisonScope;
+  attemptedStudentCount: number;
+  /** The Attempted base; null when the group's enrolled count is unknown. */
+  enrolledOrAttemptedStudentCount: number | null;
+}
+
+/** The all-JNV and School-region figures for the year's Papers. */
+export interface NvsComparisons {
+  papers: NvsComparisonPaper[];
+  months: NvsComparisonMonth[];
+}
+
 /** `GET /api/school/[udise]/nvs-performance` */
 export interface NvsPerformanceResponse {
   /** The year's Papers, oldest month first. */
@@ -151,6 +195,11 @@ export interface NvsPerformanceResponse {
   results: NvsPaperResult[];
   /** The School's region (`school.region`). */
   region: string | null;
+  /**
+   * All JNVs and JNVs in the School's region on the year's Papers; null when
+   * they can't be read (the tab says "Comparison not available yet").
+   */
+  comparisons: NvsComparisons | null;
   /** When the server built the response (UTC ISO). */
   serverTime: string;
 }
