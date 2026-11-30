@@ -11,6 +11,7 @@ import {
   NVS_PERFORMANCE_EMPTY_RESPONSE,
   NVS_PERFORMANCE_MERGED_RESPONSE,
   NVS_PERFORMANCE_RESPONSE,
+  NVS_PERFORMANCE_WEAK_RESPONSE,
 } from "../helpers/nvs-performance-fixtures";
 import {
   TEST_ATTENDANCE_PMU,
@@ -199,6 +200,28 @@ async function yearCharts(page: Page) {
     }),
   );
 }
+
+/** Subjects weak again and again's rows as text, top to bottom. */
+async function weakSubjectRows(page: Page) {
+  const rows = page.getByRole("table", { name: "Subjects weak again and again" }).locator("tbody tr");
+  return (await rows.allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim());
+}
+
+// Subjects weak again and again, by hand (fixture NVS_PERFORMANCE_WEAK_RESPONSE).
+const WEAK_ROWS = {
+  jeePhysics: "Grade 11 · JEE Physics 10% 10% 50% Under 20% in Sep, Oct",
+  jeeChemistry: "Chemistry 50% 20% 50% Not under 20%",
+  jeeMathematics: "Mathematics 5% 50% 15% Under 20% in Sep, Nov",
+  neetPhysics: "Grade 12 · NEET Physics 10% 10% 10% Under 20% in Sep, Oct, Nov",
+  neetChemistry: "Chemistry 10% 50% 50% Under 20% in Sep",
+  neetBiology: "Biology 5% 5% 50% Under 20% in Sep, Oct",
+  clatEnglish: "Grade 12 · CLAT English 50% 50% 50% Not under 20%",
+  clatLegal: "Legal Reasoning 10% 10% 10% Under 20% in Sep, Oct, Nov",
+  clatLogical: "Logical Reasoning 50% 50% 50% Not under 20%",
+  ndaMathematics: "Grade 11 · NDA Mathematics — 10% 10% Not enough sittings",
+  ndaEnglish: "English — 5% 5% Not enough sittings",
+  ndaGat: "GAT — 50% 50% Not enough sittings",
+};
 
 /** The old Performance tab's programs list, which decides the Admin's program tabs. */
 async function answerPrograms(page: Page, programs: string[]) {
@@ -961,7 +984,8 @@ test.describe("NVS Performance tab", () => {
     await expect(page.getByText("Papers held: Oct 1 · Nov 2")).toBeVisible();
 
     // The Paper filter opens on All papers and lists the grade's Paper Series.
-    const paperFilter = page.getByLabel("Paper", { exact: true });
+    // The charts' Paper filter comes first; Subjects weak again and again has its own below.
+    const paperFilter = page.getByLabel("Paper", { exact: true }).first();
     await expect(paperFilter).toHaveValue("all");
     await expect(paperFilter.locator("option")).toHaveText(["All papers", "Grade 11 · JEE", "Grade 12 · NEET"]);
 
@@ -994,5 +1018,112 @@ test.describe("NVS Performance tab", () => {
     await period.getByRole("button", { name: "November" }).click();
     await expect(page.getByText("November · 1 paper · Grade 12")).toBeVisible();
     await expect(page.getByRole("region", { name: "Average score" })).toContainText("—");
+  });
+
+  test("Subjects weak again and again opens on the weak subjects, with All subjects, filters, sort and Show all", async ({ page }) => {
+    await answerNvsPerformance(page, NVS_PERFORMANCE_WEAK_RESPONSE);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await page.getByRole("group", { name: "Period" }).getByRole("button", { name: "All year" }).click();
+    const section = page.getByRole("region", { name: "Subjects weak again and again" });
+    const views = section.getByRole("group", { name: "Subjects list" });
+
+    // Opens on Weak again and again: 2 of the last 3 sittings under 20%; groups by weak-subject count.
+    await expect(views.getByRole("button", { name: "Weak again and again (5)" })).toHaveAttribute("aria-pressed", "true");
+    await expect(section.getByText("Weak again and again: under 20% in at least 2 of the paper's last 3 sittings with results.")).toBeVisible();
+    await expect(section.getByRole("columnheader")).toHaveText(["Grade · Paper", "Subject", "Sep", "Oct", "Nov", "Last 3 sittings"]);
+    expect(await weakSubjectRows(page)).toEqual([
+      WEAK_ROWS.jeePhysics,
+      WEAK_ROWS.jeeMathematics,
+      WEAK_ROWS.neetPhysics,
+      WEAK_ROWS.neetBiology,
+      // The first CLAT row shown carries Grade · Paper.
+      "Grade 12 · CLAT Legal Reasoning 10% 10% 10% Under 20% in Sep, Oct, Nov",
+    ]);
+
+    // All subjects: 10 rows, then Show all.
+    await views.getByRole("button", { name: "All subjects (12)" }).click();
+    expect(await weakSubjectRows(page)).toEqual([
+      WEAK_ROWS.jeePhysics,
+      WEAK_ROWS.jeeChemistry,
+      WEAK_ROWS.jeeMathematics,
+      WEAK_ROWS.neetPhysics,
+      WEAK_ROWS.neetChemistry,
+      WEAK_ROWS.neetBiology,
+      WEAK_ROWS.clatEnglish,
+      WEAK_ROWS.clatLegal,
+      WEAK_ROWS.clatLogical,
+      WEAK_ROWS.ndaMathematics,
+    ]);
+    await section.getByRole("button", { name: "Show all (12)" }).click();
+    expect(await weakSubjectRows(page)).toHaveLength(12);
+    await expect(section.getByRole("button", { name: /Show all/ })).toHaveCount(0);
+
+    // Sorting on September sorts inside each paper (high to low); Grade · Paper stays on each group's first row.
+    await section.getByRole("button", { name: "Sep" }).click();
+    expect(await weakSubjectRows(page)).toEqual([
+      "Grade 11 · JEE Chemistry 50% 20% 50% Not under 20%",
+      "Physics 10% 10% 50% Under 20% in Sep, Oct",
+      WEAK_ROWS.jeeMathematics,
+      WEAK_ROWS.neetPhysics,
+      WEAK_ROWS.neetChemistry,
+      WEAK_ROWS.neetBiology,
+      WEAK_ROWS.clatEnglish,
+      "Logical Reasoning 50% 50% 50% Not under 20%",
+      "Legal Reasoning 10% 10% 10% Under 20% in Sep, Oct, Nov",
+      WEAK_ROWS.ndaMathematics,
+      WEAK_ROWS.ndaEnglish,
+      WEAK_ROWS.ndaGat,
+    ]);
+
+    // Subject and Paper filters.
+    await section.getByLabel("Subject", { exact: true }).selectOption("Physics");
+    await expect(section.getByText("Showing 2 of 12")).toBeVisible();
+    expect(await weakSubjectRows(page)).toEqual(["Grade 11 · JEE Physics 10% 10% 50% Under 20% in Sep, Oct", WEAK_ROWS.neetPhysics]);
+    await section.getByLabel("Paper", { exact: true }).selectOption({ label: "Grade 12 · NEET" });
+    expect(await weakSubjectRows(page)).toEqual([WEAK_ROWS.neetPhysics]);
+    // Clear: every row again (Show all stays on).
+    await section.getByRole("button", { name: "Clear" }).click();
+    expect(await weakSubjectRows(page)).toHaveLength(12);
+  });
+
+  test("Download subjects saves one sheet with every filtered row, not only the first 10", async ({ page }) => {
+    await answerNvsPerformance(page, NVS_PERFORMANCE_WEAK_RESPONSE);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await page.getByRole("group", { name: "Period" }).getByRole("button", { name: "All year" }).click();
+    const section = page.getByRole("region", { name: "Subjects weak again and again" });
+    await section.getByRole("group", { name: "Subjects list" }).getByRole("button", { name: "All subjects (12)" }).click();
+    expect(await weakSubjectRows(page)).toHaveLength(10);
+
+    const file = await downloadSheets(page, "Download subjects");
+
+    expect(file.filename).toBe(`nvs-performance-${SCHOOL}-year-weak-subjects-all-subjects.xlsx`);
+    expect(file.sheets.map((sheet) => sheet.name)).toEqual(["Subjects weak again and again"]);
+    const [sheet] = file.sheets;
+    expect(sheet.boldHeader).toBe(true);
+    expect(sheet.frozen).toBe(true);
+    expect(sheet.header).toEqual(["Grade · Paper", "Subject", "Sep", "Oct", "Nov", "Last 3 sittings", "Weak again and again"]);
+    expect(sheet.rows).toEqual([
+      ["Grade 11 · JEE", "Physics", "10%", "10%", "50%", "Under 20% in Sep, Oct", "Yes"],
+      ["Grade 11 · JEE", "Chemistry", "50%", "20%", "50%", "Not under 20%", "No"],
+      ["Grade 11 · JEE", "Mathematics", "5%", "50%", "15%", "Under 20% in Sep, Nov", "Yes"],
+      ["Grade 12 · NEET", "Physics", "10%", "10%", "10%", "Under 20% in Sep, Oct, Nov", "Yes"],
+      ["Grade 12 · NEET", "Chemistry", "10%", "50%", "50%", "Under 20% in Sep", "No"],
+      ["Grade 12 · NEET", "Biology", "5%", "5%", "50%", "Under 20% in Sep, Oct", "Yes"],
+      ["Grade 12 · CLAT", "English", "50%", "50%", "50%", "Not under 20%", "No"],
+      ["Grade 12 · CLAT", "Legal Reasoning", "10%", "10%", "10%", "Under 20% in Sep, Oct, Nov", "Yes"],
+      ["Grade 12 · CLAT", "Logical Reasoning", "50%", "50%", "50%", "Not under 20%", "No"],
+      ["Grade 11 · NDA", "Mathematics", "—", "10%", "10%", "Not enough sittings", "No"],
+      ["Grade 11 · NDA", "English", "—", "5%", "5%", "Not enough sittings", "No"],
+      ["Grade 11 · NDA", "GAT", "—", "50%", "50%", "Not enough sittings", "No"],
+    ]);
+
+    // As filtered: Weak again and again on Grade 12 · NEET.
+    await section.getByRole("group", { name: "Subjects list" }).getByRole("button", { name: "Weak again and again (5)" }).click();
+    await section.getByLabel("Paper", { exact: true }).selectOption({ label: "Grade 12 · NEET" });
+    const filtered = await downloadSheets(page, "Download subjects");
+    expect(filtered.filename).toBe(`nvs-performance-${SCHOOL}-year-weak-subjects-weak-again-and-again.xlsx`);
+    expect(filtered.sheets[0].rows.map((row) => row[1])).toEqual(["Physics", "Biology"]);
   });
 });

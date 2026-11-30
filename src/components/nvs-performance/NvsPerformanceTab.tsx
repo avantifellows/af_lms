@@ -148,6 +148,11 @@ function studentsScope(month: string, grade: NvsGradeFilter, listName: string): 
   return `${month}${grade === "all" ? "" : `-grade-${grade}`}-students-${listName}`;
 }
 
+/** The weak-subjects download's file-name scope: "year-grade-12-weak-subjects-Weak again and again" (made file-name safe on save). */
+function weakSubjectsScope(grade: NvsGradeFilter, viewName: string): string {
+  return `year${grade === "all" ? "" : `-grade-${grade}`}-weak-subjects-${viewName}`;
+}
+
 function LoadedView({ data, schoolUdise, schoolCode }: { data: NvsPerformanceResponse; schoolUdise: string; schoolCode: string }) {
   const months = monthsWithResults(data.papers);
   // Null until the viewer picks a period (All year or a month): the latest month with results.
@@ -219,7 +224,11 @@ function LoadedView({ data, schoolUdise, schoolCode }: { data: NvsPerformanceRes
       <div className="space-y-4">
         {filters}
         <p className="text-sm font-medium text-text-primary">{yearScopeLine(data.papers, grade)}</p>
-        <YearPage data={data} grade={grade} />
+        <YearPage
+          data={data}
+          grade={grade}
+          onDownloadWeakSubjects={(sheets, viewName) => downloadNvsWorkbook(sheets, schoolCode, weakSubjectsScope(grade, viewName))}
+        />
       </div>
     );
   }

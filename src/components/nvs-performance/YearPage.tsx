@@ -3,21 +3,33 @@
 // The All year view of the NVS Performance tab (#553): the four month-by-month
 // charts (PF-F1) with their Paper filter (PF-F2: All papers, then each Paper
 // Series the Grade filter's grades held this year; opens on All papers) and
-// "Papers held" (PF-F4). The Grade filter and the period strip sit above it,
-// in the tab. Every figure comes from the rules module.
+// "Papers held" (PF-F4), then Subjects weak again and again (PF-G1–PF-G3,
+// PF-G5). The Grade filter and the period strip sit above it, in the tab.
+// Every figure comes from the rules module.
 import { useId, useState } from "react";
 
+import WeakSubjects from "@/components/nvs-performance/WeakSubjects";
 import YearCharts from "@/components/nvs-performance/YearCharts";
 import { Select } from "@/components/ui";
 import {
   yearChartMonths,
   yearPaperOptions,
   type NvsGradeFilter,
+  type NvsSheet,
   type NvsYearPaperFilter,
 } from "@/lib/nvs-performance-rules";
 import type { NvsPerformanceResponse } from "@/types/nvs-performance";
 
-export default function YearPage({ data, grade }: { data: NvsPerformanceResponse; grade: NvsGradeFilter }) {
+export default function YearPage({
+  data,
+  grade,
+  onDownloadWeakSubjects,
+}: {
+  data: NvsPerformanceResponse;
+  grade: NvsGradeFilter;
+  /** Saves the weak-subjects sheet of the view named; rejects when the file cannot be made. */
+  onDownloadWeakSubjects: (sheets: NvsSheet[], viewName: string) => Promise<void>;
+}) {
   const id = useId();
   const [picked, setPicked] = useState<NvsYearPaperFilter>("all");
   const options = yearPaperOptions(data.papers, grade);
@@ -40,6 +52,7 @@ export default function YearPage({ data, grade }: { data: NvsPerformanceResponse
         </Select>
       </div>
       <YearCharts months={yearChartMonths(data, grade, paperFilter)} />
+      <WeakSubjects data={data} grade={grade} onDownload={onDownloadWeakSubjects} />
     </div>
   );
 }

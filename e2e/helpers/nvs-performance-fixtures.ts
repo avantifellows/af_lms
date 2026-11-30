@@ -212,3 +212,44 @@ export const NVS_PERFORMANCE_MERGED_RESPONSE: NvsPerformanceResponse = {
       : candidate,
   ),
 };
+
+const WEAK_MONTHS = ["2026-09", "2026-10", "2026-11"];
+
+/** One student's result on a Paper with per-subject marks [name, marks, max marks]. */
+const subjectsResult = (paperKey: string, subjects: [string, number, number][]) =>
+  result("asha", paperKey, { marks: 50, maxMarks: 100, correct: 10, attempted: 20, questions: 40, timeSpent: 3600 }, true,
+    subjects.map(([name, marks, maxMarks]) => subject(name, marks, maxMarks)));
+
+/** A Paper Series' sittings, each with its subjects' marks of 100 (one column per sitting). */
+const series = (label: string, grade: number, months: string[], subjects: [string, ...number[]][]) => {
+  const papers = months.map((month) => paper(month, label, grade, "results"));
+  const results = papers.map((p, index) =>
+    subjectsResult(p.key, subjects.map(([name, ...marks]) => [name, marks[index] * 10, 1000] as [string, number, number])),
+  );
+  return { papers, results };
+};
+
+/**
+ * Subjects weak again and again, by hand (each subject's School average is
+ * its one student's marks of 100; 19.6 → "20%" is not under 20%):
+ * Grade 11 JEE (Sep, Oct, Nov): Physics 10, 10, 50 → weak (Sep, Oct); Chemistry
+ *   50, 19.6, 50 → Not under 20%; Mathematics 5, 50, 15 → weak (Sep, Nov). 2 weak.
+ * Grade 12 NEET (Sep, Oct, Nov): Physics 10, 10, 10 → weak (Sep, Oct, Nov);
+ *   Chemistry 10, 50, 50 → Under 20% in Sep, not weak; Biology 5, 5, 50 → weak (Sep, Oct). 2 weak.
+ * Grade 12 CLAT (Sep, Oct, Nov): English 50s; Legal Reasoning 10s → weak; Logical Reasoning 50s. 1 weak.
+ * Grade 11 NDA (Oct, Nov only): Mathematics 10, 10; English 5, 5; GAT 50, 50 → Not enough sittings.
+ * 12 subjects, 5 weak again and again. Groups: JEE and NEET (2 each; by grade),
+ * CLAT (1), NDA (0).
+ */
+const WEAK_SERIES = [
+  series("JEE", 11, WEAK_MONTHS, [["Mathematics", 5, 50, 15], ["Chemistry", 50, 19.6, 50], ["Physics", 10, 10, 50]]),
+  series("NEET", 12, WEAK_MONTHS, [["Biology", 5, 5, 50], ["Chemistry", 10, 50, 50], ["Physics", 10, 10, 10]]),
+  series("CLAT", 12, WEAK_MONTHS, [["Logical Reasoning", 50, 50, 50], ["Legal Reasoning", 10, 10, 10], ["English", 50, 50, 50]]),
+  series("NDA", 11, ["2026-10", "2026-11"], [["GAT", 50, 50], ["English", 5, 5], ["Mathematics", 10, 10]]),
+];
+
+export const NVS_PERFORMANCE_WEAK_RESPONSE: NvsPerformanceResponse = {
+  ...NVS_PERFORMANCE_RESPONSE,
+  papers: WEAK_SERIES.flatMap((entry) => entry.papers).sort((a, b) => a.month.localeCompare(b.month)),
+  results: WEAK_SERIES.flatMap((entry) => entry.results),
+};

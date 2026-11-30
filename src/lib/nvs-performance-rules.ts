@@ -1349,3 +1349,178 @@ export function durationText(seconds: number | null): string {
   const hours = Math.floor(minutes / 60);
   return hours > 0 ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
 }
+
+/** One sitting's cell of a weak subject row (PF-G1, PF-G2): the School average; null when not held (or no result). */
+export interface NvsWeakSubjectCell {
+  /** `YYYY-MM`. */
+  month: string;
+  score: number | null;
+  /** Under 20%, on the rounded value: red. */
+  under20: boolean;
+}
+
+/** One row of Subjects weak again and again: one subject of one Paper Series. */
+export interface NvsWeakSubjectRow {
+  /** `<series key>|<subject>`. */
+  key: string;
+  seriesKey: string;
+  /** "Grade 12 · JEE". */
+  seriesLabel: string;
+  grade: number;
+  subject: string;
+  /** One per month column, in the table's order. */
+  cells: NvsWeakSubjectCell[];
+  /** Whether the series has 3 sittings with results for the subject; else "Not enough sittings". */
+  enoughSittings: boolean;
+  /** The months, of the last 3 sittings with results, the subject was under 20% (oldest first). */
+  under20Months: string[];
+  /** Weak again and again: under 20% in at least 2 of the last 3 sittings with results. */
+  weak: boolean;
+}
+
+/** Subjects weak again and again: the month columns and the rows, grouped by Grade · Paper. */
+export interface NvsWeakSubjects {
+  /** The months with results for the Grade filter, oldest first. */
+  months: string[];
+  rows: NvsWeakSubjectRow[];
+}
+
+/**
+ * Subjects in the order NVS papers set them; a subject not listed comes after
+ * them, A → Z. (The year's results don't carry a subject's place in the paper.)
+ */
+const PAPER_SUBJECT_ORDER = ["physics", "chemistry", "mathematics", "maths", "biology", "botany", "zoology"];
+
+function paperSubjectOrder(a: string, b: string): number {
+  const place = (subject: string) => {
+    const index = PAPER_SUBJECT_ORDER.indexOf(subject.trim().toLowerCase());
+    return index === -1 ? PAPER_SUBJECT_ORDER.length : index;
+  };
+  return place(a) - place(b) || a.localeCompare(b);
+}
+
+/** How many sittings "Last 3 sittings" looks at, and how many of them under 20% make a subject weak again and again. */
+const LAST_SITTINGS = 3;
+const WEAK_IN = 2;
+
+/**
+ * Subjects weak again and again (PF-G1, PF-G2): a row per Paper Series (of the
+ * Grade filter) and subject, with a cell per month — the subject's School
+ * average on that month's sitting (the mean over the Paper's students of each
+ * one's subject score), null when the series wasn't held or has no result for
+ * it. A subject is weak again and again when it is under 20% (on the rounded
+ * value) in at least 2 of the series' last 3 sittings with results for it;
+ * with fewer than 3 such sittings it has "Not enough sittings". Physics on
+ * JEE and on NEET are separate rows. Groups (Paper Series) with the most weak
+ * subjects come first (then by grade and label); subjects in paper order.
+ */
+export function weakSubjects(data: Pick<NvsPerformanceResponse, "papers" | "results">, grade: NvsGradeFilter): NvsWeakSubjects {
+  const months = yearMonthsWithResults(data.papers, grade);
+  const papers = data.papers.filter((paper) => inGrade(paper.grade, grade) && paper.status === "results");
+  // paper key → subject → its students' subject scores.
+  const subjectScores = new Map<string, Map<string, (number | null)[]>>();
+  for (const result of data.results) {
+    const scores = subjectScores.get(result.paperKey) ?? new Map<string, (number | null)[]>();
+    for (const subject of result.subjects) scores.set(subject.subject, [...(scores.get(subject.subject) ?? []), scoreOf(subject)]);
+    subjectScores.set(result.paperKey, scores);
+  }
+
+  const groups = new Map<string, { label: string; grade: number; rows: NvsWeakSubjectRow[] }>();
+  for (const seriesKey of new Set(papers.map((paper) => paper.seriesKey))) {
+    const sittings = papers.filter((paper) => paper.seriesKey === seriesKey).sort((a, b) => a.month.localeCompare(b.month));
+    const subjects = [...new Set(sittings.flatMap((paper) => [...(subjectScores.get(paper.key)?.keys() ?? [])]))].sort(paperSubjectOrder);
+    const rows = subjects.map((subject): NvsWeakSubjectRow => {
+      const averages = new Map<string, number>();
+      for (const paper of sittings) {
+        const average = mean(subjectScores.get(paper.key)?.get(subject) ?? []);
+        if (average != null) averages.set(paper.month, average);
+      }
+      const last = [...averages.keys()].slice(-LAST_SITTINGS);
+      const under20Months = last.filter((month) => isUnder20(averages.get(month)!));
+      const enoughSittings = last.length === LAST_SITTINGS;
+      return {
+        key: `${seriesKey}|${subject}`,
+        seriesKey,
+        seriesLabel: sittings[0].seriesLabel,
+        grade: sittings[0].grade,
+        subject,
+        cells: months.map((month) => {
+          const score = averages.get(month) ?? null;
+          return { month, score, under20: isUnder20(score) };
+        }),
+        enoughSittings,
+        under20Months,
+        weak: enoughSittings && under20Months.length >= WEAK_IN,
+      };
+    });
+    groups.set(seriesKey, { label: sittings[0].seriesLabel, grade: sittings[0].grade, rows });
+  }
+
+  const weakCount = (group: { rows: NvsWeakSubjectRow[] }) => group.rows.filter((row) => row.weak).length;
+  const ordered = [...groups.values()].sort(
+    (a, b) => weakCount(b) - weakCount(a) || a.grade - b.grade || a.label.localeCompare(b.label),
+  );
+  return { months, rows: ordered.flatMap((group) => group.rows) };
+}
+
+/** A row's Last 3 sittings verdict (PF-G2): "Under 20% in Sep, Oct"; "Not under 20%"; "Not enough sittings". */
+export function weakSubjectVerdict(row: Pick<NvsWeakSubjectRow, "enoughSittings" | "under20Months">): string {
+  if (!row.enoughSittings) return "Not enough sittings";
+  if (row.under20Months.length === 0) return "Not under 20%";
+  return `Under 20% in ${row.under20Months.map(shortMonthName).join(", ")}`;
+}
+
+/** The weak-subjects views (PF-G3): Weak again and again (opens here) or All subjects. */
+export type NvsWeakSubjectView = "weak" | "all";
+
+/** The weak-subjects filters (PF-G3): a subject and a Paper Series (its key), or all. */
+export interface NvsWeakSubjectFilters {
+  subject: "all" | string;
+  seriesKey: "all" | string;
+}
+
+export const NO_WEAK_SUBJECT_FILTERS: NvsWeakSubjectFilters = { subject: "all", seriesKey: "all" };
+
+/** The count on each view's button. */
+export function weakSubjectCounts(rows: NvsWeakSubjectRow[]): Record<NvsWeakSubjectView, number> {
+  return { weak: rows.filter((row) => row.weak).length, all: rows.length };
+}
+
+/** The rows a view and the filters show, in the table's order. */
+export function weakSubjectsShown(rows: NvsWeakSubjectRow[], view: NvsWeakSubjectView, filters: NvsWeakSubjectFilters): NvsWeakSubjectRow[] {
+  return rows.filter(
+    (row) =>
+      (view === "all" || row.weak) &&
+      (filters.subject === "all" || row.subject === filters.subject) &&
+      (filters.seriesKey === "all" || row.seriesKey === filters.seriesKey),
+  );
+}
+
+/** The filters' choices: each subject of the rows (paper order) and each Paper Series (by grade, then label). */
+export function weakSubjectFilterOptions(rows: NvsWeakSubjectRow[]): { subjects: string[]; papers: { key: string; label: string }[] } {
+  const papers = new Map<string, { key: string; label: string; grade: number }>();
+  for (const row of rows) if (!papers.has(row.seriesKey)) papers.set(row.seriesKey, { key: row.seriesKey, label: row.seriesLabel, grade: row.grade });
+  return {
+    subjects: [...new Set(rows.map((row) => row.subject))].sort(paperSubjectOrder),
+    papers: [...papers.values()].sort((a, b) => a.grade - b.grade || a.label.localeCompare(b.label)).map(({ key, label }) => ({ key, label })),
+  };
+}
+
+/**
+ * The weak-subjects download (PF-G5): one sheet of the rows given — the
+ * on-screen rows in their order (view, filters and sort applied; every row,
+ * not the first 10) — a column per month, figures as shown ("—" not held).
+ */
+export function weakSubjectSheet(months: string[], rows: NvsWeakSubjectRow[]): NvsSheet {
+  return {
+    name: "Subjects weak again and again",
+    header: ["Grade · Paper", "Subject", ...months.map(shortMonthName), "Last 3 sittings", "Weak again and again"],
+    rows: rows.map((row) => [
+      row.seriesLabel,
+      row.subject,
+      ...row.cells.map((cell) => percentText(cell.score)),
+      weakSubjectVerdict(row),
+      row.weak ? "Yes" : "No",
+    ]),
+  };
+}

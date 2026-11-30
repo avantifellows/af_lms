@@ -33,7 +33,15 @@ import {
   yearChartMonths,
   yearPaperOptions,
   yearScopeLine,
+  NO_WEAK_SUBJECT_FILTERS,
+  weakSubjectCounts,
+  weakSubjectFilterOptions,
+  weakSubjectSheet,
+  weakSubjects,
+  weakSubjectsShown,
+  weakSubjectVerdict,
   type NvsStudentFilters,
+  type NvsWeakSubjectRow,
   type NvsStudentRow,
 } from "@/lib/nvs-performance-rules";
 import type {
@@ -1468,6 +1476,187 @@ describe("All year", () => {
 
     it("lists only the grade's Paper Series under the Grade filter", () => {
       expect(yearPaperOptions(YEAR_PAPERS, 12)).toEqual([{ key: "G12 NEET", label: "Grade 12 · G12 NEET" }]);
+    });
+  });
+});
+
+// Subjects weak again and again (PF-G1–PF-G3, PF-G5). Every student result
+// carries per-subject marks of 100 (or 1000 for the rounding cases), so a
+// subject's School average on a sitting is worked out beside it.
+//
+// Grade 12 NEET: July, September, November (August and October are gaps).
+//   Physics   Jul 10%, Sep 15%, Nov 60%      → under 20% in Jul, Sep → weak
+//   Chemistry Jul 5%,  Sep 5%,  Nov 5%       → under 20% in all three → weak
+//   Biology   Jul 80%, Sep 5%,  Nov 10%      → under 20% in Sep, Nov → weak
+//   3 weak subjects.
+// Grade 12 JEE: August to November (four sittings; the last 3 are Sep–Nov);
+// December is still waiting for results.
+//   Physics     Aug 10%, Sep 50%, Oct (15 + 20) / 2 = 17.5% → "18%", Nov 19%
+//               → under 20% in Oct, Nov → weak (August's 10% is outside the last 3)
+//   Chemistry   Aug 50%, Sep 196/1000 = 19.6% → "20%" (not under), Oct 194/1000 = 19.4% → "19%", Nov 50%
+//               → under 20% in Oct only → not weak
+//   Mathematics Aug 50%, Sep 10%, Oct 50%, Nov 10% → under 20% in Sep, Nov → weak
+//   2 weak subjects.
+// Grade 11 JEE: October and November only; Physics 5% both → Not enough sittings.
+const W_NEET = (month: string) => paper(month, "G12 NEET", 12, "results");
+const W_JEE12 = (month: string) => paper(month, "G12 JEE", 12, "results");
+const W_JEE11 = (month: string) => paper(month, "G11 JEE", 11, "results");
+const W_PAPERS = [
+  W_NEET("2026-07"),
+  W_JEE12("2026-08"),
+  W_NEET("2026-09"),
+  W_JEE12("2026-09"),
+  W_JEE12("2026-10"),
+  W_JEE11("2026-10"),
+  W_NEET("2026-11"),
+  W_JEE12("2026-11"),
+  W_JEE11("2026-11"),
+  paper("2026-12", "G12 JEE", 12, "awaiting_results"),
+];
+
+/** A result whose subjects are [name, marks, max marks], in the order the warehouse happened to list them. */
+const withSubjects = (userId: string, paperKey: string, subjects: [string, number, number][]): NvsPaperResult => ({
+  ...result(userId, paperKey, { marks: 1, maxMarks: 1 }),
+  subjects: subjects.map(([name, marks, maxMarks]) => ({ subject: name, ...measures({ marks, maxMarks }) })),
+});
+
+const WEAK = response({
+  papers: W_PAPERS,
+  results: [
+    withSubjects("C", "2026-07/G12 NEET", [["Biology", 80, 100], ["Chemistry", 5, 100], ["Physics", 10, 100]]),
+    withSubjects("C", "2026-09/G12 NEET", [["Biology", 5, 100], ["Chemistry", 5, 100], ["Physics", 15, 100]]),
+    withSubjects("C", "2026-11/G12 NEET", [["Biology", 10, 100], ["Chemistry", 5, 100], ["Physics", 60, 100]]),
+    withSubjects("A", "2026-08/G12 JEE", [["Mathematics", 50, 100], ["Chemistry", 50, 100], ["Physics", 10, 100]]),
+    withSubjects("A", "2026-09/G12 JEE", [["Mathematics", 10, 100], ["Chemistry", 196, 1000], ["Physics", 50, 100]]),
+    withSubjects("A", "2026-10/G12 JEE", [["Mathematics", 50, 100], ["Chemistry", 194, 1000], ["Physics", 15, 100]]),
+    withSubjects("B", "2026-10/G12 JEE", [["Physics", 20, 100]]),
+    withSubjects("A", "2026-11/G12 JEE", [["Mathematics", 10, 100], ["Chemistry", 50, 100], ["Physics", 19, 100]]),
+    withSubjects("D", "2026-10/G11 JEE", [["Physics", 5, 100]]),
+    withSubjects("D", "2026-11/G11 JEE", [["Physics", 5, 100]]),
+  ],
+});
+
+/** A weak-subjects row as shown: Grade · Paper, subject, each cell ("18%", red as "18%!", "—"), and the verdict. */
+const weakShown = (rows: NvsWeakSubjectRow[]) =>
+  rows.map((row) => [
+    row.seriesLabel,
+    row.subject,
+    ...row.cells.map((cell) => `${percentText(cell.score)}${cell.under20 ? "!" : ""}`),
+    weakSubjectVerdict(row),
+  ]);
+
+describe("Subjects weak again and again (PF-G1–PF-G3, PF-G5)", () => {
+  it("has a column per month with results and a row per Paper Series and subject, with each sitting's School average", () => {
+    const table = weakSubjects(WEAK, "all");
+
+    // December's Grade 12 JEE is still waiting: no column.
+    expect(table.months).toEqual(["2026-07", "2026-08", "2026-09", "2026-10", "2026-11"]);
+    // Groups by weak-subject count (NEET 3, Grade 12 JEE 2, Grade 11 JEE 0); subjects in paper order.
+    expect(weakShown(table.rows)).toEqual([
+      ["Grade 12 · G12 NEET", "Physics", "10%!", "—", "15%!", "—", "60%", "Under 20% in Jul, Sep"],
+      ["Grade 12 · G12 NEET", "Chemistry", "5%!", "—", "5%!", "—", "5%!", "Under 20% in Jul, Sep, Nov"],
+      ["Grade 12 · G12 NEET", "Biology", "80%", "—", "5%!", "—", "10%!", "Under 20% in Sep, Nov"],
+      ["Grade 12 · G12 JEE", "Physics", "—", "10%!", "50%", "18%!", "19%!", "Under 20% in Oct, Nov"],
+      ["Grade 12 · G12 JEE", "Chemistry", "—", "50%", "20%", "19%!", "50%", "Under 20% in Oct"],
+      ["Grade 12 · G12 JEE", "Mathematics", "—", "50%", "10%!", "50%", "10%!", "Under 20% in Sep, Nov"],
+      ["Grade 11 · G11 JEE", "Physics", "—", "—", "—", "5%!", "5%!", "Not enough sittings"],
+    ]);
+  });
+
+  it("is weak again and again at 2 of the last 3 sittings, not at 1 of 3, nor with fewer than 3 sittings", () => {
+    const weak = Object.fromEntries(weakSubjects(WEAK, "all").rows.map((row) => [row.key, row.weak]));
+
+    expect(weak).toEqual({
+      // Jul, Sep, Nov are the last 3 sittings over the gap months: 2 of 3, 3 of 3, 2 of 3.
+      "G12 NEET|Physics": true,
+      "G12 NEET|Chemistry": true,
+      "G12 NEET|Biology": true,
+      // 2 of the last 3 (Sep–Nov); August, also under 20%, is a fourth sitting back.
+      "G12 JEE|Physics": true,
+      // 19.6% shows "20%", not under 20%; 19.4% shows "19%": 1 of 3.
+      "G12 JEE|Chemistry": false,
+      "G12 JEE|Mathematics": true,
+      // Under 20% in both, but only 2 sittings.
+      "G11 JEE|Physics": false,
+    });
+  });
+
+  it("says Not under 20% when none of the last 3 sittings is under 20%", () => {
+    const fine = response({
+      papers: [W_JEE11("2026-09"), W_JEE11("2026-10"), W_JEE11("2026-11")],
+      results: ["2026-09", "2026-10", "2026-11"].map((month) => withSubjects("D", `${month}/G11 JEE`, [["Physics", 20, 100]])),
+    });
+
+    expect(weakShown(weakSubjects(fine, "all").rows)).toEqual([
+      ["Grade 11 · G11 JEE", "Physics", "20%", "20%", "20%", "Not under 20%"],
+    ]);
+  });
+
+  it("follows the Grade filter: its Paper Series, over its months with results", () => {
+    const table = weakSubjects(WEAK, 11);
+
+    expect(table.months).toEqual(["2026-10", "2026-11"]);
+    expect(weakShown(table.rows)).toEqual([["Grade 11 · G11 JEE", "Physics", "5%!", "5%!", "Not enough sittings"]]);
+  });
+
+  describe("views and filters (PF-G3)", () => {
+    const { rows } = weakSubjects(WEAK, "all");
+    const named = (shown: NvsWeakSubjectRow[]) => shown.map((row) => row.key);
+
+    it("counts the subjects weak again and again and all subjects", () => {
+      expect(weakSubjectCounts(rows)).toEqual({ weak: 5, all: 7 });
+    });
+
+    it("Weak again and again lists only those subjects, in the table's order; All subjects lists every row", () => {
+      expect(named(weakSubjectsShown(rows, "weak", NO_WEAK_SUBJECT_FILTERS))).toEqual([
+        "G12 NEET|Physics",
+        "G12 NEET|Chemistry",
+        "G12 NEET|Biology",
+        "G12 JEE|Physics",
+        "G12 JEE|Mathematics",
+      ]);
+      expect(weakSubjectsShown(rows, "all", NO_WEAK_SUBJECT_FILTERS)).toHaveLength(7);
+    });
+
+    it("narrows by Subject and by Paper", () => {
+      expect(named(weakSubjectsShown(rows, "all", { subject: "Physics", seriesKey: "all" }))).toEqual([
+        "G12 NEET|Physics",
+        "G12 JEE|Physics",
+        "G11 JEE|Physics",
+      ]);
+      expect(named(weakSubjectsShown(rows, "weak", { subject: "all", seriesKey: "G12 JEE" }))).toEqual([
+        "G12 JEE|Physics",
+        "G12 JEE|Mathematics",
+      ]);
+      expect(named(weakSubjectsShown(rows, "weak", { subject: "Physics", seriesKey: "G11 JEE" }))).toEqual([]);
+    });
+
+    it("offers each subject (paper order) and each Paper Series (by grade, then label) of the rows", () => {
+      expect(weakSubjectFilterOptions(rows)).toEqual({
+        subjects: ["Physics", "Chemistry", "Mathematics", "Biology"],
+        papers: [
+          { key: "G11 JEE", label: "Grade 11 · G11 JEE" },
+          { key: "G12 JEE", label: "Grade 12 · G12 JEE" },
+          { key: "G12 NEET", label: "Grade 12 · G12 NEET" },
+        ],
+      });
+    });
+  });
+
+  describe("weakSubjectSheet (the download, PF-G5)", () => {
+    it("is one sheet of the rows given (as filtered and sorted on screen, every row), figures as shown", () => {
+      const table = weakSubjects(WEAK, "all");
+      const onScreen = weakSubjectsShown(table.rows, "all", { subject: "Physics", seriesKey: "all" });
+
+      const sheet = weakSubjectSheet(table.months, onScreen);
+
+      expect(sheet.name).toBe("Subjects weak again and again");
+      expect(sheet.header).toEqual(["Grade · Paper", "Subject", "Jul", "Aug", "Sep", "Oct", "Nov", "Last 3 sittings", "Weak again and again"]);
+      expect(sheet.rows).toEqual([
+        ["Grade 12 · G12 NEET", "Physics", "10%", "—", "15%", "—", "60%", "Under 20% in Jul, Sep", "Yes"],
+        ["Grade 12 · G12 JEE", "Physics", "—", "10%", "50%", "18%", "19%", "Under 20% in Oct, Nov", "Yes"],
+        ["Grade 11 · G11 JEE", "Physics", "—", "—", "—", "5%", "5%", "Not enough sittings", "No"],
+      ]);
     });
   });
 });
