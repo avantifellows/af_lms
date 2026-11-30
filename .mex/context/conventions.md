@@ -78,7 +78,7 @@ and `isStopped()` drops the queue (a frozen or stale form). Holistic Post-Sessio
 Test Insights Session Notes (1 s) both use it; a new notes form should too, rather than a third copy.
 Session Notes holds off autosave and flush (no PUT, no "Saved", and any prior `failed` status is
 treated as `idle` with no leave guard) while no draft exists yet and all three text fields are blank.
-It skips a value only when it matches what the server will hold once the queued and in-flight saves
+The hook skips a value only when it matches what the server will hold once the queued and in-flight saves
 are done (not just the last saved one), so undoing back to the saved text mid-save still saves it.
 (`useAutoSave` is the older visit-actions hook, which drops a change made mid-save.)
 
