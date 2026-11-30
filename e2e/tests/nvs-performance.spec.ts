@@ -189,6 +189,17 @@ const CHITRA = "Chitra Rao E2E-NP-3 Grade 12 · Medical Grade 12 · NEET 90 — 
 const DEV = "Dev Shah E2E-NP-4 Grade 11 · NDA — — — — — — — Absent";
 const ESHA = "Esha Iyer E2E-NP-5 Grade 12 · Medical — — — — — — — Absent";
 
+/** Each All year chart's readable points, chart by chart: "Oct 100%". */
+async function yearCharts(page: Page) {
+  const names = ["Average score", "Accuracy", "Attempt rate", "Time spent"];
+  return Promise.all(
+    names.map(async (name) => {
+      const points = page.getByRole("region", { name }).getByRole("listitem");
+      return [name, (await points.allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim())];
+    }),
+  );
+}
+
 /** The old Performance tab's programs list, which decides the Admin's program tabs. */
 async function answerPrograms(page: Page, programs: string[]) {
   await page.route("**/api/quiz-analytics/*/grades*", (route) => route.fulfill({ json: { grades: [], programs } }));
@@ -224,7 +235,7 @@ test.describe("NVS Performance tab", () => {
 
     await expect(page.getByText("Who missed a test or didn't submit it is on the Test Attendance tab.")).toBeVisible();
     const period = page.getByRole("group", { name: "Period" });
-    await expect(period.getByRole("button")).toHaveText(["November", "October"]);
+    await expect(period.getByRole("button")).toHaveText(["All year", "November", "October"]);
     await expect(period.getByRole("button", { name: "November" })).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByText("November · 2 papers · whole school · 1 more paper waiting for results")).toBeVisible();
     expect(await tiles(page)).toEqual([
@@ -926,5 +937,62 @@ test.describe("NVS Performance tab", () => {
       [...who.asha, "Chemistry", "", ...part("49 / 250", "20%", "20%")],
       [...who.asha, "Chemistry", "Atoms", ...part("49 / 250", "20%", "20%")],
     ]);
+  });
+
+  test("All year shows four month-by-month charts, narrowed by the Grade and Paper filters", async ({ page }) => {
+    await answerNvsPerformance(page);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    const period = page.getByRole("group", { name: "Period" });
+    await period.getByRole("button", { name: "All year" }).click();
+
+    // By hand (fixture): October — Asha alone, 300/300, 75/75, 75/75, 100 s.
+    // November — the month tiles' figures: 26%, 63%, 48%, 1h 30m (NDA still waiting).
+    await expect(period.getByRole("button", { name: "All year" })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByText("All year · October to November")).toBeVisible();
+    await expect(page.getByRole("region", { name: "Attempted" })).toHaveCount(0);
+    await expect(page.getByRole("table", { name: "By paper" })).toHaveCount(0);
+    expect(await yearCharts(page)).toEqual([
+      ["Average score", ["Oct 100%", "Nov 26%"]],
+      ["Accuracy", ["Oct 100%", "Nov 63%"]],
+      ["Attempt rate", ["Oct 100%", "Nov 48%"]],
+      ["Time spent", ["Oct 1m", "Nov 1h 30m"]],
+    ]);
+    await expect(page.getByText("Papers held: Oct 1 · Nov 2")).toBeVisible();
+
+    // The Paper filter opens on All papers and lists the grade's Paper Series.
+    const paperFilter = page.getByLabel("Paper", { exact: true });
+    await expect(paperFilter).toHaveValue("all");
+    await expect(paperFilter.locator("option")).toHaveText(["All papers", "Grade 11 · JEE", "Grade 12 · NEET"]);
+
+    // Grade 11 JEE: Asha in October; Asha and Bala in November — (−1% + 53%) / 2 = 26%,
+    // (30% + 60%) / 2 = 45%, (40 + 50) / 150 = 60%, (3600 + 7200) / 2 s = 1h 30m.
+    await paperFilter.selectOption({ label: "Grade 11 · JEE" });
+    expect(await yearCharts(page)).toEqual([
+      ["Average score", ["Oct 100%", "Nov 26%"]],
+      ["Accuracy", ["Oct 100%", "Nov 45%"]],
+      ["Attempt rate", ["Oct 100%", "Nov 60%"]],
+      ["Time spent", ["Oct 1m", "Nov 1h 30m"]],
+    ]);
+    await expect(page.getByText("Papers held: Oct 1 · Nov 1")).toBeVisible();
+
+    // Grade 12 held only November's NEET: JEE is no longer offered, so the charts show All papers of Grade 12.
+    // Chitra: maximum 0 → no score (no point, not zero); 20/20 = 100%; 20/80 = 25%; 1h 30m.
+    await page.getByRole("group", { name: "Grade" }).getByRole("button", { name: "12" }).click();
+    await expect(page.getByText("All year · November")).toBeVisible();
+    await expect(paperFilter).toHaveValue("all");
+    await expect(paperFilter.locator("option")).toHaveText(["All papers", "Grade 12 · NEET"]);
+    expect(await yearCharts(page)).toEqual([
+      ["Average score", []],
+      ["Accuracy", ["Nov 100%"]],
+      ["Attempt rate", ["Nov 25%"]],
+      ["Time spent", ["Nov 1h 30m"]],
+    ]);
+    await expect(page.getByText("Papers held: Nov 1")).toBeVisible();
+
+    // Back to a month: its tiles again.
+    await period.getByRole("button", { name: "November" }).click();
+    await expect(page.getByText("November · 1 paper · Grade 12")).toBeVisible();
+    await expect(page.getByRole("region", { name: "Average score" })).toContainText("—");
   });
 });

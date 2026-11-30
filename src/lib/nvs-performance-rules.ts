@@ -366,6 +366,11 @@ export function monthName(month: string): string {
   return MONTH_NAMES[Number(month.slice(5, 7)) - 1] ?? month;
 }
 
+/** "Nov" for `2026-11`. */
+export function shortMonthName(month: string): string {
+  return monthName(month).slice(0, 3);
+}
+
 /** The Grade filter: every grade, or one. */
 export type NvsGradeFilter = "all" | 11 | 12;
 
@@ -393,6 +398,94 @@ export function scopeLine(papers: NvsPerformancePaper[], month: string, grade: N
   const parts = [monthName(month), plural(withResults), grade === "all" ? "whole school" : `Grade ${grade}`];
   if (waiting > 0) parts.push(`${waiting} more ${waiting === 1 ? "paper" : "papers"} waiting for results`);
   return parts.join(" · ");
+}
+
+/** The months with results among the Grade filter's Papers, oldest first. */
+const yearMonthsWithResults = (papers: Pick<NvsPerformancePaper, "month" | "status" | "grade">[], grade: NvsGradeFilter) =>
+  monthsWithResults(papers.filter((paper) => inGrade(paper.grade, grade))).reverse();
+
+/** The All year scope line (PF-A4): "All year · July to November", the months with results for the Grade filter. */
+export function yearScopeLine(papers: Pick<NvsPerformancePaper, "month" | "status" | "grade">[], grade: NvsGradeFilter): string {
+  const months = yearMonthsWithResults(papers, grade);
+  if (months.length === 0) return "All year";
+  const first = monthName(months[0]);
+  const last = monthName(months[months.length - 1]);
+  return `All year · ${months.length === 1 ? first : `${first} to ${last}`}`;
+}
+
+/** Every calendar month from `first` to `last` (`YYYY-MM`), oldest first. */
+function calendarMonths(first: string, last: string): string[] {
+  const months: string[] = [];
+  let year = Number(first.slice(0, 4));
+  let month = Number(first.slice(5, 7));
+  for (let value = first; value <= last; value = `${year}-${String(month).padStart(2, "0")}`) {
+    months.push(value);
+    month += 1;
+    if (month > 12) {
+      month = 1;
+      year += 1;
+    }
+  }
+  return months;
+}
+
+/** The Paper filter on the All year charts: All papers, or one Paper Series (its key). */
+export type NvsYearPaperFilter = "all" | string;
+
+/**
+ * The Paper filter's choices after All papers (PF-F2): each Paper Series the
+ * Grade filter's grades held this year (a Paper with results), by grade, then
+ * label ("Grade 11 · JEE").
+ */
+export function yearPaperOptions(
+  papers: Pick<NvsPerformancePaper, "seriesKey" | "seriesLabel" | "grade" | "status">[],
+  grade: NvsGradeFilter,
+): { key: string; label: string }[] {
+  const series = new Map<string, { key: string; label: string; grade: number }>();
+  for (const paper of papers) {
+    if (inGrade(paper.grade, grade) && hasResults(paper) && !series.has(paper.seriesKey)) {
+      series.set(paper.seriesKey, { key: paper.seriesKey, label: paper.seriesLabel, grade: paper.grade });
+    }
+  }
+  return [...series.values()]
+    .sort((a, b) => a.grade - b.grade || a.label.localeCompare(b.label))
+    .map(({ key, label }) => ({ key, label }));
+}
+
+/** One month of the All year charts (PF-F1). */
+export interface NvsYearChartMonth {
+  /** `YYYY-MM`. */
+  month: string;
+  /** The filtered set's figures that month; null when it had no sitting with results here (no point: the line breaks). */
+  point: Pick<NvsMonthTiles, "score" | "accuracy" | "attemptRate" | "timeSpent"> | null;
+  /** The filtered set's Papers held that month (PF-F4): with results anywhere, as on the month's scope line. */
+  papersHeld: number;
+}
+
+/**
+ * The All year charts' months (PF-F1, PF-F2): every calendar month from the
+ * first to the last with results for the Grade filter, oldest first. A month
+ * has a point when the filtered set (the Grade filter's Papers, or one Paper
+ * Series) had a sitting with results here; its figures are the month tiles'
+ * (the mean over student × Paper rows, opened-not-submitted included). Any
+ * other month has no point, never a zero. Each month also counts the
+ * filtered set's Papers held ("Papers held: Jul 10 · Aug 10").
+ */
+export function yearChartMonths(
+  data: Pick<NvsPerformanceResponse, "papers" | "results">,
+  grade: NvsGradeFilter,
+  paperFilter: NvsYearPaperFilter,
+): NvsYearChartMonth[] {
+  const months = yearMonthsWithResults(data.papers, grade);
+  if (months.length === 0) return [];
+  const inFilter = (paper: NvsPerformancePaper) =>
+    inGrade(paper.grade, grade) && (paperFilter === "all" || paper.seriesKey === paperFilter);
+  return calendarMonths(months[0], months[months.length - 1]).map((month) => {
+    const held = data.papers.filter((paper) => paper.month === month && inFilter(paper) && hasResults(paper));
+    const papers = new Set(held.map((paper) => paper.key));
+    const rows = data.results.filter((result) => papers.has(result.paperKey));
+    return { month, point: rows.length === 0 ? null : groupFigures(rows), papersHeld: held.length };
+  });
 }
 
 /** The whole-school month tiles (PF-B1). Shares are fractions (0.26 = 26%); time in seconds; null = no value. */

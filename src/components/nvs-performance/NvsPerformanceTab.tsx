@@ -5,7 +5,8 @@
 // in `@/types/nvs-performance`); every number comes from the client-safe rules
 // module. A failed load shows an error with Retry, never zeros.
 //
-// It opens on the latest month with results, whole school. View state
+// It opens on the latest month with results, whole school; the period strip
+// offers All year (its month-by-month charts) before the months. View state
 // (period, Grade filter, Compare, the open Paper's page) is component state, not the
 // URL; "← Back to whole school" returns to the month and Grade it left. The
 // month ends with its Students list (PF-E), whose rows open to subjects and
@@ -21,6 +22,7 @@ import CompareControl, { type CompareKey } from "@/components/nvs-performance/Co
 import MonthTiles, { previousMonthComparison } from "@/components/nvs-performance/MonthTiles";
 import PaperPage from "@/components/nvs-performance/PaperPage";
 import StudentsList from "@/components/nvs-performance/StudentsList";
+import YearPage from "@/components/nvs-performance/YearPage";
 import { Button, Card } from "@/components/ui";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { downloadNvsWorkbook } from "@/lib/nvs-performance-export";
@@ -33,6 +35,7 @@ import {
   monthsWithResults,
   previousMonthTiles,
   scopeLine,
+  yearScopeLine,
   type NvsGradeFilter,
 } from "@/lib/nvs-performance-rules";
 import type { NvsMonthResponse, NvsPerformanceResponse } from "@/types/nvs-performance";
@@ -47,6 +50,9 @@ const GRADE_OPTIONS: { value: NvsGradeFilter; label: string }[] = [
   { value: 11, label: "11" },
   { value: 12, label: "12" },
 ];
+
+/** The period strip's All year choice, before the months. */
+const ALL_YEAR = "year";
 
 /**
  * Loads the year: once on mount, and again on Retry. A School change or an
@@ -144,21 +150,23 @@ function studentsScope(month: string, grade: NvsGradeFilter, listName: string): 
 
 function LoadedView({ data, schoolUdise, schoolCode }: { data: NvsPerformanceResponse; schoolUdise: string; schoolCode: string }) {
   const months = monthsWithResults(data.papers);
-  // Null until the viewer picks a month: the latest month with results.
+  // Null until the viewer picks a period (All year or a month): the latest month with results.
   const [picked, setPicked] = useState<string | null>(null);
   const [grade, setGrade] = useState<NvsGradeFilter>("all");
   // Off by default; kept on both the month and a Paper's page.
   const [compare, setCompare] = useState<ReadonlySet<CompareKey>>(() => new Set());
   // The Paper whose page is open; null on the whole-school view.
   const [openPaper, setOpenPaper] = useState<string | null>(null);
+  const allYear = picked === ALL_YEAR && months.length > 0;
   const month = picked && months.includes(picked) ? picked : defaultMonth(data.papers);
   const { details, load } = useMonthDetails(schoolUdise);
   // The open Paper's month: its page needs that month's chapter and question detail.
   const paperMonth = openPaper == null ? null : (data.papers.find((paper) => paper.key === openPaper)?.month ?? null);
 
+  // All year needs no month's detail.
   useEffect(() => {
-    if (month != null) load(month);
-  }, [month, load]);
+    if (month != null && !allYear) load(month);
+  }, [month, allYear, load]);
 
   useEffect(() => {
     if (paperMonth != null) load(paperMonth);
@@ -192,17 +200,33 @@ function LoadedView({ data, schoolUdise, schoolCode }: { data: NvsPerformanceRes
   }
 
   const monthDetail = details[month];
-  return (
-    <div className="space-y-4">
+  const filters = (
+    <>
       <SegmentedControl label="Grade" options={GRADE_OPTIONS} value={grade} onChange={setGrade} />
       <SegmentedControl
         label="Period"
         hideLabel
         wrap
-        options={months.map((value) => ({ value, label: monthName(value) }))}
-        value={month}
+        options={[{ value: ALL_YEAR, label: "All year" }, ...months.map((value) => ({ value, label: monthName(value) }))]}
+        value={allYear ? ALL_YEAR : month}
         onChange={setPicked}
       />
+    </>
+  );
+
+  if (allYear) {
+    return (
+      <div className="space-y-4">
+        {filters}
+        <p className="text-sm font-medium text-text-primary">{yearScopeLine(data.papers, grade)}</p>
+        <YearPage data={data} grade={grade} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {filters}
       <p className="text-sm font-medium text-text-primary">{scopeLine(data.papers, month, grade)}</p>
       <CompareControl value={compare} onChange={setCompare} />
       <MonthTiles

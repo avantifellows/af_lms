@@ -29,6 +29,10 @@ import {
   studentFilterOptions,
   studentTabCounts,
   teacherSheets,
+  shortMonthName,
+  yearChartMonths,
+  yearPaperOptions,
+  yearScopeLine,
   type NvsStudentFilters,
   type NvsStudentRow,
 } from "@/lib/nvs-performance-rules";
@@ -1311,6 +1315,159 @@ describe("a student's subjects and chapters (PF-E3)", () => {
       expect(studentSheetNames([rowOf("bala", NDA.key)], DETAIL)).toEqual(["Students", "Students + subjects"]);
       // Before the month's detail loads no Paper is known to have chapters.
       expect(studentSheetNames(ON_SCREEN, null)).toEqual(["Students", "Students + subjects"]);
+    });
+  });
+});
+
+// All year (PF-A3, PF-A4, PF-F1, PF-F2, PF-F4). Grade 11 JEE was held in July,
+// September and November; Grade 11 NDA in July (November's is still waiting);
+// Grade 12 NEET in August, and in October nobody here opened it; Grade 12
+// CLAT is still waiting for its only sitting.
+const JUL_JEE = paper("2026-07", "G11 JEE", 11, "results");
+const JUL_NDA = paper("2026-07", "G11 NDA", 11, "results");
+const AUG_NEET = paper("2026-08", "G12 NEET", 12, "results");
+const SEP_JEE = paper("2026-09", "G11 JEE", 11, "results");
+const OCT_NEET = paper("2026-10", "G12 NEET", 12, "no_attempts");
+const NOV_JEE_Y = paper("2026-11", "G11 JEE", 11, "results");
+const NOV_NDA_Y = paper("2026-11", "G11 NDA", 11, "awaiting_results");
+const NOV_CLAT_Y = paper("2026-11", "G12 CLAT", 12, "awaiting_results");
+const YEAR_PAPERS = [JUL_JEE, JUL_NDA, AUG_NEET, SEP_JEE, OCT_NEET, NOV_JEE_Y, NOV_NDA_Y, NOV_CLAT_Y];
+
+// July JEE: A 30/300 = 10%, 10/20 = 50%, 20/80 = 25%, 3600 s; B (not
+// submitted) 90/300 = 30%, 15/30 = 50%, 30/80 = 37.5%, 5400 s.
+// July NDA: A 60/120 = 50%, 6/8 = 75%, 8/10 = 80%, 1800 s.
+// August NEET: C 72/720 = 10%, 18/36 = 50%, 36/180 = 20%, 7200 s.
+// September JEE: A 150/300 = 50%, 40/50 = 80%, 50/80 = 62.5%, 6000 s.
+// November JEE: A −3/300 = −1%, 12/40 = 30%, 40/80 = 50%, 3000 s.
+const YEAR = response({
+  papers: YEAR_PAPERS,
+  results: [
+    result("A", JUL_JEE.key, { marks: 30, maxMarks: 300, correct: 10, attempted: 20, questions: 80, timeSpent: 3600 }),
+    result("B", JUL_JEE.key, { marks: 90, maxMarks: 300, correct: 15, attempted: 30, questions: 80, timeSpent: 5400 }, false),
+    result("A", JUL_NDA.key, { marks: 60, maxMarks: 120, correct: 6, attempted: 8, questions: 10, timeSpent: 1800 }),
+    result("C", AUG_NEET.key, { marks: 72, maxMarks: 720, correct: 18, attempted: 36, questions: 180, timeSpent: 7200 }),
+    result("A", SEP_JEE.key, { marks: 150, maxMarks: 300, correct: 40, attempted: 50, questions: 80, timeSpent: 6000 }),
+    result("A", NOV_JEE_Y.key, { marks: -3, maxMarks: 300, correct: 12, attempted: 40, questions: 80, timeSpent: 3000 }),
+  ],
+});
+
+/** A chart month's figures as shown: score, accuracy, attempt rate, time; null when it has no point. */
+const shown = (months: ReturnType<typeof yearChartMonths>) =>
+  months.map((entry) => [
+    entry.month,
+    entry.point == null
+      ? null
+      : [percentText(entry.point.score), percentText(entry.point.accuracy), percentText(entry.point.attemptRate), durationText(entry.point.timeSpent)],
+  ]);
+
+describe("All year", () => {
+  describe("yearScopeLine (PF-A4)", () => {
+    it("names the first and last month with results", () => {
+      expect(yearScopeLine(YEAR_PAPERS, "all")).toBe("All year · July to November");
+    });
+
+    it("follows the Grade filter", () => {
+      // Grade 12: August (NEET) and October (NEET, held, nobody here opened it); November's CLAT is waiting.
+      expect(yearScopeLine(YEAR_PAPERS, 12)).toBe("All year · August to October");
+    });
+
+    it("names a single month once", () => {
+      expect(yearScopeLine([SEP_JEE, NOV_NDA_Y], "all")).toBe("All year · September");
+    });
+  });
+
+  describe("yearChartMonths (PF-F1: one point per month with results, line breaks, never zero-filled)", () => {
+    it("All papers: a point per month the School had results, every Paper of the month combined; a month without is no point", () => {
+      // July: A, B on JEE and A on NDA — three student × Paper rows:
+      //   score (10 + 30 + 50) / 3 = 30%; accuracy (50 + 50 + 75) / 3 = 58.3% → 58%;
+      //   attempt rate (25 + 37.5 + 80) / 3 = 47.5% → 48%; time (3600 + 5400 + 1800) / 3 = 3600 s → 1h 0m.
+      // October: NEET held but nobody here opened it → no point, not zero.
+      expect(shown(yearChartMonths(YEAR, "all", "all"))).toEqual([
+        ["2026-07", ["30%", "58%", "48%", "1h 0m"]],
+        ["2026-08", ["10%", "50%", "20%", "2h 0m"]],
+        ["2026-09", ["50%", "80%", "63%", "1h 40m"]],
+        ["2026-10", null],
+        ["2026-11", ["−1%", "30%", "50%", "50m"]],
+      ]);
+    });
+
+    it("one Paper Series: its sittings only, the year's other months no point", () => {
+      // Grade 11 JEE: July (10 + 30) / 2 = 20%, (50 + 50) / 2 = 50%, (25 + 37.5) / 2 = 31.25% → 31%, 4500 s → 1h 15m.
+      expect(shown(yearChartMonths(YEAR, "all", "G11 JEE"))).toEqual([
+        ["2026-07", ["20%", "50%", "31%", "1h 15m"]],
+        ["2026-08", null],
+        ["2026-09", ["50%", "80%", "63%", "1h 40m"]],
+        ["2026-10", null],
+        ["2026-11", ["−1%", "30%", "50%", "50m"]],
+      ]);
+    });
+
+    it("a lone sitting is a single point between empty months", () => {
+      // Grade 11 NDA: July only (November's is still waiting).
+      expect(shown(yearChartMonths(YEAR, 11, "G11 NDA"))).toEqual([
+        ["2026-07", ["50%", "75%", "80%", "30m"]],
+        ["2026-08", null],
+        ["2026-09", null],
+        ["2026-10", null],
+        ["2026-11", null],
+      ]);
+    });
+
+    it("follows the Grade filter: its months and its Papers", () => {
+      // Grade 12 had results in August and October (nobody here opened October's).
+      expect(shown(yearChartMonths(YEAR, 12, "all"))).toEqual([
+        ["2026-08", ["10%", "50%", "20%", "2h 0m"]],
+        ["2026-09", null],
+        ["2026-10", null],
+      ]);
+    });
+
+    it("has no months before any results", () => {
+      expect(yearChartMonths(response({ papers: [NOV_NDA_Y] }), "all", "all")).toEqual([]);
+    });
+  });
+
+  describe("Papers held (PF-F4)", () => {
+    const held = (months: ReturnType<typeof yearChartMonths>) => months.map((entry) => [shortMonthName(entry.month), entry.papersHeld]);
+
+    it("counts each month's Papers held (results anywhere, even when nobody here opened one), not the ones still waiting", () => {
+      // July JEE + NDA; August NEET; September JEE; October NEET (nobody here); November JEE (NDA and CLAT waiting).
+      expect(held(yearChartMonths(YEAR, "all", "all"))).toEqual([
+        ["Jul", 2],
+        ["Aug", 1],
+        ["Sep", 1],
+        ["Oct", 1],
+        ["Nov", 1],
+      ]);
+    });
+
+    it("follows the Grade and Paper filters", () => {
+      expect(held(yearChartMonths(YEAR, 11, "G11 JEE"))).toEqual([
+        ["Jul", 1],
+        ["Aug", 0],
+        ["Sep", 1],
+        ["Oct", 0],
+        ["Nov", 1],
+      ]);
+      expect(held(yearChartMonths(YEAR, 12, "all"))).toEqual([
+        ["Aug", 1],
+        ["Sep", 0],
+        ["Oct", 1],
+      ]);
+    });
+  });
+
+  describe("yearPaperOptions (PF-F2: the Paper filter)", () => {
+    it("lists each Paper Series held this year, by grade, then label; a series still waiting for its first results is not listed", () => {
+      expect(yearPaperOptions(YEAR_PAPERS, "all")).toEqual([
+        { key: "G11 JEE", label: "Grade 11 · G11 JEE" },
+        { key: "G11 NDA", label: "Grade 11 · G11 NDA" },
+        { key: "G12 NEET", label: "Grade 12 · G12 NEET" },
+      ]);
+    });
+
+    it("lists only the grade's Paper Series under the Grade filter", () => {
+      expect(yearPaperOptions(YEAR_PAPERS, 12)).toEqual([{ key: "G12 NEET", label: "Grade 12 · G12 NEET" }]);
     });
   });
 });

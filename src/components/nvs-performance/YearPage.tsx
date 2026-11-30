@@ -1,0 +1,45 @@
+"use client";
+
+// The All year view of the NVS Performance tab (#553): the four month-by-month
+// charts (PF-F1) with their Paper filter (PF-F2: All papers, then each Paper
+// Series the Grade filter's grades held this year; opens on All papers) and
+// "Papers held" (PF-F4). The Grade filter and the period strip sit above it,
+// in the tab. Every figure comes from the rules module.
+import { useId, useState } from "react";
+
+import YearCharts from "@/components/nvs-performance/YearCharts";
+import { Select } from "@/components/ui";
+import {
+  yearChartMonths,
+  yearPaperOptions,
+  type NvsGradeFilter,
+  type NvsYearPaperFilter,
+} from "@/lib/nvs-performance-rules";
+import type { NvsPerformanceResponse } from "@/types/nvs-performance";
+
+export default function YearPage({ data, grade }: { data: NvsPerformanceResponse; grade: NvsGradeFilter }) {
+  const id = useId();
+  const [picked, setPicked] = useState<NvsYearPaperFilter>("all");
+  const options = yearPaperOptions(data.papers, grade);
+  // A Paper Series the Grade filter no longer offers counts as All papers.
+  const paperFilter = options.some((option) => option.key === picked) ? picked : "all";
+
+  return (
+    <div className="space-y-3">
+      <div className="max-w-xs space-y-1">
+        <label htmlFor={`${id}-paper`} className="block text-xs font-medium text-text-secondary">
+          Paper
+        </label>
+        <Select id={`${id}-paper`} value={paperFilter} onChange={(event) => setPicked(event.target.value)}>
+          <option value="all">All papers</option>
+          {options.map((option) => (
+            <option key={option.key} value={option.key}>
+              {option.label}
+            </option>
+          ))}
+        </Select>
+      </div>
+      <YearCharts months={yearChartMonths(data, grade, paperFilter)} />
+    </div>
+  );
+}
