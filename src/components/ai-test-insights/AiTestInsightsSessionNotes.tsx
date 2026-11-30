@@ -50,9 +50,11 @@ import { useDraftAutosave, useDraftAutosaveRefs } from "@/hooks/use-draft-autosa
 import { useNotesNavigationGuard } from "@/hooks/use-notes-navigation-guard";
 import type { SessionsRead } from "@/hooks/use-ai-test-insights-sessions";
 import {
+  isBlankNote,
   openInsightRequestKey,
   SESSION_NOTES_STALE_CODE,
   SESSION_NOTES_STALE_MESSAGE,
+  SESSION_NOTES_TEXT_FIELDS,
   SESSION_NOTES_VISIBILITY_TEXT,
   sessionNotesLinkText,
   validateSessionNotes,
@@ -105,6 +107,16 @@ async function putDraft(url: string, values: SessionNotesFormValues, seen: Draft
 
 type SaveStatus = "idle" | "saving" | "saved" | "failed";
 
+/** True when no draft exists yet and all three text fields are blank (the server stores nothing). */
+function isUnstoredBlankDraft(hasDraft: boolean, values: SessionNotesFormValues): boolean {
+  return !hasDraft && SESSION_NOTES_TEXT_FIELDS.every((field) => isBlankNote(values[field]));
+}
+
+/** Initial draft version from the loaded draft (id null and revision 0 when none exists). */
+function initialVersion(draft: SessionNotesDraft | null): DraftVersion {
+  return { draftId: draft?.draftId ?? null, revision: draft?.revision ?? 0 };
+}
+
 /**
  * The form's values and their autosave: one draft save at a time, at the
  * revision the last save answered with. A field the draft rule refuses stops
@@ -116,20 +128,28 @@ function useSessionNotesDraft(draft: SessionNotesDraft | null, draftUrl: string)
   const [savedValues, setSavedValues] = useState(initial);
   const [status, setStatus] = useState<SaveStatus>("idle");
   const [stale, setStale] = useState(false);
+  const [hasDraft, setHasDraft] = useState(draft !== null);
   const staleRef = useRef(false);
-  const versionRef = useRef<DraftVersion>({ draftId: draft?.draftId ?? null, revision: draft?.revision ?? 0 });
+  const versionRef = useRef<DraftVersion>(initialVersion(draft));
   const refs = useDraftAutosaveRefs(initial);
 
+  // Before any draft exists (revision 0) the server stores nothing while all
+  // three text fields are blank, so hold off autosave (and "Saved") until text
+  // is typed; the first typed text then creates the draft with the date shown.
+  const unstoredBlank = isUnstoredBlankDraft(hasDraft, values);
   const sendable = validateSessionNotes(asSessionNotes(values), "draft").ok && !stale;
+  const autosaveable = sendable && !unstoredBlank;
   const retry = useDraftAutosave({
     value: values,
     refs,
-    enabled: sendable,
-    canFlush: sendable,
+    enabled: autosaveable,
+    canFlush: autosaveable,
     failed: status === "failed",
     delayMs: AUTOSAVE_DELAY_MS,
     save: async (next) => {
-      versionRef.current = await putDraft(draftUrl, next, versionRef.current);
+      const saved = await putDraft(draftUrl, next, versionRef.current);
+      versionRef.current = saved;
+      setHasDraft(saved.revision > 0);
     },
     isStopped: () => staleRef.current,
     onSaving: () => setStatus("saving"),
@@ -147,7 +167,7 @@ function useSessionNotesDraft(draft: SessionNotesDraft | null, draftUrl: string)
     setStale(true);
   }
 
-  const changed = JSON.stringify(values) !== JSON.stringify(savedValues);
+  const changed = !unstoredBlank && JSON.stringify(values) !== JSON.stringify(savedValues);
   const update = (field: SessionNotesField, value: string) =>
     setValues((current) => ({ ...current, [field]: value }));
   return { values, update, status, stale, sendable, changed, retry, markStale, version: () => versionRef.current };

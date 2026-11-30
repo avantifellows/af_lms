@@ -183,6 +183,60 @@ describe("AiTestInsightsSessionNotes", () => {
     expect(savedBodies()).toEqual([]);
   });
 
+  it("does not autosave or show Saved when only the date changes on a blank form, then saves that date with the first text", async () => {
+    await renderNotes();
+
+    type("Date of conversation", "2026-11-25");
+    await tick(5000);
+
+    expect(savedBodies()).toEqual([]);
+    expect(within(section()).queryByText("Saved")).not.toBeInTheDocument();
+
+    type("Areas of concern", `First note after picking date ${MARKER}`);
+    await tick(1000);
+
+    expect(savedBodies()).toEqual([
+      {
+        sessionDate: "2026-11-25",
+        areasOfConcern: `First note after picking date ${MARKER}`,
+        immediateActions: "",
+        otherNotes: "",
+        draftId: null,
+        expectedRevision: 0,
+      },
+    ]);
+    expect(within(section()).getByText("Saved")).toBeInTheDocument();
+  });
+
+  it("still autosaves a date-only change once a draft exists", async () => {
+    reads = [
+      writeAccess({
+        draftId: 40,
+        revision: 2,
+        sessionDate: "2026-11-20",
+        areasOfConcern: `Existing draft ${MARKER}`,
+        immediateActions: null,
+        otherNotes: null,
+      }),
+    ];
+    await renderNotes();
+
+    type("Date of conversation", "2026-11-22");
+    await tick(1000);
+
+    expect(savedBodies()).toEqual([
+      {
+        sessionDate: "2026-11-22",
+        areasOfConcern: `Existing draft ${MARKER}`,
+        immediateActions: "",
+        otherNotes: "",
+        draftId: 40,
+        expectedRevision: 2,
+      },
+    ]);
+    expect(within(section()).getByText("Saved")).toBeInTheDocument();
+  });
+
   it("saves the draft once, about a second after typing stops, and shows Saving then Saved", async () => {
     const save = deferredSave();
     saves = [save];
