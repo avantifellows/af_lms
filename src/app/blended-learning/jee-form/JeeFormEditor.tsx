@@ -13,6 +13,7 @@ import {
   JEE_FORM_SESSIONS,
   JEE_FORM_STATUS_LABEL,
   confirmationError,
+  jeeSessionOpen,
   validateJeeForm,
   type JeeFormFieldErrors,
   type JeeFormReason,
@@ -27,7 +28,9 @@ import { JeePasswordField } from "./JeePassword";
 // The JEE form's Filled / Not filled form, opened in a JEE Form tab row.
 // Filled takes the application number, the session(s) applied for (Session
 // 1, Session 2 or both, as on the Exams tab; pre-filled from the exam
-// record), the exam-portal password (required until one is saved, then
+// record; picking Filled with none ticks Session 1; a session whose
+// registration isn't open, see `jeeSessionOpen`, is shown disabled), the
+// exam-portal password (required until one is saved, then
 // optional to replace) and, optionally, the
 // confirmation page PDF, and ticks the "JEE Form Filling (Reminder)" Action
 // Item; Not filled takes one or more reasons (details required for Other) and
@@ -90,7 +93,12 @@ type FieldsProps = {
 };
 
 // "Sessions applied", worded and laid out as on the Exams tab; at least one.
+// A session whose registration isn't open yet is greyed out (disabled) with a
+// note; if the exam record already has it, it shows ticked and stays in the
+// draft, so it is saved as it is.
 function SessionChoices({ draft, change, fieldErrors }: FieldsProps) {
+  const noteId = useId();
+  const closed = JEE_FORM_SESSIONS.filter((session) => !jeeSessionOpen(session));
   function toggle(session: number) {
     const sessions = draft.sessions.includes(session)
       ? draft.sessions.filter((value) => value !== session)
@@ -101,20 +109,36 @@ function SessionChoices({ draft, change, fieldErrors }: FieldsProps) {
     <fieldset className="min-w-0" aria-invalid={Boolean(fieldErrors.sessions)}>
       <legend className={LABEL_CLASSES}>Sessions applied</legend>
       <div className="flex flex-wrap gap-x-6">
-        {JEE_FORM_SESSIONS.map((session) => (
-          <label key={session} className="flex min-h-11 cursor-pointer items-center gap-3 text-sm text-text-primary">
-            <input
-              type="checkbox"
-              name="sessions"
-              value={session}
-              checked={draft.sessions.includes(session)}
-              onChange={() => toggle(session)}
-              className="h-5 w-5 shrink-0 accent-accent"
-            />
-            Session {session}
-          </label>
-        ))}
+        {JEE_FORM_SESSIONS.map((session) => {
+          const open = jeeSessionOpen(session);
+          return (
+            <label
+              key={session}
+              className={`flex min-h-11 items-center gap-3 text-sm ${
+                open ? "cursor-pointer text-text-primary" : "cursor-not-allowed text-text-muted"
+              }`}
+            >
+              <input
+                type="checkbox"
+                name="sessions"
+                value={session}
+                checked={draft.sessions.includes(session)}
+                disabled={!open}
+                aria-describedby={open ? undefined : noteId}
+                onChange={() => toggle(session)}
+                className="h-5 w-5 shrink-0 accent-accent disabled:cursor-not-allowed"
+              />
+              Session {session}
+            </label>
+          );
+        })}
       </div>
+      {closed.length > 0 && (
+        <p id={noteId} className="text-xs text-text-muted">
+          {closed.map((session) => `Session ${session}`).join(", ")}: registration not open yet.
+          {closed.some((session) => draft.sessions.includes(session)) && " The saved session is kept."}
+        </p>
+      )}
       <FieldError message={fieldErrors.sessions} />
     </fieldset>
   );
@@ -371,7 +395,11 @@ export function JeeFormEditor({
         name={name}
         options={STATUS_OPTIONS}
         value={draft.status}
-        onChange={(status) => change({ status })}
+        onChange={(status) =>
+          // Picking Filled with no session ticked ticks Session 1; the Mentor
+          // can untick it.
+          change(status === "filled" && draft.sessions.length === 0 ? { status, sessions: [1] } : { status })
+        }
         error={fieldErrors.status}
       />
       {draft.status === "filled" && (

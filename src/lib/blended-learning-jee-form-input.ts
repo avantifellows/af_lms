@@ -25,6 +25,19 @@ export type JeeFormStatus = "filled" | "not_filled";
 // The sittings a Filled form can name: Session 1 and Session 2.
 export const JEE_FORM_SESSIONS: readonly number[] = examSessionsFor(JEE_FORM_EXAM.examName);
 
+// Session 2 registration isn't open yet (Blended Learning program team,
+// 2026-11-30), so the JEE Form tab shows the Session 2 checkbox greyed out
+// (disabled) with a note. Set this to true when Session 2 registration opens.
+// UI only: a Session 2 already on the exam record (say, from the Exams tab)
+// still shows ticked, stays in the saved sessions, and the server accepts
+// Session 2 as before.
+const JEE_SESSION_2_OPEN = false;
+
+// Whether a Mentor can tick or untick this session in the JEE form now.
+export function jeeSessionOpen(session: number): boolean {
+  return session !== 2 || JEE_SESSION_2_OPEN;
+}
+
 // Worded exactly as the program team's sheet. The codes are stored
 // (blended_learning_jee_form_updates.reasons), and the db-service CHECK lists
 // the same codes, so a new reason needs a migration too.

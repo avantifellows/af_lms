@@ -210,7 +210,8 @@ describe("JeeFormTab rows", () => {
     const asha = rowOf("Asha Testcase");
     await userEvent.click(within(asha).getByRole("radio", { name: "Filled" }));
     await userEvent.type(within(asha).getByLabelText("Application number"), "2703");
-    await userEvent.click(within(asha).getByRole("checkbox", { name: "Session 1" }));
+    // Picking Filled ticked Session 1.
+    expect(within(asha).getByRole("checkbox", { name: "Session 1" })).toBeChecked();
     await userEvent.type(within(asha).getByLabelText("Exam portal password"), "fake-portal-pass-1");
     await userEvent.click(within(asha).getByRole("button", { name: "Save" }));
 

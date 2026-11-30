@@ -4,6 +4,7 @@ import {
   JEE_FORM_REASONS,
   confirmationError,
   jeeFormFlagComment,
+  jeeSessionOpen,
   validateJeeForm,
 } from "./blended-learning-jee-form-input";
 
@@ -22,6 +23,20 @@ describe("the JEE form reasons", () => {
       "Not aware about the exam",
       "Other",
     ]);
+  });
+});
+
+describe("jeeSessionOpen", () => {
+  it("keeps Session 2 closed until its registration opens; Session 1 is open", () => {
+    expect(jeeSessionOpen(1)).toBe(true);
+    expect(jeeSessionOpen(2)).toBe(false);
+  });
+
+  it("is the form's only rule: a Filled form with Session 2 (say, from the Exams tab) still validates", () => {
+    expect(validateJeeForm({ status: "filled", applicationNumber: "2703", password: "x", sessions: [1, 2] })).toEqual({
+      ok: true,
+      input: { status: "filled", applicationNumber: "2703", password: "x", sessions: [1, 2] },
+    });
   });
 });
 

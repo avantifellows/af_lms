@@ -121,9 +121,8 @@ describe("JeeFormPanel for a recorder", () => {
 
     expect(screen.getByText("Enter the application number.")).toBeInTheDocument();
     expect(screen.getByText("Enter the exam portal password.")).toBeInTheDocument();
-    expect(
-      screen.getByText("Choose the session the student applied for: Session 1, Session 2 or both.")
-    ).toBeInTheDocument();
+    // Session 1 was ticked on picking Filled.
+    expect(screen.queryByText(/Choose the session the student applied for/)).not.toBeInTheDocument();
 
     // A number alone is still not enough: no partial details now, password later.
     await userEvent.type(screen.getByLabelText("Application number"), "270310000001");
@@ -146,8 +145,9 @@ describe("JeeFormPanel for a recorder", () => {
     expect(screen.getByText(/Saving ticks the student's “JEE Form Filling \(Reminder\)” action item/)).toBeInTheDocument();
 
     await userEvent.type(screen.getByLabelText("Application number"), "270310000001");
+    // Session 1 is ticked on picking Filled; Session 2 can't be ticked yet.
     await userEvent.click(screen.getByRole("checkbox", { name: "Session 2" }));
-    await userEvent.click(screen.getByRole("checkbox", { name: "Session 1" }));
+    expect(screen.getByRole("checkbox", { name: "Session 2" })).not.toBeChecked();
     await userEvent.type(screen.getByLabelText("Exam portal password"), TYPED);
     const pdf = new File(["%PDF-"], "confirmation.pdf", { type: "application/pdf" });
     await userEvent.upload(screen.getByLabelText(/Confirmation page/), pdf);
@@ -155,7 +155,7 @@ describe("JeeFormPanel for a recorder", () => {
 
     const body = sentForm();
     expect([...new Set(body.keys())].sort()).toEqual(["applicationNumber", "confirmation", "password", "sessions", "status"]);
-    expect(body.getAll("sessions")).toEqual(["1", "2"]);
+    expect(body.getAll("sessions")).toEqual(["1"]);
     expect(body.get("status")).toBe("filled");
     expect(body.get("password")).toBe(TYPED);
     expect(body.get("applicationNumber")).toBe("270310000001");
@@ -205,7 +205,6 @@ describe("JeeFormPanel for a recorder", () => {
     panel(EMPTY);
     await userEvent.click(screen.getByRole("radio", { name: "Filled" }));
     await userEvent.type(screen.getByLabelText("Application number"), "2703");
-    await userEvent.click(screen.getByRole("checkbox", { name: "Session 1" }));
     await userEvent.type(screen.getByLabelText("Exam portal password"), TYPED);
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
 
@@ -219,7 +218,6 @@ describe("JeeFormPanel for a recorder", () => {
     panel(EMPTY);
     await userEvent.click(screen.getByRole("radio", { name: "Filled" }));
     await userEvent.type(screen.getByLabelText("Application number"), "2703");
-    await userEvent.click(screen.getByRole("checkbox", { name: "Session 1" }));
     await userEvent.type(screen.getByLabelText("Exam portal password"), TYPED);
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
 
@@ -228,7 +226,7 @@ describe("JeeFormPanel for a recorder", () => {
 });
 
 describe("JeeFormPanel sessions applied", () => {
-  it("asks for Session 1 / Session 2 only when Filled, and needs at least one before posting", async () => {
+  it("asks for Session 1 / Session 2 only when Filled, ticks Session 1 on picking Filled, and needs at least one before posting", async () => {
     panel(EMPTY);
     expect(screen.queryByRole("group", { name: "Sessions applied" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("radio", { name: "Not filled" }));
@@ -241,8 +239,13 @@ describe("JeeFormPanel sessions applied", () => {
       "Session 1",
       "Session 2",
     ]);
-    expect(within(sessions).getByRole("checkbox", { name: "Session 1" })).not.toBeChecked();
+    const session1 = within(sessions).getByRole("checkbox", { name: "Session 1" });
+    expect(session1).toBeChecked();
+    expect(session1).toBeEnabled();
 
+    // The Mentor can untick it; then none is ticked and the form isn't sent.
+    await userEvent.click(session1);
+    expect(session1).not.toBeChecked();
     await userEvent.type(screen.getByLabelText("Application number"), "270310000001");
     await userEvent.type(screen.getByLabelText("Exam portal password"), TYPED);
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -251,18 +254,47 @@ describe("JeeFormPanel sessions applied", () => {
     ).toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalled();
 
-    // Ticking one clears the message; it is posted once per session.
-    await userEvent.click(within(sessions).getByRole("checkbox", { name: "Session 2" }));
+    // Ticking it again clears the message; it is posted once per session.
+    await userEvent.click(session1);
     expect(screen.queryByText(/Choose the session the student applied for/)).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(sentForm().getAll("sessions")).toEqual(["2"]);
+    expect(sentForm().getAll("sessions")).toEqual(["1"]);
   });
 
-  it("is pre-filled from the exam record's saved sessions, even before Filled is recorded", async () => {
+  it("shows Session 2 greyed out while its registration isn't open, with a note", async () => {
+    panel(EMPTY);
+    await userEvent.click(screen.getByRole("radio", { name: "Filled" }));
+    const session2 = screen.getByRole("checkbox", { name: "Session 2" });
+    expect(session2).toBeDisabled();
+    expect(session2).not.toBeChecked();
+    expect(session2).toHaveAccessibleDescription("Session 2: registration not open yet.");
+    expect(session2.closest("label")).toHaveClass("cursor-not-allowed", "text-text-muted");
+    expect(screen.getByRole("checkbox", { name: "Session 1" })).toBeEnabled();
+
+    // Clicking it, or its label, ticks nothing.
+    await userEvent.click(session2);
+    await userEvent.click(screen.getByText("Session 2", { selector: "label" }));
+    expect(session2).not.toBeChecked();
+  });
+
+  it("ticks Session 1 only when no session is ticked: a saved Session 2 stays as it is", async () => {
     panel({ ...EMPTY, sessionsApplied: [2] });
     await userEvent.click(screen.getByRole("radio", { name: "Filled" }));
     expect(screen.getByRole("checkbox", { name: "Session 1" })).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: "Session 2" })).toBeChecked();
+  });
+
+  it("keeps a Session 2 the exam record already has: ticked but disabled, and saved with the form", async () => {
+    panel(SAVED_FILLED);
+    const session2 = screen.getByRole("checkbox", { name: "Session 2" });
+    expect(screen.getByRole("checkbox", { name: "Session 1" })).toBeChecked();
+    expect(session2).toBeChecked();
+    expect(session2).toBeDisabled();
+    expect(session2).toHaveAccessibleDescription(
+      "Session 2: registration not open yet. The saved session is kept."
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(sentForm().getAll("sessions")).toEqual(["1", "2"]);
   });
 
   it("posts the saved sessions on a re-save, and what is unticked is left out", async () => {
@@ -272,6 +304,12 @@ describe("JeeFormPanel sessions applied", () => {
     await userEvent.click(screen.getByRole("checkbox", { name: "Session 1" }));
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(sentForm().getAll("sessions")).toEqual(["2"]);
+  });
+
+  it("ticks nothing on opening a saved Filled form without sessions: only picking Filled does", async () => {
+    panel({ ...SAVED_FILLED, sessionsApplied: [] });
+    expect(screen.getByRole("radio", { name: "Filled" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Session 1" })).not.toBeChecked();
   });
 
   it("sends no sessions with Not filled, even when some were ticked under Filled", async () => {

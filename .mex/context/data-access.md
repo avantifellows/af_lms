@@ -21,7 +21,7 @@ edges:
     condition: when adding a write that must proxy to the DB Service
   - target: patterns/add-api-route.md
     condition: when adding a route that reads or writes
-last_updated: 2026-11-25
+last_updated: 2026-11-30
 ---
 
 # Data Access
@@ -1046,6 +1046,13 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   without), which pre-fills the checkboxes and shows read-only for Filled in `JeeFormPanel`
   ("Sessions applied: Session 1, Session 2"), the tab's row summary and the Mentee page's status
   line (`JeeStatusDetail`: "Sessions 1, 2"). Status-only (team lead) views never carry them.
+  **Session 2 closed (2026-11-30):** Session 2 registration isn't open yet, so `JEE_SESSION_2_OPEN =
+  false` (`blended-learning-jee-form-input.ts`, read through `jeeSessionOpen`) greys out the
+  Session 2 checkbox (disabled, note "Session 2: registration not open yet.", tied by
+  `aria-describedby`), and picking Filled with no session ticked ticks Session 1 (the Mentor can
+  untick it; "at least one" still applies). UI only: a Session 2 already on the record (an Exams
+  tab edit) shows ticked but disabled ("The saved session is kept.") and stays in the posted
+  sessions; the server still accepts Session 2. Set the constant to `true` to re-enable it.
 - **Exam-portal password (write-only):** Filled also takes `password`. It is required (422
   `fieldErrors.password`, also checked in the browser through `validateJeeForm(…, { requirePassword })`)
   while the record being written has no `application_password_ciphertext`, and always when the
