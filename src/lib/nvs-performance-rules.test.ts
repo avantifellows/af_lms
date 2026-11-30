@@ -1897,6 +1897,34 @@ describe("Subjects weak again and again (PF-G1–PF-G3, PF-G5)", () => {
     ]);
   });
 
+  it("counts the Paper Series' last 3 sittings, even one where the subject has no result", () => {
+    // Grade 11 JEE: Aug, Sep, Oct, Nov. Biology is on August and September
+    // only (5%, 10%): of the series' last 3 (Sep, Oct, Nov) it is under 20% in
+    // Sep alone → not weak; August is outside the window. Physics has no result
+    // in October: under 20% in Sep and Nov (2 of 3) → weak.
+    const months = ["2026-08", "2026-09", "2026-10", "2026-11"];
+    const gaps = response({
+      papers: months.map(W_JEE11),
+      results: [
+        withSubjects("D", "2026-08/G11 JEE", [["Physics", 50, 100], ["Biology", 5, 100]]),
+        withSubjects("D", "2026-09/G11 JEE", [["Physics", 10, 100], ["Biology", 10, 100]]),
+        withSubjects("D", "2026-10/G11 JEE", [["Chemistry", 50, 100]]),
+        withSubjects("D", "2026-11/G11 JEE", [["Physics", 15, 100], ["Chemistry", 50, 100]]),
+      ],
+    });
+
+    expect(weakShown(weakSubjects(gaps, "all").rows)).toEqual([
+      ["Grade 11 · G11 JEE", "Physics", "50%", "10%!", "—", "15%!", "Under 20% in Sep, Nov"],
+      ["Grade 11 · G11 JEE", "Chemistry", "—", "—", "50%", "50%", "Not under 20%"],
+      ["Grade 11 · G11 JEE", "Biology", "5%!", "10%!", "—", "—", "Under 20% in Sep"],
+    ]);
+    expect(weakSubjects(gaps, "all").rows.map((row) => [row.subject, row.weak])).toEqual([
+      ["Physics", true],
+      ["Chemistry", false],
+      ["Biology", false],
+    ]);
+  });
+
   it("follows the Grade filter: its Paper Series, over its months with results", () => {
     const table = weakSubjects(WEAK, 11);
 

@@ -1590,8 +1590,10 @@ const WEAK_IN = 2;
  * average on that month's sitting (the mean over the Paper's students of each
  * one's subject score), null when the series wasn't held or has no result for
  * it. A subject is weak again and again when it is under 20% (on the rounded
- * value) in at least 2 of the series' last 3 sittings with results for it;
- * with fewer than 3 such sittings it has "Not enough sittings". Physics on
+ * value) in at least 2 of the series' last 3 sittings with results (a sitting
+ * where the subject has no result counts as not under 20%, and never lets an
+ * older sitting into the window); with a series of fewer than 3 sittings it
+ * has "Not enough sittings". Physics on
  * JEE and on NEET are separate rows. Groups (Paper Series) with the most weak
  * subjects come first (then by grade and label); subjects in paper order.
  */
@@ -1616,8 +1618,9 @@ export function weakSubjects(data: Pick<NvsPerformanceResponse, "papers" | "resu
         const average = mean(subjectScores.get(paper.key)?.get(subject) ?? []);
         if (average != null) averages.set(paper.month, average);
       }
-      const last = [...averages.keys()].slice(-LAST_SITTINGS);
-      const under20Months = last.filter((month) => isUnder20(averages.get(month)!));
+      // The Paper Series' last 3 sittings with results; one where the subject has no result isn't under 20%.
+      const last = sittings.slice(-LAST_SITTINGS).map((paper) => paper.month);
+      const under20Months = last.filter((month) => isUnder20(averages.get(month) ?? null));
       const enoughSittings = last.length === LAST_SITTINGS;
       return {
         key: `${seriesKey}|${subject}`,
