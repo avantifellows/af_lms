@@ -58,7 +58,6 @@ const FEATURE_PERMISSIONS: Record<Feature, Record<UserRole, FeatureAccess>> = {
   students:      { teacher: "edit",  program_manager: "edit",  program_admin: "edit",  admin: "edit" },
   visits:        { teacher: "none",  program_manager: "edit",  program_admin: "view",  admin: "edit" },
   curriculum:    { teacher: "edit",  program_manager: "view",  program_admin: "edit",  admin: "edit" },
-  mentorship:    { teacher: "edit",  program_manager: "view",  program_admin: "edit",  admin: "edit" },
   performance:   { teacher: "view",  program_manager: "view",  program_admin: "view",  admin: "view" },
   summary_stats: { teacher: "none",  program_manager: "view",  program_admin: "view",  admin: "view" },
   pm_dashboard:  { teacher: "none",  program_manager: "view",  program_admin: "view",  admin: "view" },
@@ -80,7 +79,6 @@ Certain features are restricted to users who have CoE or Nodal program access. U
 
 - visits
 - curriculum
-- mentorship
 - pm_dashboard
 - summary_stats
 
@@ -122,7 +120,7 @@ The school page query fetches `program_id` per student via a LATERAL join.
 | `admin` | No (bypasses all checks) | Tech admins with full access |
 | `program_admin` | Yes | Scoped admin for a specific program (e.g., CoE lead) |
 | `program_manager` | Yes | PMs who do school visits, view curriculum |
-| `teacher` | Yes | School-level users who edit curriculum/mentorship |
+| `teacher` | Yes | School-level users who edit curriculum |
 | `pmu_manager` | No (pinned to JNV NVS) | Avanti's internal PMU team, working with JNV NVS Students across Schools |
 | `pmu_govt_school_user` | No (pinned to JNV NVS) | External stakeholder of one JNV NVS School (e.g. its principal), Google sign-in |
 | `blended_mentor` | No (stored as `[]`) | Blended Learning Mentor: sees and logs Conversations with only their own Mentees |
@@ -197,7 +195,6 @@ page and API denies them (`getUserPermission` returns `null` for them).
 | students | edit | edit | edit | edit |
 | visits | none | edit | view | edit |
 | curriculum | edit | view | edit | edit |
-| mentorship | edit | view | edit | edit |
 | performance | view | view | view | view |
 | summary_stats | none | view | view | view |
 | pm_dashboard | none | view | view | view |
@@ -233,7 +230,6 @@ too.
 | students | edit | edit | edit | edit |
 | visits | none | none | none | edit |
 | curriculum | none | none | none | edit |
-| mentorship | none | none | none | edit |
 | performance | view | view | view | view |
 | summary_stats | none | none | none | view |
 | pm_dashboard | none | none | none | view |
@@ -285,22 +281,22 @@ Additional rules:
 
 **CoE Admin** (`program_admin`, `program_ids: {1}`):
 - Sees all CoE schools (level 3)
-- Can edit students, curriculum, mentorship for CoE students
+- Can edit students and curriculum for CoE students
 - Can view visits across all their schools (read-only, cannot create)
 - Can view summary stats and PM dashboard
 - Cannot edit NVS students at shared schools
 
 **CoE SPM** (`program_manager`, `program_ids: {1}`, `regions: {Pune}`):
 - Sees all schools in Pune region
-- Can edit CoE students, view curriculum/mentorship (read-only)
+- Can edit CoE students, view curriculum (read-only)
 - Can create and edit visits, view summary stats
 
 **CoE Teacher** (`teacher`, `program_ids: {1}`, `school_codes: {70705}`):
 - Sees one school
-- Can edit CoE students, curriculum, mentorship at that school
+- Can edit CoE students and curriculum at that school
 - No visits, PM dashboard, or summary stats
 
 **NVS PM** (`program_manager`, `program_ids: {64}`, `regions: {Jaipur}`):
 - Sees all schools in Jaipur region
 - At a shared school: sees all students, can only edit NVS students
-- Visits, curriculum, mentorship, PM dashboard, summary stats all hidden (NVS-gated)
+- Visits, curriculum, PM dashboard, summary stats all hidden (NVS-gated)
