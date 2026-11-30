@@ -21,7 +21,7 @@ edges:
     condition: when adding a write that must proxy to the DB Service
   - target: patterns/add-api-route.md
     condition: when adding a route that reads or writes
-last_updated: 2026-11-28
+last_updated: 2026-12-01
 ---
 
 # Data Access
@@ -1336,10 +1336,12 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   or enqueue. Logs: request key, `student.id`, reason, error name — never a key, the URL or a name.
   Asked with `Accept: application/json` it answers 200 `{ url }` (`AiTestInsightsPdfResponse`,
   `no-store`) with the same presigned URL instead of the 302; a browser visit (a new tab) still
-  gets the 302. The card's link (`DownloadPdf` in `AiTestInsightsSummaryCard.tsx`, PR #573
-  reviews) handles a plain click in script: one JSON ask, then `window.location.assign` to the
-  presigned URL, which the store answers as a download, so the page stays and the route is called
-  once per download. Any other answer keeps the Student page and shows a `RetryAlert`: 503 `not_configured` → "The PDF can't be
+  gets the 302. The link (`DownloadPdf` in `TestInsightSummary.tsx`, moved out of
+  `AiTestInsightsSummaryCard.tsx` in #577) carries `data-no-leave-guard` (`NO_LEAVE_GUARD_ATTR`) so
+  `useNotesNavigationGuard` skips it, and handles a plain click in script: one JSON ask, then starts
+  the download in a hidden `<iframe>` pointed at the presigned URL (removed after 60 seconds), which
+  the store answers as a download, so the top window never navigates, an armed `beforeunload` leave
+  guard never fires, and the route is called once per download. Any other answer keeps the Student page and shows a `RetryAlert`: 503 `not_configured` → "The PDF can't be
   downloaded here: AI Summary reading is not set up in this environment.", 404 → "The PDF of this AI
   Summary could not be found.", anything else or a network error → "The PDF could not be downloaded.
   Please try again.". A modified click (new tab or window) is left to the browser. E2E moves the
@@ -1470,7 +1472,12 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   the shared `useNotesNavigationGuard` (see `context/conventions.md`): an in-app link saves the
   pending draft first and goes on, and confirms when it cannot be saved (save fails again, stale, over
   the limit, submitting) or while a History edit holds unsaved changes (History reports it through
-  `onUnsavedEditChange`; Sections passes it to the form as `unsavedEdit`). (4) `withAiTestInsightsStudent`
+  `onUnsavedEditChange`; Sections passes it to the form as `unsavedEdit`). `DownloadPdf` carries
+  `data-no-leave-guard` and downloads via a hidden iframe (removed after 60 s) so it never trips the
+  guard. While no draft exists yet (revision 0) and all three text fields are blank, the form holds
+  off autosave and flush (no PUT, no "Saved") and treats a prior `failed` status as `idle` (no stuck
+  Retry alert or leave guard on an empty form); once a draft exists, clearing all text still autosaves
+  and still shows failure and guards leaving. (4) `withAiTestInsightsStudent`
   resolves Student access inside its `try`: a database error there answers the route's JSON 500 and
   logs `student=unresolved`. Part 1's request opening (`ai-test-insights-request-routes.ts`), the
   tests route and the School list route do the same since PR #573 (30 Nov 2026). (5) The fields (and an edit's Cancel) are

@@ -17,7 +17,7 @@ edges:
     condition: when writing the auth gate for a route
   - target: patterns/INDEX.md
     condition: when starting a concrete task that may have a runbook
-last_updated: 2026-11-28
+last_updated: 2026-12-01
 ---
 
 # Conventions
@@ -76,6 +76,8 @@ client-side navigations remount it. A key alone does not fix the page-load case.
 a time, with only the newest value queued behind it; `flush()` sends now (or resends after a failure)
 and `isStopped()` drops the queue (a frozen or stale form). Holistic Post-Session Notes (750 ms) and AI
 Test Insights Session Notes (1 s) both use it; a new notes form should too, rather than a third copy.
+Session Notes holds off autosave and flush (no PUT, no "Saved", and any prior `failed` status is
+treated as `idle` with no leave guard) while no draft exists yet and all three text fields are blank.
 It skips a value only when it matches what the server will hold once the queued and in-flight saves
 are done (not just the last saved one), so undoing back to the saved text mid-save still saves it.
 (`useAutoSave` is the older visit-actions hook, which drops a change made mid-save.)
@@ -84,7 +86,9 @@ are done (not just the last saved one), so undoing back to the saved text mid-sa
 (`src/hooks/use-notes-navigation-guard.ts`, moved out of Holistic's `StudentPhaseWorkspace`) catches
 in-app link clicks (a Next `<Link>` never fires `beforeunload`) and Back/Forward steps (Navigation
 API), waits for the form's `beforeNavigation()` (flush the draft, or `window.confirm`), and adds the
-`beforeunload` prompt while `guardNeeded`. One guard per page: a second instance would see the first's
+`beforeunload` prompt while `guardNeeded`. An `<a>` marked with `data-no-leave-guard`
+(`NO_LEAVE_GUARD_ATTR`) whose click stays on the page (such as Download PDF) is skipped by the click
+guard. One guard per page: a second instance would see the first's
 `preventDefault` and do nothing, so a page with two editors (AI Test Insights: the draft form and a
 History edit) feeds both into one guard.
 
