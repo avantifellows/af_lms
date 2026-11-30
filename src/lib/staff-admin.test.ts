@@ -306,89 +306,6 @@ describe("getStaffRoster", () => {
   });
 });
 
-describe("updateTeacherRecord", () => {
-  it("rejects invalid bodies and unknown teachers", async () => {
-    mockSchemaReady();
-    expect(
-      await updateTeacherRecord({ id: 1, body: { teacher_id: "junk" } })
-    ).toMatchObject({ ok: false, status: 422 });
-
-    resetStaffSchemaCheckForTests();
-    mockQuery.mockResolvedValueOnce(SCHEMA_ROWS);
-    mockQuery.mockResolvedValueOnce([]); // teacher lookup
-    expect(
-      await updateTeacherRecord({ id: 1, body: { teacher_id: "AF1" } })
-    ).toMatchObject({ ok: false, status: 404 });
-  });
-
-  it("returns 409 when the code belongs to another teacher", async () => {
-    mockSchemaReady();
-    mockQuery.mockResolvedValueOnce([{ id: 1, user_id: 70 }]);
-    mockQuery.mockResolvedValueOnce([{ id: 2 }]); // clash
-    expect(
-      await updateTeacherRecord({ id: 1, body: { teacher_id: "AF1" } })
-    ).toMatchObject({ ok: false, status: 409 });
-  });
-
-  it("PATCHes db-service, ends Holistic Mappings, vacates seats and revokes access on exit", async () => {
-    const mockFetch = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
-    vi.stubGlobal("fetch", mockFetch);
-    vi.stubEnv("DB_SERVICE_URL", "https://db.example/api");
-    vi.stubEnv("DB_SERVICE_TOKEN", "token");
-
-    mockSchemaReady();
-    mockQuery.mockResolvedValueOnce([{ id: 1, user_id: 70 }]);
-    mockClientQuery.mockImplementation(async (sql: unknown) => ({
-      rows: String(sql).includes("RETURNING mapping.student_id")
-        ? [{ student_id: 41 }]
-        : [],
-    }));
-
-    const result = await updateTeacherRecord({
-      id: 1,
-      body: { exit_date: "2026-06-12" },
-    });
-    expect(result).toEqual({ ok: true });
-    expect(mockFetch).toHaveBeenCalledWith(
-      "https://db.example/api/teacher/1",
-      expect.objectContaining({ method: "PATCH" })
-    );
-    const clientSql = mockClientQuery.mock.calls.map((call) => call[0]).join("\n");
-    expect(clientSql).toContain("pg_advisory_xact_lock");
-    expect(clientSql).toContain("holistic_mentorship_mentor_mentee_mappings");
-    expect(clientSql).toContain("end_reason = $3");
-    expect(clientSql).toContain("holistic_mentorship_post_session_answers");
-    expect(clientSql).toContain("holistic_mentorship_post_session_note_audits");
-    expect(clientSql).toContain("UPDATE centre_positions SET user_id = NULL");
-    expect(clientSql).toContain("UPDATE user_permission SET revoked_at = now()");
-  });
-
-  it("maps db-service failures to 422/502", async () => {
-    vi.stubEnv("DB_SERVICE_URL", "https://db.example/api");
-    vi.stubEnv("DB_SERVICE_TOKEN", "token");
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(new Response("changeset error", { status: 422 }))
-    );
-
-    mockSchemaReady();
-    mockQuery.mockResolvedValueOnce([{ id: 1, user_id: 70 }]);
-    mockQuery.mockResolvedValueOnce([]); // no clash
-    expect(
-      await updateTeacherRecord({ id: 1, body: { teacher_id: "AF1" } })
-    ).toMatchObject({ ok: false, status: 422 });
-
-    resetStaffSchemaCheckForTests();
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("down")));
-    mockQuery.mockResolvedValueOnce(SCHEMA_ROWS);
-    mockQuery.mockResolvedValueOnce([{ id: 1, user_id: 70 }]);
-    mockQuery.mockResolvedValueOnce([]);
-    expect(
-      await updateTeacherRecord({ id: 1, body: { teacher_id: "AF1" } })
-    ).toMatchObject({ ok: false, status: 502 });
-  });
-});
-
 // Parity tests for Teacher exit: the database mock answers by SQL text (any
 // query it doesn't recognise gets no rows), so adding or removing a read never
 // shifts the answers the other reads get.
@@ -403,6 +320,7 @@ describe("updateTeacherRecord — Teacher exit and access revoke", () => {
     if (text.includes("information_schema.columns")) return SCHEMA_ROWS;
     if (text.includes("FROM teacher WHERE id = $1")) return teacherRows;
     if (text.includes("FROM teacher WHERE teacher_id = $1")) return clashRows;
+    if (text.includes("RETURNING mapping.student_id")) return [{ student_id: 41 }];
     return [];
   }
 
@@ -444,6 +362,11 @@ describe("updateTeacherRecord — Teacher exit and access revoke", () => {
 
     expect(mockWithTransaction).toHaveBeenCalledOnce();
     const statements = transactionStatements();
+    const clientSql = statements.map((s) => s.sql).join("\n");
+    expect(clientSql).toContain("pg_advisory_xact_lock");
+    expect(clientSql).toContain("end_reason = $3");
+    expect(clientSql).toContain("holistic_mentorship_post_session_answers");
+    expect(clientSql).toContain("holistic_mentorship_post_session_note_audits");
     expect(statements).toContainEqual({
       sql: expect.stringContaining("UPDATE holistic_mentorship_mentor_mentee_mappings"),
       params: [70, "af_lms_staff_management", "mentor_exit", true, expect.any(Array)],
@@ -465,6 +388,14 @@ describe("updateTeacherRecord — Teacher exit and access revoke", () => {
 
     expect(result).toEqual({ ok: true });
     expect(patchedBody()).toEqual({ exit_date: EXIT_DATE });
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+  });
+
+  it("updates a non-clashing employee code without opening a transaction", async () => {
+    const result = await updateTeacherRecord({ id: 1, body: { teacher_id: "af1" } });
+
+    expect(result).toEqual({ ok: true });
+    expect(patchedBody()).toEqual({ teacher_id: "AF1" });
     expect(mockWithTransaction).not.toHaveBeenCalled();
   });
 

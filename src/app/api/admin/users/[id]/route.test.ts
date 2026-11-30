@@ -58,61 +58,6 @@ beforeEach(() => {
 });
 
 describe("DELETE /api/admin/users/[id]", () => {
-  const params = routeParams({ id: "5" });
-
-  it("returns 401 when not authenticated", async () => {
-    mockSession.mockResolvedValue(NO_SESSION);
-    const req = jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" });
-    const res = await DELETE(req as never, params);
-    expect(res.status).toBe(401);
-    expect(mockQuery).not.toHaveBeenCalled();
-  });
-
-  it("returns 403 when not admin", async () => {
-    mockSession.mockResolvedValue(ADMIN_SESSION);
-    mockGetUserPermission.mockResolvedValue(null);
-    const req = jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" });
-    const res = await DELETE(req as never, params);
-    expect(res.status).toBe(403);
-    expect(mockQuery).not.toHaveBeenCalled();
-  });
-
-  it("prevents deleting yourself", async () => {
-    mockSession.mockResolvedValue(ADMIN_SESSION);
-    mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
-    mockQuery.mockResolvedValue([{ email: "admin@avantifellows.org" }]);
-
-    const req = jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" });
-    const res = await DELETE(req as never, params);
-    expect(res.status).toBe(400);
-    const json = await res.json();
-    expect(json.error).toContain("Cannot delete your own");
-  });
-
-  it("deletes another user and vacates their centre seats", async () => {
-    mockSession.mockResolvedValue(ADMIN_SESSION);
-    mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
-    mockQuery
-      .mockResolvedValueOnce([{ email: "other@test.com", user_id: 70 }]) // lookup
-      .mockResolvedValue([]); // transaction statements
-
-    const req = jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" });
-    const res = await DELETE(req as never, params);
-    expect(res.status).toBe(200);
-    const json = await res.json();
-    expect(json.success).toBe(true);
-    // The seats are soft-deleted (removing them from the centre + roster).
-    expect(
-      mockQuery.mock.calls.some((c) =>
-        String(c[0]).includes("centre_positions SET deleted_at")
-      )
-    ).toBe(true);
-    // The teacher/staff/user identity rows are NOT destroyed.
-    expect(
-      mockQuery.mock.calls.some((c) => /DELETE FROM (teacher|staff|"user")/.test(String(c[0])))
-    ).toBe(false);
-  });
-
   it("succeeds when user to delete does not exist", async () => {
     mockSession.mockResolvedValue(ADMIN_SESSION);
     mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
@@ -173,6 +118,10 @@ describe("DELETE /api/admin/users/[id] — delete and free seats", () => {
       sql: "DELETE FROM user_permission WHERE id = $1",
       params: ["5"],
     });
+    // The teacher/staff/user identity rows are NOT destroyed.
+    expect(
+      mockQuery.mock.calls.some((c) => /DELETE FROM (teacher|staff|"user")/.test(String(c[0])))
+    ).toBe(false);
   });
 
   it("resolves a legacy permission with no user_id by email and frees that user's seats", async () => {
@@ -221,7 +170,11 @@ describe("DELETE /api/admin/users/[id] — delete and free seats", () => {
     expect(mockWithTransaction).not.toHaveBeenCalled();
   });
 
-  it("returns 403 for a non-admin or a read-only admin and deletes nothing", async () => {
+  it("returns 403 for a non-admin, missing permission, or a read-only admin and deletes nothing", async () => {
+    mockGetUserPermission.mockResolvedValue(null);
+    const withoutPermission = await DELETE(deleteRequest() as never, params);
+    expect(withoutPermission.status).toBe(403);
+
     mockGetUserPermission.mockResolvedValue({
       email: "admin@avantifellows.org",
       level: 3,
