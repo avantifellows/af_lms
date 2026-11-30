@@ -1,7 +1,8 @@
 // A Paper's page on the NVS Performance tab (#553, PF-C2, PF-D1, PF-D2,
-// PF-B2, PF-D0, PF-D3–PF-D6): reached from By paper's Open. Its header (name,
-// questions, marks, months held), a strip of only its Paper Series' sittings
-// (no All year, no Grade filter), the Paper's tiles, the existing combined
+// PF-B2, PF-B3, PF-D0, PF-D3–PF-D6): reached from By paper's Open. Its header
+// (name, questions, marks, months held), a strip of only its Paper Series'
+// sittings (no All year, no Grade filter), the Paper's tiles (Compare →
+// Previous adds its previous sitting, or "First sitting"), the existing combined
 // student reports card (one per underlying session), then where marks were
 // lost: Chapters to focus on and the subjects → chapters → questions table,
 // from its month's detail, with "Download for teachers" (built in the
@@ -10,14 +11,23 @@
 // lives in the tab, not the URL.
 import CombinedReportPanel from "@/components/performance/CombinedReportPanel";
 import type { MonthDetailStatus } from "@/components/nvs-performance/ByPaperTable";
-import { PaperTiles } from "@/components/nvs-performance/MonthTiles";
+import CompareControl, { type CompareKey } from "@/components/nvs-performance/CompareControl";
+import { PaperTiles, previousSittingComparison } from "@/components/nvs-performance/MonthTiles";
 import PaperBreakdown from "@/components/nvs-performance/PaperBreakdown";
 import StudentsList from "@/components/nvs-performance/StudentsList";
 import { Button } from "@/components/ui";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { PMU_PROGRAM_ID, PROGRAM_ID_TO_LABEL } from "@/lib/constants";
 import { downloadNvsWorkbook } from "@/lib/nvs-performance-export";
-import { monthName, paperBreakdown, paperHeader, paperSittings, paperStudentRows, paperTiles } from "@/lib/nvs-performance-rules";
+import {
+  monthName,
+  paperBreakdown,
+  paperHeader,
+  paperSittings,
+  paperStudentRows,
+  paperTiles,
+  previousPaperTiles,
+} from "@/lib/nvs-performance-rules";
 import type { NvsMonthResponse, NvsPerformanceResponse } from "@/types/nvs-performance";
 
 /** The program the combined reports narrow the roster to. */
@@ -44,6 +54,8 @@ export default function PaperPage({
   schoolCode,
   detail,
   detailStatus,
+  compare,
+  onCompareChange,
   onRetryDetail,
   onPick,
   onBack,
@@ -56,6 +68,9 @@ export default function PaperPage({
   /** The Paper's month's chapter and question detail, once loaded. */
   detail: NvsMonthResponse | null;
   detailStatus: MonthDetailStatus;
+  /** The ticked Compare options (shared with the whole-school view). */
+  compare: ReadonlySet<CompareKey>;
+  onCompareChange: (next: ReadonlySet<CompareKey>) => void;
   onRetryDetail: () => void;
   /** Switches to another sitting's Paper. */
   onPick: (paperKey: string) => void;
@@ -83,7 +98,11 @@ export default function PaperPage({
         value={paperKey}
         onChange={onPick}
       />
-      <PaperTiles tiles={paperTiles(data, paperKey)} />
+      <CompareControl value={compare} onChange={onCompareChange} />
+      <PaperTiles
+        tiles={paperTiles(data, paperKey)}
+        comparisons={compare.has("previous") ? [previousSittingComparison(previousPaperTiles(data, paperKey))] : []}
+      />
       {paper &&
         sessions.map((session) => (
           <section key={session.sessionKey} aria-label={`Combined student reports · ${session.name}`} className="space-y-1">

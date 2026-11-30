@@ -4,7 +4,7 @@
 // tab; components only format. Client-safe: no database, permission or
 // network imports here.
 
-import { countedOnceAttempt, priorityExamOf } from "@/lib/nvs-paper-series";
+import { countedOnceAttempt, previousSitting, priorityExamOf } from "@/lib/nvs-paper-series";
 import { testAttendanceFrom } from "@/lib/test-attendance-rules";
 import type {
   NvsChapterPriority,
@@ -464,6 +464,30 @@ export function monthTiles(
   return { attempted: attempted.size, base: base.size, ...groupFigures(rows) };
 }
 
+/** Compare → Previous on the whole-school tiles: the month compared with and its tiles. */
+export interface NvsPreviousMonth {
+  /** `YYYY-MM`. */
+  month: string;
+  tiles: NvsMonthTiles;
+}
+
+/**
+ * Compare → Previous on the whole-school tiles (PF-B3): the last month before
+ * `month` with results among the Grade filter's Papers (a gap month is
+ * skipped), all its Papers combined; null when there is none. Only adds a
+ * line: never changes `month`'s tiles, tags or counts.
+ */
+export function previousMonthTiles(
+  data: Pick<NvsPerformanceResponse, "papers" | "enrolled" | "results">,
+  month: string,
+  grade: NvsGradeFilter,
+): NvsPreviousMonth | null {
+  const earlier = monthsWithResults(data.papers.filter((paper) => inGrade(paper.grade, grade))).find(
+    (candidate) => candidate < month,
+  );
+  return earlier == null ? null : { month: earlier, tiles: monthTiles(data, earlier, grade) };
+}
+
 /** A Paper's tiles (PF-B2): the month tiles' figures for the Paper's students only; Attempted a plain count. */
 export type NvsPaperTiles = Omit<NvsMonthTiles, "base">;
 
@@ -475,6 +499,34 @@ export type NvsPaperTiles = Omit<NvsMonthTiles, "base">;
 export function paperTiles(data: Pick<NvsPerformanceResponse, "results">, paperKey: string): NvsPaperTiles {
   const rows = data.results.filter((result) => result.paperKey === paperKey);
   return { attempted: new Set(rows.map((result) => result.userId)).size, ...groupFigures(rows) };
+}
+
+/** Compare → Previous on a Paper's tiles: its previous sitting and that sitting's tiles. */
+export interface NvsPreviousSitting {
+  paperKey: string;
+  /** `YYYY-MM`. */
+  month: string;
+  tiles: NvsPaperTiles;
+}
+
+/**
+ * Compare → Previous on a Paper's page (PF-B3): its previous sitting (the
+ * Paper Series rule's — the same series' Paper in the most recent earlier
+ * month it was held, gap months skipped) and that sitting's tiles; null for
+ * the series' first sitting ("First sitting"). Only adds a line: never
+ * changes the Paper's tiles, tags or counts.
+ */
+export function previousPaperTiles(
+  data: Pick<NvsPerformanceResponse, "papers" | "results">,
+  paperKey: string,
+): NvsPreviousSitting | null {
+  const paper = data.papers.find((candidate) => candidate.key === paperKey);
+  if (!paper) return null;
+  // Held = has results somewhere (a Paper nobody here opened was still held).
+  const sittings = data.papers.filter((candidate) => candidate.seriesKey === paper.seriesKey && hasResults(candidate));
+  const series = { key: paper.seriesKey, grade: paper.grade, label: paper.seriesLabel, papers: sittings };
+  const previous = previousSitting({ papers: sittings, series: [series] }, paper);
+  return previous == null ? null : { paperKey: previous.key, month: previous.month, tiles: paperTiles(data, previous.key) };
 }
 
 /**

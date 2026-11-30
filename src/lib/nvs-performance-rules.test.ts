@@ -19,6 +19,8 @@ import {
   paperStudentRows,
   paperTiles,
   percentText,
+  previousMonthTiles,
+  previousPaperTiles,
   scopeLine,
   studentsInTab,
   studentSheetNames,
@@ -270,6 +272,111 @@ describe("scopeLine", () => {
   it("follows the Grade filter", () => {
     expect(scopeLine(NOVEMBER.papers, "2026-11", 12)).toBe("November · 1 paper · Grade 12");
     expect(scopeLine(NOVEMBER.papers, "2026-11", 11)).toBe("November · 1 paper · Grade 11 · 1 more paper waiting for results");
+  });
+});
+
+describe("Compare → Previous (PF-B3)", () => {
+  // Grade 11 JEE sat in August, October and November; Grade 12 NEET in August
+  // and November. September had no Paper at all (a gap month); October had
+  // no Grade 12 Paper.
+  const AUG_JEE = paper("2026-08", "G11 JEE", 11, "results");
+  const AUG_NEET = paper("2026-08", "G12 NEET", 12, "results");
+  const CMP_OCT_JEE = paper("2026-10", "G11 JEE", 11, "results");
+  const CMP_NOV_JEE = paper("2026-11", "G11 JEE", 11, "results");
+  const CMP_NOV_NEET = paper("2026-11", "G12 NEET", 12, "results");
+  const DATA = response({
+    papers: [AUG_JEE, AUG_NEET, CMP_OCT_JEE, CMP_NOV_JEE, CMP_NOV_NEET],
+    enrolled: [
+      { month: "2026-08", grade: 11, userIds: ["A", "D"] },
+      { month: "2026-08", grade: 12, userIds: ["C"] },
+      { month: "2026-10", grade: 11, userIds: ["A", "D"] },
+    ],
+    results: [
+      // A, August JEE: 150/300 = 50%, 30/60 = 50% accuracy, 60/75 = 80% attempt rate, 6000 s.
+      result("A", AUG_JEE.key, { marks: 150, maxMarks: 300, correct: 30, attempted: 60, questions: 75, timeSpent: 6000 }),
+      // C, August NEET: 72/720 = 10%, 18/36 = 50% accuracy, 36/180 = 20% attempt rate, 5400 s.
+      result("C", AUG_NEET.key, { marks: 72, maxMarks: 720, correct: 18, attempted: 36, questions: 180, timeSpent: 5400 }),
+      // A, October JEE: 60/300 = 20%, 15/50 = 30%, 50/75, 3000 s.
+      result("A", CMP_OCT_JEE.key, { marks: 60, maxMarks: 300, correct: 15, attempted: 50, questions: 75, timeSpent: 3000 }),
+      result("A", CMP_NOV_JEE.key, { marks: 90, maxMarks: 300, correct: 20, attempted: 50, questions: 75, timeSpent: 4000 }),
+      result("C", CMP_NOV_NEET.key, { marks: 144, maxMarks: 720, correct: 30, attempted: 60, questions: 180, timeSpent: 6000 }),
+    ],
+  });
+
+  describe("whole school: the last month with results, all Papers combined", () => {
+    it("skips a gap month to the most recent earlier month with results", () => {
+      // October's previous: September had no Paper, so August, both Papers combined.
+      // A 50% and C 10% → 30%; accuracy (50% + 50%) / 2; attempt rate (80% + 20%) / 2;
+      // time (6000 + 5400) / 2 = 5700 s; base = enrolled {A, D, C} ∪ attempted {A, C} = 3.
+      expect(previousMonthTiles(DATA, "2026-10", "all")).toEqual({
+        month: "2026-08",
+        tiles: {
+          attempted: 2,
+          base: 3,
+          score: expect.closeTo(0.3, 10),
+          accuracy: expect.closeTo(0.5, 10),
+          attemptRate: expect.closeTo(0.5, 10),
+          timeSpent: 5700,
+        },
+      });
+    });
+
+    it("follows the Grade filter: the grade's last month with results", () => {
+      // November, all grades → October. Grade 12 had no October Paper → August, C alone.
+      expect(previousMonthTiles(DATA, "2026-11", "all")?.month).toBe("2026-10");
+      expect(previousMonthTiles(DATA, "2026-11", 12)).toEqual({
+        month: "2026-08",
+        tiles: { attempted: 1, base: 1, score: expect.closeTo(0.1, 10), accuracy: 0.5, attemptRate: 0.2, timeSpent: 5400 },
+      });
+      // Grade 11 in November → October: A alone, 20%, 30%, 50/75, 3000 s; base {A, D} = 2.
+      expect(previousMonthTiles(DATA, "2026-11", 11)).toEqual({
+        month: "2026-10",
+        tiles: { attempted: 1, base: 2, score: expect.closeTo(0.2, 10), accuracy: expect.closeTo(0.3, 10), attemptRate: expect.closeTo(50 / 75, 10), timeSpent: 3000 },
+      });
+    });
+
+    it("has no previous month for the year's first month with results", () => {
+      expect(previousMonthTiles(DATA, "2026-08", "all")).toBeNull();
+      expect(previousMonthTiles(DATA, "2026-08", 12)).toBeNull();
+    });
+
+    it("never counts a month whose Papers are all waiting for results", () => {
+      const waiting = paper("2026-09", "G11 JEE", 11, "awaiting_results");
+      const data = { ...DATA, papers: [...DATA.papers, waiting] };
+      expect(previousMonthTiles(data, "2026-10", "all")?.month).toBe("2026-08");
+    });
+  });
+
+  describe("a Paper's page: its previous sitting", () => {
+    it("is the same Paper Series' Paper in the most recent earlier month it was held, across a gap month", () => {
+      // November NEET's previous sitting is August (no NEET in September or October): C, 10%, 50%, 20%, 5400 s.
+      expect(previousPaperTiles(DATA, CMP_NOV_NEET.key)).toEqual({
+        paperKey: AUG_NEET.key,
+        month: "2026-08",
+        tiles: { attempted: 1, score: expect.closeTo(0.1, 10), accuracy: 0.5, attemptRate: 0.2, timeSpent: 5400 },
+      });
+      // November JEE's is October: A alone, 20%, 30%, 50/75, 3000 s.
+      expect(previousPaperTiles(DATA, CMP_NOV_JEE.key)).toEqual({
+        paperKey: CMP_OCT_JEE.key,
+        month: "2026-10",
+        tiles: { attempted: 1, score: expect.closeTo(0.2, 10), accuracy: expect.closeTo(0.3, 10), attemptRate: expect.closeTo(50 / 75, 10), timeSpent: 3000 },
+      });
+    });
+
+    it("is none for a series' first sitting (the page says First sitting)", () => {
+      expect(previousPaperTiles(DATA, AUG_JEE.key)).toBeNull();
+      expect(previousPaperTiles(DATA, AUG_NEET.key)).toBeNull();
+    });
+
+    it("counts an earlier sitting nobody here opened, with no figures", () => {
+      const sepNeet = paper("2026-09", "G12 NEET", 12, "no_attempts");
+      const data = { ...DATA, papers: [...DATA.papers, sepNeet] };
+      expect(previousPaperTiles(data, CMP_NOV_NEET.key)).toEqual({
+        paperKey: sepNeet.key,
+        month: "2026-09",
+        tiles: { attempted: 0, score: null, accuracy: null, attemptRate: null, timeSpent: null },
+      });
+    });
   });
 });
 

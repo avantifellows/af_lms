@@ -6,7 +6,7 @@
 // module. A failed load shows an error with Retry, never zeros.
 //
 // It opens on the latest month with results, whole school. View state
-// (period, Grade filter, the open Paper's page) is component state, not the
+// (period, Grade filter, Compare, the open Paper's page) is component state, not the
 // URL; "← Back to whole school" returns to the month and Grade it left. The
 // month ends with its Students list (PF-E), whose rows open to subjects and
 // chapters and download as Excel, built in the browser. A
@@ -17,7 +17,8 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import ByPaperTable, { type MonthDetailStatus } from "@/components/nvs-performance/ByPaperTable";
-import MonthTiles from "@/components/nvs-performance/MonthTiles";
+import CompareControl, { type CompareKey } from "@/components/nvs-performance/CompareControl";
+import MonthTiles, { previousMonthComparison } from "@/components/nvs-performance/MonthTiles";
 import PaperPage from "@/components/nvs-performance/PaperPage";
 import StudentsList from "@/components/nvs-performance/StudentsList";
 import { Button, Card } from "@/components/ui";
@@ -30,6 +31,7 @@ import {
   monthStudentRows,
   monthTiles,
   monthsWithResults,
+  previousMonthTiles,
   scopeLine,
   type NvsGradeFilter,
 } from "@/lib/nvs-performance-rules";
@@ -145,6 +147,8 @@ function LoadedView({ data, schoolUdise, schoolCode }: { data: NvsPerformanceRes
   // Null until the viewer picks a month: the latest month with results.
   const [picked, setPicked] = useState<string | null>(null);
   const [grade, setGrade] = useState<NvsGradeFilter>("all");
+  // Off by default; kept on both the month and a Paper's page.
+  const [compare, setCompare] = useState<ReadonlySet<CompareKey>>(() => new Set());
   // The Paper whose page is open; null on the whole-school view.
   const [openPaper, setOpenPaper] = useState<string | null>(null);
   const month = picked && months.includes(picked) ? picked : defaultMonth(data.papers);
@@ -178,6 +182,8 @@ function LoadedView({ data, schoolUdise, schoolCode }: { data: NvsPerformanceRes
         schoolCode={schoolCode}
         detail={detail?.status === "loaded" ? detail.data : null}
         detailStatus={detail?.status ?? "loading"}
+        compare={compare}
+        onCompareChange={setCompare}
         onRetryDetail={() => paperMonth != null && load(paperMonth, true)}
         onPick={setOpenPaper}
         onBack={() => setOpenPaper(null)}
@@ -198,7 +204,11 @@ function LoadedView({ data, schoolUdise, schoolCode }: { data: NvsPerformanceRes
         onChange={setPicked}
       />
       <p className="text-sm font-medium text-text-primary">{scopeLine(data.papers, month, grade)}</p>
-      <MonthTiles tiles={monthTiles(data, month, grade)} />
+      <CompareControl value={compare} onChange={setCompare} />
+      <MonthTiles
+        tiles={monthTiles(data, month, grade)}
+        comparisons={compare.has("previous") ? [previousMonthComparison(previousMonthTiles(data, month, grade))] : []}
+      />
       <MonthByPaper
         data={data}
         month={month}

@@ -273,6 +273,102 @@ test.describe("NVS Performance tab", () => {
     ]);
   });
 
+  test("Compare → Previous is off by default and adds last month's figure under every tile, following the Grade filter", async ({ page }) => {
+    await answerNvsPerformance(page);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    const compare = page.getByRole("group", { name: "Compare" });
+    const previous = compare.getByRole("checkbox", { name: "Previous" });
+    const NOVEMBER_TILES = [
+      ["Attempted", "ATTEMPTED 60% 3 of 5 enrolled"],
+      ["Average score", "AVERAGE SCORE 26%"],
+      ["Accuracy", "ACCURACY 63%"],
+      ["Attempt rate", "ATTEMPT RATE 48%"],
+      ["Time spent", "TIME SPENT 1h 30m"],
+    ];
+    const STUDENT_TABS = ["Struggled (1)", "Under 90 min (1)", "All students (5)"];
+
+    await expect(previous).not.toBeChecked();
+    // Only Previous for now: All JNVs and JNVs in our region come later.
+    await expect(compare.getByRole("checkbox")).toHaveCount(1);
+    expect(await tiles(page)).toEqual(NOVEMBER_TILES);
+
+    await previous.check();
+    // October, by hand (fixture): Asha alone, 1 of 2 enrolled, 300/300, 75 of 75, 100 s.
+    expect(await tiles(page)).toEqual([
+      ["Attempted", "ATTEMPTED 60% 3 of 5 enrolled Previous (October): 50% · 1 of 2 enrolled"],
+      ["Average score", "AVERAGE SCORE 26% Previous (October): 100%"],
+      ["Accuracy", "ACCURACY 63% Previous (October): 100%"],
+      ["Attempt rate", "ATTEMPT RATE 48% Previous (October): 100%"],
+      ["Time spent", "TIME SPENT 1h 30m Previous (October): 1m"],
+    ]);
+    // Comparing never changes a count or a tag.
+    expect(await byPaperRows(page)).toEqual([JEE_ROW, NEET_ROW, NDA_ROW]);
+    await expect(studentTabs(page).getByRole("button")).toHaveText(STUDENT_TABS);
+
+    // Grade 12 had no October Paper and nothing earlier.
+    await page.getByRole("group", { name: "Grade" }).getByRole("button", { name: "12" }).click();
+    await expect(page.getByRole("region", { name: "Average score" })).toHaveText(/AVERAGE SCORE\s*—\s*Previous: No earlier month$/i);
+    // October is the year's first month.
+    await page.getByRole("group", { name: "Grade" }).getByRole("button", { name: "All grades" }).click();
+    await page.getByRole("group", { name: "Period" }).getByRole("button", { name: "October" }).click();
+    await expect(page.getByRole("region", { name: "Attempted" })).toHaveText(/ATTEMPTED\s*50%\s*1 of 2 enrolled\s*Previous: No earlier month$/i);
+
+    await page.getByRole("group", { name: "Period" }).getByRole("button", { name: "November" }).click();
+    await previous.uncheck();
+    expect(await tiles(page)).toEqual(NOVEMBER_TILES);
+    expect(await byPaperRows(page)).toEqual([JEE_ROW, NEET_ROW, NDA_ROW]);
+    await expect(studentTabs(page).getByRole("button")).toHaveText(STUDENT_TABS);
+  });
+
+  test("Compare → Previous on a Paper's page shows its previous sitting, or First sitting", async ({ page }) => {
+    await answerNvsPerformance(page);
+    await answerCombinedReports(page);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await openPaper(page, "Grade 11 · JEE");
+    const previous = page.getByRole("group", { name: "Compare" }).getByRole("checkbox", { name: "Previous" });
+
+    await expect(previous).not.toBeChecked();
+    expect(await tiles(page)).toEqual([
+      ["Attempted", "ATTEMPTED 2"],
+      ["Average score", "AVERAGE SCORE 26%"],
+      ["Accuracy", "ACCURACY 45%"],
+      ["Attempt rate", "ATTEMPT RATE 60%"],
+      ["Time spent", "TIME SPENT 1h 30m"],
+    ]);
+
+    await previous.check();
+    // November JEE's previous sitting is October: Asha alone, 300/300, 75 of 75, 100 s.
+    expect(await tiles(page)).toEqual([
+      ["Attempted", "ATTEMPTED 2 Previous (October): 1"],
+      ["Average score", "AVERAGE SCORE 26% Previous (October): 100%"],
+      ["Accuracy", "ACCURACY 45% Previous (October): 100%"],
+      ["Attempt rate", "ATTEMPT RATE 60% Previous (October): 100%"],
+      ["Time spent", "TIME SPENT 1h 30m Previous (October): 1m"],
+    ]);
+    await expect(studentTabs(page).getByRole("button")).toHaveText(["Struggled (1)", "Under 90 min (1)", "All students (2)"]);
+
+    // October is the series' first sitting.
+    await page.getByRole("group", { name: "Sittings" }).getByRole("button", { name: "October" }).click();
+    expect(await tiles(page)).toEqual([
+      ["Attempted", "ATTEMPTED 1 Previous: First sitting"],
+      ["Average score", "AVERAGE SCORE 100% Previous: First sitting"],
+      ["Accuracy", "ACCURACY 100% Previous: First sitting"],
+      ["Attempt rate", "ATTEMPT RATE 100% Previous: First sitting"],
+      ["Time spent", "TIME SPENT 1m Previous: First sitting"],
+    ]);
+
+    await previous.uncheck();
+    expect(await tiles(page)).toEqual([
+      ["Attempted", "ATTEMPTED 1"],
+      ["Average score", "AVERAGE SCORE 100%"],
+      ["Accuracy", "ACCURACY 100%"],
+      ["Attempt rate", "ATTEMPT RATE 100%"],
+      ["Time spent", "TIME SPENT 1m"],
+    ]);
+  });
+
   test("an Admin at a School with no other program sees the NVS view as the whole tab", async ({ adminPage }) => {
     await answerNvsPerformance(adminPage);
     await answerPrograms(adminPage, []);
