@@ -11,12 +11,14 @@
 // by sitting table (sittings as columns, newest first) and subjects sitting
 // by sitting. Only sittings since the student joined count. Every figure and
 // tag comes from the rules module (`studentReport`); this component only
-// formats.
-import { useEffect, useRef, type ReactNode } from "react";
+// formats. "Download PDF" (PF-I7) saves the report as a PDF built in the
+// browser (`nvs-performance-pdf`; the PDF library loads on the click).
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Line, LineChart, ResponsiveContainer, XAxis, YAxis } from "recharts";
 
 import { HowToRead } from "@/components/nvs-performance/SortableTable";
 import { Badge, Button, Card } from "@/components/ui";
+import { downloadStudentReportPdf } from "@/lib/nvs-performance-pdf";
 import {
   changeText,
   directionText,
@@ -27,7 +29,8 @@ import {
   shortMonthName,
   studentExamText,
   yearCellText,
-  type NvsReportFigures,
+  NVS_REPORT_FIGURES,
+  type NvsReportFigureSpec,
   type NvsStudentReport,
   type NvsStudentReportSitting,
   type NvsStudentReportSubjectRow,
@@ -66,21 +69,6 @@ function Header({ report }: { report: NvsStudentReport }) {
 
 // --- Tiles -----------------------------------------------------------------
 
-interface FigureSpec {
-  name: string;
-  value: (figures: NvsReportFigures) => number | null;
-  text: (value: number | null) => string;
-  /** The value as drawn on a chart: percentage points, or minutes. */
-  plotted: (value: number) => number;
-}
-
-const FIGURES: FigureSpec[] = [
-  { name: "Average score", value: (figures) => figures.score, text: percentText, plotted: (value) => value * 100 },
-  { name: "Accuracy", value: (figures) => figures.accuracy, text: percentText, plotted: (value) => value * 100 },
-  { name: "Attempt rate", value: (figures) => figures.attemptRate, text: percentText, plotted: (value) => value * 100 },
-  { name: "Time spent", value: (figures) => figures.timeSpent, text: durationText, plotted: (value) => value / 60 },
-];
-
 function Tile({ name, value, classLine }: { name: string; value: string; classLine: string }) {
   return (
     <section aria-label={name}>
@@ -102,7 +90,7 @@ function Tiles({ report }: { report: NvsStudentReport }) {
         value={`${tiles.attempted} of ${tiles.held}`}
         classLine={`Class: ${percentText(tiles.classAttemptedShare)} of sittings`}
       />
-      {FIGURES.map((spec) => (
+      {NVS_REPORT_FIGURES.map((spec) => (
         <Tile key={spec.name} name={spec.name} value={spec.text(spec.value(tiles.student))} classLine={`Class: ${spec.text(spec.value(tiles.class))}`} />
       ))}
     </div>
@@ -117,7 +105,7 @@ const CLASS_LINE = "var(--color-text-muted)";
 const finite = (value: number | null) => (value != null && Number.isFinite(value) ? value : null);
 
 /** One chart: the student's line (a dot per sitting attempted; breaks at a sitting not attempted) and the class average, dashed. */
-function ReportChart({ spec, sittings }: { spec: FigureSpec; sittings: NvsStudentReportSitting[] }) {
+function ReportChart({ spec, sittings }: { spec: NvsReportFigureSpec; sittings: NvsStudentReportSitting[] }) {
   const data = sittings.map((sitting) => {
     const student = finite(spec.value(sitting.student));
     const classValue = finite(spec.value(sitting.class));
@@ -163,7 +151,7 @@ function Charts({ sittings }: { sittings: NvsStudentReportSitting[] }) {
   return (
     <div className="space-y-2">
       <div className="grid gap-3 sm:grid-cols-2">
-        {FIGURES.map((spec) => (
+        {NVS_REPORT_FIGURES.map((spec) => (
           <ReportChart key={spec.name} spec={spec} sittings={oldestFirst} />
         ))}
       </div>
@@ -364,6 +352,33 @@ function SubjectsTable({ months, subjects }: { months: string[]; subjects: NvsSt
   );
 }
 
+// --- Download PDF ----------------------------------------------------------
+
+/** "Download PDF", and a line beside it when the PDF could not be made. */
+function PdfDownload({ report }: { report: NvsStudentReport }) {
+  const [failed, setFailed] = useState(false);
+  const download = async () => {
+    setFailed(false);
+    try {
+      await downloadStudentReportPdf(report);
+    } catch {
+      setFailed(true);
+    }
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+      {failed && (
+        <p role="alert" className="text-sm text-danger">
+          Couldn&apos;t download this report. Please try again.
+        </p>
+      )}
+      <Button variant="secondary" onClick={() => void download()}>
+        Download PDF
+      </Button>
+    </div>
+  );
+}
+
 // --- The page --------------------------------------------------------------
 
 export default function StudentReport({
@@ -393,6 +408,7 @@ export default function StudentReport({
             {`Switch to ${other.label} paper`}
           </Button>
         ))}
+        <PdfDownload key={report.row.key} report={report} />
       </div>
       <Header report={report} />
       <Tiles report={report} />

@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import StudentReport from "./StudentReport";
@@ -99,5 +99,35 @@ describe("StudentReport", () => {
     renderReport(vi.fn(), onBack);
     await userEvent.click(screen.getByRole("button", { name: "← Back to All year" }));
     expect(onBack).toHaveBeenCalledTimes(1);
+  });
+  describe("Download PDF", () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    /** Captures the file the browser is handed to save: its name and bytes. */
+    function captureSave() {
+      const saved: { name?: string; blob?: Blob } = {};
+      Object.assign(URL, { createObjectURL: (blob: Blob) => ((saved.blob = blob), "blob:report"), revokeObjectURL: () => {} });
+      vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+        saved.name = this.download;
+      });
+      return saved;
+    }
+
+    it("saves the report as a PDF named for the student and paper, carrying the sittings and subjects", async () => {
+      const saved = captureSave();
+      renderReport();
+
+      await userEvent.click(screen.getByRole("button", { name: "Download PDF" }));
+
+      await waitFor(() => expect(saved.name).toBe("Asha-Grade 12 · JEE.pdf"));
+      expect(saved.blob?.type).toBe("application/pdf");
+      const text = new TextDecoder("latin1").decode(await saved.blob!.arrayBuffer());
+      expect(text.startsWith("%PDF")).toBe(true);
+      // By hand (fixture): 2 of 3 sittings; Sep Struggled and Under 90 min; Oct not attempted; Nov 39.6 / 100; Physics +40 pts.
+      for (const words of ["Asha", "2 of 3", "Struggled, Under 90 min", "Not attempted", "39.6 / 100", "Physics", "+40 pts"]) expect(text).toContain(words);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
   });
 });

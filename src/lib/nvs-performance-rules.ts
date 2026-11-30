@@ -2011,6 +2011,23 @@ function reportSittings(data: Pick<NvsPerformanceResponse, "papers" | "results">
     .reverse();
 }
 
+/** One of the Student report's four figures (PF-I3, PF-I4): its name, value, text and value as drawn on a chart. */
+export interface NvsReportFigureSpec {
+  name: string;
+  value: (figures: NvsReportFigures) => number | null;
+  text: (value: number | null) => string;
+  /** The value as drawn on a chart: percentage points, or minutes. */
+  plotted: (value: number) => number;
+}
+
+/** The Student report's figures, in tile and chart order (on screen and in the PDF). */
+export const NVS_REPORT_FIGURES: NvsReportFigureSpec[] = [
+  { name: "Average score", value: (figures) => figures.score, text: percentText, plotted: (value) => value * 100 },
+  { name: "Accuracy", value: (figures) => figures.accuracy, text: percentText, plotted: (value) => value * 100 },
+  { name: "Attempt rate", value: (figures) => figures.attemptRate, text: percentText, plotted: (value) => value * 100 },
+  { name: "Time spent", value: (figures) => figures.timeSpent, text: durationText, plotted: (value) => value / 60 },
+];
+
 /** A Change as shown: "+35 pts", "−45 pts", "0 pts"; none is "—". */
 export function changeText(change: number | null): string {
   if (change == null) return "—";

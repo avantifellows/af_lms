@@ -1,3 +1,5 @@
+import { promises as fs } from "node:fs";
+
 import ExcelJS from "exceljs";
 import type { Page } from "@playwright/test";
 
@@ -1368,5 +1370,45 @@ test.describe("NVS Performance tab", () => {
     await expect(section.getByLabel("Search name or student ID")).toHaveValue("asha");
     await expect(section.getByText("Showing 2 of 4")).toBeVisible();
     await expect(page.getByRole("group", { name: "Period" }).getByRole("button", { name: "All year" })).toHaveAttribute("aria-pressed", "true");
+  });
+  test("Download PDF saves the Student report as a PDF named for the student and paper, loading the PDF library only on the click", async ({ page }) => {
+    await answerNvsPerformance(page, NVS_PERFORMANCE_REPORT_RESPONSE);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    const scripts: string[] = [];
+    page.on("request", (request) => {
+      if (request.resourceType() === "script") scripts.push(request.url());
+    });
+    await openPerformance(page);
+    await page.getByRole("group", { name: "Period" }).getByRole("button", { name: "All year" }).click();
+    await page.getByRole("region", { name: "Students over the year" }).getByRole("button", { name: "Open report: Asha Bose, Grade 12 · JEE" }).click();
+    const report = page.getByRole("region", { name: "Student report" });
+    await expect(report.getByRole("heading", { name: "Asha Bose" })).toBeVisible();
+    // The tab's first load (and the report) never asks for the PDF library.
+    expect(scripts.filter((url) => /jspdf/i.test(url))).toEqual([]);
+
+    const [download] = await Promise.all([page.waitForEvent("download"), report.getByRole("button", { name: "Download PDF" }).click()]);
+
+    expect(download.suggestedFilename()).toBe("Asha Bose-Grade 12 · JEE.pdf");
+    const bytes = await fs.readFile((await download.path())!);
+    expect(bytes.subarray(0, 4).toString("latin1")).toBe("%PDF");
+    const text = bytes.toString("latin1");
+    for (const words of ["Asha Bose", "Sitting by sitting", "Subjects, sitting by sitting", "Class: 14%"]) expect(text).toContain(words);
+    expect(scripts.filter((url) => /jspdf/i.test(url)).length).toBeGreaterThan(0);
+  });
+
+  test("Download PDF says so beside the button when the PDF cannot be made", async ({ page }) => {
+    await answerNvsPerformance(page, NVS_PERFORMANCE_REPORT_RESPONSE);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await page.getByRole("group", { name: "Period" }).getByRole("button", { name: "All year" }).click();
+    await page.getByRole("region", { name: "Students over the year" }).getByRole("button", { name: "Open report: Asha Bose, Grade 12 · JEE" }).click();
+    const report = page.getByRole("region", { name: "Student report" });
+    await expect(report.getByRole("button", { name: "Download PDF" })).toBeVisible();
+    // The PDF library arrives in its own chunk on the click. Make that load fail.
+    await page.route("**/_next/static/chunks/**", (route) => route.abort());
+
+    await report.getByRole("button", { name: "Download PDF" }).click();
+
+    await expect(report.getByRole("alert").filter({ hasText: "Couldn't download this report. Please try again." })).toBeVisible();
   });
 });
