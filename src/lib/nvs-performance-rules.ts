@@ -10,6 +10,7 @@ import type {
   NvsChapterPriority,
   NvsChapterResult,
   NvsEnrolled,
+  NvsExamPreparingFor,
   NvsMeasures,
   NvsMonthResponse,
   NvsPaperResult,
@@ -716,6 +717,204 @@ export function paperBreakdown(
   return { chapterLevel, subjects, priorityFor, focus };
 }
 
+/** One row of the Students list (PF-E2): one student on one Paper, or an enrolled student absent that month. */
+export interface NvsStudentRow {
+  /** Unique in the list: `<user id>|<paper key>`, or `<user id>|absent`. */
+  key: string;
+  userId: string;
+  name: string;
+  studentId: string | null;
+  grade: number | null;
+  examPreparingFor: NvsExamPreparingFor | null;
+  /** The Paper; null on an Absent row. */
+  paperKey: string | null;
+  /** "Grade 12 · JEE"; null on an Absent row. */
+  paperLabel: string | null;
+  /** Enrolled that month and attempted no Paper of it (whole school only). */
+  absent: boolean;
+  submitted: boolean;
+  marks: number | null;
+  maxMarks: number | null;
+  /** Shares are fractions; time in seconds; null = no value. */
+  score: number | null;
+  /** The Paper's School average score. */
+  classAverage: number | null;
+  accuracy: number | null;
+  attemptRate: number | null;
+  timeSpent: number | null;
+  /** Opened the Paper and scored marks 0 or below, submitted or not. */
+  struggled: boolean;
+  /** Under 90 minutes on the Paper; never when time is unknown. */
+  under90: boolean;
+}
+
+/** 90 minutes, in seconds: the same for every Paper. */
+const NINETY_MINUTES = 90 * 60;
+
+/** Under 90 Min: under 90 minutes on the Paper; no tag when time is unknown. */
+function isUnder90(seconds: number | null): boolean {
+  return seconds != null && seconds < NINETY_MINUTES;
+}
+
+/** The three lists of the Students section. */
+export type NvsStudentTab = "struggled" | "under90" | "all";
+
+function studentRowsOf(data: Pick<NvsPerformanceResponse, "papers" | "results" | "students">, papers: NvsPerformancePaper[]): NvsStudentRow[] {
+  const studentOf = new Map(data.students.map((student) => [student.userId, student]));
+  return papers.flatMap((paper) => {
+    const results = data.results.filter((result) => result.paperKey === paper.key);
+    const classAverage = mean(results.map((result) => scoreOf(result.overall)));
+    return results.map((result): NvsStudentRow => {
+      const student = studentOf.get(result.userId);
+      return {
+        key: `${result.userId}|${paper.key}`,
+        userId: result.userId,
+        name: student?.name ?? "",
+        studentId: student?.studentId ?? null,
+        grade: student?.grade ?? paper.grade,
+        examPreparingFor: student?.examPreparingFor ?? null,
+        paperKey: paper.key,
+        paperLabel: paper.seriesLabel,
+        absent: false,
+        submitted: result.submitted,
+        marks: result.overall.marks,
+        maxMarks: result.overall.maxMarks,
+        score: scoreOf(result.overall),
+        classAverage,
+        accuracy: accuracyOf(result.overall),
+        attemptRate: attemptRateOf(result.overall),
+        timeSpent: result.overall.timeSpent,
+        struggled: struggled(result),
+        under90: isUnder90(result.overall.timeSpent),
+      };
+    });
+  });
+}
+
+/**
+ * The whole-school Students list for a month (PF-E2, PF-E5): one row per
+ * student per Paper of the month (in the grade, when one is chosen),
+ * opened-not-submitted included.
+ */
+export function monthStudentRows(
+  data: Pick<NvsPerformanceResponse, "papers" | "results" | "students" | "enrolled">,
+  month: string,
+  grade: NvsGradeFilter,
+): NvsStudentRow[] {
+  const papers = data.papers.filter((paper) => paper.month === month && inGrade(paper.grade, grade));
+  const rows = studentRowsOf(data, papers);
+  const attempted = new Set(rows.map((row) => row.userId));
+  const studentOf = new Map(data.students.map((student) => [student.userId, student]));
+  const absent = new Set<string>();
+  for (const group of data.enrolled) {
+    if (group.month !== month || !inGrade(group.grade, grade)) continue;
+    for (const userId of group.userIds) if (!attempted.has(userId)) absent.add(userId);
+  }
+  const absentRows = [...absent].map((userId): NvsStudentRow => {
+    const student = studentOf.get(userId);
+    return {
+      key: `${userId}|absent`,
+      userId,
+      name: student?.name ?? "",
+      studentId: student?.studentId ?? null,
+      grade: student?.grade ?? null,
+      examPreparingFor: student?.examPreparingFor ?? null,
+      paperKey: null,
+      paperLabel: null,
+      absent: true,
+      submitted: false,
+      marks: null,
+      maxMarks: null,
+      score: null,
+      classAverage: null,
+      accuracy: null,
+      attemptRate: null,
+      timeSpent: null,
+      struggled: false,
+      under90: false,
+    };
+  });
+  return [...rows, ...absentRows];
+}
+
+/** A Paper's Students list (PF-E5): everyone who attempted it, opened-not-submitted included; no Absent rows. */
+export function paperStudentRows(data: Pick<NvsPerformanceResponse, "papers" | "results" | "students">, paperKey: string): NvsStudentRow[] {
+  return studentRowsOf(data, data.papers.filter((paper) => paper.key === paperKey));
+}
+
+/** How many rows each tab has. */
+export function studentTabCounts(rows: NvsStudentRow[]): Record<NvsStudentTab, number> {
+  return {
+    struggled: rows.filter((row) => row.struggled).length,
+    under90: rows.filter((row) => row.under90).length,
+    all: rows.length,
+  };
+}
+
+/** The whole-school Students filters (PF-E4): Exam preparing for (or none recorded), Paper, and a name / ID search. */
+export interface NvsStudentFilters {
+  exam: NvsExamPreparingFor | "not_set" | "all";
+  paperKey: string | "all";
+  search: string;
+}
+
+export const NO_STUDENT_FILTERS: NvsStudentFilters = { exam: "all", paperKey: "all", search: "" };
+
+/** Whether any filter narrows the list (a blank search doesn't). */
+export function hasStudentFilters(filters: NvsStudentFilters): boolean {
+  return filters.exam !== "all" || filters.paperKey !== "all" || filters.search.trim() !== "";
+}
+
+/**
+ * The rows the filters keep: Exam preparing for, Paper (an Absent row sat no
+ * Paper, so a Paper filter leaves it out) and the search, which finds the
+ * text in the name or student ID, ignoring case.
+ */
+export function filterStudentRows(rows: NvsStudentRow[], filters: NvsStudentFilters): NvsStudentRow[] {
+  const search = filters.search.trim().toLowerCase();
+  return rows.filter(
+    (row) =>
+      (filters.exam === "all" || (row.examPreparingFor ?? "not_set") === filters.exam) &&
+      (filters.paperKey === "all" || row.paperKey === filters.paperKey) &&
+      (search === "" || row.name.toLowerCase().includes(search) || (row.studentId ?? "").toLowerCase().includes(search)),
+  );
+}
+
+const EXAM_ORDER: NvsExamPreparingFor[] = ["Engineering", "Medical", "CLAT", "CA", "NDA"];
+
+/** The filter choices the list has: its exams (fixed order, then "not_set") and its Papers (in list order). */
+export function studentFilterOptions(rows: NvsStudentRow[]): {
+  exams: (NvsExamPreparingFor | "not_set")[];
+  papers: { key: string; label: string }[];
+} {
+  const exams = new Set(rows.map((row) => row.examPreparingFor ?? "not_set"));
+  const papers = new Map<string, string>();
+  for (const row of rows) if (row.paperKey != null && !papers.has(row.paperKey)) papers.set(row.paperKey, row.paperLabel ?? "");
+  return {
+    exams: [...EXAM_ORDER, "not_set" as const].filter((exam) => exams.has(exam)),
+    papers: [...papers].map(([key, label]) => ({ key, label })),
+  };
+}
+
+/** Lowest score first; no score last; ties by name. */
+const lowestScoreFirst = (a: NvsStudentRow, b: NvsStudentRow) => byNullableNumber(a.score, b.score) || a.name.localeCompare(b.name);
+
+/** Shortest time first; ties by name. */
+const shortestTimeFirst = (a: NvsStudentRow, b: NvsStudentRow) => byNullableNumber(a.timeSpent, b.timeSpent) || a.name.localeCompare(b.name);
+
+/**
+ * One tab's rows in its opening order: Struggled lowest score first, Under 90
+ * min shortest time first, All students lowest score first.
+ */
+export function studentsInTab(rows: NvsStudentRow[], tab: NvsStudentTab): NvsStudentRow[] {
+  if (tab === "under90") return rows.filter((row) => row.under90).sort(shortestTimeFirst);
+  if (tab === "struggled") return rows.filter((row) => row.struggled).sort(lowestScoreFirst);
+  return [
+    ...rows.filter((row) => !row.absent).sort(lowestScoreFirst),
+    ...rows.filter((row) => row.absent).sort((a, b) => a.name.localeCompare(b.name)),
+  ];
+}
+
 /** One sheet of an NVS download: its name, header row and data rows, as on screen. */
 export interface NvsSheet {
   name: string;
@@ -794,6 +993,18 @@ export function percentText(share: number | null): string {
   if (share == null || !Number.isFinite(share)) return "—";
   const whole = Math.round(share * 100);
   return whole < 0 ? `−${-whole}%` : `${whole === 0 ? 0 : whole}%`;
+}
+
+/** A number with at most 2 decimals; negatives with a minus sign ("−3"). */
+function numberText(value: number): string {
+  const rounded = Math.round(value * 100) / 100;
+  return rounded < 0 ? `−${-rounded}` : `${rounded === 0 ? 0 : rounded}`;
+}
+
+/** Marks of the maximum ("−3 / 300"); marks alone when the maximum is unknown or 0; none is "—". */
+export function marksText(marks: number | null, maxMarks: number | null): string {
+  if (marks == null || !Number.isFinite(marks)) return "—";
+  return maxMarks != null && maxMarks > 0 ? `${numberText(marks)} / ${numberText(maxMarks)}` : numberText(marks);
 }
 
 /** Seconds as "1h 30m" or "45m" (whole minutes, rounded down); none is "—". */

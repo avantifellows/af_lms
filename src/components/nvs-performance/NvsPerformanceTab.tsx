@@ -7,7 +7,8 @@
 //
 // It opens on the latest month with results, whole school. View state
 // (period, Grade filter, the open Paper's page) is component state, not the
-// URL; "← Back to whole school" returns to the month and Grade it left. A
+// URL; "← Back to whole school" returns to the month and Grade it left. The
+// month ends with its Students list (PF-E). A
 // month's chapter and question detail (By paper's chapter counts, a Paper's
 // chapters and questions) loads from its own route when first needed, and is
 // then kept for the tab's life.
@@ -17,12 +18,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import ByPaperTable, { type MonthDetailStatus } from "@/components/nvs-performance/ByPaperTable";
 import MonthTiles from "@/components/nvs-performance/MonthTiles";
 import PaperPage from "@/components/nvs-performance/PaperPage";
+import StudentsList from "@/components/nvs-performance/StudentsList";
 import { Button, Card } from "@/components/ui";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import {
   byPaperRows,
   defaultMonth,
   monthName,
+  monthStudentRows,
   monthTiles,
   monthsWithResults,
   scopeLine,
@@ -196,6 +199,8 @@ function LoadedView({ data, schoolUdise, schoolCode }: { data: NvsPerformanceRes
         onRetry={() => load(month, true)}
         onOpen={setOpenPaper}
       />
+      {/* A new month opens on Struggled; the Grade filter keeps the list's tab and filters. */}
+      <StudentsList key={month} rows={monthStudentRows(data, month, grade)} placement="school" />
     </div>
   );
 }

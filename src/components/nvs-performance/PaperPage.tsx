@@ -5,17 +5,19 @@
 // student reports card (one per underlying session), then where marks were
 // lost: Chapters to focus on and the subjects → chapters → questions table,
 // from its month's detail, with "Download for teachers" (built in the
-// browser from that loaded data). Every figure comes from the rules module; this
-// component only formats. View state lives in the tab, not the URL.
+// browser from that loaded data), and the students who sat it (PF-E). Every
+// figure comes from the rules module; this component only formats. View state
+// lives in the tab, not the URL.
 import CombinedReportPanel from "@/components/performance/CombinedReportPanel";
 import type { MonthDetailStatus } from "@/components/nvs-performance/ByPaperTable";
 import { PaperTiles } from "@/components/nvs-performance/MonthTiles";
 import PaperBreakdown from "@/components/nvs-performance/PaperBreakdown";
+import StudentsList from "@/components/nvs-performance/StudentsList";
 import { Button } from "@/components/ui";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { PMU_PROGRAM_ID, PROGRAM_ID_TO_LABEL } from "@/lib/constants";
 import { downloadNvsWorkbook } from "@/lib/nvs-performance-export";
-import { monthName, paperBreakdown, paperHeader, paperSittings, paperTiles } from "@/lib/nvs-performance-rules";
+import { monthName, paperBreakdown, paperHeader, paperSittings, paperStudentRows, paperTiles } from "@/lib/nvs-performance-rules";
 import type { NvsMonthResponse, NvsPerformanceResponse } from "@/types/nvs-performance";
 
 /** The program the combined reports narrow the roster to. */
@@ -111,6 +113,7 @@ export default function PaperPage({
       ) : (
         <p className="py-4 text-center text-sm text-text-muted">Loading chapters and questions…</p>
       )}
+      <StudentsList key={paperKey} rows={paperStudentRows(data, paperKey)} placement="paper" />
     </div>
   );
 }

@@ -4,26 +4,39 @@ import {
   byPaperRows,
   defaultMonth,
   durationText,
+  filterStudentRows,
   hasChapterLevel,
+  hasStudentFilters,
+  marksText,
+  monthStudentRows,
+  NO_STUDENT_FILTERS,
   monthTiles,
   monthsWithResults,
   paperBreakdown,
   paperResultsFrom,
   paperHeader,
   paperSittings,
+  paperStudentRows,
   paperTiles,
   percentText,
   scopeLine,
+  studentsInTab,
+  studentFilterOptions,
+  studentTabCounts,
   teacherSheets,
+  type NvsStudentFilters,
+  type NvsStudentRow,
 } from "@/lib/nvs-performance-rules";
 import type {
   NvsChapterResult,
+  NvsExamPreparingFor,
   NvsMeasures,
   NvsMonthResponse,
   NvsPaperResult,
   NvsPaperStatus,
   NvsPerformancePaper,
   NvsPerformanceResponse,
+  NvsPerformanceStudent,
   NvsQuestionResult,
 } from "@/types/nvs-performance";
 
@@ -109,6 +122,20 @@ describe("percentText", () => {
   it("shows whole numbers, and — for no value", () => {
     expect(percentText(0.6333)).toBe("63%");
     expect(percentText(null)).toBe("—");
+  });
+});
+
+describe("marksText", () => {
+  it("shows marks of the maximum, negatives with a minus sign, at most 2 decimals", () => {
+    expect(marksText(-3, 300)).toBe("−3 / 300");
+    expect(marksText(12.5, 300)).toBe("12.5 / 300");
+    expect(marksText(1 / 3, 4)).toBe("0.33 / 4");
+  });
+
+  it("shows marks alone when the maximum is unknown or 0, and — for no marks", () => {
+    expect(marksText(90, 0)).toBe("90");
+    expect(marksText(90, null)).toBe("90");
+    expect(marksText(null, 300)).toBe("—");
   });
 });
 
@@ -751,5 +778,195 @@ describe("paperBreakdown (a Paper's subjects → chapters → questions)", () =>
       ["Legal Reasoning", "10%", 0, [3]],
       ["English", "30%", 0, [2, 1]],
     ]);
+  });
+});
+
+describe("Students in a month (PF-E1, PF-E2, PF-E4–PF-E6)", () => {
+  // November, Grade 11 JEE (maximum 300) and Grade 12 NEET (maximum 200), by hand:
+  //   Asha   JEE  0 marks → 0%, submitted, 89:59 (5399 s)          → Struggled, Under 90 min
+  //   Bala   JEE  −3 → −1%, submitted, exactly 90:00 (5400 s)     → Struggled only
+  //   Chitra JEE  30 → 10%, not submitted, time unknown            → no tag, Not submitted
+  //   Dev    JEE  −6 → −2%, not submitted, 100 min (6000 s)        → Struggled, Not submitted
+  //   Esha   JEE  60 → 20%, submitted, 20 min (1200 s)             → Under 90 min
+  //   Farah  NEET 50 of 200 → 25%, submitted, 2 h (7200 s)         → no tag
+  // JEE class average: (0 − 1 − 2 + 10 + 20) / 5 = 27 / 5 = 5.4%.
+  // Enrolled in November: Grade 11 Asha, Bala, Chitra, Dev, Esha, Gopal
+  // (Gopal sat nothing: Absent); Grade 12 Farah, Hari (Hari sat nothing:
+  // Absent). Ira joined in December: listed, but not enrolled in November.
+  const JEE = paper("2026-11", "G11 JEE", 11, "results");
+  const NEET = paper("2026-11", "G12 NEET", 12, "results");
+  const student = (userId: string, name: string, grade: number, examPreparingFor: NvsExamPreparingFor | null, studentId: string | null = `ID-${userId}`): NvsPerformanceStudent => ({
+    userId,
+    name,
+    studentId,
+    grade,
+    examPreparingFor,
+  });
+  const jee = (userId: string, marks: number, timeSpent: number | null, submitted = true) =>
+    result(userId, JEE.key, { marks, maxMarks: 300, correct: 10, attempted: 20, questions: 75, timeSpent }, submitted);
+  const MONTH = response({
+    papers: [JEE, NEET],
+    enrolled: [
+      { month: "2026-11", grade: 11, userIds: ["asha", "bala", "chitra", "dev", "esha", "gopal"] },
+      { month: "2026-11", grade: 12, userIds: ["farah", "hari"] },
+    ],
+    students: [
+      student("asha", "Asha Bose", 11, "Engineering"),
+      student("bala", "Bala Nair", 11, "Engineering"),
+      student("chitra", "Chitra Rao", 11, "NDA"),
+      student("dev", "Dev Shah", 11, "Engineering"),
+      student("esha", "Esha Iyer", 11, null),
+      student("farah", "Farah Khan", 12, "Medical"),
+      student("gopal", "Gopal Das", 11, "Engineering"),
+      student("hari", "Hari Menon", 12, "Medical"),
+      student("ira", "Ira Sen", 11, "Engineering"),
+    ],
+    results: [
+      jee("asha", 0, 5399),
+      jee("bala", -3, 5400),
+      jee("chitra", 30, null, false),
+      jee("dev", -6, 6000, false),
+      jee("esha", 60, 1200),
+      result("farah", NEET.key, { marks: 50, maxMarks: 200, correct: 25, attempted: 50, questions: 100, timeSpent: 7200 }),
+    ],
+  });
+  const ids = (rows: { userId: string }[]) => rows.map((row) => row.userId);
+
+  it("opens Struggled on students who scored 0 or less, submitted or not, lowest score first", () => {
+    const rows = monthStudentRows(MONTH, "2026-11", "all");
+
+    expect(ids(studentsInTab(rows, "struggled"))).toEqual(["dev", "bala", "asha"]);
+  });
+
+  it("tags Under 90 min below 90:00 only (89:59 yes, 90:00 no, unknown time never), shortest time first", () => {
+    const rows = monthStudentRows(MONTH, "2026-11", "all");
+
+    expect(ids(studentsInTab(rows, "under90"))).toEqual(["esha", "asha"]);
+    expect(rows.filter((row) => row.under90).map((row) => row.userId).sort()).toEqual(["asha", "esha"]);
+  });
+
+  it("lists All students lowest score first, with students enrolled and absent this month at the bottom, marked Absent", () => {
+    const rows = monthStudentRows(MONTH, "2026-11", "all");
+    const all = studentsInTab(rows, "all");
+
+    // Dev −2%, Bala −1%, Asha 0%, Chitra 10%, Esha 20%, Farah 25%; then Gopal and Hari (A → Z).
+    // Ira joined in December: not enrolled in November, so not Absent.
+    expect(ids(all)).toEqual(["dev", "bala", "asha", "chitra", "esha", "farah", "gopal", "hari"]);
+    expect(all.filter((row) => row.absent).map((row) => [row.userId, row.paperKey, row.score])).toEqual([
+      ["gopal", null, null],
+      ["hari", null, null],
+    ]);
+    expect(studentsInTab(rows, "struggled").some((row) => row.absent)).toBe(false);
+    expect(studentsInTab(rows, "under90").some((row) => row.absent)).toBe(false);
+  });
+
+  it("narrows to the chosen grade, absent students included", () => {
+    expect(ids(studentsInTab(monthStudentRows(MONTH, "2026-11", 12), "all"))).toEqual(["farah", "hari"]);
+    expect(ids(studentsInTab(monthStudentRows(MONTH, "2026-11", 11), "all"))).toEqual(["dev", "bala", "asha", "chitra", "esha", "gopal"]);
+  });
+
+  it("gives each row its student, Paper and figures, with the Paper's class average", () => {
+    const rows = monthStudentRows(MONTH, "2026-11", "all");
+    const row = (userId: string) => rows.find((candidate) => candidate.userId === userId)!;
+    const shown = (r: NvsStudentRow) => [
+      r.name,
+      r.studentId,
+      r.grade,
+      r.examPreparingFor,
+      r.paperLabel,
+      r.marks,
+      r.maxMarks,
+      percentText(r.score),
+      percentText(r.classAverage),
+      percentText(r.accuracy),
+      percentText(r.attemptRate),
+      durationText(r.timeSpent),
+      r.submitted,
+    ];
+
+    // Dev: −6 of 300 = −2%; JEE class average 5.4% → 5%; 10 of 20 = 50%; 20 of 75 = 27%; 6000 s = 1h 40m.
+    expect(shown(row("dev"))).toEqual(["Dev Shah", "ID-dev", 11, "Engineering", "Grade 11 · G11 JEE", -6, 300, "−2%", "5%", "50%", "27%", "1h 40m", false]);
+    // Farah alone on NEET: 25% and class average 25%; 25 of 50 = 50%; 50 of 100 = 50%; 2h.
+    expect(shown(row("farah"))).toEqual(["Farah Khan", "ID-farah", 12, "Medical", "Grade 12 · G12 NEET", 50, 200, "25%", "25%", "50%", "50%", "2h 0m", true]);
+    expect(shown(row("gopal"))).toEqual(["Gopal Das", "ID-gopal", 11, "Engineering", null, null, null, "—", "—", "—", "—", "—", false]);
+  });
+
+  it("counts each tab", () => {
+    // Struggled: Dev, Bala, Asha. Under 90 min: Esha, Asha. All: 6 with results + Gopal and Hari absent.
+    expect(studentTabCounts(monthStudentRows(MONTH, "2026-11", "all"))).toEqual({ struggled: 3, under90: 2, all: 8 });
+    expect(studentTabCounts(monthStudentRows(MONTH, "2026-11", 12))).toEqual({ struggled: 0, under90: 0, all: 2 });
+  });
+
+  it("lists on a Paper's page everyone who attempted it, and no absent students", () => {
+    const rows = paperStudentRows(MONTH, JEE.key);
+
+    expect(ids(studentsInTab(rows, "all"))).toEqual(["dev", "bala", "asha", "chitra", "esha"]);
+    expect(studentTabCounts(rows)).toEqual({ struggled: 3, under90: 2, all: 5 });
+  });
+
+  it("does not count a mid-year joiner as absent before they joined", () => {
+    // Ira (joined December) is listed but on no November enrolled list; in December she is enrolled and sat nothing.
+    const DEC = paper("2026-12", "G11 JEE", 11, "results");
+    const withDecember = response({
+      ...MONTH,
+      papers: [...MONTH.papers, DEC],
+      enrolled: [...MONTH.enrolled, { month: "2026-12", grade: 11, userIds: ["asha", "ira"] }],
+      results: [...MONTH.results, result("asha", DEC.key, { marks: 30, maxMarks: 300 })],
+    });
+
+    expect(monthStudentRows(withDecember, "2026-11", "all").some((row) => row.userId === "ira")).toBe(false);
+    expect(monthStudentRows(withDecember, "2026-12", "all").filter((row) => row.absent).map((row) => row.userId)).toEqual(["ira"]);
+  });
+
+  describe("filters and search (PF-E4)", () => {
+    const rows = monthStudentRows(MONTH, "2026-11", "all");
+    const all = (filters: Partial<NvsStudentFilters>) => ids(studentsInTab(filterStudentRows(rows, { ...NO_STUDENT_FILTERS, ...filters }), "all"));
+
+    it("keeps every row with no filter", () => {
+      expect(all({})).toEqual(["dev", "bala", "asha", "chitra", "esha", "farah", "gopal", "hari"]);
+    });
+
+    it("narrows by Exam preparing for, absent students included; Not set finds students without one", () => {
+      expect(all({ exam: "Engineering" })).toEqual(["dev", "bala", "asha", "gopal"]);
+      expect(all({ exam: "not_set" })).toEqual(["esha"]);
+    });
+
+    it("narrows by Paper; absent students sat no Paper, so they leave the list", () => {
+      expect(all({ paperKey: NEET.key })).toEqual(["farah"]);
+    });
+
+    it("searches names and student IDs, ignoring case and spaces around", () => {
+      // "sha" is in Asha, Dev Shah and Esha.
+      expect(all({ search: " SHA " })).toEqual(["dev", "asha", "esha"]);
+      expect(all({ search: "id-hari" })).toEqual(["hari"]);
+    });
+
+    it("combines filters and search", () => {
+      expect(all({ exam: "Engineering", paperKey: JEE.key, search: "a" })).toEqual(["dev", "bala", "asha"]);
+      expect(all({ exam: "Medical", search: "asha" })).toEqual([]);
+    });
+
+    it("offers the exams and Papers in the list: exams in their fixed order then Not set, Papers in catalogue order", () => {
+      expect(studentFilterOptions(rows)).toEqual({
+        exams: ["Engineering", "Medical", "NDA", "not_set"],
+        papers: [
+          { key: JEE.key, label: "Grade 11 · G11 JEE" },
+          { key: NEET.key, label: "Grade 12 · G12 NEET" },
+        ],
+      });
+      // Grade 12 only: Farah and Hari are Medical; NEET is the only Paper.
+      expect(studentFilterOptions(monthStudentRows(MONTH, "2026-11", 12))).toEqual({
+        exams: ["Medical"],
+        papers: [{ key: NEET.key, label: "Grade 12 · G12 NEET" }],
+      });
+    });
+
+    it("says whether any filter is on", () => {
+      expect(hasStudentFilters(NO_STUDENT_FILTERS)).toBe(false);
+      expect(hasStudentFilters({ ...NO_STUDENT_FILTERS, search: "  " })).toBe(false);
+      expect(hasStudentFilters({ ...NO_STUDENT_FILTERS, search: "a" })).toBe(true);
+      expect(hasStudentFilters({ ...NO_STUDENT_FILTERS, exam: "CA" })).toBe(true);
+      expect(hasStudentFilters({ ...NO_STUDENT_FILTERS, paperKey: JEE.key })).toBe(true);
+    });
   });
 });

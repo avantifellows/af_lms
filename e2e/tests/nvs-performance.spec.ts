@@ -161,6 +161,28 @@ async function breakdownScreenRows(page: Page) {
     );
 }
 
+/** The Students table's rows as text, top to bottom. */
+async function studentRows(page: Page) {
+  const rows = page.getByRole("table", { name: "Students" }).locator("tbody tr");
+  return (await rows.allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim());
+}
+
+/** The Students list's tab buttons. */
+function studentTabs(page: Page) {
+  return page.getByRole("group", { name: "Students list" });
+}
+
+// November's Students, by hand (fixture). JEE class average (−1% + 53%) / 2 = 26%.
+// Asha: −3 of 300 = −1%; 12/40 = 30%; 40/75 = 53%; 3600 s = 1h 0m → Struggled, Under 90 min.
+// Bala: 159 of 300 = 53%; 30/50 = 60%; 50/75 = 67%; 2h 0m; opened, not submitted.
+// Chitra: NEET maximum 0 → no score, no class average; 20/20 = 100%; 20/80 = 25%;
+// exactly 90:00 → not Under 90 min. Dev and Esha are enrolled and sat nothing: Absent.
+const ASHA = "Asha Bose E2E-NP-1 Grade 11 · Engineering Grade 11 · JEE −3 / 300 −1% 26% 30% 53% 1h 0m Struggled Under 90 min";
+const BALA = "Bala Nair E2E-NP-2 Grade 11 · Engineering Grade 11 · JEE 159 / 300 53% 26% 60% 67% 2h 0m Not submitted";
+const CHITRA = "Chitra Rao E2E-NP-3 Grade 12 · Medical Grade 12 · NEET 90 — — 100% 25% 1h 30m";
+const DEV = "Dev Shah E2E-NP-4 Grade 11 · NDA — — — — — — — Absent";
+const ESHA = "Esha Iyer E2E-NP-5 Grade 12 · Medical — — — — — — — Absent";
+
 /** The old Performance tab's programs list, which decides the Admin's program tabs. */
 async function answerPrograms(page: Page, programs: string[]) {
   await page.route("**/api/quiz-analytics/*/grades*", (route) => route.fulfill({ json: { grades: [], programs } }));
@@ -341,10 +363,12 @@ test.describe("NVS Performance tab", () => {
     await signInAs(page, TEST_ATTENDANCE_PMU);
     await openPerformance(page);
     const definition = page.getByText("Students who struggled: students who opened the paper and scored 0 or less");
+    // By paper's comes first; the Students list below has its own.
+    const howToRead = page.getByText("How to read this table").first();
 
-    await expect(page.getByText("How to read this table")).toBeVisible();
+    await expect(howToRead).toBeVisible();
     await expect(definition).toBeHidden();
-    await page.getByText("How to read this table").click();
+    await howToRead.click();
     await expect(definition).toBeVisible();
   });
 
@@ -583,5 +607,114 @@ test.describe("NVS Performance tab", () => {
     await page.getByRole("button", { name: "Download for teachers" }).click();
 
     await expect(page.getByRole("alert").filter({ hasText: "Couldn't download this list. Please try again." })).toBeVisible();
+  });
+  test("Students opens on Struggled, lowest score first, with tab counts and a line defining the tags", async ({ page }) => {
+    await answerNvsPerformance(page);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+
+    const tabs = studentTabs(page);
+    await expect(tabs.getByRole("button")).toHaveText(["Struggled (1)", "Under 90 min (1)", "All students (5)"]);
+    await expect(tabs.getByRole("button", { name: "Struggled (1)" })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByText("Struggled: opened the paper and scored 0 or less, submitted or not. Under 90 min: spent under 90 minutes on the paper.")).toBeVisible();
+    await expect.poll(() => studentRows(page)).toEqual([ASHA]);
+    const table = page.getByRole("table", { name: "Students" });
+    await expect(table.getByRole("columnheader")).toHaveText([
+      /Student/, /Grade · Exam/, /Paper/, /Marks/, /Score/, /Class avg/, /Accuracy/, /Attempt rate/, /Time spent/, /Notes/,
+    ]);
+    await expect(table.getByRole("columnheader", { name: /Student report/ })).toHaveCount(0);
+
+    await tabs.getByRole("button", { name: "Under 90 min (1)" }).click();
+    await expect.poll(() => studentRows(page)).toEqual([ASHA]);
+    await expect(table.getByText("1h 0m")).toHaveClass(/text-warning-text/);
+
+    // All students: lowest score first, no score after; absent students at the bottom, not clickable.
+    await tabs.getByRole("button", { name: "All students (5)" }).click();
+    await expect.poll(() => studentRows(page)).toEqual([ASHA, BALA, CHITRA, DEV, ESHA]);
+    const absent = table.locator("tbody tr").filter({ hasText: "Absent" });
+    await expect(absent).toHaveCount(2);
+    await expect(absent.getByRole("button")).toHaveCount(0);
+    await expect(absent.getByRole("link")).toHaveCount(0);
+  });
+
+  test("Students keeps absent students at the bottom under any sort", async ({ page }) => {
+    await answerNvsPerformance(page);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await studentTabs(page).getByRole("button", { name: /All students/ }).click();
+    const table = page.getByRole("table", { name: "Students" });
+    await expect.poll(() => studentRows(page)).toEqual([ASHA, BALA, CHITRA, DEV, ESHA]);
+
+    const score = table.getByRole("columnheader", { name: "Score", exact: true });
+    await score.getByRole("button").click();
+    await expect(score).toHaveAttribute("aria-sort", "descending");
+    expect(await studentRows(page)).toEqual([BALA, ASHA, CHITRA, DEV, ESHA]);
+
+    const student = table.getByRole("columnheader", { name: "Student", exact: true });
+    await student.getByRole("button").click();
+    await student.getByRole("button").click();
+    await expect(student).toHaveAttribute("aria-sort", "ascending");
+    // Z → A, and the absent students stay below, Z → A among themselves.
+    expect(await studentRows(page)).toEqual([CHITRA, BALA, ASHA, ESHA, DEV]);
+  });
+
+  test("Students filters by exam and Paper and searches name or ID, with Showing x of y and Clear, inside the Grade filter", async ({ page }) => {
+    await answerNvsPerformance(page);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await studentTabs(page).getByRole("button", { name: /All students/ }).click();
+    await expect.poll(() => studentRows(page)).toEqual([ASHA, BALA, CHITRA, DEV, ESHA]);
+    await expect(page.getByText(/^Showing \d+ of \d+$/)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Clear" })).toHaveCount(0);
+
+    await page.getByLabel("Exam preparing for").selectOption("Medical");
+    await expect.poll(() => studentRows(page)).toEqual([CHITRA, ESHA]);
+    await expect(page.getByText("Showing 2 of 5")).toBeVisible();
+
+    await page.getByRole("button", { name: "Clear" }).click();
+    await page.getByLabel("Paper", { exact: true }).selectOption({ label: "Grade 11 · JEE" });
+    await expect.poll(() => studentRows(page)).toEqual([ASHA, BALA]);
+    await page.getByLabel("Search name or student ID").fill("e2e-np-2");
+    await expect.poll(() => studentRows(page)).toEqual([BALA]);
+    await expect(page.getByText("Showing 1 of 5")).toBeVisible();
+
+    await page.getByRole("button", { name: "Clear" }).click();
+    await expect.poll(() => studentRows(page)).toEqual([ASHA, BALA, CHITRA, DEV, ESHA]);
+    await expect(page.getByLabel("Search name or student ID")).toHaveValue("");
+    await expect(page.getByText(/^Showing \d+ of \d+$/)).toHaveCount(0);
+
+    // The Grade filter narrows the list, its counts and its choices; filters work inside it.
+    await page.getByRole("group", { name: "Grade" }).getByRole("button", { name: "12" }).click();
+    await expect(studentTabs(page).getByRole("button")).toHaveText(["Struggled (0)", "Under 90 min (0)", "All students (2)"]);
+    await expect.poll(() => studentRows(page)).toEqual([CHITRA, ESHA]);
+    await expect(page.getByLabel("Exam preparing for").locator("option")).toHaveText(["All", "Medical"]);
+    await page.getByLabel("Search name or student ID").fill("esha");
+    await expect.poll(() => studentRows(page)).toEqual([ESHA]);
+    await expect(page.getByText("Showing 1 of 2")).toBeVisible();
+  });
+
+  test("a Paper's page lists the students who attempted it, with Exam in place of Grade and Paper", async ({ page }) => {
+    await answerNvsPerformance(page);
+    await answerCombinedReports(page);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await openPaper(page, "Grade 11 · JEE");
+
+    const tabs = studentTabs(page);
+    await expect(tabs.getByRole("button")).toHaveText(["Struggled (1)", "Under 90 min (1)", "All students (2)"]);
+    const table = page.getByRole("table", { name: "Students" });
+    await expect(table.getByRole("columnheader")).toHaveText([
+      /Student/, /Exam/, /Marks/, /Score/, /Class avg/, /Accuracy/, /Attempt rate/, /Time spent/, /Notes/,
+    ]);
+    await expect.poll(() => studentRows(page)).toEqual(["Asha Bose E2E-NP-1 Engineering −3 / 300 −1% 26% 30% 53% 1h 0m Struggled Under 90 min"]);
+
+    await tabs.getByRole("button", { name: "All students (2)" }).click();
+    await expect.poll(() => studentRows(page)).toEqual([
+      "Asha Bose E2E-NP-1 Engineering −3 / 300 −1% 26% 30% 53% 1h 0m Struggled Under 90 min",
+      "Bala Nair E2E-NP-2 Engineering 159 / 300 53% 26% 60% 67% 2h 0m Not submitted",
+    ]);
+    // No filters on a Paper's page.
+    await expect(page.getByLabel("Exam preparing for")).toHaveCount(0);
+    await expect(page.getByLabel("Search name or student ID")).toHaveCount(0);
   });
 });
