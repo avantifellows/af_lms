@@ -393,6 +393,30 @@ describe("GET /api/ai-test-insights/students/[studentId]/requests/[requestKey]/p
     });
   });
 
+  it("answers a curated JSON 500 when the item-files query fails, logging one line without the error message", async () => {
+    const base = mockQuery.getMockImplementation()!;
+    mockQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes("acad_mentorship_inference_item_files")) {
+        throw Object.assign(
+          new Error('permission denied for relation "acad_mentorship_inference_item_files": secret-db-detail'),
+          { name: "DatabaseError" },
+        );
+      }
+      return base(sql, params);
+    });
+
+    const response = await get("1001", KEY);
+
+    expect(response.status).toBe(500);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    const body = await response.json();
+    expect(body).toEqual({ error: "The request could not be read" });
+    expect(JSON.stringify(body)).not.toContain("secret-db-detail");
+    expect(vi.mocked(console.error)).toHaveBeenCalledTimes(1);
+    expect(logged()).toContain("student=1001 status=500 error=DatabaseError");
+    expect(logged()).not.toContain("secret-db-detail");
+  });
+
   describe("refusal order", () => {
     it("answers 401 without a session, before checking the id", async () => {
       mockGetServerSession.mockResolvedValue(null);

@@ -6,8 +6,9 @@
 // session, 422 bad id, 403 no `ai_test_insights` view, 404 Student missing,
 // not listed or out of scope. Then the request by its key, which must be that
 // Student's; otherwise the route's own 404. A database error in either read
-// answers 500 and logs only the Student's `student.id` (`unresolved` before
-// access found the Student) and the error name.
+// (or thrown by a completed-request handler) answers 500 and logs only the
+// Student's `student.id` (`unresolved` before access found the Student) and
+// the error name.
 import { NextResponse, type NextRequest } from "next/server";
 
 import { resolveAiTestInsightsStudentAccess, type AiTestInsightsStudentContext } from "@/lib/ai-test-insights-access";
@@ -25,6 +26,14 @@ type InsightRequestHandler = (
   request: NextRequest,
 ) => Promise<Response>;
 type InsightRequestRoute = (request: NextRequest, context: InsightRequestRouteContext) => Promise<Response>;
+
+/** Curated 500 and one-line log when a request read fails: never the error message or summary text. */
+function requestReadFailed(studentId: number | null, error: unknown): NextResponse {
+  console.error(
+    `AI Test Insights request read failed: student=${studentId ?? "unresolved"} status=500 error=${errorName(error)}`,
+  );
+  return NextResponse.json({ error: "The request could not be read" }, { status: 500, headers: NO_STORE });
+}
 
 /**
  * The Student access refusal, or the Student and their request (null when the
@@ -44,12 +53,7 @@ async function openInsightRequest(
     resolvedStudentId = access.student.studentId;
     return { student: access.student, found: await requestByKey(access.student.studentId, requestKey) };
   } catch (error) {
-    console.error(
-      `AI Test Insights request read failed: student=${resolvedStudentId ?? "unresolved"} status=500 error=${
-        errorName(error)
-      }`,
-    );
-    return NextResponse.json({ error: "The request could not be read" }, { status: 500, headers: NO_STORE });
+    return requestReadFailed(resolvedStudentId, error);
   }
 }
 
@@ -66,7 +70,7 @@ export function withInsightRequest(notFoundError: string, handle: InsightRequest
 /**
  * A GET of a file of one `completed` Insight Request, never cached: 404
  * `notFoundError` when the key is not the Student's or the request is not
- * `completed`.
+ * `completed`, and a curated 500 when the handler throws.
  */
 export function withCompletedInsightRequest(notFoundError: string, handle: InsightRequestHandler): InsightRequestRoute {
   return async (request, { params }) => {
@@ -75,7 +79,11 @@ export function withCompletedInsightRequest(notFoundError: string, handle: Insig
     if (!opened.found || opened.found.state !== "completed") {
       return NextResponse.json({ error: notFoundError }, { status: 404, headers: NO_STORE });
     }
-    return handle(opened.found, opened.student, request);
+    try {
+      return await handle(opened.found, opened.student, request);
+    } catch (error) {
+      return requestReadFailed(opened.student.studentId, error);
+    }
   };
 }
 
