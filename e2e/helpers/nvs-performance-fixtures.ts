@@ -253,3 +253,50 @@ export const NVS_PERFORMANCE_WEAK_RESPONSE: NvsPerformanceResponse = {
   papers: WEAK_SERIES.flatMap((entry) => entry.papers).sort((a, b) => a.month.localeCompare(b.month)),
   results: WEAK_SERIES.flatMap((entry) => entry.results),
 };
+
+const YEAR_JEE = WEAK_MONTHS.map((month) => paper(month, "JEE", 12, "results"));
+const YEAR_NEET = WEAK_MONTHS.map((month) => paper(month, "NEET", 11, "results"));
+
+/** A result of marks out of 100 (so the score is the marks as a percentage). */
+const outOf100 = (userId: string, p: NvsPerformancePaper, marks: number) =>
+  result(userId, p.key, { marks, maxMarks: 100, correct: null, attempted: null, questions: null, timeSpent: null });
+
+/** Twenty-six students who scored 0 in every Grade 12 JEE sitting: Struggling, Flat. */
+const STRUGGLERS = Array.from({ length: 26 }, (_, index) => String(index + 1).padStart(2, "0"));
+
+/**
+ * Students over the year, by hand (marks of 100; Sep, Oct, Nov):
+ * Grade 12 JEE —
+ *   Asha (enrolled Sep–Nov): 0, −5, 40 → Struggled Sep, Oct: Struggling; 0 → −5 → 40: Up and down.
+ *   Bala (joined in November): Sep, Oct blank; Nov 0 → Struggled in Nov; Not enough tests.
+ *   Esha (enrolled Sep–Nov): 50, —, 55 → no Follow-up; Not enough tests.
+ *   Student 01–26: 0, 0, 0 → Struggling; Flat.
+ * Grade 11 NEET —
+ *   Chitra: 70, 50, 30 → Declining. Dev: 10, 30, 50 → Improving.
+ * Struggling 27 (Asha + 26), Declining 1, Improving 1, All students 31.
+ */
+export const NVS_PERFORMANCE_YEAR_STUDENTS_RESPONSE: NvsPerformanceResponse = {
+  ...NVS_PERFORMANCE_RESPONSE,
+  papers: [...YEAR_JEE, ...YEAR_NEET].sort((a, b) => a.month.localeCompare(b.month)),
+  enrolled: [
+    ...WEAK_MONTHS.map((month) => ({ month, grade: 11, userIds: ["chitra", "dev"] })),
+    ...WEAK_MONTHS.map((month) => ({ month, grade: 12, userIds: month === "2026-11" ? ["asha", "bala", "esha"] : ["asha", "esha"] })),
+  ],
+  students: [
+    { userId: "asha", name: "Asha Bose", studentId: "E2E-NP-1", grade: 12, examPreparingFor: "Engineering" },
+    { userId: "bala", name: "Bala Nair", studentId: "E2E-NP-2", grade: 12, examPreparingFor: "Medical" },
+    { userId: "chitra", name: "Chitra Rao", studentId: "E2E-NP-3", grade: 11, examPreparingFor: "Medical" },
+    { userId: "dev", name: "Dev Shah", studentId: "E2E-NP-4", grade: 11, examPreparingFor: "Engineering" },
+    { userId: "esha", name: "Esha Iyer", studentId: "E2E-NP-5", grade: 12, examPreparingFor: null },
+    ...STRUGGLERS.map((n) => ({ userId: `s${n}`, name: `Student ${n}`, studentId: `E2E-NP-S${n}`, grade: 12, examPreparingFor: "Engineering" as const })),
+  ],
+  results: [
+    ...[0, -5, 40].map((marks, index) => outOf100("asha", YEAR_JEE[index], marks)),
+    outOf100("bala", YEAR_JEE[2], 0),
+    outOf100("esha", YEAR_JEE[0], 50),
+    outOf100("esha", YEAR_JEE[2], 55),
+    ...STRUGGLERS.flatMap((n) => YEAR_JEE.map((p) => outOf100(`s${n}`, p, 0))),
+    ...[70, 50, 30].map((marks, index) => outOf100("chitra", YEAR_NEET[index], marks)),
+    ...[10, 30, 50].map((marks, index) => outOf100("dev", YEAR_NEET[index], marks)),
+  ],
+};

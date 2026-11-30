@@ -40,6 +40,17 @@ import {
   weakSubjects,
   weakSubjectsShown,
   weakSubjectVerdict,
+  directionText,
+  studentDirection,
+  struggledInText,
+  yearCellText,
+  yearStudents,
+  yearStudentCounts,
+  yearStudentFilterOptions,
+  yearStudentsShown,
+  NO_YEAR_STUDENT_FILTERS,
+  type NvsYearStudentFilters,
+  type NvsYearStudentRow,
   type NvsStudentFilters,
   type NvsWeakSubjectRow,
   type NvsStudentRow,
@@ -1657,6 +1668,184 @@ describe("Subjects weak again and again (PF-G1–PF-G3, PF-G5)", () => {
         ["Grade 12 · G12 JEE", "Physics", "—", "10%", "50%", "18%", "19%", "Under 20% in Oct, Nov", "Yes"],
         ["Grade 11 · G11 JEE", "Physics", "—", "—", "—", "5%", "5%", "Not enough sittings", "No"],
       ]);
+    });
+  });
+});
+
+// Students over the year (PF-H1, PF-H2, PF-H4).
+describe("Students over the year", () => {
+  // Grade 12 JEE is held July to November (December still waiting for
+  // results); Grade 11 NEET in September and November only. Marks are out of
+  // 100, so a score is the marks as a percentage.
+  //
+  //   Asha  (G12, Engineering; enrolled Jul–Nov) JEE: Jul 50, Aug —, Sep 0, Oct −5, Nov 30
+  //         last 3 sittings Sep, Oct, Nov: struggled Sep, Oct → 2 of 3 → Struggling
+  //         last 3 attempted 0, −5, 30 → down then up → Up and down
+  //   Bala  (G12, Medical; joined in October: enrolled Oct, Nov) JEE: Oct 0, Nov −10
+  //         Jul–Sep blank (before joining); struggled in both sittings since joining → Struggling;
+  //         2 attempted → Not enough tests
+  //   Chen  (G11, no exam; enrolled Sep, Nov) NEET: Sep 40, Nov 0
+  //         Jul, Aug, Oct blank (NEET not held); 1 of 2 → not Struggling; Not enough tests
+  //   Dev   (G12, Engineering; enrolled Jul–Nov) JEE: Jul 20, Aug 30, Sep 40, Oct —, Nov 0
+  //         last 3 sittings Sep (no), Oct (not attempted: no), Nov (yes) → 1 of 3 → not Struggling
+  //         last 3 attempted 30, 40, 0 → Up and down
+  //   Esha  (G12, Engineering; on no enrolled list: joined with her first result, September) JEE: Sep 90, Oct 70, Nov 50
+  //         Jul, Aug blank; strictly down → Declining
+  //   Farid (G12, Engineering; enrolled Jul–Nov) JEE: Jul —, Aug —, Sep 10, Oct 30, Nov 60
+  //         30 is 20 points off 10 → not Flat; strictly up → Improving
+  const JEE = (month: string) => paper(month, "G12 JEE", 12, "results");
+  const NEET = (month: string) => paper(month, "G11 NEET", 11, "results");
+  const pct = (userId: string, p: NvsPerformancePaper, marks: number) => result(userId, p.key, { marks, maxMarks: 100 });
+  const student = (userId: string, name: string, grade: number, examPreparingFor: NvsExamPreparingFor | null): NvsPerformanceStudent => ({
+    userId,
+    name,
+    studentId: `S-${userId}`,
+    grade,
+    examPreparingFor,
+  });
+  const YEAR = response({
+    papers: [
+      JEE("2026-07"),
+      JEE("2026-08"),
+      JEE("2026-09"),
+      NEET("2026-09"),
+      JEE("2026-10"),
+      JEE("2026-11"),
+      NEET("2026-11"),
+      paper("2026-12", "G12 JEE", 12, "awaiting_results"),
+    ],
+    students: [
+      student("A", "Asha", 12, "Engineering"),
+      student("B", "Bala", 12, "Medical"),
+      student("C", "Chen", 11, null),
+      student("D", "Dev", 12, "Engineering"),
+      student("E", "Esha", 12, "Engineering"),
+      student("F", "Farid", 12, "Engineering"),
+    ],
+    enrolled: [
+      { month: "2026-07", grade: 12, userIds: ["A", "D", "F"] },
+      { month: "2026-08", grade: 12, userIds: ["A", "D", "F"] },
+      { month: "2026-09", grade: 11, userIds: ["C"] },
+      { month: "2026-09", grade: 12, userIds: ["A", "D", "F"] },
+      { month: "2026-10", grade: 12, userIds: ["A", "B", "D", "F"] },
+      { month: "2026-11", grade: 11, userIds: ["C"] },
+      { month: "2026-11", grade: 12, userIds: ["A", "B", "D", "F"] },
+    ],
+    results: [
+      pct("A", JEE("2026-07"), 50),
+      pct("A", JEE("2026-09"), 0),
+      pct("A", JEE("2026-10"), -5),
+      pct("A", JEE("2026-11"), 30),
+      pct("B", JEE("2026-10"), 0),
+      pct("B", JEE("2026-11"), -10),
+      pct("C", NEET("2026-09"), 40),
+      pct("C", NEET("2026-11"), 0),
+      pct("D", JEE("2026-07"), 20),
+      pct("D", JEE("2026-08"), 30),
+      pct("D", JEE("2026-09"), 40),
+      pct("D", JEE("2026-11"), 0),
+      pct("E", JEE("2026-09"), 90),
+      pct("E", JEE("2026-10"), 70),
+      pct("E", JEE("2026-11"), 50),
+      pct("F", JEE("2026-09"), 10),
+      pct("F", JEE("2026-10"), 30),
+      pct("F", JEE("2026-11"), 60),
+    ],
+  });
+
+  /** A row as shown: name, Grade · Paper, Direction, each cell ("30%", red "−5%!", "—", blank ""), and Follow-up. */
+  const shown = (rows: NvsYearStudentRow[]) =>
+    rows.map((row) => [
+      row.name,
+      row.seriesLabel,
+      directionText(row.direction),
+      row.cells.map((cell) => yearCellText(cell) + (cell.struggled ? "!" : "")).join(" | "),
+      [row.struggling ? "Struggling" : "", struggledInText(row) ?? ""].filter(Boolean).join(" · "),
+    ]);
+
+  describe("yearStudents", () => {
+    it("has a row per student per Paper Series, months newest first, Struggling students first", () => {
+      const { months, rows } = yearStudents(YEAR, "all");
+      expect(months).toEqual(["2026-11", "2026-10", "2026-09", "2026-08", "2026-07"]);
+      expect(shown(rows)).toEqual([
+        ["Asha", "Grade 12 · G12 JEE", "Up and down", "30% | −5%! | 0%! | — | 50%", "Struggling · Struggled in Sep, Oct"],
+        ["Bala", "Grade 12 · G12 JEE", "Not enough tests", "−10%! | 0%! |  |  | ", "Struggling · Struggled in Oct, Nov"],
+        ["Chen", "Grade 11 · G11 NEET", "Not enough tests", "0%! |  | 40% |  | ", "Struggled in Nov"],
+        ["Dev", "Grade 12 · G12 JEE", "Up and down", "0%! | — | 40% | 30% | 20%", "Struggled in Nov"],
+        ["Esha", "Grade 12 · G12 JEE", "Declining", "50% | 70% | 90% |  | ", ""],
+        ["Farid", "Grade 12 · G12 JEE", "Improving", "60% | 30% | 10% | — | —", ""],
+      ]);
+    });
+
+    it("follows the Grade filter: only that grade's Paper Series and months", () => {
+      // Grade 11 held only NEET, in September and November.
+      const { months, rows } = yearStudents(YEAR, 11);
+      expect(months).toEqual(["2026-11", "2026-09"]);
+      expect(shown(rows)).toEqual([["Chen", "Grade 11 · G11 NEET", "Not enough tests", "0%! | 40%", "Struggled in Nov"]]);
+    });
+  });
+
+  describe("views and filters", () => {
+    const { rows } = yearStudents(YEAR, "all");
+    const names = (list: NvsYearStudentRow[]) => list.map((row) => row.name);
+
+    it("counts each view: Struggling (Asha, Bala), Declining (Esha), Improving (Farid), All students (6)", () => {
+      expect(yearStudentCounts(rows)).toEqual({ struggling: 2, declining: 1, improving: 1, all: 6 });
+    });
+
+    it("shows each view's rows, matching its count", () => {
+      expect(names(yearStudentsShown(rows, "struggling", NO_YEAR_STUDENT_FILTERS))).toEqual(["Asha", "Bala"]);
+      expect(names(yearStudentsShown(rows, "declining", NO_YEAR_STUDENT_FILTERS))).toEqual(["Esha"]);
+      expect(names(yearStudentsShown(rows, "improving", NO_YEAR_STUDENT_FILTERS))).toEqual(["Farid"]);
+      expect(names(yearStudentsShown(rows, "all", NO_YEAR_STUDENT_FILTERS))).toEqual(["Asha", "Bala", "Chen", "Dev", "Esha", "Farid"]);
+    });
+
+    it("filters on Exam preparing for (or none recorded), Paper and a name / ID search", () => {
+      const only = (over: Partial<NvsYearStudentFilters>) => names(yearStudentsShown(rows, "all", { ...NO_YEAR_STUDENT_FILTERS, ...over }));
+      expect(only({ exam: "Engineering" })).toEqual(["Asha", "Dev", "Esha", "Farid"]);
+      expect(only({ exam: "not_set" })).toEqual(["Chen"]);
+      expect(only({ seriesKey: "G11 NEET" })).toEqual(["Chen"]);
+      // "ash" is in Asha, not in Esha; "s-e" is Esha's student ID, any case.
+      expect(only({ search: " ASH " })).toEqual(["Asha"]);
+      expect(only({ search: "s-e" })).toEqual(["Esha"]);
+      expect(names(yearStudentsShown(rows, "struggling", { ...NO_YEAR_STUDENT_FILTERS, exam: "Medical" }))).toEqual(["Bala"]);
+    });
+
+    it("offers the rows' exams (fixed order, then not set) and Paper Series (by grade, then label)", () => {
+      expect(yearStudentFilterOptions(rows)).toEqual({
+        exams: ["Engineering", "Medical", "not_set"],
+        papers: [
+          { key: "G11 NEET", label: "Grade 11 · G11 NEET" },
+          { key: "G12 JEE", label: "Grade 12 · G12 JEE" },
+        ],
+      });
+    });
+  });
+
+  describe("direction over the last 3 attempted sittings", () => {
+    // Scores are fractions; each case's verdict is worked out by hand.
+    it.each([
+      // 40%, 45%, 48%: each within 10 points of 40% → Flat (before Improving).
+      [[0.4, 0.45, 0.48], "Flat"],
+      // 40% → 50% is exactly 10 points; 30% is exactly −10 → Flat.
+      [[0.4, 0.5, 0.3], "Flat"],
+      // 40%, 51%, 60%: 51% is 11 points off → not Flat; strictly up → Improving.
+      [[0.4, 0.51, 0.6], "Improving"],
+      // 60%, 45%, 20%: strictly down → Declining.
+      [[0.6, 0.45, 0.2], "Declining"],
+      // 20%, 60%, 30%: up then down → Up and down.
+      [[0.2, 0.6, 0.3], "Up and down"],
+      // 10%, 30%, 30%: equal neighbours are not strictly up → Up and down.
+      [[0.1, 0.3, 0.3], "Up and down"],
+      // 50%, 20%, 20%: equal neighbours are not strictly down → Up and down.
+      [[0.5, 0.2, 0.2], "Up and down"],
+      // Negative scores count as they are: −5%, 10%, 30% → Improving.
+      [[-0.05, 0.1, 0.3], "Improving"],
+      // Fewer than 3 attempted sittings.
+      [[0.4, 0.9], "Not enough tests"],
+      [[], "Not enough tests"],
+    ])("%j → %s", (scores, expected) => {
+      expect(directionText(studentDirection(scores))).toBe(expected);
     });
   });
 });

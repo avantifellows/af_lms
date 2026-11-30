@@ -123,6 +123,7 @@ export default function SortableTable<Row>({
   sort: controlledSort,
   onSort: controlledOnSort,
   afterRow,
+  rowClassName,
 }: {
   /** The table's accessible name (and its card list's). */
   label: string;
@@ -140,6 +141,8 @@ export default function SortableTable<Row>({
   onSort?: (key: string) => void;
   /** Table rows shown under a row (an opened row's parts); they don't sort. */
   afterRow?: (row: Row) => ReactNode;
+  /** Extra classes for a table row, such as a highlight (a card marks it in its own content). */
+  rowClassName?: (row: Row) => string | undefined;
 }) {
   const ownSort = useTableSort();
   const sort = controlledOnSort ? (controlledSort ?? null) : ownSort.sort;
@@ -187,7 +190,7 @@ export default function SortableTable<Row>({
               const message = rowMessage?.(row) ?? null;
               return (
                 <Fragment key={rowKey(row)}>
-                  <tr className="border-b border-border last:border-0">
+                  <tr className={`border-b border-border last:border-0 ${rowClassName?.(row) ?? ""}`}>
                     {headerColumns.map((column) => cellFor(column, row))}
                     {message == null ? (
                       valueColumns.map((column) => cellFor(column, row))

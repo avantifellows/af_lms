@@ -1,0 +1,310 @@
+"use client";
+
+// Students over the year on the NVS Performance tab's All year view (#553,
+// PF-H1, PF-H2, PF-H4): a row per student per Paper Series they attempted,
+// with Grade · Exam, Paper, Direction, a cell per month (newest first: the
+// score, red when Struggled; "—" held but not attempted; blank when not held
+// or before the student joined) and Follow-up. Opens on Struggling, with
+// Declining, Improving and All students one click away (counts on the
+// buttons); Struggling rows are highlighted. Exam preparing for and Paper
+// filters and a name / ID search; 25 rows, then "Show all"; the shared sort.
+// Every number and tag comes from the rules module; this component only
+// formats.
+import { useId, useState } from "react";
+
+import SortableTable, { sortedBy, useTableSort, type SortableColumn } from "@/components/nvs-performance/SortableTable";
+import { Badge, Button, Card, Input, Select } from "@/components/ui";
+import {
+  directionText,
+  NO_YEAR_STUDENT_FILTERS,
+  shortMonthName,
+  struggledInText,
+  studentGradeExamText,
+  yearCellText,
+  yearStudentCounts,
+  yearStudentFilterOptions,
+  yearStudents,
+  yearStudentsShown,
+  type NvsGradeFilter,
+  type NvsYearStudentCell,
+  type NvsYearStudentFilters,
+  type NvsYearStudentRow,
+  type NvsYearStudentView,
+} from "@/lib/nvs-performance-rules";
+import type { NvsPerformanceResponse } from "@/types/nvs-performance";
+
+const VIEWS: { value: NvsYearStudentView; label: string }[] = [
+  { value: "struggling", label: "Struggling" },
+  { value: "declining", label: "Declining" },
+  { value: "improving", label: "Improving" },
+  { value: "all", label: "All students" },
+];
+
+/** Rows shown before "Show all". */
+const FIRST_ROWS = 25;
+
+const TABLE_LABEL = "Students over the year";
+
+function Cell({ cell }: { cell: NvsYearStudentCell }) {
+  if (cell.state === "blank") return null;
+  return <span className={cell.struggled ? "font-semibold text-danger" : undefined}>{yearCellText(cell)}</span>;
+}
+
+function FollowUp({ row }: { row: NvsYearStudentRow }) {
+  const struggledIn = struggledInText(row);
+  if (!row.struggling && struggledIn == null) return null;
+  return (
+    <span className="flex flex-wrap items-center gap-1 font-sans">
+      {row.struggling && <Badge variant="danger">Struggling</Badge>}
+      {struggledIn != null && <span className="text-xs text-text-secondary">{struggledIn}</span>}
+    </span>
+  );
+}
+
+function StudentName({ row }: { row: NvsYearStudentRow }) {
+  return (
+    <>
+      <span className="block">{row.name}</span>
+      <span className="block font-mono text-xs font-normal text-text-muted">{row.studentId ?? "—"}</span>
+    </>
+  );
+}
+
+function columnsFor(months: string[]): SortableColumn<NvsYearStudentRow>[] {
+  return [
+    { key: "student", header: "Student", rowHeader: true, sortValue: (row) => row.name, cell: (row) => <StudentName row={row} /> },
+    { key: "gradeExam", header: "Grade · Exam", sortValue: studentGradeExamText, cell: studentGradeExamText, className: "font-sans" },
+    { key: "paper", header: "Paper", sortValue: (row) => row.seriesLabel, cell: (row) => row.seriesLabel, className: "font-sans" },
+    {
+      key: "direction",
+      header: "Direction",
+      sortValue: (row) => directionText(row.direction),
+      cell: (row) => directionText(row.direction),
+      className: "font-sans whitespace-nowrap",
+    },
+    ...months.map(
+      (month, index): SortableColumn<NvsYearStudentRow> => ({
+        key: `month-${month}`,
+        header: shortMonthName(month),
+        sortValue: (row) => row.cells[index].score,
+        cell: (row) => <Cell cell={row.cells[index]} />,
+      }),
+    ),
+    {
+      key: "followUp",
+      header: "Follow-up",
+      // More sittings Struggled first.
+      sortValue: (row) => row.struggledMonths.length,
+      cell: (row) => <FollowUp row={row} />,
+    },
+  ];
+}
+
+function YearStudentCard({ row, months }: { row: NvsYearStudentRow; months: string[] }) {
+  return (
+    <div className={row.struggling ? "space-y-1 border-l-4 border-danger pl-2" : "space-y-1"}>
+      <div className="text-sm font-medium text-text-primary">
+        <StudentName row={row} />
+      </div>
+      <p className="text-xs text-text-secondary">
+        {studentGradeExamText(row)} · {row.seriesLabel} · {directionText(row.direction)}
+      </p>
+      <dl className="grid grid-cols-3 gap-x-3 gap-y-1 text-xs text-text-secondary">
+        {months.map((month, index) => (
+          <div key={month} className="flex justify-between gap-2">
+            <dt>{shortMonthName(month)}</dt>
+            <dd className="font-mono text-text-primary">
+              <Cell cell={row.cells[index]} />
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <FollowUp row={row} />
+    </div>
+  );
+}
+
+/** One view's table: its sort, and the first 25 rows then "Show all". */
+function YearStudentsTable({ months, rows }: { months: string[]; rows: NvsYearStudentRow[] }) {
+  const { sort, onSort } = useTableSort();
+  const [showAll, setShowAll] = useState(false);
+  const columns = columnsFor(months);
+  const sorted = sortedBy(rows, columns, sort);
+  const visible = showAll ? sorted : sorted.slice(0, FIRST_ROWS);
+
+  return (
+    <div className="space-y-3">
+      <SortableTable
+        label={TABLE_LABEL}
+        columns={columns}
+        rows={visible}
+        rowKey={(row) => row.key}
+        sort={sort}
+        onSort={onSort}
+        rowClassName={(row) => (row.struggling ? "bg-danger-bg" : undefined)}
+        card={(row) => <YearStudentCard row={row} months={months} />}
+        howToRead={
+          <>
+            <p>One row per student per paper they sat this year. A student who sat two papers (say JEE and NEET) has a row for each.</p>
+            <p>
+              Each month is that month&apos;s sitting of the paper, newest first: the student&apos;s score (marks ÷ the paper&apos;s maximum marks; negative marks count), red when
+              they Struggled (scored 0 or less). &quot;—&quot;: the paper was held but the student didn&apos;t attempt it. Blank: the paper wasn&apos;t held that month, or it was before the
+              student joined.
+            </p>
+            <p>
+              <strong>Direction</strong> over the student&apos;s last 3 attempted sittings of the paper: Flat when each is within 10 points of the first; else Improving when up each
+              time, Declining when down each time, or Up and down. &quot;Not enough tests&quot;: fewer than 3 attempted.
+            </p>
+            <p>
+              <strong>Follow-up</strong>: Struggling when the student Struggled in at least 2 of the paper&apos;s last 3 sittings since they joined (a sitting they didn&apos;t attempt
+              doesn&apos;t count as Struggled), and the months of those sittings they Struggled.
+            </p>
+            <p>Click a column heading to sort: high to low first, then low to high.</p>
+          </>
+        }
+      />
+      {!showAll && sorted.length > FIRST_ROWS && (
+        <Button variant="secondary" onClick={() => setShowAll(true)}>
+          {`Show all (${sorted.length})`}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+const EXAM_LABEL = (exam: string) => (exam === "not_set" ? "Not set" : exam);
+
+function Filters({
+  rows,
+  filters,
+  onChange,
+}: {
+  rows: NvsYearStudentRow[];
+  filters: NvsYearStudentFilters;
+  onChange: (filters: NvsYearStudentFilters) => void;
+}) {
+  const options = yearStudentFilterOptions(rows);
+  const id = useId();
+  const labelClass = "block text-xs font-medium text-text-secondary";
+  return (
+    <div className="grid gap-3 sm:grid-cols-3">
+      <div className="space-y-1">
+        <label htmlFor={`${id}-exam`} className={labelClass}>
+          Exam preparing for
+        </label>
+        <Select
+          id={`${id}-exam`}
+          value={filters.exam}
+          onChange={(event) => onChange({ ...filters, exam: event.target.value as NvsYearStudentFilters["exam"] })}
+        >
+          <option value="all">All</option>
+          {options.exams.map((exam) => (
+            <option key={exam} value={exam}>
+              {EXAM_LABEL(exam)}
+            </option>
+          ))}
+        </Select>
+      </div>
+      <div className="space-y-1">
+        <label htmlFor={`${id}-paper`} className={labelClass}>
+          Paper
+        </label>
+        <Select id={`${id}-paper`} value={filters.seriesKey} onChange={(event) => onChange({ ...filters, seriesKey: event.target.value })}>
+          <option value="all">All</option>
+          {options.papers.map((option) => (
+            <option key={option.key} value={option.key}>
+              {option.label}
+            </option>
+          ))}
+        </Select>
+      </div>
+      <div className="space-y-1">
+        <label htmlFor={`${id}-search`} className={labelClass}>
+          Search name or student ID
+        </label>
+        <Input
+          id={`${id}-search`}
+          type="search"
+          placeholder="Name or student ID"
+          value={filters.search}
+          onChange={(event) => onChange({ ...filters, search: event.target.value })}
+        />
+      </div>
+    </div>
+  );
+}
+
+/** A filter whose choice is no longer offered (after a Grade change) is off. */
+function effectiveFilters(rows: NvsYearStudentRow[], filters: NvsYearStudentFilters): NvsYearStudentFilters {
+  const options = yearStudentFilterOptions(rows);
+  return {
+    exam: filters.exam === "all" || options.exams.includes(filters.exam) ? filters.exam : "all",
+    seriesKey: filters.seriesKey === "all" || options.papers.some((option) => option.key === filters.seriesKey) ? filters.seriesKey : "all",
+    search: filters.search,
+  };
+}
+
+export default function YearStudents({
+  data,
+  grade,
+}: {
+  data: Pick<NvsPerformanceResponse, "papers" | "results" | "students" | "enrolled">;
+  grade: NvsGradeFilter;
+}) {
+  const [view, setView] = useState<NvsYearStudentView>("struggling");
+  const [chosen, setChosen] = useState<NvsYearStudentFilters>(NO_YEAR_STUDENT_FILTERS);
+  const { months, rows } = yearStudents(data, grade);
+  const filters = effectiveFilters(rows, chosen);
+  const filtered = filters.exam !== "all" || filters.seriesKey !== "all" || filters.search.trim() !== "";
+  const counts = yearStudentCounts(rows);
+  const shown = yearStudentsShown(rows, view, filters);
+  const headingId = useId();
+
+  return (
+    <Card role="region" aria-labelledby={headingId} elevation="sm" className="space-y-3 p-4">
+      <h3 id={headingId} className="text-sm font-bold text-text-primary">
+        Students over the year
+      </h3>
+      <div role="group" aria-label="Students over the year list" className="inline-flex flex-wrap gap-1">
+        {VIEWS.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            aria-pressed={view === option.value}
+            onClick={() => setView(option.value)}
+            className={`min-h-[44px] rounded-md border px-3 text-xs font-bold transition-colors ${
+              view === option.value
+                ? "border-accent bg-accent text-text-on-accent"
+                : "border-border text-text-secondary hover:bg-hover-bg hover:text-text-primary"
+            }`}
+          >
+            {option.label} ({counts[option.value]})
+          </button>
+        ))}
+      </div>
+      <p className="text-sm text-text-secondary">
+        Struggling: Struggled (scored 0 or less) in at least 2 of the paper&apos;s last 3 sittings since the student joined; highlighted. Declining / Improving: the
+        student&apos;s last 3 scores on the paper went down / up each time (and not all within 10 points of the first).
+      </p>
+
+      <Filters rows={rows} filters={filters} onChange={setChosen} />
+      {filtered && (
+        <div className="flex flex-wrap items-center gap-3 text-sm text-text-secondary">
+          <span>{`Showing ${shown.length} of ${counts[view]}`}</span>
+          <Button variant="secondary" onClick={() => setChosen(NO_YEAR_STUDENT_FILTERS)}>
+            Clear
+          </Button>
+        </div>
+      )}
+
+      {shown.length === 0 ? (
+        <p className="py-4 text-center text-sm text-text-muted">
+          {view === "struggling" && !filtered ? "No student is struggling." : "No students in this list."}
+        </p>
+      ) : (
+        // Each view opens in its own order, 25 rows.
+        <YearStudentsTable key={view} months={months} rows={shown} />
+      )}
+    </Card>
+  );
+}

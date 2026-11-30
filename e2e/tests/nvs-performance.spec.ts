@@ -12,6 +12,7 @@ import {
   NVS_PERFORMANCE_MERGED_RESPONSE,
   NVS_PERFORMANCE_RESPONSE,
   NVS_PERFORMANCE_WEAK_RESPONSE,
+  NVS_PERFORMANCE_YEAR_STUDENTS_RESPONSE,
 } from "../helpers/nvs-performance-fixtures";
 import {
   TEST_ATTENDANCE_PMU,
@@ -227,6 +228,24 @@ const WEAK_ROWS = {
 async function answerPrograms(page: Page, programs: string[]) {
   await page.route("**/api/quiz-analytics/*/grades*", (route) => route.fulfill({ json: { grades: [], programs } }));
 }
+
+/** The Students over the year rows on screen, as text. */
+async function yearStudentRows(page: Page) {
+  const rows = page.getByRole("table", { name: "Students over the year" }).locator("tbody tr");
+  return (await rows.allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim());
+}
+
+// Students over the year, by hand (fixture NVS_PERFORMANCE_YEAR_STUDENTS_RESPONSE; columns Nov, Oct, Sep).
+const YEAR_ROWS = {
+  asha: "Asha Bose E2E-NP-1 Grade 12 · Engineering Grade 12 · JEE Up and down 40% −5% 0% Struggling Struggled in Sep, Oct",
+  // Joined in November: Oct and Sep blank.
+  bala: "Bala Nair E2E-NP-2 Grade 12 · Medical Grade 12 · JEE Not enough tests 0% Struggled in Nov",
+  chitra: "Chitra Rao E2E-NP-3 Grade 11 · Medical Grade 11 · NEET Declining 30% 50% 70%",
+  dev: "Dev Shah E2E-NP-4 Grade 11 · Engineering Grade 11 · NEET Improving 50% 30% 10%",
+  // Held in October but not attempted: "—".
+  esha: "Esha Iyer E2E-NP-5 Grade 12 · Not set Grade 12 · JEE Not enough tests 55% — 50%",
+  struggler: (n: string) => `Student ${n} E2E-NP-S${n} Grade 12 · Engineering Grade 12 · JEE Flat 0% 0% 0% Struggling Struggled in Sep, Oct, Nov`,
+};
 
 async function openPerformance(page: Page) {
   await page.goto(`/school/${SCHOOL}`);
@@ -1125,5 +1144,65 @@ test.describe("NVS Performance tab", () => {
     const filtered = await downloadSheets(page, "Download subjects");
     expect(filtered.filename).toBe(`nvs-performance-${SCHOOL}-year-weak-subjects-weak-again-and-again.xlsx`);
     expect(filtered.sheets[0].rows.map((row) => row[1])).toEqual(["Physics", "Biology"]);
+  });
+
+  test("Students over the year opens on Struggling, with Declining, Improving, All students, filters, sort and Show all", async ({ page }) => {
+    await answerNvsPerformance(page, NVS_PERFORMANCE_YEAR_STUDENTS_RESPONSE);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await page.getByRole("group", { name: "Period" }).getByRole("button", { name: "All year" }).click();
+    const section = page.getByRole("region", { name: "Students over the year" });
+    const views = section.getByRole("group", { name: "Students over the year list" });
+    const strugglers = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, index) => YEAR_ROWS.struggler(String(from + index).padStart(2, "0")));
+
+    // Opens on Struggling (27): 25 rows, highlighted, then Show all.
+    await expect(views.getByRole("button", { name: "Struggling (27)" })).toHaveAttribute("aria-pressed", "true");
+    await expect(views.getByRole("button", { name: "Declining (1)" })).toHaveAttribute("aria-pressed", "false");
+    await expect(views.getByRole("button", { name: "Improving (1)" })).toHaveAttribute("aria-pressed", "false");
+    await expect(views.getByRole("button", { name: "All students (31)" })).toHaveAttribute("aria-pressed", "false");
+    await expect(section.getByText(/^Struggling: Struggled \(scored 0 or less\) in at least 2 of the paper's last 3 sittings/)).toBeVisible();
+    await expect(section.getByRole("columnheader")).toHaveText(["Student", "Grade · Exam", "Paper", "Direction", "Nov", "Oct", "Sep", "Follow-up"]);
+    expect(await yearStudentRows(page)).toEqual([YEAR_ROWS.asha, ...strugglers(1, 24)]);
+    await expect(section.getByRole("row", { name: /Asha Bose/ })).toHaveClass(/bg-danger-bg/);
+    await section.getByRole("button", { name: "Show all (27)" }).click();
+    expect(await yearStudentRows(page)).toEqual([YEAR_ROWS.asha, ...strugglers(1, 26)]);
+    await expect(section.getByRole("button", { name: /Show all/ })).toHaveCount(0);
+
+    // Declining and Improving: counts equal the rows.
+    await views.getByRole("button", { name: "Declining (1)" }).click();
+    expect(await yearStudentRows(page)).toEqual([YEAR_ROWS.chitra]);
+    await views.getByRole("button", { name: "Improving (1)" }).click();
+    expect(await yearStudentRows(page)).toEqual([YEAR_ROWS.dev]);
+
+    // All students: Struggling first, then by name; 25 rows, then Show all (31).
+    await views.getByRole("button", { name: "All students (31)" }).click();
+    expect(await yearStudentRows(page)).toEqual([YEAR_ROWS.asha, ...strugglers(1, 24)]);
+    await section.getByRole("button", { name: "Show all (31)" }).click();
+    expect(await yearStudentRows(page)).toEqual([YEAR_ROWS.asha, ...strugglers(1, 26), YEAR_ROWS.bala, YEAR_ROWS.chitra, YEAR_ROWS.dev, YEAR_ROWS.esha]);
+    await expect(section.getByRole("row", { name: /Bala Nair/ })).not.toHaveClass(/bg-danger-bg/);
+
+    // Exam preparing for, Paper and search, with Showing x of y and Clear.
+    await section.getByLabel("Exam preparing for").selectOption("Medical");
+    await expect(section.getByText("Showing 2 of 31")).toBeVisible();
+    expect(await yearStudentRows(page)).toEqual([YEAR_ROWS.bala, YEAR_ROWS.chitra]);
+    await section.getByLabel("Paper", { exact: true }).selectOption({ label: "Grade 11 · NEET" });
+    expect(await yearStudentRows(page)).toEqual([YEAR_ROWS.chitra]);
+    await section.getByRole("button", { name: "Clear" }).click();
+    await section.getByLabel("Search name or student ID").fill("e2e-np-5");
+    expect(await yearStudentRows(page)).toEqual([YEAR_ROWS.esha]);
+    await section.getByRole("button", { name: "Clear" }).click();
+
+    // The Grade filter applies: Grade 11 held only NEET.
+    await page.getByRole("group", { name: "Grade" }).getByRole("button", { name: "11" }).click();
+    await expect(views.getByRole("button", { name: "Struggling (0)" })).toBeVisible();
+    await expect(views.getByRole("button", { name: "All students (2)" })).toHaveAttribute("aria-pressed", "true");
+    expect(await yearStudentRows(page)).toEqual([YEAR_ROWS.chitra, YEAR_ROWS.dev]);
+
+    // Sort on November: high to low, then low to high.
+    await section.getByRole("button", { name: "Nov" }).click();
+    expect(await yearStudentRows(page)).toEqual([YEAR_ROWS.dev, YEAR_ROWS.chitra]);
+    await section.getByRole("button", { name: "Nov" }).click();
+    expect(await yearStudentRows(page)).toEqual([YEAR_ROWS.chitra, YEAR_ROWS.dev]);
   });
 });

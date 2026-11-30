@@ -1524,3 +1524,245 @@ export function weakSubjectSheet(months: string[], rows: NvsWeakSubjectRow[]): N
     ]),
   };
 }
+
+/** A student's direction on a Paper Series (PF-H1). */
+export type NvsDirection = "flat" | "improving" | "declining" | "up_and_down" | "not_enough";
+
+const DIRECTION_TEXT: Record<NvsDirection, string> = {
+  flat: "Flat",
+  improving: "Improving",
+  declining: "Declining",
+  up_and_down: "Up and down",
+  not_enough: "Not enough tests",
+};
+
+/** How far (in percentage points) a score may sit from the first and still be Flat. */
+const FLAT_WITHIN = 10;
+
+/**
+ * Direction over a student's last 3 attempted sittings (scores oldest first;
+ * only the last 3 are read): Flat when each is within ±10 percentage points
+ * of the first (exactly 10 is Flat); else Improving when strictly up each
+ * time; else Declining when strictly down each time; else Up and down (equal
+ * neighbours are neither up nor down). Fewer than 3 → Not enough tests.
+ * Decided on the shown, whole percentages, like the module's other rules.
+ */
+export function studentDirection(scores: number[]): NvsDirection {
+  if (scores.length < LAST_SITTINGS) return "not_enough";
+  const [first, second, third] = scores.slice(-LAST_SITTINGS).map((score) => Math.round(score * 100));
+  if (Math.abs(second - first) <= FLAT_WITHIN && Math.abs(third - first) <= FLAT_WITHIN) return "flat";
+  if (first < second && second < third) return "improving";
+  if (first > second && second > third) return "declining";
+  return "up_and_down";
+}
+
+/** A direction as shown ("Up and down"). */
+export function directionText(direction: NvsDirection): string {
+  return DIRECTION_TEXT[direction];
+}
+
+/**
+ * One sitting's cell of a Students over the year row: the student's score
+ * (`score`; red when Struggled), held since they joined but not attempted
+ * (`not_attempted`, "—"), or blank (`blank`: the Paper Series wasn't held
+ * that month, or it was before the student joined).
+ */
+export interface NvsYearStudentCell {
+  /** `YYYY-MM`. */
+  month: string;
+  state: "score" | "not_attempted" | "blank";
+  /** The score on a `score` cell (null when max marks are unknown); else null. */
+  score: number | null;
+  /** Struggled on that sitting (scored 0 or less): red. */
+  struggled: boolean;
+}
+
+/** One row of Students over the year (PF-H1): one student on one Paper Series they attempted. */
+export interface NvsYearStudentRow {
+  /** `<user id>|<series key>`. */
+  key: string;
+  userId: string;
+  name: string;
+  studentId: string | null;
+  grade: number | null;
+  examPreparingFor: NvsExamPreparingFor | null;
+  seriesKey: string;
+  /** "Grade 12 · JEE". */
+  seriesLabel: string;
+  /** The Paper Series' grade. */
+  seriesGrade: number;
+  /** One per month column, newest first. */
+  cells: NvsYearStudentCell[];
+  direction: NvsDirection;
+  /** Struggled in at least 2 of the series' last 3 sittings with results since the student joined. */
+  struggling: boolean;
+  /** The months, of those last 3 sittings, the student Struggled (oldest first). */
+  struggledMonths: string[];
+}
+
+/** Students over the year: the month columns (newest first) and the rows. */
+export interface NvsYearStudents {
+  months: string[];
+  rows: NvsYearStudentRow[];
+}
+
+/**
+ * The month a student joined, as far as the tab can tell: the first month
+ * they are counted as enrolled (the Test Attendance joining rule) or have a
+ * result, whichever is earlier.
+ */
+function joinedMonths(data: Pick<NvsPerformanceResponse, "papers" | "results" | "enrolled">): Map<string, string> {
+  const joined = new Map<string, string>();
+  const note = (userId: string, month: string) => {
+    const known = joined.get(userId);
+    if (known == null || month < known) joined.set(userId, month);
+  };
+  for (const group of data.enrolled) for (const userId of group.userIds) note(userId, group.month);
+  const monthOf = new Map(data.papers.map((paper) => [paper.key, paper.month]));
+  for (const result of data.results) {
+    const month = monthOf.get(result.paperKey);
+    if (month != null) note(result.userId, month);
+  }
+  return joined;
+}
+
+/**
+ * Students over the year (PF-H1): a row per student per Paper Series (of the
+ * Grade filter) they attempted, with a cell per month with results (newest
+ * first). Only the series' Papers held since the student joined count:
+ * Struggling = Struggled in at least 2 of the last 3 of them with results
+ * (not attempting one counts as not Struggled); Direction over the last 3
+ * the student attempted. Struggling students first, then by name and Paper.
+ */
+export function yearStudents(
+  data: Pick<NvsPerformanceResponse, "papers" | "results" | "students" | "enrolled">,
+  grade: NvsGradeFilter,
+): NvsYearStudents {
+  const months = yearMonthsWithResults(data.papers, grade).reverse();
+  const held = data.papers.filter((paper) => inGrade(paper.grade, grade) && hasResults(paper));
+  const paperOf = new Map(held.map((paper) => [paper.key, paper]));
+  const studentOf = new Map(data.students.map((student) => [student.userId, student]));
+  const joined = joinedMonths(data);
+  // `<user id>|<series key>` → paper key → result.
+  const attempts = new Map<string, Map<string, NvsPaperResult>>();
+  for (const result of data.results) {
+    const paper = paperOf.get(result.paperKey);
+    if (paper == null) continue;
+    const key = `${result.userId}|${paper.seriesKey}`;
+    attempts.set(key, (attempts.get(key) ?? new Map()).set(paper.key, result));
+  }
+
+  const rows = [...attempts].map(([key, results]): NvsYearStudentRow => {
+    const userId = key.slice(0, key.lastIndexOf("|"));
+    const someResult = results.values().next().value!;
+    const { seriesKey, seriesLabel, grade: seriesGrade } = paperOf.get(someResult.paperKey)!;
+    const since = joined.get(userId) ?? "";
+    // The series' sittings since the student joined, oldest first.
+    const sittings = held.filter((paper) => paper.seriesKey === seriesKey && paper.month >= since).sort((a, b) => a.month.localeCompare(b.month));
+    const lastSittings = sittings.slice(-LAST_SITTINGS);
+    const struggledMonths = lastSittings.filter((paper) => results.has(paper.key) && struggled(results.get(paper.key)!)).map((paper) => paper.month);
+    const attemptedScores = sittings
+      .map((paper) => (results.has(paper.key) ? scoreOf(results.get(paper.key)!.overall) : null))
+      .filter((score): score is number => score != null);
+    const student = studentOf.get(userId);
+    return {
+      key,
+      userId,
+      name: student?.name ?? "",
+      studentId: student?.studentId ?? null,
+      grade: student?.grade ?? seriesGrade,
+      examPreparingFor: student?.examPreparingFor ?? null,
+      seriesKey,
+      seriesLabel,
+      seriesGrade,
+      cells: months.map((month): NvsYearStudentCell => {
+        const sitting = sittings.find((paper) => paper.month === month);
+        const result = sitting == null ? undefined : results.get(sitting.key);
+        if (sitting == null) return { month, state: "blank", score: null, struggled: false };
+        if (result == null) return { month, state: "not_attempted", score: null, struggled: false };
+        return { month, state: "score", score: scoreOf(result.overall), struggled: struggled(result) };
+      }),
+      direction: studentDirection(attemptedScores),
+      struggling: struggledMonths.length >= WEAK_IN,
+      struggledMonths,
+    };
+  });
+  return {
+    months,
+    rows: rows.sort((a, b) => Number(b.struggling) - Number(a.struggling) || a.name.localeCompare(b.name) || bySeries(a, b)),
+  };
+}
+
+/** Paper Series by grade, then label. */
+const bySeries = (a: Pick<NvsYearStudentRow, "seriesGrade" | "seriesLabel">, b: Pick<NvsYearStudentRow, "seriesGrade" | "seriesLabel">) =>
+  a.seriesGrade - b.seriesGrade || a.seriesLabel.localeCompare(b.seriesLabel);
+
+/** A Students over the year cell as shown: the score ("30%"), "—" held but not attempted, "" blank. */
+export function yearCellText(cell: NvsYearStudentCell): string {
+  if (cell.state === "blank") return "";
+  if (cell.state === "not_attempted") return "—";
+  return percentText(cell.score);
+}
+
+/** "Struggled in Oct, Nov": the months, of the last 3 sittings, the student Struggled; null when none. */
+export function struggledInText(row: Pick<NvsYearStudentRow, "struggledMonths">): string | null {
+  return row.struggledMonths.length === 0 ? null : `Struggled in ${row.struggledMonths.map(shortMonthName).join(", ")}`;
+}
+
+/** The Students over the year views (PF-H2): Struggling (opens here), Declining, Improving, All students. */
+export type NvsYearStudentView = "struggling" | "declining" | "improving" | "all";
+
+/** The Students over the year filters (PF-H4): Exam preparing for (or none recorded), Paper Series (its key), and a name / ID search. */
+export interface NvsYearStudentFilters {
+  exam: NvsExamPreparingFor | "not_set" | "all";
+  seriesKey: string | "all";
+  search: string;
+}
+
+export const NO_YEAR_STUDENT_FILTERS: NvsYearStudentFilters = { exam: "all", seriesKey: "all", search: "" };
+
+const inYearView = (row: NvsYearStudentRow, view: NvsYearStudentView) =>
+  view === "all" ||
+  (view === "struggling" && row.struggling) ||
+  (view === "declining" && row.direction === "declining") ||
+  (view === "improving" && row.direction === "improving");
+
+/** The count on each view's button. */
+export function yearStudentCounts(rows: NvsYearStudentRow[]): Record<NvsYearStudentView, number> {
+  return {
+    struggling: rows.filter((row) => inYearView(row, "struggling")).length,
+    declining: rows.filter((row) => inYearView(row, "declining")).length,
+    improving: rows.filter((row) => inYearView(row, "improving")).length,
+    all: rows.length,
+  };
+}
+
+/**
+ * The rows a view and the filters show, in the table's order: Exam preparing
+ * for, Paper Series, and the search, which finds the text in the name or
+ * student ID, ignoring case.
+ */
+export function yearStudentsShown(rows: NvsYearStudentRow[], view: NvsYearStudentView, filters: NvsYearStudentFilters): NvsYearStudentRow[] {
+  const search = filters.search.trim().toLowerCase();
+  return rows.filter(
+    (row) =>
+      inYearView(row, view) &&
+      (filters.exam === "all" || (row.examPreparingFor ?? "not_set") === filters.exam) &&
+      (filters.seriesKey === "all" || row.seriesKey === filters.seriesKey) &&
+      (search === "" || row.name.toLowerCase().includes(search) || (row.studentId ?? "").toLowerCase().includes(search)),
+  );
+}
+
+/** The filters' choices: the rows' exams (fixed order, then "not_set") and Paper Series (by grade, then label). */
+export function yearStudentFilterOptions(rows: NvsYearStudentRow[]): {
+  exams: (NvsExamPreparingFor | "not_set")[];
+  papers: { key: string; label: string }[];
+} {
+  const exams = new Set(rows.map((row) => row.examPreparingFor ?? "not_set"));
+  return {
+    exams: [...EXAM_ORDER, "not_set" as const].filter((exam) => exams.has(exam)),
+    papers: [...new Map(rows.map((row) => [row.seriesKey, row])).values()]
+      .sort(bySeries)
+      .map((row) => ({ key: row.seriesKey, label: row.seriesLabel })),
+  };
+}
