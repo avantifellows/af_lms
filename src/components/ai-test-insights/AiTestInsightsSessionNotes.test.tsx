@@ -152,6 +152,13 @@ const savedBodies = () =>
     .filter(([url, init]) => url === DRAFT_URL && (init as RequestInit | undefined)?.method === "PUT")
     .map(([, init]) => JSON.parse(String((init as RequestInit).body)));
 
+/** Dispatches `beforeunload` and reports whether the leave guard cancelled it. */
+function leavePrevented() {
+  const event = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
 describe("AiTestInsightsSessionNotes", () => {
   it("reads the history route, never cached, and shows the Teacher's draft in the four fields", async () => {
     reads = [
@@ -235,6 +242,80 @@ describe("AiTestInsightsSessionNotes", () => {
       },
     ]);
     expect(within(section()).getByText("Saved")).toBeInTheDocument();
+  });
+
+  it("clears a failed first save once the text is cleared, disarms the leave guard, and saves when text is typed again", async () => {
+    saves = [{ status: 500, body: {} }, { status: 500, body: {} }];
+    await renderNotes();
+
+    type("Areas of concern", `First try ${MARKER}`);
+    await tick(1000);
+    expect(within(section()).getByRole("alert")).toHaveTextContent("These notes could not be saved.");
+    expect(leavePrevented()).toBe(true);
+
+    type("Areas of concern", "");
+    expect(within(section()).queryByRole("alert")).not.toBeInTheDocument();
+    expect(within(section()).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(leavePrevented()).toBe(false);
+    await tick(2000);
+    expect(savedBodies()).toHaveLength(1);
+
+    type("Areas of concern", `Second try ${MARKER}`);
+    expect(within(section()).queryByRole("alert")).not.toBeInTheDocument();
+    await tick(1000);
+    const alert = within(section()).getByRole("alert");
+    expect(alert).toHaveTextContent("These notes could not be saved.");
+    expect(leavePrevented()).toBe(true);
+
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await tick(0);
+    expect(savedBodies().map((body) => body.areasOfConcern)).toEqual([
+      `First try ${MARKER}`,
+      `Second try ${MARKER}`,
+      `Second try ${MARKER}`,
+    ]);
+    expect(within(section()).getByText("Saved")).toBeInTheDocument();
+    expect(within(section()).queryByRole("alert")).not.toBeInTheDocument();
+    expect(leavePrevented()).toBe(false);
+  });
+
+  it("still autosaves cleared text of a stored draft, and shows the failure and guards leaving if that save fails", async () => {
+    reads = [
+      writeAccess({
+        draftId: 40,
+        revision: 2,
+        sessionDate: "2026-11-20",
+        areasOfConcern: `Stored draft ${MARKER}`,
+        immediateActions: null,
+        otherNotes: null,
+      }),
+    ];
+    saves = [{ status: 500, body: {} }];
+    await renderNotes();
+
+    type("Areas of concern", "");
+    await tick(1000);
+
+    expect(savedBodies()).toEqual([
+      {
+        sessionDate: "2026-11-20",
+        areasOfConcern: "",
+        immediateActions: "",
+        otherNotes: "",
+        draftId: 40,
+        expectedRevision: 2,
+      },
+    ]);
+    const alert = within(section()).getByRole("alert");
+    expect(alert).toHaveTextContent("These notes could not be saved.");
+    expect(leavePrevented()).toBe(true);
+
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await tick(0);
+    expect(savedBodies()).toHaveLength(2);
+    expect(within(section()).getByText("Saved")).toBeInTheDocument();
+    expect(within(section()).queryByRole("alert")).not.toBeInTheDocument();
+    expect(leavePrevented()).toBe(false);
   });
 
   it("saves the draft once, about a second after typing stops, and shows Saving then Saved", async () => {

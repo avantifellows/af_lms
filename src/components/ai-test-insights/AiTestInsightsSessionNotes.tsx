@@ -112,6 +112,11 @@ function isUnstoredBlankDraft(hasDraft: boolean, values: SessionNotesFormValues)
   return !hasDraft && SESSION_NOTES_TEXT_FIELDS.every((field) => isBlankNote(values[field]));
 }
 
+/** A failed first save clears once the unstored form is blanked again. */
+function effectiveSaveStatus(status: SaveStatus, unstoredBlank: boolean): SaveStatus {
+  return unstoredBlank && status === "failed" ? "idle" : status;
+}
+
 /** Initial draft version from the loaded draft (id null and revision 0 when none exists). */
 function initialVersion(draft: SessionNotesDraft | null): DraftVersion {
   return { draftId: draft?.draftId ?? null, revision: draft?.revision ?? 0 };
@@ -135,8 +140,10 @@ function useSessionNotesDraft(draft: SessionNotesDraft | null, draftUrl: string)
 
   // Before any draft exists (revision 0) the server stores nothing while all
   // three text fields are blank, so hold off autosave (and "Saved") until text
-  // is typed; the first typed text then creates the draft with the date shown.
+  // is typed; clearing back to blank after a failed first save also drops the failure.
   const unstoredBlank = isUnstoredBlankDraft(hasDraft, values);
+  const effectiveStatus = effectiveSaveStatus(status, unstoredBlank);
+  if (effectiveStatus !== status) setStatus(effectiveStatus);
   const sendable = validateSessionNotes(asSessionNotes(values), "draft").ok && !stale;
   const autosaveable = sendable && !unstoredBlank;
   const retry = useDraftAutosave({
@@ -144,7 +151,7 @@ function useSessionNotesDraft(draft: SessionNotesDraft | null, draftUrl: string)
     refs,
     enabled: autosaveable,
     canFlush: autosaveable,
-    failed: status === "failed",
+    failed: effectiveStatus === "failed",
     delayMs: AUTOSAVE_DELAY_MS,
     save: async (next) => {
       const saved = await putDraft(draftUrl, next, versionRef.current);
@@ -170,7 +177,7 @@ function useSessionNotesDraft(draft: SessionNotesDraft | null, draftUrl: string)
   const changed = !unstoredBlank && JSON.stringify(values) !== JSON.stringify(savedValues);
   const update = (field: SessionNotesField, value: string) =>
     setValues((current) => ({ ...current, [field]: value }));
-  return { values, update, status, stale, sendable, changed, retry, markStale, version: () => versionRef.current };
+  return { values, update, status: effectiveStatus, stale, sendable, changed, retry, markStale, version: () => versionRef.current };
 }
 
 /** "Saving…", "Saved" once nothing is left to send, or nothing. */
