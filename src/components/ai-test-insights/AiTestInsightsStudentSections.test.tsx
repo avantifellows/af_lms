@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import AiTestInsightsStudentSections from "./AiTestInsightsStudentSections";
@@ -11,8 +11,8 @@ import type { AiTestInsightsStudentCardData, InsightRequestView } from "@/lib/ai
 // Summary card shows, and a submit refreshes the page (the router is
 // stubbed). History (#576) shows for everyone, from the same read of the
 // sessions route as Session Notes. fetch is stubbed with hand-written replies.
-const { mockRefresh } = vi.hoisted(() => ({ mockRefresh: vi.fn() }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: mockRefresh }) }));
+const { mockPush, mockRefresh } = vi.hoisted(() => ({ mockPush: vi.fn(), mockRefresh: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mockPush, refresh: mockRefresh }) }));
 const CARD: AiTestInsightsStudentCardData = {
   name: "Esha Ekka",
   studentCode: "STU1005",
@@ -39,23 +39,31 @@ const NO_DRAFT: Reply = { status: 200, body: { timeline: [], draft: null, notesA
 let writeReplies: Record<string, Reply>;
 /** Replies to reads of the sessions route, in turn; once they run out, `NO_DRAFT`. */
 let sessionsReplies: Reply[];
+/** Replies to reads of a PDF route, in turn; once they run out, `NO_DRAFT`. */
+let pdfReplies: Reply[];
 
 /**
  * Stubs fetch, answering each read of the test picker route with the next
  * reply (the last repeats), each write from `writeReplies`, each read of the
- * sessions route from `sessionsReplies`, and every other read (the AI Summary
- * text) with `NO_DRAFT`. Returns the picker route's calls.
+ * sessions route from `sessionsReplies`, each PDF ask from `pdfReplies`, and
+ * every other read (the AI Summary text) with `NO_DRAFT`. Returns the picker
+ * route's calls.
  */
 function stubFetch(...replies: Reply[]) {
   let call = 0;
   const pickerCalls = vi.fn();
   const fetchMock = vi.fn((url: string, init?: RequestInit) => {
     let reply = NO_DRAFT;
-    const write = init?.method ? writeReplies[`${init.method} ${url.split("?")[0]}`] : undefined;
+    const path = url.split("?")[0];
+    const write = init?.method ? writeReplies[`${init.method} ${path}`] : undefined;
     if (write) {
       reply = write;
-    } else if (url.split("?")[0].endsWith("/sessions")) {
+    } else if (path.endsWith("/sessions")) {
       reply = sessionsReplies.shift() ?? NO_DRAFT;
+    } else if (path.endsWith("/pdf") && pdfReplies.length > 0) {
+      reply = pdfReplies.shift()!;
+    } else if (path.endsWith("/summary")) {
+      reply = { status: 200, body: { markdown: "Summary text" } };
     } else if (url.endsWith("/tests")) {
       pickerCalls(url);
       reply = replies[Math.min(call++, replies.length - 1)];
@@ -92,13 +100,17 @@ function renderSections(canEdit = true, centreId: number | null = null, latestRe
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  mockPush.mockReset();
   mockRefresh.mockReset();
   writeReplies = {};
   sessionsReplies = [];
+  pdfReplies = [];
+  for (const frame of document.querySelectorAll("iframe")) frame.remove();
 });
 
 writeReplies = {};
 sessionsReplies = [];
+pdfReplies = [];
 
 /** A completed request of Major Test 2, asked for at 11:00 on 27 Nov 2026 in India. */
 const COMPLETED: InsightRequestView = {
@@ -484,6 +496,164 @@ describe("AiTestInsightsStudentSections", () => {
       expect(writes.map(([url, init]) => `${init?.method} ${String(url)}`)).toEqual([
         "PATCH /api/ai-test-insights/students/1005/sessions/90",
       ]);
+    });
+  });
+
+  // PR #580 review finding 1: "Download PDF" shares the page with the Session
+  // Notes leave guard (`useNotesNavigationGuard`). The guard must skip it and
+  // the download itself must not navigate the top window (`location.assign`),
+  // so clicking it with unsaved notes, an over-limit draft, an unsaved History
+  // edit or through Retry starts the download in a hidden iframe with no
+  // confirm prompt and keeps the typed text.
+  describe("Download PDF with the leave guard", () => {
+    const SIGNED_URL = "https://store.example.test/acad-mentorship/staging/items/41/output/report.pdf?X-Amz-Expires=60";
+    const HISTORY_COMPLETED: InsightRequestView = { ...COMPLETED, requestKey: "req-history-1005" };
+    const OWN_SESSION_WITH_INSIGHT = {
+      kind: "session",
+      sessionId: 90,
+      revision: 2,
+      sessionDate: "2026-11-20",
+      authorName: "Asha Teacher",
+      isAuthor: true,
+      areasOfConcern: "Weak in optics",
+      immediateActions: "Two worksheets",
+      otherNotes: null,
+      lastEditedAt: null,
+      testInsight: HISTORY_COMPLETED,
+    };
+    const pdfCalls = () =>
+      vi.mocked(fetch).mock.calls.filter(([url]) => String(url).split("?")[0].endsWith("/pdf"));
+    const downloadFrames = () => Array.from(document.querySelectorAll("iframe"));
+
+    let assign: ReturnType<typeof vi.fn>;
+    let confirmSpy: ReturnType<typeof vi.spyOn>;
+
+    function setupWithDownload(replies: Reply[], sessions: Reply[] = [WITH_COMPLETED]) {
+      assign = vi.fn();
+      vi.stubGlobal("location", { ...window.location, assign });
+      confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+      pdfReplies = [...replies];
+      sessionsReplies = [...sessions];
+      stubFetch({ status: 200, body: { tests: TESTS } });
+      renderSections(true, null, COMPLETED);
+    }
+
+    afterEach(() => {
+      confirmSpy?.mockRestore();
+    });
+
+    it("starts the download in a hidden iframe when nothing is unsaved, without calling location.assign", async () => {
+      const user = userEvent.setup();
+      setupWithDownload([{ status: 200, body: { url: SIGNED_URL } }]);
+      await within(notes()).findByLabelText("Areas of concern");
+
+      await user.click(within(summary()).getByRole("link", { name: "Download PDF" }));
+
+      await vi.waitFor(() => expect(downloadFrames().map((f) => f.src)).toEqual([SIGNED_URL]));
+      expect(pdfCalls()).toHaveLength(1);
+      expect(new Headers(pdfCalls()[0][1]?.headers).get("Accept")).toBe("application/json");
+      expect(assign).not.toHaveBeenCalled();
+      expect(confirmSpy).not.toHaveBeenCalled();
+      expect(mockPush).not.toHaveBeenCalled();
+    });
+
+    it("downloads from the AI Summary card and from History when notes were typed less than a second ago", async () => {
+      const user = userEvent.setup();
+      const historySigned = "https://store.example.test/acad-mentorship/staging/items/42/output/report.pdf?X-Amz-Expires=60";
+      setupWithDownload(
+        [
+          { status: 200, body: { url: SIGNED_URL } },
+          { status: 200, body: { url: historySigned } },
+        ],
+        [{ status: 200, body: { timeline: [{ kind: "test_insight", testInsight: HISTORY_COMPLETED }], draft: null, notesAccess: "write" } }],
+      );
+      await user.click(await within(history()).findByRole("button", { name: "View AI Summary" }));
+      const area = await within(notes()).findByLabelText("Areas of concern");
+      fireEvent.change(area, { target: { value: "Typed right before download [fix580b]" } });
+
+      await user.click(within(summary()).getByRole("link", { name: "Download PDF" }));
+      await vi.waitFor(() => expect(downloadFrames().map((f) => f.src)).toEqual([SIGNED_URL]));
+
+      await user.click(within(history()).getByRole("link", { name: "Download PDF" }));
+      await vi.waitFor(() => expect(downloadFrames().map((f) => f.src)).toEqual([SIGNED_URL, historySigned]));
+
+      expect(pdfCalls()).toHaveLength(2);
+      expect(assign).not.toHaveBeenCalled();
+      expect(confirmSpy).not.toHaveBeenCalled();
+      expect(mockPush).not.toHaveBeenCalled();
+      expect(area).toHaveValue("Typed right before download [fix580b]");
+    });
+
+    it("downloads with no leave prompt when the Session Notes draft is over the 2,000-character limit", async () => {
+      const user = userEvent.setup();
+      const overLimit = "a".repeat(2001);
+      setupWithDownload([{ status: 200, body: { url: SIGNED_URL } }]);
+      const area = await within(notes()).findByLabelText("Areas of concern");
+      fireEvent.change(area, { target: { value: overLimit } });
+
+      await user.click(within(summary()).getByRole("link", { name: "Download PDF" }));
+
+      await vi.waitFor(() => expect(downloadFrames().map((f) => f.src)).toEqual([SIGNED_URL]));
+      expect(pdfCalls()).toHaveLength(1);
+      expect(assign).not.toHaveBeenCalled();
+      expect(confirmSpy).not.toHaveBeenCalled();
+      expect(area).toHaveValue(overLimit);
+    });
+
+    it("downloads from the card and from History with no leave prompt while a History edit is unsaved", async () => {
+      const user = userEvent.setup();
+      const historySigned = "https://store.example.test/acad-mentorship/staging/items/42/output/report.pdf?X-Amz-Expires=60";
+      setupWithDownload(
+        [
+          { status: 200, body: { url: SIGNED_URL } },
+          { status: 200, body: { url: historySigned } },
+        ],
+        [{ status: 200, body: { timeline: [OWN_SESSION_WITH_INSIGHT], draft: null, notesAccess: "write" } }],
+      );
+      await user.click(await within(history()).findByRole("button", { name: "View AI Summary" }));
+      await user.click(within(history()).getByRole("button", { name: "Edit" }));
+      const editArea = within(history()).getByLabelText("Areas of concern");
+      fireEvent.change(editArea, { target: { value: "Unsaved History edit [fix580b]" } });
+
+      await user.click(within(summary()).getByRole("link", { name: "Download PDF" }));
+      await vi.waitFor(() => expect(downloadFrames().map((f) => f.src)).toEqual([SIGNED_URL]));
+
+      await user.click(within(history()).getByRole("link", { name: "Download PDF" }));
+      await vi.waitFor(() => expect(downloadFrames().map((f) => f.src)).toEqual([SIGNED_URL, historySigned]));
+
+      expect(pdfCalls()).toHaveLength(2);
+      expect(assign).not.toHaveBeenCalled();
+      expect(confirmSpy).not.toHaveBeenCalled();
+      expect(editArea).toHaveValue("Unsaved History edit [fix580b]");
+    });
+
+    it("shows the inline alert with Retry when the PDF fails with unsaved notes, and Retry downloads in a hidden iframe", async () => {
+      const user = userEvent.setup();
+      const overLimit = "b".repeat(2001);
+      setupWithDownload([
+        { status: 502, body: { error: "AI Summary PDF could not be read" } },
+        { status: 200, body: { url: SIGNED_URL } },
+      ]);
+      const area = await within(notes()).findByLabelText("Areas of concern");
+      fireEvent.change(area, { target: { value: overLimit } });
+
+      await user.click(within(summary()).getByRole("link", { name: "Download PDF" }));
+
+      const alert = await within(summary()).findByRole("alert");
+      expect(alert).toHaveTextContent("The PDF could not be downloaded. Please try again.");
+      expect(downloadFrames()).toHaveLength(0);
+      expect(assign).not.toHaveBeenCalled();
+      expect(confirmSpy).not.toHaveBeenCalled();
+      expect(area).toHaveValue(overLimit);
+
+      await user.click(within(alert).getByRole("button", { name: "Retry" }));
+
+      await vi.waitFor(() => expect(downloadFrames().map((f) => f.src)).toEqual([SIGNED_URL]));
+      expect(pdfCalls()).toHaveLength(2);
+      expect(within(summary()).queryByRole("alert")).not.toBeInTheDocument();
+      expect(assign).not.toHaveBeenCalled();
+      expect(confirmSpy).not.toHaveBeenCalled();
+      expect(area).toHaveValue(overLimit);
     });
   });
 });

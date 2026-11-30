@@ -2134,6 +2134,59 @@ test.describe("AI Test Insights tab", () => {
           expect(await readInsightSessions(pool, ids.studentIds.bhavya)).toEqual([draft]);
           expect(await readSessionNoteAudits(pool, ids.studentIds.bhavya)).toEqual([]);
         });
+
+        test("downloads the PDF while Session Notes are unsaved, without prompting or leaving, and keeps the page on a failed PDF", async ({
+          page,
+        }) => {
+          test.slow();
+          await steerFakeAiMentorshipGuide({ enqueue: "accept", run: "complete" });
+          const summary = await generateForEsha(page);
+          await expect(summary.getByRole("link", { name: "Download PDF" })).toBeVisible(POLLED);
+          const [request] = await readInsightRequests(pool, ids.studentIds.esha);
+          const notes = notesOf(page);
+          const concern = notes.getByLabel("Areas of concern");
+          const studentPage = page.url();
+
+          const dialogs: string[] = [];
+          page.on("dialog", (dialog) => {
+            dialogs.push(`${dialog.type()}: ${dialog.message()}`);
+            void dialog.dismiss();
+          });
+
+          // Type Session Notes and click "Download PDF" at once (before the 1 s autosave).
+          const typed = "Unsaved notes before PDF download [fix580b]";
+          await concern.fill(typed);
+          const [download] = await Promise.all([
+            page.waitForEvent("download"),
+            summary.getByRole("link", { name: "Download PDF" }).click(),
+          ]);
+          expect(download.suggestedFilename()).toMatch(
+            new RegExp(`^ai-summary-${ids.studentIds.esha}-\\d{4}-\\d{2}-\\d{2}\\.pdf$`),
+          );
+          const bytes = await readFile((await download.path())!);
+          expect(bytes.equals(Buffer.from(FAKE_TEST_INSIGHT.pdf, "latin1"))).toBe(true);
+          expect(dialogs).toEqual([]);
+          expect(page.url()).toBe(studentPage);
+          await expect(concern).toHaveValue(typed);
+
+          // Move the PDF outside the Item's folder (502) and hold an over-limit draft that cannot autosave.
+          await pool.query(
+            `UPDATE acad_mentorship_inference_item_files f SET s3_key = 'elsewhere/' || f.s3_key
+             FROM ai_test_insight_requests r
+             WHERE r.request_key = $1 AND f.item_id = r.inference_item_id AND f.file_kind = 'report_pdf'`,
+            [request.requestKey],
+          );
+          const overLimit = `Unsaved over-limit notes on failed PDF [fix580b] ${"x".repeat(2000)}`;
+          await concern.fill(overLimit);
+          await summary.getByRole("link", { name: "Download PDF" }).click();
+
+          const alert = summary.getByRole("alert");
+          await expect(alert).toHaveText(/The PDF could not be downloaded\. Please try again\./);
+          await expect(alert.getByRole("button", { name: "Retry" })).toBeVisible();
+          expect(dialogs).toEqual([]);
+          expect(page.url()).toBe(studentPage);
+          await expect(concern).toHaveValue(overLimit);
+        });
       });
       // Edit (#578): only the author corrects submitted notes, each saved
       // change is audited, and an older copy overwrites nothing. Bhavya has no

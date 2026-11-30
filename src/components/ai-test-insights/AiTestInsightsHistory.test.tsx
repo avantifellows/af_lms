@@ -336,6 +336,7 @@ describe("AiTestInsightsHistory View AI Summary", () => {
   describe("Download PDF", () => {
     const assign = vi.fn();
     const SIGNED_URL = "https://store.example.test/acad-mentorship/staging/items/41/output/report.pdf?X-Amz-Expires=60";
+    const downloadFrames = () => Array.from(document.querySelectorAll("iframe"));
 
     /** The summary read answers the text; each PDF ask answers the next of these. */
     function answerPdf(...answers: Array<{ status: number; body: unknown }>) {
@@ -355,7 +356,11 @@ describe("AiTestInsightsHistory View AI Summary", () => {
       assign.mockReset();
     });
 
-    it("asks the PDF route with the entry's request key, then goes to the signed file", async () => {
+    afterEach(() => {
+      for (const frame of downloadFrames()) frame.remove();
+    });
+
+    it("asks the PDF route with the entry's request key, then downloads in a hidden iframe", async () => {
       const user = userEvent.setup();
       const fetchMock = answerPdf({ status: 200, body: { url: SIGNED_URL } });
       const entry = entryWith(renderHistory(loaded(TIMELINE)), "Notes by Asha Teacher");
@@ -364,7 +369,8 @@ describe("AiTestInsightsHistory View AI Summary", () => {
 
       await user.click(within(entry).getByRole("link", { name: "Download PDF" }));
 
-      await waitFor(() => expect(assign).toHaveBeenCalledWith(SIGNED_URL));
+      await waitFor(() => expect(downloadFrames().map((frame) => frame.src)).toEqual([SIGNED_URL]));
+      expect(assign).not.toHaveBeenCalled();
       expect(askedUrls(fetchMock)).toEqual([summaryUrl("rk-51"), pdfUrl("rk-51")]);
     });
 
@@ -378,10 +384,12 @@ describe("AiTestInsightsHistory View AI Summary", () => {
       await user.click(within(entry).getByRole("link", { name: "Download PDF" }));
       const alert = await within(entry).findByRole("alert");
       expect(alert).toHaveTextContent("The PDF could not be downloaded. Please try again.");
+      expect(downloadFrames()).toHaveLength(0);
       expect(assign).not.toHaveBeenCalled();
       await user.click(within(alert).getByRole("button", { name: "Retry" }));
 
-      await waitFor(() => expect(assign).toHaveBeenCalledWith(SIGNED_URL));
+      await waitFor(() => expect(downloadFrames().map((frame) => frame.src)).toEqual([SIGNED_URL]));
+      expect(assign).not.toHaveBeenCalled();
       expect(askedUrls(fetchMock)).toEqual([summaryUrl("rk-52"), pdfUrl("rk-52"), pdfUrl("rk-52")]);
     });
   });

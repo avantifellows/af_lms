@@ -15,6 +15,7 @@ import TestInsightMadeBy from "@/components/ai-test-insights/TestInsightMadeBy";
 import TestInsightText from "@/components/ai-test-insights/TestInsightText";
 import { RetryAlert } from "@/components/ui/RetryAlert";
 import { useFetchWithRetry } from "@/hooks/use-fetch-with-retry";
+import { NO_LEAVE_GUARD_ATTR } from "@/hooks/use-notes-navigation-guard";
 import {
   aiTestInsightsRequestPdfUrl,
   aiTestInsightsRequestSummaryUrl,
@@ -62,14 +63,36 @@ async function askForPdf(url: string): Promise<{ ok: true; fileUrl: string } | {
   return { ok: false, message: PDF_FAILED_MESSAGE };
 }
 
+/** How long a hidden download iframe stays in the DOM before removal (matches the presigned URL TTL). */
+const DOWNLOAD_IFRAME_CLEANUP_MS = 60_000;
+
+/**
+ * Starts a cross-origin file download (a presigned URL answering
+ * `Content-Disposition: attachment`) inside a hidden iframe rather than
+ * navigating the top window, so an armed `beforeunload` leave guard never
+ * fires. The iframe is removed afterwards so repeated downloads do not pile up.
+ */
+function startHiddenDownload(fileUrl: string) {
+  const iframe = document.createElement("iframe");
+  iframe.style.display = "none";
+  iframe.setAttribute("aria-hidden", "true");
+  iframe.tabIndex = -1;
+  iframe.src = fileUrl;
+  document.body.appendChild(iframe);
+  window.setTimeout(() => iframe.remove(), DOWNLOAD_IFRAME_CLEANUP_MS);
+}
+
 /**
  * "Download PDF" (#565). A plain click asks the route for the file's
- * presigned URL and sends the browser there; the store answers it as a
- * download (named `ai-summary-<student.id>-<date>.pdf`), so the page stays.
- * Any other answer keeps the Student page and shows a message with Retry
- * (PR #573 review: the bare link replaced the page with the JSON). One call
- * to the route per click; nothing is written. A click that opens a new tab or
- * window is left to the browser, and the route answers it with its 302.
+ * presigned URL and starts the download in a hidden iframe; the store answers
+ * it as an attachment (named `ai-summary-<student.id>-<date>.pdf`), so the
+ * page stays and an armed leave guard never fires. Marked with
+ * `NO_LEAVE_GUARD_ATTR` so `useNotesNavigationGuard` leaves plain clicks to
+ * this handler. Any other answer keeps the Student page and shows a message
+ * with Retry (PR #573 review: the bare link replaced the page with the JSON).
+ * One call to the route per click; nothing is written. A click that opens a
+ * new tab or window is left to the browser, and the route answers it with its
+ * 302.
  */
 function DownloadPdf({ url }: { url: string }) {
   const [asking, setAsking] = useState(false);
@@ -81,7 +104,7 @@ function DownloadPdf({ url }: { url: string }) {
     setError(null);
     const result = await askForPdf(url);
     setAsking(false);
-    if (result.ok) window.location.assign(result.fileUrl);
+    if (result.ok) startHiddenDownload(result.fileUrl);
     else setError(result.message);
   }
 
@@ -95,6 +118,7 @@ function DownloadPdf({ url }: { url: string }) {
     <>
       <a
         href={url}
+        {...{ [NO_LEAVE_GUARD_ATTR]: "" }}
         onClick={onClick}
         aria-busy={asking || undefined}
         className="inline-flex text-sm font-medium text-accent underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"

@@ -20,6 +20,9 @@ type BrowserNavigateEvent = Event & {
   destination: { key: string };
 };
 
+/** Attribute on an `<a>` whose click stays on the page (e.g. a file download) so the leave guard skips it. */
+export const NO_LEAVE_GUARD_ATTR = "data-no-leave-guard";
+
 function browserNavigation() {
   return (window as typeof window & { navigation?: BrowserNavigation }).navigation ?? null;
 }
@@ -28,7 +31,14 @@ function clickedNavigationAnchor(event: MouseEvent) {
   const modified = [event.metaKey, event.ctrlKey, event.shiftKey, event.altKey].some(Boolean);
   if (event.defaultPrevented || event.button !== 0 || modified) return null;
   const anchor = (event.target as Element | null)?.closest<HTMLAnchorElement>("a") ?? null;
-  if (!anchor || anchor.target === "_blank" || anchor.hasAttribute("download")) return null;
+  if (
+    !anchor ||
+    anchor.target === "_blank" ||
+    anchor.hasAttribute("download") ||
+    anchor.hasAttribute(NO_LEAVE_GUARD_ATTR)
+  ) {
+    return null;
+  }
   return anchor;
 }
 
