@@ -18,7 +18,7 @@ const paper = (month: string, label: string, grade: number, status: NvsPaperStat
   seriesKey: `G${grade} ${label}`,
   seriesLabel: `Grade ${grade} · ${label}`,
   grade,
-  sessions: [{ quizId: `${month}-g${grade}-${label.toLowerCase()}`, sessionId: `${month}-${grade}-${label}`, name: `NVS G${grade} ${label} Test`, cmsTestId: null }],
+  sessions: [{ quizId: `${month}-g${grade}-${label.toLowerCase()}`, sessionId: `${month}-${grade}-${label}`, sessionKey: `key-${month}-g${grade}-${label.toLowerCase()}`, name: `NVS G${grade} ${label} Test`, cmsTestId: null }],
   opensAt: `${month}-06T23:30:00.000Z`,
   closesAt: `${month}-10T18:25:00.000Z`,
   status,
@@ -127,4 +127,23 @@ export const NVS_NOVEMBER_DETAIL: NvsMonthResponse = {
     chapter("chitra", NOV_NEET.key, "Biology", "Plants", 9, 10),
   ],
   questions: [],
+};
+
+/**
+ * The year above with November's Grade 11 JEE Paper held as two sessions (one
+ * Paper, students combined): a reports card per session on its page.
+ */
+export const NVS_PERFORMANCE_MERGED_RESPONSE: NvsPerformanceResponse = {
+  ...NVS_PERFORMANCE_RESPONSE,
+  papers: NVS_PERFORMANCE_RESPONSE.papers.map((candidate) =>
+    candidate.key === NOV_JEE.key
+      ? {
+          ...candidate,
+          sessions: [
+            { quizId: "nov-jee-a", sessionId: "701", sessionKey: "key-nov-jee-a", name: "NVS G11 JEE November Test", cmsTestId: null },
+            { quizId: "nov-jee-b", sessionId: "702", sessionKey: "key-nov-jee-b", name: "NVS G11 JEE November Test (NDA batch)", cmsTestId: null },
+          ],
+        }
+      : candidate,
+  ),
 };

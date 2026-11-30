@@ -11,6 +11,11 @@ export interface NvsPaperSession {
   quizId: string;
   /** `session.id`. */
   sessionId: string;
+  /**
+   * `session.session_id`: the key the combined student reports routes (and
+   * the warehouse `session_id`) use; null when not recorded.
+   */
+  sessionKey: string | null;
   /** `session.name` as stored. */
   name: string;
   /** `session.meta_data.grade`: 11 or 12. */
@@ -29,6 +34,8 @@ export interface NvsPaperSession {
 export interface PaperSession {
   quizId: string;
   sessionId: string;
+  /** `session.session_id`: the key the combined student reports routes take; null when not recorded. */
+  sessionKey: string | null;
   name: string;
   cmsTestId: string | null;
 }

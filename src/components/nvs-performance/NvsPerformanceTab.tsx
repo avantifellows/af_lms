@@ -6,14 +6,16 @@
 // module. A failed load shows an error with Retry, never zeros.
 //
 // It opens on the latest month with results, whole school. View state
-// (period, Grade filter) is component state, not the URL. A month's chapter
-// and question detail loads from its own route when first needed, and is then
-// kept for the tab's life.
+// (period, Grade filter, the open Paper's page) is component state, not the
+// URL; "← Back to whole school" returns to the month and Grade it left. A
+// month's chapter and question detail loads from its own route when first
+// needed, and is then kept for the tab's life.
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import ByPaperTable, { type MonthDetailStatus } from "@/components/nvs-performance/ByPaperTable";
 import MonthTiles from "@/components/nvs-performance/MonthTiles";
+import PaperPage from "@/components/nvs-performance/PaperPage";
 import { Button, Card } from "@/components/ui";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import {
@@ -132,6 +134,8 @@ function LoadedView({ data, schoolUdise }: { data: NvsPerformanceResponse; schoo
   // Null until the viewer picks a month: the latest month with results.
   const [picked, setPicked] = useState<string | null>(null);
   const [grade, setGrade] = useState<NvsGradeFilter>("all");
+  // The Paper whose page is open; null on the whole-school view.
+  const [openPaper, setOpenPaper] = useState<string | null>(null);
   const month = picked && months.includes(picked) ? picked : defaultMonth(data.papers);
   const { details, load } = useMonthDetails(schoolUdise);
 
@@ -144,6 +148,18 @@ function LoadedView({ data, schoolUdise }: { data: NvsPerformanceResponse; schoo
       <Card elevation="sm" className="p-6 text-center">
         <p className="text-sm text-text-muted">No tests yet this year</p>
       </Card>
+    );
+  }
+
+  if (openPaper != null) {
+    return (
+      <PaperPage
+        data={data}
+        paperKey={openPaper}
+        schoolUdise={schoolUdise}
+        onPick={setOpenPaper}
+        onBack={() => setOpenPaper(null)}
+      />
     );
   }
 
@@ -160,7 +176,14 @@ function LoadedView({ data, schoolUdise }: { data: NvsPerformanceResponse; schoo
       />
       <p className="text-sm font-medium text-text-primary">{scopeLine(data.papers, month, grade)}</p>
       <MonthTiles tiles={monthTiles(data, month, grade)} />
-      <MonthByPaper data={data} month={month} grade={grade} detail={details[month]} onRetry={() => load(month, true)} />
+      <MonthByPaper
+        data={data}
+        month={month}
+        grade={grade}
+        detail={details[month]}
+        onRetry={() => load(month, true)}
+        onOpen={setOpenPaper}
+      />
     </div>
   );
 }
@@ -171,16 +194,18 @@ function MonthByPaper({
   grade,
   detail,
   onRetry,
+  onOpen,
 }: {
   data: NvsPerformanceResponse;
   month: string;
   grade: NvsGradeFilter;
   detail: MonthDetailState | undefined;
   onRetry: () => void;
+  onOpen: (paperKey: string) => void;
 }) {
   const status: MonthDetailStatus = detail?.status ?? "loading";
   const rows = byPaperRows(data, month, grade, detail?.status === "loaded" ? detail.data : null);
-  return <ByPaperTable rows={rows} detail={status} onRetryDetail={onRetry} />;
+  return <ByPaperTable rows={rows} detail={status} onRetryDetail={onRetry} onOpen={onOpen} />;
 }
 
 export default function NvsPerformanceTab({ schoolUdise }: { schoolUdise: string }) {

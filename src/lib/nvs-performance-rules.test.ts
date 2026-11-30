@@ -7,6 +7,9 @@ import {
   monthTiles,
   monthsWithResults,
   paperResultsFrom,
+  paperHeader,
+  paperSittings,
+  paperTiles,
   percentText,
   scopeLine,
 } from "@/lib/nvs-performance-rules";
@@ -29,7 +32,7 @@ const paper = (month: string, series: string, grade: number, status: NvsPaperSta
   seriesKey: series,
   seriesLabel: `Grade ${grade} · ${series}`,
   grade,
-  sessions: quizIds.map((quizId, index) => ({ quizId, sessionId: `${quizId}-${index}`, name: quizId, cmsTestId: null })),
+  sessions: quizIds.map((quizId, index) => ({ quizId, sessionId: `${quizId}-${index}`, sessionKey: `key-${quizId}`, name: quizId, cmsTestId: null })),
   opensAt: `${month}-10T00:00:00.000Z`,
   closesAt: `${month}-15T00:00:00.000Z`,
   status,
@@ -332,5 +335,71 @@ describe("byPaperRows (By paper)", () => {
 
     // NEET has results, but no chapter rows.
     expect(rows.find((row) => row.paperKey === NOV_NEET.key)?.chapters).toBeNull();
+  });
+});
+
+describe("paperTiles (a Paper's page)", () => {
+  it("uses the Paper's students only, Attempted a plain count, a merged Paper counting each student once", () => {
+    const merged = paper("2026-11", "G11 JEE", 11, "results", ["nov-a", "nov-b"]);
+    const other = paper("2026-11", "G11 NDA", 11, "results");
+    const results = paperResultsFrom([merged, other], [
+      // A sat both sessions: only the submitted one (nov-b) counts.
+      { userId: "A", quizId: "nov-a", section: "overall", submitted: false, measures: measures({ marks: 0, maxMarks: 300, correct: 0, attempted: 10, questions: 75, timeSpent: 60 }) },
+      { userId: "A", quizId: "nov-b", section: "overall", submitted: true, measures: measures({ marks: 150, maxMarks: 300, correct: 20, attempted: 40, questions: 75, timeSpent: 3600 }) },
+      // B sat only the first session, without submitting.
+      { userId: "B", quizId: "nov-a", section: "overall", submitted: false, measures: measures({ marks: -3, maxMarks: 300, correct: 1, attempted: 4, questions: 75, timeSpent: 1800 }) },
+      // C sat only the other Paper: not on this Paper's page.
+      { userId: "C", quizId: other.sessions[0].quizId, section: "overall", submitted: true, measures: measures({ marks: 300, maxMarks: 300, correct: 75, attempted: 75, questions: 75, timeSpent: 100 }) },
+    ]);
+    const data = response({
+      papers: [merged, other],
+      enrolled: [{ month: "2026-11", grade: 11, userIds: ["A", "B", "C", "D"] }],
+      results,
+    });
+    // A 150/300 = 50%, B −3/300 = −1% → 24.5%. Accuracy (20/40 + 1/4) / 2 = 37.5%.
+    // Attempt rate (40/75 + 4/75) / 2 = 44/150. Time (3600 + 1800) / 2 = 2700 s.
+    const tiles = paperTiles(data, merged.key);
+    expect(tiles.attempted).toBe(2);
+    expect(tiles.score).toBeCloseTo(0.245);
+    expect(tiles.accuracy).toBeCloseTo(0.375);
+    expect(tiles.attemptRate).toBeCloseTo(44 / 150);
+    expect(tiles.timeSpent).toBe(2700);
+  });
+});
+
+describe("a Paper's page: sittings and header", () => {
+  // Grade 11 JEE: September nobody here opened, October and November with
+  // results, December still waiting. Grade 12 NEET is another series.
+  const SEP_JEE = paper("2026-09", "G11 JEE", 11, "no_attempts");
+  const PAPERS = [SEP_JEE, OCT_JEE, NOV_JEE, NOV_NEET, NOV_NDA, DEC_JEE];
+
+  it("strips only this Paper Series' sittings with results here, newest first", () => {
+    expect(paperSittings(PAPERS, OCT_JEE.key).map((sitting) => sitting.key)).toEqual([NOV_JEE.key, OCT_JEE.key]);
+    expect(paperSittings(PAPERS, NOV_NEET.key).map((sitting) => sitting.key)).toEqual([NOV_NEET.key]);
+  });
+
+  it("names the Paper, its questions and marks (as most students had them) and the months the series was held", () => {
+    const data = response({
+      papers: PAPERS,
+      results: [
+        result("A", NOV_JEE.key, { questions: 75, maxMarks: 300 }),
+        result("B", NOV_JEE.key, { questions: 75, maxMarks: 300 }),
+        result("C", NOV_JEE.key, { questions: 90, maxMarks: 0 }),
+        result("D", OCT_JEE.key, { questions: 60, maxMarks: 240 }),
+      ],
+    });
+    expect(paperHeader(data, NOV_JEE.key)).toEqual({
+      label: "Grade 11 · G11 JEE",
+      month: "2026-11",
+      questions: 75,
+      maxMarks: 300,
+      // September counts as held (results exist elsewhere); December is still waiting.
+      monthsHeld: ["2026-09", "2026-10", "2026-11"],
+    });
+  });
+
+  it("has no questions or marks when no result says", () => {
+    const data = response({ papers: PAPERS, results: [result("A", NOV_NEET.key, { maxMarks: 0 })] });
+    expect(paperHeader(data, NOV_NEET.key)).toMatchObject({ questions: null, maxMarks: null, monthsHeld: ["2026-11"] });
   });
 });

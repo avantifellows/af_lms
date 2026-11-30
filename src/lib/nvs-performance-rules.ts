@@ -435,6 +435,76 @@ export function monthTiles(
   return { attempted: attempted.size, base: base.size, ...groupFigures(rows) };
 }
 
+/** A Paper's tiles (PF-B2): the month tiles' figures for the Paper's students only; Attempted a plain count. */
+export type NvsPaperTiles = Omit<NvsMonthTiles, "base">;
+
+/**
+ * The tiles of a Paper's page: the Paper's students only (each counted once on
+ * a merged Paper: the year's results already hold the counted-once attempt),
+ * opened-not-submitted included. Group figures are the mean over its students.
+ */
+export function paperTiles(data: Pick<NvsPerformanceResponse, "results">, paperKey: string): NvsPaperTiles {
+  const rows = data.results.filter((result) => result.paperKey === paperKey);
+  return { attempted: new Set(rows.map((result) => result.userId)).size, ...groupFigures(rows) };
+}
+
+/**
+ * A Paper's sittings strip (PF-D1): its Paper Series' Papers that have results
+ * at this School (the ones with a page), newest first.
+ */
+export function paperSittings(papers: NvsPerformancePaper[], paperKey: string): NvsPerformancePaper[] {
+  const seriesKey = papers.find((paper) => paper.key === paperKey)?.seriesKey;
+  return papers
+    .filter((paper) => paper.seriesKey === seriesKey && paper.status === "results")
+    .sort((a, b) => b.month.localeCompare(a.month));
+}
+
+/** A Paper's page header (PF-D1). */
+export interface NvsPaperHeader {
+  /** "Grade 12 · JEE". */
+  label: string;
+  /** `YYYY-MM`. */
+  month: string;
+  /** Questions on the Paper; null when no result says. */
+  questions: number | null;
+  /** Maximum marks; null when no result says. */
+  maxMarks: number | null;
+  /** Months its Paper Series was held (has results anywhere), oldest first. */
+  monthsHeld: string[];
+}
+
+/** The value most results carry (the larger on a tie); null when none is known. */
+function commonest(values: (number | null)[]): number | null {
+  const counts = new Map<number, number>();
+  for (const value of values) if (value != null && value > 0) counts.set(value, (counts.get(value) ?? 0) + 1);
+  let best: number | null = null;
+  for (const [value, count] of counts) {
+    if (best == null || count > counts.get(best)! || (count === counts.get(best)! && value > best)) best = value;
+  }
+  return best;
+}
+
+/**
+ * A Paper's header: its label, its questions and maximum marks (as most of its
+ * students' results have them; merged sessions normally agree), and the months
+ * its Paper Series was held.
+ */
+export function paperHeader(data: Pick<NvsPerformanceResponse, "papers" | "results">, paperKey: string): NvsPaperHeader {
+  const paper = data.papers.find((candidate) => candidate.key === paperKey);
+  const rows = data.results.filter((result) => result.paperKey === paperKey);
+  return {
+    label: paper?.seriesLabel ?? "",
+    month: paper?.month ?? "",
+    questions: commonest(rows.map((result) => result.overall.questions)),
+    maxMarks: commonest(rows.map((result) => result.overall.maxMarks)),
+    monthsHeld: [
+      ...new Set(
+        data.papers.filter((candidate) => candidate.seriesKey === paper?.seriesKey && hasResults(candidate)).map((candidate) => candidate.month),
+      ),
+    ].sort(),
+  };
+}
+
 /** Under 20%, decided on the shown, rounded value (19.6% → "20%" is not; 19.4% → "19%" is). */
 function isUnder20(share: number | null): boolean {
   return share != null && Number.isFinite(share) && Math.round(share * 100) < 20;

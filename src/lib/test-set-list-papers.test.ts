@@ -40,10 +40,11 @@ describe("readNvsPapers", () => {
     expect(sql).not.toMatch(/system_wide_mandated|EnableStudents|2026-04-01/);
   });
 
-  it("returns each session's quiz id, session id, name, grade, IST month, times (as UTC) and CMS test id", async () => {
+  it("returns each session's quiz id, session id and key, name, grade, IST month, times (as UTC) and CMS test id", async () => {
     mockQuery.mockResolvedValue([
       {
         session_id: "20797",
+        session_key: "p1Ab",
         platform_id: " 6ac393c2d2cafc33fec8d367 ",
         name: "NVS G12 JEE October Test",
         grade: "12",
@@ -55,6 +56,7 @@ describe("readNvsPapers", () => {
       },
       {
         session_id: "22167",
+        session_key: null,
         platform_id: "6afd3142b057585d519582aa",
         name: "NVS G12 CUET Engineering November Test        ",
         grade: "12",
@@ -66,6 +68,7 @@ describe("readNvsPapers", () => {
       },
       {
         session_id: "19922",
+        session_key: "p3Cd",
         platform_id: "6a9e52dee4707c285fdf1a45",
         name: "NVS G11 JEE September Test",
         grade: "11",
@@ -80,6 +83,7 @@ describe("readNvsPapers", () => {
       {
         quizId: "6ac393c2d2cafc33fec8d367",
         sessionId: "20797",
+        sessionKey: "p1Ab",
         name: "NVS G12 JEE October Test",
         grade: 12,
         month: "2026-10",
@@ -90,6 +94,7 @@ describe("readNvsPapers", () => {
       {
         quizId: "6afd3142b057585d519582aa",
         sessionId: "22167",
+        sessionKey: null,
         name: "NVS G12 CUET Engineering November Test        ",
         grade: 12,
         month: "2026-11",
@@ -100,6 +105,7 @@ describe("readNvsPapers", () => {
       {
         quizId: "6a9e52dee4707c285fdf1a45",
         sessionId: "19922",
+        sessionKey: "p3Cd",
         name: "NVS G11 JEE September Test",
         grade: 11,
         month: "2026-09",

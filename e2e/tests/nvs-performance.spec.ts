@@ -7,6 +7,7 @@ import {
   NVS_NOVEMBER_DETAIL,
   NVS_PERFORMANCE_BY_PAPER_RESPONSE,
   NVS_PERFORMANCE_EMPTY_RESPONSE,
+  NVS_PERFORMANCE_MERGED_RESPONSE,
   NVS_PERFORMANCE_RESPONSE,
 } from "../helpers/nvs-performance-fixtures";
 import {
@@ -47,10 +48,62 @@ async function byPaperRows(page: Page) {
 // submitted): 2 attempted, (−1% + 53%) / 2 = 26%, (0.3 + 0.6) / 2 = 45%,
 // (40 + 50) / 150 = 60%, (3600 + 7200) / 2 s = 1h 30m, Asha struggled.
 // NEET — Chitra, maximum 0: score —, 100%, 20/80 = 25%, 1h 30m, nobody struggled.
-const JEE_ROW = "Grade 11 · JEE 2 26% 45% 60% 1h 30m 1 of 3 1 of 2";
-const NEET_ROW = "Grade 12 · NEET 1 — 100% 25% 1h 30m 1 of 2 0 of 1";
+const JEE_ROW = "Grade 11 · JEE 2 26% 45% 60% 1h 30m 1 of 3 1 of 2 Open";
+const NEET_ROW = "Grade 12 · NEET 1 — 100% 25% 1h 30m 1 of 2 0 of 1 Open";
 const NDA_ROW = "Grade 11 · NDA Results arrive after the test closes";
 const CLAT_ROW = "Grade 12 · CLAT No students attempted";
+
+/**
+ * The combined student reports routes (the reused panel's): a finished report
+ * for the first November JEE session, none yet for any other. Returns the
+ * session ids listed and the bodies of reports asked for.
+ */
+async function answerCombinedReports(page: Page) {
+  const listed: string[] = [];
+  const generated: unknown[] = [];
+  const ready = {
+    job_id: "job-1",
+    status: "done",
+    student_count: 2,
+    matched_count: 2,
+    missing_count: 0,
+    error: null,
+    download_url: "https://reports.example.test/key-nov-jee-a.pdf",
+    created_at: "2026-11-20T10:00:00.000Z",
+    updated_at: "2026-11-20T10:05:00.000Z",
+    retry_count: 0,
+  };
+  await page.route("**/api/quiz-analytics/*/combined-reports**", (route) => {
+    const request = route.request();
+    if (request.method() === "POST") {
+      generated.push(request.postDataJSON());
+      return route.fulfill({ status: 202, json: { job_id: "job-2" } });
+    }
+    const sessionId = new URL(request.url()).searchParams.get("session_id") ?? "";
+    listed.push(sessionId);
+    const done = sessionId === "key-nov-jee-a";
+    return route.fulfill({
+      json: {
+        jobs: done ? [ready] : [],
+        session_end_time: "2026-11-10T18:25:00.000Z",
+        can_generate: !done,
+        blocked_reason: done ? "already_generated" : null,
+        blocked_message: done ? "A report has already been generated for this test." : null,
+      },
+    });
+  });
+  return { listed, generated };
+}
+
+/** The Open button on a By paper row. */
+function openPaper(page: Page, label: string) {
+  return page
+    .getByRole("table", { name: "By paper" })
+    .getByRole("row")
+    .filter({ has: page.getByRole("rowheader", { name: label, exact: true }) })
+    .getByRole("button", { name: "Open" })
+    .click();
+}
 
 /** The old Performance tab's programs list, which decides the Admin's program tabs. */
 async function answerPrograms(page: Page, programs: string[]) {
@@ -191,7 +244,10 @@ test.describe("NVS Performance tab", () => {
     await openPerformance(page);
 
     await expect.poll(() => byPaperRows(page)).toEqual([JEE_ROW, NEET_ROW, NDA_ROW, CLAT_ROW]);
-    await expect(page.getByRole("table", { name: "By paper" }).getByRole("link")).toHaveCount(0);
+    // Open only on Papers with results here.
+    const table = page.getByRole("table", { name: "By paper" });
+    await expect(table.getByRole("button", { name: "Open" })).toHaveCount(2);
+    await expect(table.getByRole("link")).toHaveCount(0);
   });
 
   test("By paper sorts on every column header, high to low then low to high, with an arrow", async ({ page }) => {
@@ -244,5 +300,102 @@ test.describe("NVS Performance tab", () => {
 
     await page.getByRole("group", { name: "Grade" }).getByRole("button", { name: "12" }).click();
     await expect.poll(() => byPaperRows(page)).toEqual([NEET_ROW, CLAT_ROW]);
+  });
+
+  test("Open goes to a Paper's page, and ← Back to whole school returns to the same month and Grade", async ({ page }) => {
+    await answerNvsPerformance(page);
+    await answerCombinedReports(page);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await page.getByRole("group", { name: "Grade" }).getByRole("button", { name: "11" }).click();
+    await page.getByRole("group", { name: "Period" }).getByRole("button", { name: "October" }).click();
+
+    await openPaper(page, "Grade 11 · JEE");
+
+    await expect(page.getByRole("heading", { name: "Grade 11 · JEE" })).toBeVisible();
+    await expect(page.getByText("75 questions · 300 marks · held in October and November")).toBeVisible();
+    // No All year, no Grade filter, no month strip on a Paper's page.
+    await expect(page.getByRole("group", { name: "Grade" })).toHaveCount(0);
+    await expect(page.getByRole("group", { name: "Period" })).toHaveCount(0);
+    const sittings = page.getByRole("group", { name: "Sittings" });
+    await expect(sittings.getByRole("button")).toHaveText(["November", "October"]);
+    await expect(sittings.getByRole("button", { name: "October" })).toHaveAttribute("aria-pressed", "true");
+    // October, by hand: Asha alone, 300/300, 75 of 75 right, 100 s.
+    expect(await tiles(page)).toEqual([
+      ["Attempted", "ATTEMPTED 1"],
+      ["Average score", "AVERAGE SCORE 100%"],
+      ["Accuracy", "ACCURACY 100%"],
+      ["Attempt rate", "ATTEMPT RATE 100%"],
+      ["Time spent", "TIME SPENT 1m"],
+    ]);
+
+    await page.getByRole("button", { name: "← Back to whole school" }).click();
+
+    await expect(page.getByRole("group", { name: "Grade" }).getByRole("button", { name: "11" })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("group", { name: "Period" }).getByRole("button", { name: "October" })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByText("October · 1 paper · Grade 11")).toBeVisible();
+  });
+
+  test("a Paper's sittings strip switches to another sitting's Paper, updating header and tiles", async ({ page }) => {
+    await answerNvsPerformance(page);
+    await answerCombinedReports(page);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await page.getByRole("group", { name: "Period" }).getByRole("button", { name: "October" }).click();
+    await openPaper(page, "Grade 11 · JEE");
+    await expect(page.getByRole("region", { name: "Attempted" })).toHaveText(/ATTEMPTED\s*1$/i);
+
+    await page.getByRole("group", { name: "Sittings" }).getByRole("button", { name: "November" }).click();
+
+    await expect(page.getByRole("group", { name: "Sittings" }).getByRole("button", { name: "November" })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByText("75 questions · 300 marks · held in October and November")).toBeVisible();
+    // November JEE, by hand (as on By paper): Asha and Bala, the paper's students only.
+    expect(await tiles(page)).toEqual([
+      ["Attempted", "ATTEMPTED 2"],
+      ["Average score", "AVERAGE SCORE 26%"],
+      ["Accuracy", "ACCURACY 45%"],
+      ["Attempt rate", "ATTEMPT RATE 60%"],
+      ["Time spent", "TIME SPENT 1h 30m"],
+    ]);
+
+    // Back still goes to the month the Paper was opened from.
+    await page.getByRole("button", { name: "← Back to whole school" }).click();
+    await expect(page.getByRole("group", { name: "Period" }).getByRole("button", { name: "October" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("a Paper of two sessions shows a combined reports card per session, for a PMU viewer", async ({ page }) => {
+    await answerNvsPerformance(page, NVS_PERFORMANCE_MERGED_RESPONSE);
+    const reports = await answerCombinedReports(page);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await openPaper(page, "Grade 11 · JEE");
+
+    const cards = page.getByRole("region", { name: /Combined student reports/ });
+    await expect(cards).toHaveCount(2);
+    await expect(cards.nth(0)).toContainText("NVS G11 JEE November Test");
+    await expect(cards.nth(0)).toContainText("Ready");
+    await expect(cards.nth(0).getByRole("link", { name: "Download" })).toHaveAttribute("href", "https://reports.example.test/key-nov-jee-a.pdf");
+    await expect(cards.nth(0).getByRole("button", { name: "Regenerate" })).toBeVisible();
+    await expect(cards.nth(1)).toContainText("NVS G11 JEE November Test (NDA batch)");
+    await expect(cards.nth(1)).toContainText("No reports generated yet for this test.");
+    expect(new Set(reports.listed)).toEqual(new Set(["key-nov-jee-a", "key-nov-jee-b"]));
+
+    await cards.nth(1).getByRole("button", { name: "Generate combined report" }).click();
+    await expect.poll(() => reports.generated).toEqual([
+      { session_id: "key-nov-jee-b", test_name: "NVS G11 JEE November Test (NDA batch)", grade: 11, program: "JNV NVS" },
+    ]);
+  });
+
+  test("a Paper's page shows its combined reports card to an Admin", async ({ adminPage }) => {
+    await answerNvsPerformance(adminPage);
+    await answerPrograms(adminPage, []);
+    const reports = await answerCombinedReports(adminPage);
+    await openPerformance(adminPage);
+    await openPaper(adminPage, "Grade 12 · NEET");
+
+    const cards = adminPage.getByRole("region", { name: /Combined student reports/ });
+    await expect(cards).toHaveCount(1);
+    await expect(cards).toContainText("No reports generated yet for this test.");
+    expect(reports.listed).toContain("key-2026-11-g12-neet");
   });
 });

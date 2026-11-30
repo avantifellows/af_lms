@@ -1,5 +1,6 @@
 // The shared table behaviour of every NVS Performance table (#553, PF-A7,
-// PF-A8): every column header sorts — the first click high → low, the second
+// PF-A8): every column header sorts (an action column, such as Open, has no
+// header and doesn't) — the first click high → low, the second
 // low → high, with an arrow (text columns go A → Z first); rows with no value
 // stay at the bottom either way; a grouped table sorts inside its groups and
 // keeps the groups in their order. A collapsed "How to read this table" sits
@@ -12,8 +13,8 @@ import { Card } from "@/components/ui";
 export interface SortableColumn<Row> {
   key: string;
   header: string;
-  /** What the column sorts on; null sorts last both ways. */
-  sortValue: (row: Row) => number | string | null;
+  /** What the column sorts on; null sorts last both ways. A column without one (an action) doesn't sort. */
+  sortValue?: (row: Row) => number | string | null;
   cell: (row: Row) => ReactNode;
   /** The column that names the row (`<th scope="row">`). */
   rowHeader?: boolean;
@@ -42,7 +43,8 @@ function sortRows<Row>(
   direction: Direction,
   groupOf?: (row: Row) => string,
 ): Row[] {
-  if (!column) return rows;
+  const sortValue = column?.sortValue;
+  if (!sortValue) return rows;
   const groupIndex = new Map<string, number>();
   if (groupOf) for (const row of rows) if (!groupIndex.has(groupOf(row))) groupIndex.set(groupOf(row), groupIndex.size);
   return rows
@@ -50,7 +52,7 @@ function sortRows<Row>(
     .sort(
       (a, b) =>
         (groupOf ? groupIndex.get(groupOf(a.row))! - groupIndex.get(groupOf(b.row))! : 0) ||
-        compare(column.sortValue(a.row), column.sortValue(b.row), direction) ||
+        compare(sortValue(a.row), sortValue(b.row), direction) ||
         a.index - b.index,
     )
     .map(({ row }) => row);
@@ -135,6 +137,13 @@ export default function SortableTable<Row>({
             <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-text-muted">
               {columns.map((column) => {
                 const direction = sort?.key === column.key ? sort.direction : undefined;
+                if (!column.sortValue) {
+                  return (
+                    <th key={column.key} scope="col" className="py-2 pr-3 align-bottom font-medium">
+                      <span className="sr-only">{column.header}</span>
+                    </th>
+                  );
+                }
                 return (
                   <th key={column.key} scope="col" aria-sort={direction ?? "none"} className="py-2 pr-3 align-bottom font-medium">
                     <button

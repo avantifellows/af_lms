@@ -1,7 +1,8 @@
 // The whole-school month's By paper table (#553, PF-C1): one row per Paper
 // held for the grade that month. Every figure comes from the rules module;
 // this component only formats. Chapter counts need the month's detail, which
-// loads separately: "…" while it loads.
+// loads separately: "…" while it loads. A Paper with results here has an Open
+// button to its Paper's page (PF-C2).
 import { Button, Card } from "@/components/ui";
 import SortableTable, { type SortableColumn } from "@/components/nvs-performance/SortableTable";
 import { durationText, percentText, type NvsByPaperRow } from "@/lib/nvs-performance-rules";
@@ -26,14 +27,29 @@ function chaptersText(row: NvsByPaperRow, detail: MonthDetailStatus): string {
 
 const struggledText = (row: NvsByPaperRow) => `${row.struggled} of ${row.attempted}`;
 
+function OpenButton({ row, onOpen }: { row: NvsByPaperRow; onOpen: (paperKey: string) => void }) {
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(row.paperKey)}
+      className="font-sans text-sm font-medium text-accent underline hover:opacity-80"
+    >
+      Open
+    </button>
+  );
+}
+
 export default function ByPaperTable({
   rows,
   detail,
   onRetryDetail,
+  onOpen,
 }: {
   rows: NvsByPaperRow[];
   detail: MonthDetailStatus;
   onRetryDetail: () => void;
+  /** Opens a Paper's page. */
+  onOpen: (paperKey: string) => void;
 }) {
   const columns: SortableColumn<NvsByPaperRow>[] = [
     { key: "paper", header: "Paper", rowHeader: true, sortValue: (row) => row.label, cell: (row) => row.label },
@@ -49,6 +65,7 @@ export default function ByPaperTable({
       cell: (row) => chaptersText(row, detail),
     },
     { key: "struggled", header: "Students who struggled", sortValue: (row) => valueOf(row, row.struggled), cell: struggledText },
+    { key: "open", header: "Paper's page", cell: (row) => <OpenButton row={row} onOpen={onOpen} /> },
   ];
 
   return (
@@ -84,7 +101,7 @@ export default function ByPaperTable({
                 ) : (
                   <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-text-secondary">
                     {columns
-                      .filter((column) => !column.rowHeader)
+                      .filter((column) => !column.rowHeader && column.sortValue)
                       .map((column) => (
                         <div key={column.key} className="flex justify-between gap-2">
                           <dt>{column.header}</dt>
@@ -93,6 +110,7 @@ export default function ByPaperTable({
                       ))}
                   </dl>
                 )}
+                {withResults(row) && <OpenButton row={row} onOpen={onOpen} />}
               </>
             );
           }}

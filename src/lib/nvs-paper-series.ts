@@ -83,7 +83,13 @@ export function buildPaperCatalogue(rows: NvsPaperSession[]): PaperCatalogue {
       }
       line.papers.push(paper);
     }
-    paper.sessions.push({ quizId: row.quizId, sessionId: row.sessionId, name: row.name, cmsTestId: row.cmsTestId });
+    paper.sessions.push({
+      quizId: row.quizId,
+      sessionId: row.sessionId,
+      sessionKey: row.sessionKey,
+      name: row.name,
+      cmsTestId: row.cmsTestId,
+    });
     paper.opensAt = earliestTime([paper.opensAt, row.opensAt]);
     paper.closesAt = latestTime([paper.closesAt, row.closesAt]);
   }

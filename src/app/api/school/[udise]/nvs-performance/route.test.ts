@@ -206,6 +206,7 @@ describe("GET /api/school/[udise]/nvs-performance — gate", () => {
 // IST wall clock (IST = UTC + 5:30, hand conversions beside expected values).
 const sessionRow = (session_id: string, platform_id: string, name: string, grade: string, start_time: string, end_time: string) => ({
   session_id,
+  session_key: `key-${session_id}`,
   platform_id,
   name,
   grade,
@@ -307,7 +308,7 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
         seriesKey: "G11 JEE",
         seriesLabel: "Grade 11 · JEE",
         grade: 11,
-        sessions: [{ quizId: "oct-g11-jee", sessionId: "501", name: "NVS G11 JEE October Test", cmsTestId: null }],
+        sessions: [{ quizId: "oct-g11-jee", sessionId: "501", sessionKey: "key-501", name: "NVS G11 JEE October Test", cmsTestId: null }],
         opensAt: "2026-10-05T23:30:00.000Z", // 6 Oct 05:00 IST
         closesAt: "2026-10-10T18:25:00.000Z", // 10 Oct 23:55 IST
         status: "results",
@@ -316,8 +317,8 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
       expect.objectContaining({
         key: "2026-11/G11 JEE",
         sessions: [
-          expect.objectContaining({ quizId: "nov-g11-jee-a", sessionId: "601" }),
-          expect.objectContaining({ quizId: "nov-g11-jee-b", sessionId: "602" }),
+          expect.objectContaining({ quizId: "nov-g11-jee-a", sessionId: "601", sessionKey: "key-601" }),
+          expect.objectContaining({ quizId: "nov-g11-jee-b", sessionId: "602", sessionKey: "key-602" }),
         ],
         status: "results",
       }),

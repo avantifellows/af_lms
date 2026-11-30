@@ -106,6 +106,7 @@ export async function getNvsTestSets(): Promise<TestSet[]> {
 
 interface PaperSessionRow {
   session_id: string;
+  session_key: string | null;
   platform_id: string;
   name: string | null;
   grade: string;
@@ -143,14 +144,16 @@ function cmsTestIdOf(row: PaperSessionRow): string | null {
 /**
  * Every session of the current academic year's NVS Monthly Test Papers, under
  * the same rule as `getNvsTestSets()`, in start-time order: quiz id, session
- * id, name, grade, IST start month, opening and closing time (UTC ISO) and CMS
- * test id. The Paper Series rule (`src/lib/nvs-paper-series.ts`) builds the
- * Paper catalogue from these. Throws when the `session` read fails.
+ * id and key (`session_id`), name, grade, IST start month, opening and closing
+ * time (UTC ISO) and CMS test id. The Paper Series rule
+ * (`src/lib/nvs-paper-series.ts`) builds the Paper catalogue from these.
+ * Throws when the `session` read fails.
  */
 export async function readNvsPapers(): Promise<NvsPaperSession[]> {
   const { from, params } = monthlyTestPapersSql();
   const rows = await query<PaperSessionRow>(
     `SELECT id::text AS session_id,
+            session_id AS session_key,
             platform_id,
             name,
             meta_data->>'grade' AS grade,
@@ -165,6 +168,7 @@ export async function readNvsPapers(): Promise<NvsPaperSession[]> {
   return rows.map((row) => ({
     quizId: row.platform_id.trim(),
     sessionId: row.session_id,
+    sessionKey: row.session_key?.trim() || null,
     name: row.name ?? "",
     grade: Number(row.grade),
     month: row.month,

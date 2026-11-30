@@ -12,6 +12,7 @@ function session(overrides: Partial<NvsPaperSession> & Pick<NvsPaperSession, "se
     month: "2026-11",
     opensAt: "2026-11-20T03:30:00.000Z",
     closesAt: "2026-11-20T18:25:00.000Z",
+    sessionKey: `key-${overrides.sessionId}`,
     cmsTestId: null,
     ...overrides,
   };
@@ -81,6 +82,7 @@ describe("buildPaperCatalogue: Papers", () => {
   const octoberJee = [
     session({
       sessionId: "20797",
+      sessionKey: "p8Xk2mQ1",
       quizId: "6ac393c2d2cafc33fec8d367",
       name: "NVS G12 JEE October Test",
       month: "2026-10",
@@ -90,6 +92,7 @@ describe("buildPaperCatalogue: Papers", () => {
     }),
     session({
       sessionId: "20825",
+      sessionKey: "Zr41wTq9",
       quizId: "6ac46bee0179d737bfb60848",
       name: "NVS G12 JEE October Test",
       month: "2026-10",
@@ -111,12 +114,14 @@ describe("buildPaperCatalogue: Papers", () => {
           {
             quizId: "6ac393c2d2cafc33fec8d367",
             sessionId: "20797",
+            sessionKey: "p8Xk2mQ1",
             name: "NVS G12 JEE October Test",
             cmsTestId: "69117c203562d90cd0000084",
           },
           {
             quizId: "6ac46bee0179d737bfb60848",
             sessionId: "20825",
+            sessionKey: "Zr41wTq9",
             name: "NVS G12 JEE October Test",
             cmsTestId: "69117c203562d90cd0000084",
           },

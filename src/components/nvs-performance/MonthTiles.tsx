@@ -1,7 +1,8 @@
-// The whole-school month tiles of the NVS Performance tab (#553, PF-B1). Every
-// figure comes from the rules module; this component only formats.
+// The tiles of the NVS Performance tab (#553): the whole-school month's
+// (PF-B1) and a Paper's (PF-B2). Every figure comes from the rules module;
+// these components only format.
 import { Card } from "@/components/ui";
-import { durationText, percentText, type NvsMonthTiles } from "@/lib/nvs-performance-rules";
+import { durationText, percentText, type NvsMonthTiles, type NvsPaperTiles } from "@/lib/nvs-performance-rules";
 
 function Tile({ name, value, note }: { name: string; value: string; note?: string }) {
   return (
@@ -24,6 +25,19 @@ export default function MonthTiles({ tiles }: { tiles: NvsMonthTiles }) {
         value={percentText(tiles.base === 0 ? null : tiles.attempted / tiles.base)}
         note={`${tiles.attempted} of ${tiles.base} enrolled`}
       />
+      <Tile name="Average score" value={percentText(tiles.score)} />
+      <Tile name="Accuracy" value={percentText(tiles.accuracy)} />
+      <Tile name="Attempt rate" value={percentText(tiles.attemptRate)} />
+      <Tile name="Time spent" value={durationText(tiles.timeSpent)} />
+    </div>
+  );
+}
+
+/** A Paper's tiles: the same five, Attempted a plain count ("29"). */
+export function PaperTiles({ tiles }: { tiles: NvsPaperTiles }) {
+  return (
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+      <Tile name="Attempted" value={String(tiles.attempted)} />
       <Tile name="Average score" value={percentText(tiles.score)} />
       <Tile name="Accuracy" value={percentText(tiles.accuracy)} />
       <Tile name="Attempt rate" value={percentText(tiles.attemptRate)} />
