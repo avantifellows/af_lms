@@ -32,10 +32,14 @@ import {
   studentTabCounts,
   teacherSheets,
   shortMonthName,
+  yearChartComparison,
+  yearChartGist,
+  yearChartGistText,
   yearChartMonths,
   yearPaperOptions,
   yearScopeLine,
   NO_WEAK_SUBJECT_FILTERS,
+  weakSubjectComparison,
   weakSubjectCounts,
   weakSubjectFilterOptions,
   weakSubjectSheet,
@@ -56,6 +60,7 @@ import {
   changeText,
   reportNotes,
   studentReport,
+  type NvsChartFigure,
   type NvsYearStudentFilters,
   type NvsYearStudentRow,
   type NvsStudentFilters,
@@ -65,6 +70,7 @@ import {
 import type {
   NvsChapterResult,
   NvsComparisonPaper,
+  NvsComparisonSubject,
   NvsExamPreparingFor,
   NvsMeasures,
   NvsMonthResponse,
@@ -460,6 +466,7 @@ describe("Compare → All JNVs and JNVs in our region (PF-B3)", () => {
         { month: "2026-11", grade: 11, scope: "region", attemptedStudentCount: 40, enrolledOrAttemptedStudentCount: null },
         { month: "2026-10", grade: null, scope: "all", attemptedStudentCount: 1, enrolledOrAttemptedStudentCount: 1 },
       ],
+      subjects: [],
     },
   });
 
@@ -532,6 +539,7 @@ describe("Compare → All JNVs and JNVs in our region (PF-B3)", () => {
             pooled("jee-b", "all", [1, 0.1], [1, 0.1], [1, 0.4], [1, 3600]),
           ],
           months: [],
+          subjects: [],
         },
       });
       // (0.9 + 0.1) / 4 = 25% (not the sessions' 20% average); 1.6 / 4 = 40%; 2.8 / 4 = 70%; 25200 / 4 = 6300 s.
@@ -1639,6 +1647,144 @@ describe("All year", () => {
   });
 });
 
+describe("All year charts: Compare → All JNVs and JNVs in our region (PF-F3)", () => {
+  // Pooled score, accuracy, attempt rate and time sums for one quiz id and group, as the nightly summary table holds them.
+  const sums = (
+    quizId: string,
+    scope: "all" | "region",
+    count: number,
+    [sumScore, sumAccuracy, sumAttemptRate, sumTimeSpentSeconds]: [number, number, number, number],
+  ): NvsComparisonPaper => ({
+    quizId,
+    scope,
+    scoreStudentCount: count,
+    sumScore,
+    accuracyStudentCount: count,
+    sumAccuracy,
+    attemptRateStudentCount: count,
+    sumAttemptRate,
+    timeStudentCount: count,
+    sumTimeSpentSeconds,
+  });
+  const quiz = (p: NvsPerformancePaper) => p.sessions[0].quizId;
+
+  // Every JNV, against YEAR's School figures (score, accuracy, attempt rate, time):
+  //   July    JEE 10 students + NDA 5: score (2.0 + 2.5) / 15 = 30%; accuracy (6 + 3) / 15 = 60%;
+  //           attempt rate (4 + 3) / 15 = 46.7% → 47%; time (36000 + 18000) / 15 = 3600 s → 1h 0m.
+  //           (School: 30%, 58%, 48%, 1h 0m.)
+  //   August  NEET 5: 0.52 / 5 = 10.4% → "10%"; 50%; 20%; 7200 s → 2h 0m. (School: 10%, 50%, 20%, 2h 0m.)
+  //   Sept.   JEE 10: 40%; 90%; 60%; 66000 / 10 = 6600 s → 1h 50m. (School: 50%, 80%, 63%, 1h 40m.)
+  //   October NEET 20: 50% — but nobody here opened it, so the School has no point and neither does the group.
+  //   Nov.    JEE 10: 10%; 30%; 50%; 29990 / 10 = 2999 s → 49m. (School: −1%, 30%, 50%, 50m.)
+  // JNVs in our region: July JEE only, 2 students: 0.6 / 2 = 30%, 1.0 / 2 = 50%, 0.6 / 2 = 30%, 7200 / 2 = 1h 0m.
+  const DATA = response({
+    ...YEAR,
+    comparisons: {
+      papers: [
+        sums(quiz(JUL_JEE), "all", 10, [2.0, 6, 4, 36000]),
+        sums(quiz(JUL_NDA), "all", 5, [2.5, 3, 3, 18000]),
+        sums(quiz(AUG_NEET), "all", 5, [0.52, 2.5, 1, 36000]),
+        sums(quiz(SEP_JEE), "all", 10, [4, 9, 6, 66000]),
+        sums(quiz(OCT_NEET), "all", 20, [10, 10, 10, 72000]),
+        sums(quiz(NOV_JEE_Y), "all", 10, [1, 3, 5, 29990]),
+        sums(quiz(JUL_JEE), "region", 2, [0.6, 1.0, 0.6, 7200]),
+      ],
+      months: [],
+      subjects: [],
+    },
+  });
+
+  /** A comparison line's months as shown: score, accuracy, attempt rate, time; null where the line breaks. */
+  const groupShown = (months: ReturnType<typeof yearChartComparison>) =>
+    months?.map((entry) => [
+      entry.month,
+      entry.point == null
+        ? null
+        : [percentText(entry.point.score), percentText(entry.point.accuracy), percentText(entry.point.attemptRate), durationText(entry.point.timeSpent)],
+    ]);
+
+  it("pools the group over the same Papers as each School point, and breaks at the same months", () => {
+    expect(groupShown(yearChartComparison(DATA, "all", "all", "all"))).toEqual([
+      ["2026-07", ["30%", "60%", "47%", "1h 0m"]],
+      ["2026-08", ["10%", "50%", "20%", "2h 0m"]],
+      ["2026-09", ["40%", "90%", "60%", "1h 50m"]],
+      // The group has October figures, but the School line breaks there, so the group's does too.
+      ["2026-10", null],
+      ["2026-11", ["10%", "30%", "50%", "49m"]],
+    ]);
+  });
+
+  it("follows the Paper and Grade filters", () => {
+    // Grade 11 JEE: July is JEE alone, 2.0 / 10 = 20%, 6 / 10 = 60%, 4 / 10 = 40%, 3600 s.
+    expect(groupShown(yearChartComparison(DATA, "all", "G11 JEE", "all"))).toEqual([
+      ["2026-07", ["20%", "60%", "40%", "1h 0m"]],
+      ["2026-08", null],
+      ["2026-09", ["40%", "90%", "60%", "1h 50m"]],
+      ["2026-10", null],
+      ["2026-11", ["10%", "30%", "50%", "49m"]],
+    ]);
+    expect(groupShown(yearChartComparison(DATA, 12, "all", "all"))).toEqual([
+      ["2026-08", ["10%", "50%", "20%", "2h 0m"]],
+      ["2026-09", null],
+      ["2026-10", null],
+    ]);
+  });
+
+  it("is never zero-filled: a month the group has no students for is no point", () => {
+    // The region only has July's JEE.
+    expect(groupShown(yearChartComparison(DATA, "all", "all", "region"))).toEqual([
+      ["2026-07", ["30%", "50%", "30%", "1h 0m"]],
+      ["2026-08", null],
+      ["2026-09", null],
+      ["2026-10", null],
+      ["2026-11", null],
+    ]);
+  });
+
+  it("has no group figure on a chart where the School's own figure is unknown", () => {
+    // September's maximum marks unknown: the School has no score that month, so the Average score line breaks there for the group too.
+    const data = response({
+      ...DATA,
+      results: DATA.results.map((r) => (r.paperKey === SEP_JEE.key ? { ...r, overall: { ...r.overall, maxMarks: null } } : r)),
+    });
+    expect(groupShown(yearChartComparison(data, "all", "G11 JEE", "all"))?.[2]).toEqual(["2026-09", ["—", "90%", "60%", "1h 50m"]]);
+  });
+
+  it("is not available when the figures could not be read, or the School has no region", () => {
+    expect(yearChartComparison({ ...DATA, comparisons: null }, "all", "all", "all")).toBeNull();
+    expect(yearChartComparison({ ...DATA, region: null }, "all", "all", "region")).toBeNull();
+  });
+
+  describe("the gist line", () => {
+    const gist = (figure: NvsChartFigure, scope: "all" | "region" = "all", paperFilter = "all") =>
+      yearChartGistText(
+        scope,
+        yearChartGist(yearChartMonths(DATA, "all", paperFilter), yearChartComparison(DATA, "all", paperFilter, scope)!, figure),
+      );
+
+    it("counts the months the School is at or above the group, on the rounded figures as shown", () => {
+      // Average score: Jul 30% = 30%; Aug 10% vs 10.4% shown "10%" (at, as shown); Sep 50% > 40%; Nov −1% < 10%.
+      expect(gist("score")).toBe("At or above the all-JNV average in 3 of 4 months");
+      // Accuracy: Jul 58% < 60%; Aug 50% = 50%; Sep 80% < 90%; Nov 30% = 30%.
+      expect(gist("accuracy")).toBe("At or above the all-JNV average in 2 of 4 months");
+      // Attempt rate: Jul 48% > 47%; Aug 20% = 20%; Sep 63% > 60%; Nov 50% = 50%.
+      expect(gist("attemptRate")).toBe("At or above the all-JNV average in 4 of 4 months");
+      // Time spent: Jul 1h 0m = 1h 0m; Aug 2h 0m = 2h 0m; Sep 1h 40m < 1h 50m; Nov 50m > 49m (2999 s shows 49m).
+      expect(gist("timeSpent")).toBe("At or above the all-JNV average in 3 of 4 months");
+    });
+
+    it("counts only months where both the School and the group have a figure", () => {
+      // The region has July alone: School 30% vs region 30%.
+      expect(gist("score", "region")).toBe("At or above the region average in 1 of 1 month");
+    });
+
+    it("says nothing when no month has both figures", () => {
+      // Grade 11 NDA, region: nothing.
+      expect(gist("score", "region", "G11 NDA")).toBeNull();
+    });
+  });
+});
+
 // Subjects weak again and again (PF-G1–PF-G3, PF-G5). Every student result
 // carries per-subject marks of 100 (or 1000 for the rounding cases), so a
 // subject's School average on a sitting is worked out beside it.
@@ -1756,6 +1902,60 @@ describe("Subjects weak again and again (PF-G1–PF-G3, PF-G5)", () => {
 
     expect(table.months).toEqual(["2026-10", "2026-11"]);
     expect(weakShown(table.rows)).toEqual([["Grade 11 · G11 JEE", "Physics", "5%!", "5%!", "Not enough sittings"]]);
+  });
+
+  describe("Compare → All JNVs and JNVs in our region (PF-G4)", () => {
+    const subjectSums = (quizId: string, scope: "all" | "region", subject: string, count: number, sumScore: number): NvsComparisonSubject => ({
+      quizId,
+      scope,
+      subject,
+      scoreStudentCount: count,
+      sumScore,
+    });
+    // Grade 12 JEE Physics (School: Aug 10%, Sep 50%, Oct 18%, Nov 19%):
+    //   All JNVs: no August row; Sep 4 students, −0.2 → −5%; Oct 100, 25 → 25%;
+    //   Nov 50, 10.5 → 21% (the warehouse wrote " physics" — the same subject).
+    //   Region: Oct 3 students, 0.3 → 10%.
+    // An all-JNV row for July's NEET Physics (10%) must not leak into the G12 JEE row.
+    const COMPARED = response({
+      ...WEAK,
+      comparisons: {
+        papers: [],
+        months: [],
+        subjects: [
+          subjectSums("2026-09-G12 JEE", "all", "Physics", 4, -0.2),
+          subjectSums("2026-10-G12 JEE", "all", "Physics", 100, 25),
+          subjectSums("2026-11-G12 JEE", "all", " physics", 50, 10.5),
+          subjectSums("2026-10-G12 JEE", "region", "Physics", 3, 0.3),
+          subjectSums("2026-07-G12 NEET", "all", "Physics", 10, 1),
+          // Every JNV sat Chemistry on Grade 11 JEE, but nobody here did: no row, no figure.
+          subjectSums("2026-10-G11 JEE", "all", "Chemistry", 10, 9),
+        ],
+      },
+    });
+    const figures = (scope: "all" | "region") => {
+      const { rows } = weakSubjects(COMPARED, "all");
+      const compared = weakSubjectComparison(COMPARED, rows, scope);
+      return compared && Object.fromEntries(rows.map((row) => [row.key, compared.get(row.key)!.map(percentText)]));
+    };
+
+    it("gives the group's figure for the same sitting and subject under each cell the School has a figure in", () => {
+      expect(figures("all")?.["G12 JEE|Physics"]).toEqual(["—", "—", "−5%", "25%", "21%"]);
+      expect(figures("all")?.["G12 NEET|Physics"]).toEqual(["10%", "—", "—", "—", "—"]);
+      expect(figures("region")?.["G12 JEE|Physics"]).toEqual(["—", "—", "—", "10%", "—"]);
+      expect(Object.keys(figures("all")!)).not.toContain("G11 JEE|Chemistry");
+    });
+
+    it("never changes what counts as weak: rows, verdicts and counts are the same with comparisons", () => {
+      expect(weakSubjects(COMPARED, "all")).toEqual(weakSubjects(WEAK, "all"));
+      expect(weakSubjectCounts(weakSubjects(COMPARED, "all").rows)).toEqual({ weak: 5, all: 7 });
+    });
+
+    it("is not available when the figures could not be read, or the School has no region", () => {
+      const { rows } = weakSubjects(COMPARED, "all");
+      expect(weakSubjectComparison({ ...COMPARED, comparisons: null }, rows, "all")).toBeNull();
+      expect(weakSubjectComparison({ ...COMPARED, region: null }, rows, "region")).toBeNull();
+    });
   });
 
   describe("views and filters (PF-G3)", () => {

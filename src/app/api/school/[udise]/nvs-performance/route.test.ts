@@ -305,7 +305,7 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
       ],
       results: [],
       region: "South",
-      comparisons: { papers: [], months: [] },
+      comparisons: { papers: [], months: [], subjects: [] },
       serverTime: "2026-11-30T08:30:00.000Z",
     });
     expect(mockBigQuery).not.toHaveBeenCalled();
@@ -458,9 +458,12 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
 
   it("returns the all-JNV and School-region comparison figures for the year's Papers", async () => {
     summaryPaperRows = [
-      { quiz_id: "oct-g11-jee", scope_type: "all", score_student_count: 9, sum_score: 4.6, accuracy_student_count: 8, sum_accuracy: 4.0, attempt_rate_student_count: 9, sum_attempt_rate: 7.2, time_student_count: 9, sum_time_spent_seconds: 54000 },
+      { quiz_id: "oct-g11-jee", section: "overall", scope_type: "all", score_student_count: 9, sum_score: 4.6, accuracy_student_count: 8, sum_accuracy: 4.0, attempt_rate_student_count: 9, sum_attempt_rate: 7.2, time_student_count: 9, sum_time_spent_seconds: 54000 },
       // BigQuery may send NUMERIC as a string.
-      { quiz_id: "oct-g11-jee", scope_type: "region", score_student_count: 1, sum_score: "-0.05", accuracy_student_count: 0, sum_accuracy: 0, attempt_rate_student_count: 1, sum_attempt_rate: 0.1, time_student_count: 1, sum_time_spent_seconds: 600 },
+      { quiz_id: "oct-g11-jee", section: "Overall ", scope_type: "region", score_student_count: 1, sum_score: "-0.05", accuracy_student_count: 0, sum_accuracy: 0, attempt_rate_student_count: 1, sum_attempt_rate: 0.1, time_student_count: 1, sum_time_spent_seconds: 600 },
+      // A subject section (#598): its pooled score for Subjects weak again and again.
+      { quiz_id: "oct-g11-jee", section: "Physics", scope_type: "all", score_student_count: 9, sum_score: 1.8, accuracy_student_count: 9, sum_accuracy: 3, attempt_rate_student_count: 9, sum_attempt_rate: 6, time_student_count: 9, sum_time_spent_seconds: 18000 },
+      { quiz_id: "oct-g11-jee", section: "Chemistry", scope_type: "region", score_student_count: 1, sum_score: "0.25", accuracy_student_count: null, sum_accuracy: null, attempt_rate_student_count: null, sum_attempt_rate: null, time_student_count: null, sum_time_spent_seconds: null },
     ];
     summaryMonthRows = [
       { month: "2026-10", grade_type: "all", test_grade: null, scope_type: "all", attempted_student_count: 890, enrolled_or_attempted_student_count: 1000 },
@@ -478,6 +481,10 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
         { month: "2026-10", grade: null, scope: "all", attemptedStudentCount: 890, enrolledOrAttemptedStudentCount: 1000 },
         { month: "2026-10", grade: 11, scope: "region", attemptedStudentCount: 40, enrolledOrAttemptedStudentCount: null },
       ],
+      subjects: [
+        { quizId: "oct-g11-jee", scope: "all", subject: "Physics", scoreStudentCount: 9, sumScore: 1.8 },
+        { quizId: "oct-g11-jee", scope: "region", subject: "Chemistry", scoreStudentCount: 1, sumScore: 0.25 },
+      ],
     });
   });
 
@@ -490,7 +497,6 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
     expect(papers.params).toEqual({ quizIds: ["nov-g11-jee-a", "nov-g11-jee-b", "nov-g12-neet", "oct-g11-jee", "oct-g12-neet"], region: "South" });
     expect(papers.query).toMatch(/IN UNNEST\(@quizIds\)/);
     expect(papers.query).toMatch(/region = @region/);
-    expect(papers.query).toMatch(/'overall'/);
     expect(months.params).toEqual({ months: ["2026-10", "2026-11"], region: "South" });
     expect(months.query).toMatch(/IN UNNEST\(@months\)/);
     expect(months.query).toMatch(/region = @region/);

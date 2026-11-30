@@ -15,6 +15,8 @@ import {
   NVS_PERFORMANCE_REPORT_RESPONSE,
   NVS_PERFORMANCE_RESPONSE,
   NVS_PERFORMANCE_WEAK_RESPONSE,
+  NVS_PERFORMANCE_COMPARE_YEAR_RESPONSE,
+  NVS_PERFORMANCE_WEAK_COMPARE_RESPONSE,
   NVS_PERFORMANCE_YEAR_STUDENTS_RESPONSE,
 } from "../helpers/nvs-performance-fixtures";
 import {
@@ -1197,6 +1199,80 @@ test.describe("NVS Performance tab", () => {
     // Clear: every row again (Show all stays on).
     await section.getByRole("button", { name: "Clear" }).click();
     expect(await weakSubjectRows(page)).toHaveLength(12);
+  });
+
+  test("All year charts: Compare → All JNVs and JNVs in our region are off by default, add figures under each month and a gist line, and follow the Paper filter", async ({ page }) => {
+    await answerNvsPerformance(page, NVS_PERFORMANCE_COMPARE_YEAR_RESPONSE);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await page.getByRole("group", { name: "Period" }).getByRole("button", { name: "All year" }).click();
+    const compare = page.getByRole("group", { name: "Compare charts" });
+
+    // Off by default; the charts' Compare has no Previous.
+    await expect(compare.getByRole("checkbox")).toHaveCount(2);
+    await expect(compare.getByRole("checkbox", { name: "All JNVs" })).not.toBeChecked();
+    await expect(compare.getByRole("checkbox", { name: "JNVs in our region" })).not.toBeChecked();
+    expect(await yearCharts(page)).toEqual([
+      ["Average score", ["Oct 100%", "Nov 26%"]],
+      ["Accuracy", ["Oct 100%", "Nov 63%"]],
+      ["Attempt rate", ["Oct 100%", "Nov 48%"]],
+      ["Time spent", ["Oct 1m", "Nov 1h 30m"]],
+    ]);
+
+    // By hand (fixture): All JNVs Oct 60%, 90%, 80%, 10m; Nov 46%, 54%, 75%, 1h 33m. West: Nov 20%, 50%, 60%, 1h 15m.
+    await compare.getByRole("checkbox", { name: "All JNVs" }).check();
+    expect(await yearCharts(page)).toEqual([
+      ["Average score", ["Oct 100% All JNVs 60%", "Nov 26% All JNVs 46%"]],
+      ["Accuracy", ["Oct 100% All JNVs 90%", "Nov 63% All JNVs 54%"]],
+      ["Attempt rate", ["Oct 100% All JNVs 80%", "Nov 48% All JNVs 75%"]],
+      ["Time spent", ["Oct 1m All JNVs 10m", "Nov 1h 30m All JNVs 1h 33m"]],
+    ]);
+    const chart = (name: string) => page.getByRole("region", { name });
+    await expect(chart("Average score").getByText("Dashed: All JNVs")).toBeVisible();
+    await expect(chart("Average score").getByText("At or above the all-JNV average in 1 of 2 months")).toBeVisible();
+    await expect(chart("Accuracy").getByText("At or above the all-JNV average in 2 of 2 months")).toBeVisible();
+    await expect(chart("Attempt rate").getByText("At or above the all-JNV average in 1 of 2 months")).toBeVisible();
+    await expect(chart("Time spent").getByText("At or above the all-JNV average in 0 of 2 months")).toBeVisible();
+    await expect(chart("Average score").locator(".nvs-line-allJnvs path[stroke-dasharray='6 4']").first()).toBeAttached();
+
+    // JNVs in our region too: dotted, no October figure (never a zero), 1 of 1 month.
+    await compare.getByRole("checkbox", { name: "JNVs in our region" }).check();
+    expect((await yearCharts(page))[0]).toEqual(["Average score", ["Oct 100% All JNVs 60% Region —", "Nov 26% All JNVs 46% Region 20%"]]);
+    await expect(chart("Average score").getByText("Dashed: All JNVs · Dotted: JNVs in our region")).toBeVisible();
+    await expect(chart("Average score").getByText("At or above the region average in 1 of 1 month")).toBeVisible();
+    await expect(chart("Average score").locator(".nvs-line-region path[stroke-dasharray='2 3']").first()).toBeAttached();
+
+    // The Paper filter: Grade 11 JEE in November is JEE alone — All JNVs 50%, 50%, 80%, 1h 40m.
+    await page.getByLabel("Paper", { exact: true }).first().selectOption({ label: "Grade 11 · JEE" });
+    expect((await yearCharts(page))[1]).toEqual(["Accuracy", ["Oct 100% All JNVs 90% Region —", "Nov 45% All JNVs 50% Region 50%"]]);
+
+    // Unticking All JNVs leaves the region only.
+    await compare.getByRole("checkbox", { name: "All JNVs" }).uncheck();
+    expect((await yearCharts(page))[1]).toEqual(["Accuracy", ["Oct 100% Region —", "Nov 45% Region 50%"]]);
+    await expect(chart("Accuracy").getByText(/all-JNV/)).toHaveCount(0);
+  });
+
+  test("Subjects weak again and again: Compare adds the All JNVs figure under each cell and never changes what is weak", async ({ page }) => {
+    await answerNvsPerformance(page, NVS_PERFORMANCE_WEAK_COMPARE_RESPONSE);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await page.getByRole("group", { name: "Period" }).getByRole("button", { name: "All year" }).click();
+    const section = page.getByRole("region", { name: "Subjects weak again and again" });
+    const compare = section.getByRole("group", { name: "Compare subjects" });
+    const before = await weakSubjectRows(page);
+
+    await expect(compare.getByRole("checkbox", { name: "All JNVs" })).not.toBeChecked();
+    await compare.getByRole("checkbox", { name: "All JNVs" }).check();
+
+    // By hand (fixture): every JNV's Grade 11 JEE Physics — Sep 25%, Oct 7.5% → "8%", Nov none.
+    await expect(section.getByRole("group", { name: "Subjects list" }).getByRole("button", { name: "Weak again and again (5)" })).toHaveAttribute("aria-pressed", "true");
+    const after = await weakSubjectRows(page);
+    expect(after[0]).toBe("Grade 11 · JEE Physics 10% All JNVs 25% 10% All JNVs 8% 50% All JNVs — Under 20% in Sep, Oct");
+    // The same rows, in the same order, with the same verdicts.
+    expect(after.map((row) => row.replace(/ All JNVs (\S+)/g, ""))).toEqual(before);
+
+    await compare.getByRole("checkbox", { name: "All JNVs" }).uncheck();
+    expect(await weakSubjectRows(page)).toEqual(before);
   });
 
   test("Download subjects saves one sheet with every filtered row, not only the first 10", async ({ page }) => {

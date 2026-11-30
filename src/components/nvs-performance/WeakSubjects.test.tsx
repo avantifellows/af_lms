@@ -38,6 +38,23 @@ const JEE = MONTHS.map((month) => paper(month, "JEE", 12));
 const ROUNDING = {
   papers: JEE,
   results: JEE.map((p) => result(p.key, [["Physics", 194, 1000], ["Chemistry", 196, 1000]])),
+  region: "West",
+  comparisons: null,
+};
+
+// Compare (PF-G4): every JNV's Physics on Grade 12 JEE — Sep 30 students, 7.5 → 25%;
+// Oct 10, 3.0 → 30%; November has no row. The region: Sep 2 students, 0.3 → 15%.
+const COMPARED = {
+  ...ROUNDING,
+  comparisons: {
+    papers: [],
+    months: [],
+    subjects: [
+      { quizId: "2026-09-JEE", scope: "all" as const, subject: "Physics", scoreStudentCount: 30, sumScore: 7.5 },
+      { quizId: "2026-10-JEE", scope: "all" as const, subject: "Physics", scoreStudentCount: 10, sumScore: 3 },
+      { quizId: "2026-09-JEE", scope: "region" as const, subject: "Physics", scoreStudentCount: 2, sumScore: 0.3 },
+    ],
+  },
 };
 
 // Twelve Paper Series (Grade 11 · S01 … S12), each with one subject under 20%
@@ -48,6 +65,8 @@ const MANY_PAPERS = Array.from({ length: 12 }, (_, index) => `S${String(index + 
 const MANY = {
   papers: MANY_PAPERS,
   results: MANY_PAPERS.map((p) => result(p.key, [["Physics", 1, 10]])),
+  region: "West",
+  comparisons: null,
 };
 
 const noDownload = vi.fn(async () => {});
@@ -92,5 +111,45 @@ describe("WeakSubjects", () => {
     await userEvent.click(screen.getByRole("button", { name: "Show all (12)" }));
     expect(within(table).getAllByRole("row")).toHaveLength(13);
     expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
+  });
+
+  describe("Compare (PF-G4)", () => {
+    const compare = () => screen.getByRole("group", { name: "Compare subjects" });
+
+    it("is off by default; ticking a group adds its figure under each cell the School has a figure in", async () => {
+      render(<WeakSubjects data={COMPARED} grade="all" onDownload={noDownload} />);
+      const table = screen.getByRole("table", { name: "Subjects weak again and again" });
+      const physics = within(table).getByRole("row", { name: /Physics/ });
+      expect(within(physics).queryByText(/All JNVs/)).toBeNull();
+
+      await userEvent.click(within(compare()).getByRole("checkbox", { name: "All JNVs" }));
+      await userEvent.click(within(compare()).getByRole("checkbox", { name: "JNVs in our region" }));
+
+      // Sep, Oct, Nov cells: School 19% each; All JNVs 25%, 30%, none; region 15%, none, none.
+      expect(within(physics).getAllByText(/^All JNVs /).map((line) => line.textContent)).toEqual(["All JNVs 25%", "All JNVs 30%", "All JNVs —"]);
+      expect(within(physics).getAllByText(/^Region /).map((line) => line.textContent)).toEqual(["Region 15%", "Region —", "Region —"]);
+    });
+
+    it("never changes what counts as weak: the same counts, red cells and verdicts with Compare on", async () => {
+      render(<WeakSubjects data={COMPARED} grade="all" onDownload={noDownload} />);
+      await userEvent.click(within(compare()).getByRole("checkbox", { name: "All JNVs" }));
+
+      expect(screen.getByRole("button", { name: "Weak again and again (1)" })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByRole("button", { name: "All subjects (2)" })).toBeVisible();
+      const table = screen.getByRole("table", { name: "Subjects weak again and again" });
+      const physics = within(table).getByRole("row", { name: /Physics/ });
+      for (const cell of within(physics).getAllByText("19%")) expect(cell).toHaveClass("text-danger");
+      // All JNVs 25%: not red, not the subject's verdict.
+      for (const line of within(physics).getAllByText(/^All JNVs /)) expect(line).not.toHaveClass("text-danger");
+      expect(within(physics).getByText("Under 20% in Sep, Oct, Nov")).toBeVisible();
+    });
+
+    it("says Comparison not available yet when the figures could not be read", async () => {
+      render(<WeakSubjects data={ROUNDING} grade="all" onDownload={noDownload} />);
+      await userEvent.click(within(compare()).getByRole("checkbox", { name: "All JNVs" }));
+
+      expect(screen.getByText("All JNVs: Comparison not available yet")).toBeVisible();
+      expect(screen.queryByText(/^All JNVs \d/)).toBeNull();
+    });
   });
 });

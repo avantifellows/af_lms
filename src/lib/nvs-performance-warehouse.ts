@@ -24,6 +24,7 @@ import type {
   NvsComparisonPaper,
   NvsComparisons,
   NvsComparisonScope,
+  NvsComparisonSubject,
   NvsMeasures,
 } from "@/types/nvs-performance";
 
@@ -424,6 +425,7 @@ const NVS_SUMMARY = {
 
 interface SummaryPaperRow {
   quiz_id: string;
+  section: string | null;
   scope_type: string;
   score_student_count: unknown;
   sum_score: unknown;
@@ -447,14 +449,20 @@ interface SummaryMonthRow {
 const scopeOf = (value: string): NvsComparisonScope => (value === "region" ? "region" : "all");
 
 /**
- * Each quiz id's pooled overall sums for every JNV and for the School's
- * region (none when the region is null). Throws when the table can't be read.
+ * Each quiz id's pooled sums for every JNV and for the School's region (none
+ * when the region is null): the overall section's (tiles and charts) and
+ * each subject section's score (Subjects weak again and again, #598). Throws
+ * when the table can't be read.
  */
-async function readSummaryPapers(quizIds: string[], region: string | null): Promise<NvsComparisonPaper[]> {
+async function readSummaryPapers(
+  quizIds: string[],
+  region: string | null,
+): Promise<{ papers: NvsComparisonPaper[]; subjects: NvsComparisonSubject[] }> {
   const t = NVS_SUMMARY.papers;
   const [rows] = await getBigQueryClient().query({
     query: `
       SELECT CAST(${t.quizId} AS STRING) AS quiz_id,
+             TRIM(${t.section}) AS section,
              ${t.scopeType} AS scope_type,
              ${t.scoreStudentCount} AS score_student_count,
              ${t.sumScore} AS sum_score,
@@ -466,13 +474,23 @@ async function readSummaryPapers(quizIds: string[], region: string | null): Prom
              ${t.sumTimeSpentSeconds} AS sum_time_spent_seconds
         FROM ${t.table}
        WHERE CAST(${t.quizId} AS STRING) IN UNNEST(@quizIds)
-         AND LOWER(TRIM(${t.section})) = '${t.overallSection}'
+         AND ${t.section} IS NOT NULL
          AND (${t.scopeType} = 'all' OR (${t.scopeType} = 'region' AND ${t.region} = @region))
     `,
     params: { quizIds, region },
     types: { quizIds: ["STRING"], region: "STRING" },
   });
-  return (rows as SummaryPaperRow[]).map((row) => ({
+  const isOverallSection = (row: SummaryPaperRow) => String(row.section ?? "").trim().toLowerCase() === t.overallSection;
+  const subjects = (rows as SummaryPaperRow[])
+    .filter((row) => !isOverallSection(row))
+    .map((row) => ({
+      quizId: String(row.quiz_id),
+      scope: scopeOf(row.scope_type),
+      subject: String(row.section ?? "").trim(),
+      scoreStudentCount: toNumber(row.score_student_count) ?? 0,
+      sumScore: toNumber(row.sum_score) ?? 0,
+    }));
+  const papers = (rows as SummaryPaperRow[]).filter(isOverallSection).map((row) => ({
     quizId: String(row.quiz_id),
     scope: scopeOf(row.scope_type),
     scoreStudentCount: toNumber(row.score_student_count) ?? 0,
@@ -484,6 +502,7 @@ async function readSummaryPapers(quizIds: string[], region: string | null): Prom
     timeStudentCount: toNumber(row.time_student_count) ?? 0,
     sumTimeSpentSeconds: toNumber(row.sum_time_spent_seconds) ?? 0,
   }));
+  return { papers, subjects };
 }
 
 /**
@@ -517,7 +536,7 @@ async function readSummaryMonths(months: string[], region: string | null): Promi
   }));
 }
 
-const cachedSummaryPapers = ttlCache<NvsComparisonPaper[]>(60 * 1000);
+const cachedSummaryPapers = ttlCache<{ papers: NvsComparisonPaper[]; subjects: NvsComparisonSubject[] }>(60 * 1000);
 const cachedSummaryMonths = ttlCache<NvsComparisonMonth[]>(60 * 1000);
 
 /**
@@ -528,11 +547,11 @@ const cachedSummaryMonths = ttlCache<NvsComparisonMonth[]>(60 * 1000);
 export async function readComparisons(quizIds: string[], months: string[], region: string | null): Promise<NvsComparisons> {
   const quizzes = sortedUnique(quizIds);
   const monthList = sortedUnique(months);
-  if (quizzes.length === 0) return { papers: [], months: [] };
+  if (quizzes.length === 0) return { papers: [], months: [], subjects: [] };
   const regionKey = JSON.stringify(region);
-  const [papers, monthRows] = await Promise.all([
+  const [{ papers, subjects }, monthRows] = await Promise.all([
     cachedSummaryPapers(`${regionKey}:${digest(quizzes)}`, () => readSummaryPapers(quizzes, region)),
     cachedSummaryMonths(`${regionKey}:${digest(monthList)}`, () => readSummaryMonths(monthList, region)),
   ]);
-  return { papers, months: monthRows };
+  return { papers, months: monthRows, subjects };
 }

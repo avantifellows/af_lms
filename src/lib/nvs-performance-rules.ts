@@ -490,6 +490,91 @@ export function yearChartMonths(
   });
 }
 
+/** One month of a comparison line on the All year charts (PF-F3); point null = no point (the line breaks). */
+export interface NvsYearChartGroupMonth {
+  /** `YYYY-MM`. */
+  month: string;
+  point: NvsReportFigures | null;
+}
+
+/** One of the four All year charts. */
+export type NvsChartFigure = "score" | "accuracy" | "attemptRate" | "timeSpent";
+
+const CHART_FIGURES: NvsChartFigure[] = ["score", "accuracy", "attemptRate", "timeSpent"];
+
+/**
+ * Compare → All JNVs (`all`) or JNVs in our region (`region`) on the All year
+ * charts (PF-F3), month by month in the same months as `yearChartMonths`:
+ * the group pooled over the same Papers as the School's point (the filtered
+ * set's Papers with results that month; sums and counts added first). A
+ * figure is there only where the School's own figure is, so the lines break
+ * at the same months, and a month the group has no students for is no point,
+ * never a zero. Null when the figures couldn't be read, or for the region
+ * when the School has none. Only adds lines: never changes a figure or tag.
+ */
+export function yearChartComparison(
+  data: Pick<NvsPerformanceResponse, "papers" | "results" | "comparisons" | "region">,
+  grade: NvsGradeFilter,
+  paperFilter: NvsYearPaperFilter,
+  scope: NvsComparisonScope,
+): NvsYearChartGroupMonth[] | null {
+  const comparisons = comparisonsFor(data, scope);
+  if (comparisons == null) return null;
+  const inFilter = (paper: NvsPerformancePaper) =>
+    inGrade(paper.grade, grade) && (paperFilter === "all" || paper.seriesKey === paperFilter);
+  return yearChartMonths(data, grade, paperFilter).map(({ month, point: school }) => {
+    if (school == null) return { month, point: null };
+    const held = data.papers.filter((paper) => paper.month === month && inFilter(paper) && hasResults(paper));
+    const pooled = pooledFigures(comparisons, quizIdsOf(held), scope);
+    const point = Object.fromEntries(
+      CHART_FIGURES.map((figure) => [figure, school[figure] == null ? null : pooled[figure]]),
+    ) as NvsReportFigures;
+    return { month, point: CHART_FIGURES.every((figure) => point[figure] == null) ? null : point };
+  });
+}
+
+/** A chart figure as shown: whole percentage points, or whole minutes (as `percentText` / `durationText` round). */
+function shownFigure(figure: NvsChartFigure, value: number): number {
+  return figure === "timeSpent" ? Math.floor(value / 60) : Math.round(value * 100);
+}
+
+/** The gist under a compared chart: in how many of the months with both figures the School is at or above the group. */
+export interface NvsYearChartGist {
+  atOrAbove: number;
+  months: number;
+}
+
+/**
+ * The gist line of a compared chart (PF-F3): of the months where both the
+ * School and the group have the figure, those where the School is at or above
+ * the group, compared on the figures as shown (rounded), so the line agrees
+ * with the text under each month.
+ */
+export function yearChartGist(
+  school: NvsYearChartMonth[],
+  group: NvsYearChartGroupMonth[],
+  figure: NvsChartFigure,
+): NvsYearChartGist {
+  const groupByMonth = new Map(group.map((entry) => [entry.month, entry.point?.[figure] ?? null]));
+  let atOrAbove = 0;
+  let months = 0;
+  for (const entry of school) {
+    const ours = entry.point?.[figure] ?? null;
+    const theirs = groupByMonth.get(entry.month) ?? null;
+    if (ours == null || theirs == null || !Number.isFinite(ours) || !Number.isFinite(theirs)) continue;
+    months += 1;
+    if (shownFigure(figure, ours) >= shownFigure(figure, theirs)) atOrAbove += 1;
+  }
+  return { atOrAbove, months };
+}
+
+/** "At or above the all-JNV average in 3 of 5 months"; null when no month has both figures. */
+export function yearChartGistText(scope: NvsComparisonScope, gist: NvsYearChartGist): string | null {
+  if (gist.months === 0) return null;
+  const group = scope === "all" ? "all-JNV" : "region";
+  return `At or above the ${group} average in ${gist.atOrAbove} of ${gist.months} ${gist.months === 1 ? "month" : "months"}`;
+}
+
 /** The whole-school month tiles (PF-B1). Shares are fractions (0.26 = 26%); time in seconds; null = no value. */
 export interface NvsMonthTiles {
   /** Students with a result on any of the month's Papers (opened, submitted or not). */
@@ -1556,6 +1641,43 @@ export function weakSubjects(data: Pick<NvsPerformanceResponse, "papers" | "resu
     (a, b) => weakCount(b) - weakCount(a) || a.grade - b.grade || a.label.localeCompare(b.label),
   );
   return { months, rows: ordered.flatMap((group) => group.rows) };
+}
+
+const subjectName = (subject: string) => subject.trim().toLowerCase();
+
+/**
+ * Compare → All JNVs (`all`) or JNVs in our region (`region`) on Subjects
+ * weak again and again (PF-G4): for each row (by key), a figure per cell —
+ * the group's pooled score in that subject on the same sitting (its sessions'
+ * sums and counts added first) — only under cells where the School has a
+ * figure; null otherwise, or when the group has no students. Null when the
+ * figures couldn't be read, or for the region when the School has none. Only
+ * adds figures: weakness and the Last 3 sittings verdict never change.
+ */
+export function weakSubjectComparison(
+  data: Pick<NvsPerformanceResponse, "papers" | "comparisons" | "region">,
+  rows: NvsWeakSubjectRow[],
+  scope: NvsComparisonScope,
+): Map<string, (number | null)[]> | null {
+  const comparisons = comparisonsFor(data, scope);
+  if (comparisons == null) return null;
+  const sittingOf = new Map(data.papers.filter(hasResults).map((paper) => [`${paper.seriesKey}|${paper.month}`, paper]));
+  const figure = (seriesKey: string, month: string, subject: string): number | null => {
+    const paper = sittingOf.get(`${seriesKey}|${month}`);
+    if (paper == null) return null;
+    const quizIds = quizIdsOf([paper]);
+    let sum = 0;
+    let count = 0;
+    for (const row of comparisons.subjects) {
+      if (row.scope !== scope || !quizIds.has(row.quizId) || subjectName(row.subject) !== subjectName(subject)) continue;
+      sum += row.sumScore;
+      count += row.scoreStudentCount;
+    }
+    return pooledMean(sum, count);
+  };
+  return new Map(
+    rows.map((row) => [row.key, row.cells.map((cell) => (cell.score == null ? null : figure(row.seriesKey, cell.month, row.subject)))]),
+  );
 }
 
 /** A row's Last 3 sittings verdict (PF-G2): "Under 20% in Sep, Oct"; "Not under 20%"; "Not enough sittings". */

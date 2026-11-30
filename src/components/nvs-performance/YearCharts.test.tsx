@@ -65,3 +65,70 @@ describe("YearCharts", () => {
     expect(screen.getByText("Papers held: Jul 2 · Sep 1")).toBeInTheDocument();
   });
 });
+
+describe("YearCharts with Compare (PF-F3)", () => {
+  // All JNVs: July 25% (School 30%), September 50% (School has no score), every figure under the School's.
+  // JNVs in our region: September only.
+  const ALL_JNVS = {
+    key: "allJnvs" as const,
+    scope: "all" as const,
+    months: [
+      { month: "2026-07", point: { score: 0.25, accuracy: 0.6, attemptRate: 0.5, timeSpent: 3000 } },
+      { month: "2026-08", point: null },
+      { month: "2026-09", point: { score: null, accuracy: 0.9, attemptRate: 0.6, timeSpent: 6600 } },
+    ],
+  };
+  const REGION = {
+    key: "region" as const,
+    scope: "region" as const,
+    months: [
+      { month: "2026-07", point: null },
+      { month: "2026-08", point: null },
+      { month: "2026-09", point: { score: null, accuracy: 0.7, attemptRate: 0.625, timeSpent: 6000 } },
+    ],
+  };
+
+  it("adds each group's figure under the School's, for the months the School has a point", () => {
+    render(<YearCharts months={MONTHS} comparisons={[ALL_JNVS, REGION]} />);
+
+    expect(pointTexts("Average score")).toEqual([["Jul", "30%", "All JNVs 25%", "Region —"]]);
+    expect(pointTexts("Accuracy")).toEqual([
+      ["Jul", "58%", "All JNVs 60%", "Region —"],
+      ["Sep", "80%", "All JNVs 90%", "Region 70%"],
+    ]);
+  });
+
+  it("says in how many months the School is at or above each group", () => {
+    render(<YearCharts months={MONTHS} comparisons={[ALL_JNVS, REGION]} />);
+
+    const accuracy = screen.getByRole("region", { name: "Accuracy" });
+    // Jul 58% < 60%, Sep 80% < 90%: 0 of 2. Region: Sep 80% ≥ 70%: 1 of 1.
+    expect(within(accuracy).getByText("At or above the all-JNV average in 0 of 2 months")).toBeVisible();
+    expect(within(accuracy).getByText("At or above the region average in 1 of 1 month")).toBeVisible();
+    const time = screen.getByRole("region", { name: "Time spent" });
+    // Jul 1h 0m ≥ 50m, Sep 1h 40m < 1h 50m: 1 of 2. Region: Sep 1h 40m = 1h 40m: 1 of 1.
+    expect(within(time).getByText("At or above the all-JNV average in 1 of 2 months")).toBeVisible();
+    expect(within(time).getByText("At or above the region average in 1 of 1 month")).toBeVisible();
+  });
+
+  it("draws All JNVs dashed and JNVs in our region dotted, and names them", () => {
+    render(<YearCharts months={MONTHS} comparisons={[ALL_JNVS, REGION]} />);
+
+    const chart = screen.getByRole("region", { name: "Accuracy" });
+    const drawing = chart.querySelector("[data-chart-drawing]")!;
+    expect(drawing.querySelector('.nvs-line-allJnvs path[stroke-dasharray="6 4"]')).not.toBeNull();
+    expect(drawing.querySelector('.nvs-line-region path[stroke-dasharray="2 3"]')).not.toBeNull();
+    expect(within(chart).getByText("Dashed: All JNVs · Dotted: JNVs in our region")).toBeVisible();
+  });
+
+  it("says Comparison not available yet when the group's figures could not be read", () => {
+    render(<YearCharts months={MONTHS} comparisons={[{ ...ALL_JNVS, months: null }]} />);
+
+    const chart = screen.getByRole("region", { name: "Accuracy" });
+    expect(within(chart).getByText("All JNVs: Comparison not available yet")).toBeVisible();
+    expect(pointTexts("Accuracy")).toEqual([
+      ["Jul", "58%"],
+      ["Sep", "80%"],
+    ]);
+  });
+});

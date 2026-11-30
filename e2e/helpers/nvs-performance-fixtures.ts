@@ -97,6 +97,7 @@ export const NVS_COMPARISONS: NvsComparisons = {
     { month: "2026-11", grade: 11, scope: "all", attemptedStudentCount: 450, enrolledOrAttemptedStudentCount: 500 },
     { month: "2026-11", grade: null, scope: "region", attemptedStudentCount: 70, enrolledOrAttemptedStudentCount: 80 },
   ],
+  subjects: [],
 };
 
 /**
@@ -302,6 +303,40 @@ export const NVS_PERFORMANCE_WEAK_RESPONSE: NvsPerformanceResponse = {
   ...NVS_PERFORMANCE_RESPONSE,
   papers: WEAK_SERIES.flatMap((entry) => entry.papers).sort((a, b) => a.month.localeCompare(b.month)),
   results: WEAK_SERIES.flatMap((entry) => entry.results),
+};
+
+/**
+ * Compare on the All year charts (#598, PF-F3): NVS_PERFORMANCE_RESPONSE plus
+ * every JNV's October JEE, 10 students: score 6.0 / 10 = 60%, accuracy 9 / 10
+ * = 90%, attempt rate 8 / 10 = 80%, time 6000 / 10 = 600 s = 10m. November as
+ * in NVS_COMPARISONS (All JNVs 46%, 54%, 75%, 1h 33m; Grade 11 JEE 50%, 50%,
+ * 80%, 1h 40m; West, JEE only: 20%, 50%, 60%, 1h 15m; no October).
+ * Against the School (Oct 100%, 100%, 100%, 1m; Nov 26%, 63%, 48%, 1h 30m):
+ * at or above All JNVs — score 1 of 2 (Oct), accuracy 2 of 2, attempt rate 1
+ * of 2 (Oct), time 0 of 2; at or above West — score 1 of 1 (Nov 26% ≥ 20%).
+ */
+export const NVS_PERFORMANCE_COMPARE_YEAR_RESPONSE: NvsPerformanceResponse = {
+  ...NVS_PERFORMANCE_RESPONSE,
+  comparisons: {
+    ...NVS_COMPARISONS,
+    papers: [...NVS_COMPARISONS.papers, pooled(OCT_JEE.sessions[0].quizId, "all", [10, 6.0], [10, 9.0], [10, 8.0], [10, 6000])],
+  },
+};
+
+/**
+ * Compare on Subjects weak again and again (#598, PF-G4): every JNV's Physics
+ * on Grade 11 JEE in September, 20 students, sum 5 → 25%; in October 4
+ * students, sum 0.3 → 7.5% → "8%"; nothing for November or the region.
+ */
+export const NVS_PERFORMANCE_WEAK_COMPARE_RESPONSE: NvsPerformanceResponse = {
+  ...NVS_PERFORMANCE_WEAK_RESPONSE,
+  comparisons: {
+    ...NVS_COMPARISONS,
+    subjects: [
+      { quizId: "2026-09-g11-jee", scope: "all", subject: "Physics", scoreStudentCount: 20, sumScore: 5 },
+      { quizId: "2026-10-g11-jee", scope: "all", subject: "Physics", scoreStudentCount: 4, sumScore: 0.3 },
+    ],
+  },
 };
 
 const YEAR_JEE = WEAK_MONTHS.map((month) => paper(month, "JEE", 12, "results"));

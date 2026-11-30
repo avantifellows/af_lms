@@ -180,10 +180,25 @@ export interface NvsComparisonMonth {
   enrolledOrAttemptedStudentCount: number | null;
 }
 
+/**
+ * One quiz id's pooled score in one subject over a comparison group's JNV NVS
+ * students who opened it, from the nightly summary table's subject sections
+ * (#598, Subjects weak again and again). Mean = `sumScore ÷ scoreStudentCount`.
+ */
+export interface NvsComparisonSubject {
+  quizId: string;
+  scope: NvsComparisonScope;
+  /** The section name as the warehouse holds it (trimmed), such as "Physics". */
+  subject: string;
+  scoreStudentCount: number;
+  sumScore: number;
+}
+
 /** The all-JNV and School-region figures for the year's Papers. */
 export interface NvsComparisons {
   papers: NvsComparisonPaper[];
   months: NvsComparisonMonth[];
+  subjects: NvsComparisonSubject[];
 }
 
 /** `GET /api/school/[udise]/nvs-performance` */
