@@ -35,14 +35,14 @@ export type TileComparison<T> =
   | { label: string; group: GroupFigures | null };
 
 /** Compare → Previous on the whole-school tiles: last month with results, or "No earlier month". */
-export function previousMonthComparison(previous: NvsPreviousMonth | null): TileComparison<NvsMonthTiles> {
+function previousMonthComparison(previous: NvsPreviousMonth | null): TileComparison<NvsMonthTiles> {
   return previous == null
     ? { label: "Previous", none: "No earlier month" }
     : { label: `Previous (${monthName(previous.month)})`, tiles: previous.tiles };
 }
 
 /** Compare → Previous on a Paper's tiles: its previous sitting, or "First sitting". */
-export function previousSittingComparison(previous: NvsPreviousSitting | null): TileComparison<NvsPaperTiles> {
+function previousSittingComparison(previous: NvsPreviousSitting | null): TileComparison<NvsPaperTiles> {
   return previous == null
     ? { label: "Previous", none: "First sitting" }
     : { label: `Previous (${monthName(previous.month)})`, tiles: previous.tiles };

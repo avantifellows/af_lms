@@ -13,11 +13,23 @@
 // rows on screen (tab, filters, search and sort; every row) as Students,
 // Students + subjects and Students + chapters. Every number and tag comes
 // from the rules module; this component only formats.
-import { Fragment, useId, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 
+import {
+  examField,
+  FilteredLine,
+  FilterRow,
+  paperField,
+  searchField,
+  StudentNameCell,
+  stillOffered,
+  Toggle,
+  toggled,
+  ViewButtons,
+} from "@/components/nvs-performance/ListControls";
 import SheetsDownload from "@/components/nvs-performance/SheetsDownload";
-import SortableTable, { sortedBy, useTableSort, type SortableColumn } from "@/components/nvs-performance/SortableTable";
-import { Badge, Button, Card, Input, Select } from "@/components/ui";
+import SortableTable, { AccuracyHelp, SortHelp, sortedBy, useTableSort, type SortableColumn } from "@/components/nvs-performance/SortableTable";
+import { Badge, Card } from "@/components/ui";
 import {
   durationText,
   filterStudentRows,
@@ -66,27 +78,6 @@ function Notes({ row }: { row: NvsStudentRow }) {
         </Badge>
       ))}
     </span>
-  );
-}
-
-function StudentName({ row }: { row: NvsStudentRow }) {
-  return (
-    <>
-      <span className="block">{row.name}</span>
-      <span className="block font-mono text-xs font-normal text-text-muted">{row.studentId ?? "—"}</span>
-    </>
-  );
-}
-
-/** An open / closed toggle around a row's name. */
-function Toggle({ open, onClick, children }: { open: boolean; onClick: () => void; children: ReactNode }) {
-  return (
-    <button type="button" aria-expanded={open} onClick={onClick} className="inline-flex items-start gap-1 text-left hover:text-accent">
-      <span aria-hidden="true" className="w-3 shrink-0 text-text-muted">
-        {open ? "▾" : "▸"}
-      </span>
-      <span>{children}</span>
-    </button>
   );
 }
 
@@ -171,8 +162,6 @@ function StudentCard({ row, columns, opened }: { row: NvsStudentRow; columns: So
   );
 }
 
-const EXAM_LABEL = (exam: string) => (exam === "not_set" ? "Not set" : exam);
-
 function Filters({
   rows,
   filters,
@@ -183,53 +172,14 @@ function Filters({
   onChange: (filters: NvsStudentFilters) => void;
 }) {
   const options = studentFilterOptions(rows);
-  const id = useId();
-  const labelClass = "block text-xs font-medium text-text-secondary";
   return (
-    <div className="grid gap-3 sm:grid-cols-3">
-      <div className="space-y-1">
-        <label htmlFor={`${id}-exam`} className={labelClass}>
-          Exam preparing for
-        </label>
-        <Select
-          id={`${id}-exam`}
-          value={filters.exam}
-          onChange={(event) => onChange({ ...filters, exam: event.target.value as NvsStudentFilters["exam"] })}
-        >
-          <option value="all">All</option>
-          {options.exams.map((exam) => (
-            <option key={exam} value={exam}>
-              {EXAM_LABEL(exam)}
-            </option>
-          ))}
-        </Select>
-      </div>
-      <div className="space-y-1">
-        <label htmlFor={`${id}-paper`} className={labelClass}>
-          Paper
-        </label>
-        <Select id={`${id}-paper`} value={filters.paperKey} onChange={(event) => onChange({ ...filters, paperKey: event.target.value })}>
-          <option value="all">All</option>
-          {options.papers.map((paper) => (
-            <option key={paper.key} value={paper.key}>
-              {paper.label}
-            </option>
-          ))}
-        </Select>
-      </div>
-      <div className="space-y-1">
-        <label htmlFor={`${id}-search`} className={labelClass}>
-          Search name or student ID
-        </label>
-        <Input
-          id={`${id}-search`}
-          type="search"
-          placeholder="Name or student ID"
-          value={filters.search}
-          onChange={(event) => onChange({ ...filters, search: event.target.value })}
-        />
-      </div>
-    </div>
+    <FilterRow
+      fields={[
+        examField(filters.exam, options.exams, (exam) => onChange({ ...filters, exam: exam as NvsStudentFilters["exam"] })),
+        paperField(filters.paperKey, options.papers, (paperKey) => onChange({ ...filters, paperKey })),
+        searchField(filters.search, (search) => onChange({ ...filters, search })),
+      ]}
+    />
   );
 }
 
@@ -237,17 +187,11 @@ function Filters({
 function effectiveFilters(rows: NvsStudentRow[], filters: NvsStudentFilters): NvsStudentFilters {
   const options = studentFilterOptions(rows);
   return {
-    exam: filters.exam === "all" || options.exams.includes(filters.exam) ? filters.exam : "all",
-    paperKey: filters.paperKey === "all" || options.papers.some((paper) => paper.key === filters.paperKey) ? filters.paperKey : "all",
+    exam: stillOffered(filters.exam, options.exams),
+    paperKey: stillOffered(filters.paperKey, options.papers.map((paper) => paper.key)),
     search: filters.search,
   };
 }
-
-const toggled = (set: Set<string>, key: string) => {
-  const next = new Set(set);
-  if (!next.delete(key)) next.add(key);
-  return next;
-};
 
 /**
  * One tab's table, its sort and what is open (a tab opens fresh, in its own
@@ -277,14 +221,14 @@ function StudentsTable({
     [data.results],
   );
   const canOpen = (row: NvsStudentRow) => !row.absent && openable.has(`${row.userId}|${row.paperKey}`);
-  const studentCell = (row: NvsStudentRow) =>
-    canOpen(row) ? (
-      <Toggle open={openRows.has(row.key)} onClick={() => setOpenRows((current) => toggled(current, row.key))}>
-        <StudentName row={row} />
-      </Toggle>
-    ) : (
-      <StudentName row={row} />
-    );
+  const studentCell = (row: NvsStudentRow) => (
+    <StudentNameCell
+      row={row}
+      canOpen={canOpen(row)}
+      open={openRows.has(row.key)}
+      onToggle={() => setOpenRows((current) => toggled(current, row.key))}
+    />
+  );
   const columns = columnsFor(placement, studentCell);
   const groupOf = (row: NvsStudentRow) => (row.absent ? "absent" : "attempted");
   const subjectsOf = (row: NvsStudentRow) => (openRows.has(row.key) ? studentSubjectRows(data, detail, row) : []);
@@ -368,14 +312,14 @@ function StudentsTable({
             <p>One row per student per paper. A student who sat two papers has a row for each.</p>
             <p><strong>Marks</strong>: marks scored of the paper&apos;s maximum. <strong>Score</strong>: marks ÷ the paper&apos;s maximum marks; negative marks count. Red when below the class average.</p>
             <p><strong>Class avg</strong>: the average score of the students at this school who attempted the paper (or, on a subject or chapter row, that subject or chapter).</p>
-            <p><strong>Accuracy</strong>: correct answers ÷ questions attempted. <strong>Attempt rate</strong>: questions attempted ÷ questions on the paper.</p>
+            <AccuracyHelp />
             <p><strong>Time spent</strong>: time on the paper; amber when under 90 minutes.</p>
             <p>
               <strong>Notes</strong>: Struggled (scored 0 or less), Under 90 min, Not submitted (opened the paper but didn&apos;t submit it; see Test Attendance)
               {placement === "school" && ", Absent (enrolled this month but attempted no paper; always at the bottom)"}.
             </p>
             <p>Click a student to see their subjects, and a subject to see its chapters, in the order of the paper. Papers without chapters have no chapter rows.</p>
-            <p>Click a column heading to sort: high to low first, then low to high.</p>
+            <SortHelp />
           </>
         }
       />
@@ -409,23 +353,7 @@ export default function StudentsList({
   return (
     <Card elevation="sm" className="space-y-3 p-4">
       <h3 className="text-sm font-bold text-text-primary">Students</h3>
-      <div role="group" aria-label="Students list" className="inline-flex flex-wrap gap-1">
-        {TABS.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            aria-pressed={tab === option.value}
-            onClick={() => setTab(option.value)}
-            className={`min-h-[44px] rounded-md border px-3 text-xs font-bold transition-colors ${
-              tab === option.value
-                ? "border-accent bg-accent text-text-on-accent"
-                : "border-border text-text-secondary hover:bg-hover-bg hover:text-text-primary"
-            }`}
-          >
-            {option.label} ({counts[option.value]})
-          </button>
-        ))}
-      </div>
+      <ViewButtons label="Students list" options={TABS} value={tab} counts={counts} onChange={setTab} />
       <p className="text-sm text-text-secondary">
         Struggled: opened the paper and scored 0 or less, submitted or not. Under 90 min: spent under 90 minutes on the paper.
       </p>
@@ -433,14 +361,7 @@ export default function StudentsList({
       {placement === "school" && (
         <>
           <Filters rows={rows} filters={filters} onChange={setChosen} />
-          {filtered && (
-            <div className="flex flex-wrap items-center gap-3 text-sm text-text-secondary">
-              <span>{`Showing ${shown.length} of ${counts[tab]}`}</span>
-              <Button variant="secondary" onClick={() => setChosen(NO_STUDENT_FILTERS)}>
-                Clear
-              </Button>
-            </div>
-          )}
+          {filtered && <FilteredLine shown={shown.length} total={counts[tab]} onClear={() => setChosen(NO_STUDENT_FILTERS)} />}
         </>
       )}
 

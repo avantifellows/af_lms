@@ -27,7 +27,7 @@ const NOV = paper("2026-11", "JEE", "results");
 const YEAR: NvsPerformanceResponse = {
   papers: [OCT, NOV],
   enrolled: [],
-  students: [],
+  students: [{ userId: "a", name: "Asha", studentId: "S-1", grade: 11, examPreparingFor: null }],
   results: [
     { userId: "a", paperKey: OCT.key, quizId: "q", submitted: true, overall: { marks: 10, maxMarks: 100, correct: 1, attempted: 2, questions: 4, timeSpent: 60 }, subjects: [] },
     { userId: "a", paperKey: NOV.key, quizId: "q", submitted: true, overall: { marks: 10, maxMarks: 100, correct: 1, attempted: 2, questions: 4, timeSpent: 60 }, subjects: [] },
@@ -120,5 +120,40 @@ describe("NvsPerformanceTab — month detail", () => {
 
     expect(await within(jeeRow()).findByText("1 of 1")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
+
+describe("NvsPerformanceTab — views", () => {
+  it("opens a Paper's page from By paper, with its month's detail, and goes back", async () => {
+    const user = userEvent.setup();
+    render(<NvsPerformanceTab schoolUdise="S1" schoolCode="14042" />);
+    await within(await screen.findByRole("table", { name: "By paper" })).findByText("1 of 1");
+
+    await user.click(within(jeeRow()).getByRole("button", { name: "Open" }));
+
+    expect(screen.getByRole("heading", { name: "Grade 11 · JEE" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Download for teachers" })).toBeInTheDocument();
+    expect(monthCalls("2026-11")).toBe(1);
+
+    await user.click(screen.getByRole("button", { name: "← Back to whole school" }));
+    expect(screen.getByRole("table", { name: "By paper" })).toBeInTheDocument();
+  });
+
+  it("opens a student's report from All year, and goes back to the year", async () => {
+    const user = userEvent.setup();
+    render(<NvsPerformanceTab schoolUdise="S1" schoolCode="14042" />);
+    await screen.findByRole("table", { name: "By paper" });
+
+    await user.click(within(screen.getByRole("group", { name: "Period" })).getByRole("button", { name: "All year" }));
+    const list = screen.getByRole("region", { name: "Students over the year" });
+    await user.click(within(list).getByRole("button", { name: /^All students/ }));
+    await user.click(within(list).getAllByRole("button", { name: "Open report: Asha, Grade 11 · JEE" })[0]);
+
+    expect(screen.getByRole("heading", { name: "Asha" })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Period" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "← Back to All year" }));
+    expect(screen.queryByRole("heading", { name: "Asha" })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: "Period" })).getByRole("button", { name: "All year" })).toHaveAttribute("aria-pressed", "true");
   });
 });

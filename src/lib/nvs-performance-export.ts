@@ -8,7 +8,7 @@
 
 import { saveBlob } from "@/lib/file-download";
 import type { NvsSheet } from "@/lib/nvs-performance-rules";
-import { excelSheetName } from "@/lib/test-attendance-export";
+import { addWorksheet, excelSheetName } from "@/lib/test-attendance-export";
 
 const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
@@ -16,15 +16,7 @@ const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.s
 export async function nvsWorkbook(sheets: NvsSheet[]): Promise<ArrayBuffer> {
   const { default: ExcelJS } = await import("exceljs");
   const workbook = new ExcelJS.Workbook();
-  for (const sheet of sheets) {
-    const worksheet = workbook.addWorksheet(excelSheetName(sheet.name), { views: [{ state: "frozen", ySplit: 1 }] });
-    worksheet.addRow(sheet.header);
-    sheet.rows.forEach((values) => worksheet.addRow(values));
-    worksheet.getRow(1).font = { bold: true };
-    worksheet.columns.forEach((column, index) => {
-      column.width = index === 0 ? 28 : 16;
-    });
-  }
+  for (const sheet of sheets) addWorksheet(workbook, excelSheetName(sheet.name), sheet, (index) => index === 0);
   return workbook.xlsx.writeBuffer();
 }
 

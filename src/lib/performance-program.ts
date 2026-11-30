@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { authorizeSchoolAccess } from "@/lib/api-auth";
 import {
   PMU_PROGRAM_ID,
   PROGRAM_ID_TO_LABEL,
@@ -44,6 +45,37 @@ export function resolvePerformanceProgram(
     return { ok: true, program: NVS_PROGRAM };
   }
   return accessDenied();
+}
+
+type AuthorizedSchool = Extract<Awaited<ReturnType<typeof authorizeSchoolAccess>>, { authorized: true }>;
+
+export type PerformanceRead =
+  | { ok: true; auth: AuthorizedSchool; url: URL; program: string | undefined }
+  | { ok: false; response: NextResponse };
+
+/**
+ * The gate every Performance read starts with: Performance access to the
+ * School, then the program pin above on the `program` query param.
+ */
+export async function authorizePerformanceRead(request: Request, udise: string): Promise<PerformanceRead> {
+  const auth = await authorizeSchoolAccess(udise, { feature: "performance" });
+  if (!auth.authorized) return { ok: false, response: auth.response };
+  const url = new URL(request.url);
+  const pinned = resolvePerformanceProgram(auth.permission, url.searchParams.get("program") || undefined);
+  if (!pinned.ok) return pinned;
+  return { ok: true, auth, url, program: pinned.program };
+}
+
+/** A Performance GET handler: the gate above, then `handler` with what it let through. */
+export function withPerformanceRead(
+  handler: (read: Extract<PerformanceRead, { ok: true }>, udise: string) => Promise<NextResponse>,
+): (request: Request, context: { params: Promise<{ udise: string }> }) => Promise<NextResponse> {
+  return async (request, { params }) => {
+    const { udise } = await params;
+    const read = await authorizePerformanceRead(request, udise);
+    if (!read.ok) return read.response;
+    return handler(read, udise);
+  };
 }
 
 /**

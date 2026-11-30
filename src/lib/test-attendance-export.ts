@@ -10,6 +10,8 @@ import type {
   MonthListFilter,
   TestAttendanceResponse,
 } from "@/types/test-attendance";
+import type { Workbook } from "exceljs";
+
 import { saveBlob } from "@/lib/file-download";
 import {
   allYearColumns,
@@ -134,14 +136,28 @@ const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.s
 export async function testAttendanceWorkbook(sheet: TestAttendanceSheet): Promise<ArrayBuffer> {
   const { default: ExcelJS } = await import("exceljs");
   const workbook = new ExcelJS.Workbook();
-  const worksheet = workbook.addWorksheet(sheet.name, { views: [{ state: "frozen", ySplit: 1 }] });
+  addWorksheet(workbook, sheet.name, sheet, (index) => index === 0 || index === sheet.header.length - 1);
+  return workbook.xlsx.writeBuffer();
+}
+
+/**
+ * Adds one worksheet: the header row bold and frozen at the top, then the
+ * rows; the columns `wide` picks 28 wide, the rest 16. Shared with the NVS
+ * Performance downloads.
+ */
+export function addWorksheet(
+  workbook: Workbook,
+  name: string,
+  sheet: { header: string[]; rows: (string | number)[][] },
+  wide: (index: number) => boolean,
+): void {
+  const worksheet = workbook.addWorksheet(name, { views: [{ state: "frozen", ySplit: 1 }] });
   worksheet.addRow(sheet.header);
   sheet.rows.forEach((values) => worksheet.addRow(values));
   worksheet.getRow(1).font = { bold: true };
   worksheet.columns.forEach((column, index) => {
-    column.width = index === 0 || index === sheet.header.length - 1 ? 28 : 16;
+    column.width = wide(index) ? 28 : 16;
   });
-  return workbook.xlsx.writeBuffer();
 }
 
 /**

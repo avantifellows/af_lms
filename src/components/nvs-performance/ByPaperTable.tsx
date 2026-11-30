@@ -4,7 +4,7 @@
 // loads separately: "…" while it loads. A Paper with results here has an Open
 // button to its Paper's page (PF-C2).
 import { Button, Card } from "@/components/ui";
-import SortableTable, { type SortableColumn } from "@/components/nvs-performance/SortableTable";
+import SortableTable, { AccuracyHelp, SortHelp, type SortableColumn } from "@/components/nvs-performance/SortableTable";
 import { durationText, percentText, type NvsByPaperRow } from "@/lib/nvs-performance-rules";
 
 /** How the month's chapter detail is doing. */
@@ -84,11 +84,11 @@ export default function ByPaperTable({
             <>
               <p><strong>Attempted</strong>: students at this school who opened the paper, submitted or not.</p>
               <p><strong>Avg score</strong>: the average of each student&apos;s marks ÷ the paper&apos;s maximum marks; negative marks count.</p>
-              <p><strong>Accuracy</strong>: correct answers ÷ questions attempted. <strong>Attempt rate</strong>: questions attempted ÷ questions on the paper.</p>
+              <AccuracyHelp />
               <p><strong>Avg time</strong>: the average time students spent on the paper.</p>
               <p><strong>Chapters to focus on</strong>: chapters whose school average score is under 20%, of the paper&apos;s chapters. A paper whose questions carry no chapter shows —.</p>
               <p><strong>Students who struggled</strong>: students who opened the paper and scored 0 or less, submitted or not, of those who attempted it.</p>
-              <p>Click a column heading to sort: high to low first, then low to high.</p>
+              <SortHelp />
             </>
           }
           card={(row) => {

@@ -11,8 +11,9 @@
 // from screen readers). Every figure comes from the rules module
 // (`yearChartMonths`, `yearChartComparison`, `yearChartGist`); this component
 // only formats.
-import { Line, LineChart, ResponsiveContainer, XAxis, YAxis } from "recharts";
+import { Line } from "recharts";
 
+import ChartDrawing from "@/components/nvs-performance/ChartDrawing";
 import { Card } from "@/components/ui";
 import {
   durationText,
@@ -90,36 +91,28 @@ function YearChart({
     <section aria-label={spec.name}>
       <Card elevation="sm" className="space-y-3 p-4">
         <h3 className="text-sm font-bold text-text-primary">{spec.name}</h3>
-        {/* The same values are read below as text, so the drawing is hidden from screen readers. */}
-        <div aria-hidden="true" data-chart-drawing className="h-32">
-          <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 360, height: 128 }}>
-            <LineChart data={data} margin={{ top: 8, right: 0, bottom: 8, left: 0 }}>
-              {/* Band scale: each month's dot sits in the middle of its column of text below. */}
-              <XAxis dataKey="month" scale="band" hide />
-              <YAxis hide domain={[(lowest: number) => Math.min(0, lowest), (highest: number) => Math.max(highest, 1)]} />
-              {/* No connectNulls: a month without a point breaks every line. */}
-              {available.map((comparison) => (
-                <Line
-                  key={comparison.key}
-                  dataKey={comparison.key}
-                  className={`nvs-line-${comparison.key}`}
-                  stroke={GROUP_LINE}
-                  strokeWidth={1.5}
-                  strokeDasharray={GROUPS[comparison.key].dash}
-                  dot={{ r: 3, fill: GROUP_LINE, stroke: GROUP_LINE }}
-                  isAnimationActive={false}
-                />
-              ))}
-              <Line
-                dataKey="value"
-                stroke={LINE}
-                strokeWidth={2}
-                dot={{ r: 4, fill: LINE, stroke: LINE }}
-                isAnimationActive={false}
-              />
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
+        <ChartDrawing data={data}>
+          {/* No connectNulls: a month without a point breaks every line. */}
+          {available.map((comparison) => (
+            <Line
+              key={comparison.key}
+              dataKey={comparison.key}
+              className={`nvs-line-${comparison.key}`}
+              stroke={GROUP_LINE}
+              strokeWidth={1.5}
+              strokeDasharray={GROUPS[comparison.key].dash}
+              dot={{ r: 3, fill: GROUP_LINE, stroke: GROUP_LINE }}
+              isAnimationActive={false}
+            />
+          ))}
+          <Line
+            dataKey="value"
+            stroke={LINE}
+            strokeWidth={2}
+            dot={{ r: 4, fill: LINE, stroke: LINE }}
+            isAnimationActive={false}
+          />
+        </ChartDrawing>
         <ol className="grid gap-1 text-center" style={columns}>
           {months.map((entry) => {
             const value = figureOf(spec, entry.point);

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { authorizeSchoolAccess } from "@/lib/api-auth";
-import { resolvePerformanceProgram } from "@/lib/performance-program";
+import { authorizePerformanceRead } from "@/lib/performance-program";
 import { refusePmuSessionOr502 } from "@/lib/performance-session-pin";
 
 type AuthorizedSchool = Extract<
@@ -28,15 +28,9 @@ export async function authorizeSessionRead(
   request: Request,
   udise: string,
 ): Promise<SessionReadRequest> {
-  const auth = await authorizeSchoolAccess(udise, { feature: "performance" });
-  if (!auth.authorized) return { ok: false, response: auth.response };
-
-  const url = new URL(request.url);
-  const pinned = resolvePerformanceProgram(
-    auth.permission,
-    url.searchParams.get("program") || undefined,
-  );
-  if (!pinned.ok) return { ok: false, response: pinned.response };
+  const read = await authorizePerformanceRead(request, udise);
+  if (!read.ok) return read;
+  const { auth, url, program } = read;
   const gradeParam = url.searchParams.get("grade");
   const sessionId = url.searchParams.get("sessionId");
 
@@ -52,7 +46,7 @@ export async function authorizeSessionRead(
   return {
     ok: true,
     auth,
-    program: pinned.program,
+    program,
     grade,
     sessionId,
     stream: url.searchParams.get("stream")?.toLowerCase() || undefined,

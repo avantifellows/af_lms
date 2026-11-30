@@ -16,9 +16,10 @@
 import { useId, useState } from "react";
 
 import CompareControl, { type CompareKey } from "@/components/nvs-performance/CompareControl";
+import { FilteredLine, FilterRow, paperField, ShowAll, stillOffered, ViewButtons } from "@/components/nvs-performance/ListControls";
 import SheetsDownload from "@/components/nvs-performance/SheetsDownload";
 import SortableTable, { sortedBy, useTableSort, type SortableColumn } from "@/components/nvs-performance/SortableTable";
-import { Button, Card, Select } from "@/components/ui";
+import { Card } from "@/components/ui";
 import {
   NO_WEAK_SUBJECT_FILTERS,
   percentText,
@@ -194,11 +195,7 @@ function WeakSubjectsTable({
           </>
         }
       />
-      {!showAll && sorted.length > FIRST_ROWS && (
-        <Button variant="secondary" onClick={() => setShowAll(true)}>
-          {`Show all (${sorted.length})`}
-        </Button>
-      )}
+      <ShowAll total={sorted.length} first={FIRST_ROWS} shown={showAll} onShowAll={() => setShowAll(true)} />
     </div>
   );
 }
@@ -213,37 +210,20 @@ function Filters({
   onChange: (filters: NvsWeakSubjectFilters) => void;
 }) {
   const options = weakSubjectFilterOptions(rows);
-  const id = useId();
-  const labelClass = "block text-xs font-medium text-text-secondary";
   return (
-    <div className="grid gap-3 sm:grid-cols-3">
-      <div className="space-y-1">
-        <label htmlFor={`${id}-subject`} className={labelClass}>
-          Subject
-        </label>
-        <Select id={`${id}-subject`} value={filters.subject} onChange={(event) => onChange({ ...filters, subject: event.target.value })}>
-          <option value="all">All</option>
-          {options.subjects.map((subject) => (
-            <option key={subject} value={subject}>
-              {subject}
-            </option>
-          ))}
-        </Select>
-      </div>
-      <div className="space-y-1">
-        <label htmlFor={`${id}-paper`} className={labelClass}>
-          Paper
-        </label>
-        <Select id={`${id}-paper`} value={filters.seriesKey} onChange={(event) => onChange({ ...filters, seriesKey: event.target.value })}>
-          <option value="all">All</option>
-          {options.papers.map((option) => (
-            <option key={option.key} value={option.key}>
-              {option.label}
-            </option>
-          ))}
-        </Select>
-      </div>
-    </div>
+    <FilterRow
+      fields={[
+        {
+          kind: "select",
+          name: "subject",
+          label: "Subject",
+          value: filters.subject,
+          options: options.subjects.map((subject) => ({ value: subject, label: subject })),
+          onChange: (subject) => onChange({ ...filters, subject }),
+        },
+        paperField(filters.seriesKey, options.papers, (seriesKey) => onChange({ ...filters, seriesKey })),
+      ]}
+    />
   );
 }
 
@@ -251,8 +231,8 @@ function Filters({
 function effectiveFilters(rows: NvsWeakSubjectRow[], filters: NvsWeakSubjectFilters): NvsWeakSubjectFilters {
   const options = weakSubjectFilterOptions(rows);
   return {
-    subject: filters.subject === "all" || options.subjects.includes(filters.subject) ? filters.subject : "all",
-    seriesKey: filters.seriesKey === "all" || options.papers.some((option) => option.key === filters.seriesKey) ? filters.seriesKey : "all",
+    subject: stillOffered(filters.subject, options.subjects),
+    seriesKey: stillOffered(filters.seriesKey, options.papers.map((option) => option.key)),
   };
 }
 
@@ -285,23 +265,7 @@ export default function WeakSubjects({
       <h3 id={headingId} className="text-sm font-bold text-text-primary">
         Subjects weak again and again
       </h3>
-      <div role="group" aria-label="Subjects list" className="inline-flex flex-wrap gap-1">
-        {VIEWS.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            aria-pressed={view === option.value}
-            onClick={() => setView(option.value)}
-            className={`min-h-[44px] rounded-md border px-3 text-xs font-bold transition-colors ${
-              view === option.value
-                ? "border-accent bg-accent text-text-on-accent"
-                : "border-border text-text-secondary hover:bg-hover-bg hover:text-text-primary"
-            }`}
-          >
-            {option.label} ({counts[option.value]})
-          </button>
-        ))}
-      </div>
+      <ViewButtons label="Subjects list" options={VIEWS} value={view} counts={counts} onChange={setView} />
       <p className="text-sm text-text-secondary">
         Weak again and again: under 20% in at least 2 of the paper&apos;s last 3 sittings with results.
       </p>
@@ -315,14 +279,7 @@ export default function WeakSubjects({
             {`${groupNamed(group.key).label}: Comparison not available yet`}
           </p>
         ))}
-      {filtered && (
-        <div className="flex flex-wrap items-center gap-3 text-sm text-text-secondary">
-          <span>{`Showing ${shown.length} of ${counts[view]}`}</span>
-          <Button variant="secondary" onClick={() => setChosen(NO_WEAK_SUBJECT_FILTERS)}>
-            Clear
-          </Button>
-        </div>
-      )}
+      {filtered && <FilteredLine shown={shown.length} total={counts[view]} onClear={() => setChosen(NO_WEAK_SUBJECT_FILTERS)} />}
 
       {shown.length === 0 ? (
         <p className="py-4 text-center text-sm text-text-muted">

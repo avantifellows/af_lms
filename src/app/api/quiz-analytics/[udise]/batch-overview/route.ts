@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
-import { authorizeSchoolAccess } from "@/lib/api-auth";
-import { resolvePerformanceProgram } from "@/lib/performance-program";
+import { withPerformanceRead } from "@/lib/performance-program";
 import { getBatchOverviewData } from "@/lib/bigquery";
 import { getCmsTestChapters, priorityForStream } from "@/lib/question-analytics";
 import { isNvsProgram } from "@/lib/constants";
@@ -40,21 +39,7 @@ async function withChapters(tests: TestTrendPoint[]): Promise<TestTrendPoint[]> 
   }
 }
 
-export async function GET(
-  request: Request,
-  { params }: { params: Promise<{ udise: string }> }
-) {
-  const { udise } = await params;
-  const auth = await authorizeSchoolAccess(udise, { feature: "performance" });
-  if (!auth.authorized) return auth.response;
-
-  const url = new URL(request.url);
-  const pinned = resolvePerformanceProgram(
-    auth.permission,
-    url.searchParams.get("program") || undefined
-  );
-  if (!pinned.ok) return pinned.response;
-  const program = pinned.program;
+export const GET = withPerformanceRead(async ({ url, program }, udise) => {
   const gradeParam = url.searchParams.get("grade");
   if (!gradeParam) {
     return NextResponse.json({ error: "grade is required" }, { status: 400 });
@@ -96,4 +81,4 @@ export async function GET(
       { status: 500 }
     );
   }
-}
+});

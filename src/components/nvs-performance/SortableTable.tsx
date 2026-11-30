@@ -38,7 +38,7 @@ function compare(a: number | string | null, b: number | string | null, direction
 }
 
 /** The rows in the chosen order; a grouped table sorts inside each group (groups keep their order). */
-export function sortRows<Row>(
+function sortRows<Row>(
   rows: Row[],
   column: SortableColumn<Row> | undefined,
   direction: Direction,
@@ -57,6 +57,20 @@ export function sortRows<Row>(
         a.index - b.index,
     )
     .map(({ row }) => row);
+}
+
+/** How to read Accuracy and Attempt rate on a paper's tables. */
+export function AccuracyHelp() {
+  return (
+    <p>
+      <strong>Accuracy</strong>: correct answers ÷ questions attempted. <strong>Attempt rate</strong>: questions attempted ÷ questions on the paper.
+    </p>
+  );
+}
+
+/** How to sort a table, the last line of its How to read. */
+export function SortHelp() {
+  return <p>Click a column heading to sort: high to low first, then low to high.</p>;
 }
 
 export function HowToRead({ children }: { children: ReactNode }) {

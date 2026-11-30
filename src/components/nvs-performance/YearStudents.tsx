@@ -18,9 +18,21 @@
 // formats.
 import { Fragment, useId, useMemo, useState, type ReactNode } from "react";
 
+import {
+  examField,
+  FilteredLine,
+  FilterRow,
+  paperField,
+  searchField,
+  ShowAll,
+  StudentNameCell,
+  stillOffered,
+  toggled,
+  ViewButtons,
+} from "@/components/nvs-performance/ListControls";
 import SheetsDownload from "@/components/nvs-performance/SheetsDownload";
-import SortableTable, { sortedBy, useTableSort, type SortableColumn } from "@/components/nvs-performance/SortableTable";
-import { Badge, Button, Card, Input, Select } from "@/components/ui";
+import SortableTable, { SortHelp, sortedBy, useTableSort, type SortableColumn } from "@/components/nvs-performance/SortableTable";
+import { Badge, Card } from "@/components/ui";
 import {
   directionText,
   NO_YEAR_STUDENT_FILTERS,
@@ -68,18 +80,6 @@ function SubjectCell({ cell }: { cell: NvsYearStudentSubjectCell }) {
   return <span className={cell.belowClassAverage ? "font-semibold text-danger" : undefined}>{yearCellText(cell)}</span>;
 }
 
-/** An open / closed toggle around a student's name. */
-function Toggle({ open, onClick, children }: { open: boolean; onClick: () => void; children: ReactNode }) {
-  return (
-    <button type="button" aria-expanded={open} onClick={onClick} className="inline-flex items-start gap-1 text-left hover:text-accent">
-      <span aria-hidden="true" className="w-3 shrink-0 text-text-muted">
-        {open ? "▾" : "▸"}
-      </span>
-      <span>{children}</span>
-    </button>
-  );
-}
-
 function FollowUp({ row }: { row: NvsYearStudentRow }) {
   const struggledIn = struggledInText(row);
   if (!row.struggling && struggledIn == null) return null;
@@ -88,15 +88,6 @@ function FollowUp({ row }: { row: NvsYearStudentRow }) {
       {row.struggling && <Badge variant="danger">Struggling</Badge>}
       {struggledIn != null && <span className="text-xs text-text-secondary">{struggledIn}</span>}
     </span>
-  );
-}
-
-function StudentName({ row }: { row: NvsYearStudentRow }) {
-  return (
-    <>
-      <span className="block">{row.name}</span>
-      <span className="block font-mono text-xs font-normal text-text-muted">{row.studentId ?? "—"}</span>
-    </>
   );
 }
 
@@ -212,12 +203,6 @@ function YearStudentCard({
   );
 }
 
-const toggled = (set: Set<string>, key: string) => {
-  const next = new Set(set);
-  if (!next.delete(key)) next.add(key);
-  return next;
-};
-
 type YearData = Pick<NvsPerformanceResponse, "papers" | "results" | "students" | "enrolled">;
 
 /**
@@ -248,14 +233,14 @@ function YearStudentsTable({
     return new Set(data.results.filter((result) => result.subjects.length > 0).map((result) => `${result.userId}|${seriesOf.get(result.paperKey)}`));
   }, [data.papers, data.results]);
   const subjectsOf = (row: NvsYearStudentRow) => (openRows.has(row.key) ? yearStudentSubjectRows(data, row) : []);
-  const studentCell = (row: NvsYearStudentRow) =>
-    openable.has(row.key) ? (
-      <Toggle open={openRows.has(row.key)} onClick={() => setOpenRows((current) => toggled(current, row.key))}>
-        <StudentName row={row} />
-      </Toggle>
-    ) : (
-      <StudentName row={row} />
-    );
+  const studentCell = (row: NvsYearStudentRow) => (
+    <StudentNameCell
+      row={row}
+      canOpen={openable.has(row.key)}
+      open={openRows.has(row.key)}
+      onToggle={() => setOpenRows((current) => toggled(current, row.key))}
+    />
+  );
   const columns = columnsFor(months, studentCell, onOpenReport);
   const sorted = sortedBy(rows, columns, sort);
   const visible = showAll ? sorted : sorted.slice(0, FIRST_ROWS);
@@ -321,20 +306,14 @@ function YearStudentsTable({
               average on the subject (the average of the students at this school who attempted it).
             </p>
             <p>Open report shows the student&apos;s report on that paper: every sitting since they joined, against the class.</p>
-            <p>Click a column heading to sort: high to low first, then low to high.</p>
+            <SortHelp />
           </>
         }
       />
-      {!showAll && sorted.length > FIRST_ROWS && (
-        <Button variant="secondary" onClick={() => setShowAll(true)}>
-          {`Show all (${sorted.length})`}
-        </Button>
-      )}
+      <ShowAll total={sorted.length} first={FIRST_ROWS} shown={showAll} onShowAll={() => setShowAll(true)} />
     </div>
   );
 }
-
-const EXAM_LABEL = (exam: string) => (exam === "not_set" ? "Not set" : exam);
 
 function Filters({
   rows,
@@ -346,53 +325,14 @@ function Filters({
   onChange: (filters: NvsYearStudentFilters) => void;
 }) {
   const options = yearStudentFilterOptions(rows);
-  const id = useId();
-  const labelClass = "block text-xs font-medium text-text-secondary";
   return (
-    <div className="grid gap-3 sm:grid-cols-3">
-      <div className="space-y-1">
-        <label htmlFor={`${id}-exam`} className={labelClass}>
-          Exam preparing for
-        </label>
-        <Select
-          id={`${id}-exam`}
-          value={filters.exam}
-          onChange={(event) => onChange({ ...filters, exam: event.target.value as NvsYearStudentFilters["exam"] })}
-        >
-          <option value="all">All</option>
-          {options.exams.map((exam) => (
-            <option key={exam} value={exam}>
-              {EXAM_LABEL(exam)}
-            </option>
-          ))}
-        </Select>
-      </div>
-      <div className="space-y-1">
-        <label htmlFor={`${id}-paper`} className={labelClass}>
-          Paper
-        </label>
-        <Select id={`${id}-paper`} value={filters.seriesKey} onChange={(event) => onChange({ ...filters, seriesKey: event.target.value })}>
-          <option value="all">All</option>
-          {options.papers.map((option) => (
-            <option key={option.key} value={option.key}>
-              {option.label}
-            </option>
-          ))}
-        </Select>
-      </div>
-      <div className="space-y-1">
-        <label htmlFor={`${id}-search`} className={labelClass}>
-          Search name or student ID
-        </label>
-        <Input
-          id={`${id}-search`}
-          type="search"
-          placeholder="Name or student ID"
-          value={filters.search}
-          onChange={(event) => onChange({ ...filters, search: event.target.value })}
-        />
-      </div>
-    </div>
+    <FilterRow
+      fields={[
+        examField(filters.exam, options.exams, (exam) => onChange({ ...filters, exam: exam as NvsYearStudentFilters["exam"] })),
+        paperField(filters.seriesKey, options.papers, (seriesKey) => onChange({ ...filters, seriesKey })),
+        searchField(filters.search, (search) => onChange({ ...filters, search })),
+      ]}
+    />
   );
 }
 
@@ -400,8 +340,8 @@ function Filters({
 function effectiveFilters(rows: NvsYearStudentRow[], filters: NvsYearStudentFilters): NvsYearStudentFilters {
   const options = yearStudentFilterOptions(rows);
   return {
-    exam: filters.exam === "all" || options.exams.includes(filters.exam) ? filters.exam : "all",
-    seriesKey: filters.seriesKey === "all" || options.papers.some((option) => option.key === filters.seriesKey) ? filters.seriesKey : "all",
+    exam: stillOffered(filters.exam, options.exams),
+    seriesKey: stillOffered(filters.seriesKey, options.papers.map((option) => option.key)),
     search: filters.search,
   };
 }
@@ -432,37 +372,14 @@ export default function YearStudents({
       <h3 id={headingId} className="text-sm font-bold text-text-primary">
         Students over the year
       </h3>
-      <div role="group" aria-label="Students over the year list" className="inline-flex flex-wrap gap-1">
-        {VIEWS.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            aria-pressed={view === option.value}
-            onClick={() => setView(option.value)}
-            className={`min-h-[44px] rounded-md border px-3 text-xs font-bold transition-colors ${
-              view === option.value
-                ? "border-accent bg-accent text-text-on-accent"
-                : "border-border text-text-secondary hover:bg-hover-bg hover:text-text-primary"
-            }`}
-          >
-            {option.label} ({counts[option.value]})
-          </button>
-        ))}
-      </div>
+      <ViewButtons label="Students over the year list" options={VIEWS} value={view} counts={counts} onChange={setView} />
       <p className="text-sm text-text-secondary">
         Struggling: Struggled (scored 0 or less) in at least 2 of the paper&apos;s last 3 sittings since the student joined; highlighted. Declining / Improving: the
         student&apos;s last 3 scores on the paper went down / up each time (and not all within 10 points of the first).
       </p>
 
       <Filters rows={rows} filters={filters} onChange={setChosen} />
-      {filtered && (
-        <div className="flex flex-wrap items-center gap-3 text-sm text-text-secondary">
-          <span>{`Showing ${shown.length} of ${counts[view]}`}</span>
-          <Button variant="secondary" onClick={() => setChosen(NO_YEAR_STUDENT_FILTERS)}>
-            Clear
-          </Button>
-        </div>
-      )}
+      {filtered && <FilteredLine shown={shown.length} total={counts[view]} onClear={() => setChosen(NO_YEAR_STUDENT_FILTERS)} />}
 
       {shown.length === 0 ? (
         <p className="py-4 text-center text-sm text-text-muted">

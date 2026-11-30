@@ -12,7 +12,7 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import SheetsDownload from "@/components/nvs-performance/SheetsDownload";
 import { Card } from "@/components/ui";
-import { HowToRead, SortHeader, sortedBy, useTableSort, type SortableColumn } from "@/components/nvs-performance/SortableTable";
+import { HowToRead, SortHeader, SortHelp, sortedBy, useTableSort, type SortableColumn } from "@/components/nvs-performance/SortableTable";
 import {
   percentText,
   teacherSheets,
@@ -285,7 +285,7 @@ export default function PaperBreakdown({
           <p>
             {breakdown.chapterLevel ? "Open a chapter" : "Each subject lists"} to see its questions: how many students took the test, and how many answered each question correctly, incorrectly, or did not attempt it. Most incorrect first.
           </p>
-          <p>Click a column heading to sort: high to low first, then low to high.</p>
+          <SortHelp />
         </HowToRead>
         <table aria-label="Subjects, chapters and questions" className="w-full text-xs sm:text-sm">
           <thead>

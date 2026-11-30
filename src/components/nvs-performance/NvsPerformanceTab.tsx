@@ -18,7 +18,7 @@
 // strip, no Grade filter); the year stays mounted, hidden, so "← Back to All
 // year" finds its list, filters and scroll as they were.
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 
 import ByPaperTable, { type MonthDetailStatus } from "@/components/nvs-performance/ByPaperTable";
 import CompareControl, { type CompareKey } from "@/components/nvs-performance/CompareControl";
@@ -162,6 +162,186 @@ function yearStudentsScope(grade: NvsGradeFilter, viewName: string): string {
   return `year${grade === "all" ? "" : `-grade-${grade}`}-students-${viewName}`;
 }
 
+/** The loaded detail of a month, or null while it loads or after it failed. */
+const loadedDetail = (detail: MonthDetailState | undefined) => (detail?.status === "loaded" ? detail.data : null);
+
+/** The Grade filter and the period strip (All year, then the months). */
+function PeriodFilters({
+  months,
+  grade,
+  period,
+  onGrade,
+  onPeriod,
+}: {
+  months: string[];
+  grade: NvsGradeFilter;
+  period: string;
+  onGrade: (grade: NvsGradeFilter) => void;
+  onPeriod: (period: string) => void;
+}) {
+  return (
+    <>
+      <SegmentedControl label="Grade" options={GRADE_OPTIONS} value={grade} onChange={onGrade} />
+      <SegmentedControl
+        label="Period"
+        hideLabel
+        wrap
+        options={[{ value: ALL_YEAR, label: "All year" }, ...months.map((value) => ({ value, label: monthName(value) }))]}
+        value={period}
+        onChange={onPeriod}
+      />
+    </>
+  );
+}
+
+/**
+ * All year: its scope line and page; a Student report opens in place of the
+ * year, which stays mounted, hidden, so "← Back to All year" finds its list,
+ * filters and scroll as they were.
+ */
+function AllYearView({
+  data,
+  grade,
+  schoolCode,
+  filters,
+}: {
+  data: NvsPerformanceResponse;
+  grade: NvsGradeFilter;
+  schoolCode: string;
+  filters: ReactNode;
+}) {
+  // The Student report open on All year; null on the year itself.
+  const [openReport, setOpenReport] = useState<{ userId: string; seriesKey: string } | null>(null);
+  // Where the page was scrolled when a report opened, to return there.
+  const yearScroll = useRef(0);
+  const report = openReport == null ? null : studentReport(data, openReport.userId, openReport.seriesKey);
+  return (
+    <div className="space-y-4">
+      {report != null && openReport != null && (
+        <StudentReport
+          report={report}
+          onSwitch={(seriesKey) => setOpenReport({ userId: openReport.userId, seriesKey })}
+          onBack={() => {
+            setOpenReport(null);
+            const scrollY = yearScroll.current;
+            if (scrollY > 0) requestAnimationFrame(() => window.scrollTo({ top: scrollY }));
+          }}
+        />
+      )}
+      {/* Kept mounted while a report is open, so the list's view, filters, sort and open rows survive. */}
+      <div hidden={report != null} className="space-y-4">
+        {filters}
+        <p className="text-sm font-medium text-text-primary">{yearScopeLine(data.papers, grade)}</p>
+        <YearPage
+          data={data}
+          grade={grade}
+          onDownloadWeakSubjects={(sheets, viewName) => downloadNvsWorkbook(sheets, schoolCode, weakSubjectsScope(grade, viewName))}
+          onDownloadStudents={(sheets, viewName) => downloadNvsWorkbook(sheets, schoolCode, yearStudentsScope(grade, viewName))}
+          onOpenReport={(userId, seriesKey) => {
+            yearScroll.current = window.scrollY;
+            setOpenReport({ userId, seriesKey });
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+/** A whole-school month: scope line, Compare, tiles, By paper and the Students list. */
+function MonthView({
+  data,
+  month,
+  grade,
+  schoolCode,
+  filters,
+  detail,
+  compare,
+  onCompareChange,
+  onRetryDetail,
+  onOpenPaper,
+}: {
+  data: NvsPerformanceResponse;
+  month: string;
+  grade: NvsGradeFilter;
+  schoolCode: string;
+  filters: ReactNode;
+  detail: MonthDetailState | undefined;
+  compare: ReadonlySet<CompareKey>;
+  onCompareChange: (next: ReadonlySet<CompareKey>) => void;
+  onRetryDetail: () => void;
+  onOpenPaper: (paperKey: string) => void;
+}) {
+  return (
+    <div className="space-y-4">
+      {filters}
+      <p className="text-sm font-medium text-text-primary">{scopeLine(data.papers, month, grade)}</p>
+      <CompareControl value={compare} onChange={onCompareChange} />
+      <MonthTiles
+        tiles={monthTiles(data, month, grade)}
+        comparisons={monthComparisons(compare, data, month, grade)}
+      />
+      <MonthByPaper data={data} month={month} grade={grade} detail={detail} onRetry={onRetryDetail} onOpen={onOpenPaper} />
+      {/* A new month opens on Struggled; the Grade filter keeps the list's tab and filters. */}
+      <StudentsList
+        key={month}
+        rows={monthStudentRows(data, month, grade)}
+        placement="school"
+        data={data}
+        detail={loadedDetail(detail)}
+        onDownload={(sheets, listName) => downloadNvsWorkbook(sheets, schoolCode, studentsScope(month, grade, listName))}
+      />
+    </div>
+  );
+}
+
+/**
+ * The month details the view needs, loaded when first needed: the open
+ * month's (By paper, the Students list) and the open Paper's month's.
+ */
+function useNeededMonthDetails(schoolUdise: string, month: string | null, paperMonth: string | null) {
+  const { details, load } = useMonthDetails(schoolUdise);
+  useEffect(() => {
+    if (month != null) load(month);
+  }, [month, load]);
+  useEffect(() => {
+    if (paperMonth != null) load(paperMonth);
+  }, [paperMonth, load]);
+  return { details, load };
+}
+
+/** The period shown: All year once picked (and a month has results), else the picked month or the latest with results. */
+function periodOf(picked: string | null, months: string[], papers: NvsPerformanceResponse["papers"]) {
+  const allYear = picked === ALL_YEAR && months.length > 0;
+  const month = picked && months.includes(picked) ? picked : defaultMonth(papers);
+  return { allYear, month };
+}
+
+/** A Paper's page, with its month's detail (loading until it arrives; Retry asks again). */
+function OpenPaperView({
+  paperMonth,
+  details,
+  load,
+  ...page
+}: {
+  paperMonth: string | null;
+  details: Record<string, MonthDetailState>;
+  load: (month: string, again?: boolean) => void;
+} & Omit<ComponentProps<typeof PaperPage>, "detail" | "detailStatus" | "onRetryDetail">) {
+  const detail = paperMonth == null ? undefined : details[paperMonth];
+  return (
+    <PaperPage
+      {...page}
+      detail={loadedDetail(detail)}
+      detailStatus={detail?.status ?? "loading"}
+      onRetryDetail={() => paperMonth != null && load(paperMonth, true)}
+    />
+  );
+}
+
+/** The open Paper's month: its page needs that month's chapter and question detail. */
+const paperMonthOf = (data: NvsPerformanceResponse, paperKey: string | null) =>
+  paperKey == null ? null : (data.papers.find((paper) => paper.key === paperKey)?.month ?? null);
+
 function LoadedView({ data, schoolUdise, schoolCode }: { data: NvsPerformanceResponse; schoolUdise: string; schoolCode: string }) {
   const months = monthsWithResults(data.papers);
   // Null until the viewer picks a period (All year or a month): the latest month with results.
@@ -171,24 +351,10 @@ function LoadedView({ data, schoolUdise, schoolCode }: { data: NvsPerformanceRes
   const [compare, setCompare] = useState<ReadonlySet<CompareKey>>(() => new Set());
   // The Paper whose page is open; null on the whole-school view.
   const [openPaper, setOpenPaper] = useState<string | null>(null);
-  // The Student report open on All year; null on the year itself.
-  const [openReport, setOpenReport] = useState<{ userId: string; seriesKey: string } | null>(null);
-  // Where the page was scrolled when a report opened, to return there.
-  const yearScroll = useRef(0);
-  const allYear = picked === ALL_YEAR && months.length > 0;
-  const month = picked && months.includes(picked) ? picked : defaultMonth(data.papers);
-  const { details, load } = useMonthDetails(schoolUdise);
-  // The open Paper's month: its page needs that month's chapter and question detail.
-  const paperMonth = openPaper == null ? null : (data.papers.find((paper) => paper.key === openPaper)?.month ?? null);
-
+  const { allYear, month } = periodOf(picked, months, data.papers);
+  const paperMonth = paperMonthOf(data, openPaper);
   // All year needs no month's detail.
-  useEffect(() => {
-    if (month != null && !allYear) load(month);
-  }, [month, allYear, load]);
-
-  useEffect(() => {
-    if (paperMonth != null) load(paperMonth);
-  }, [paperMonth, load]);
+  const { details, load } = useNeededMonthDetails(schoolUdise, allYear ? null : month, paperMonth);
 
   if (month == null) {
     return (
@@ -199,100 +365,38 @@ function LoadedView({ data, schoolUdise, schoolCode }: { data: NvsPerformanceRes
   }
 
   if (openPaper != null) {
-    const detail = paperMonth == null ? undefined : details[paperMonth];
     return (
-      <PaperPage
+      <OpenPaperView
         data={data}
         paperKey={openPaper}
+        paperMonth={paperMonth}
+        details={details}
+        load={load}
         schoolUdise={schoolUdise}
         schoolCode={schoolCode}
-        detail={detail?.status === "loaded" ? detail.data : null}
-        detailStatus={detail?.status ?? "loading"}
         compare={compare}
         onCompareChange={setCompare}
-        onRetryDetail={() => paperMonth != null && load(paperMonth, true)}
         onPick={setOpenPaper}
         onBack={() => setOpenPaper(null)}
       />
     );
   }
 
-  const monthDetail = details[month];
-  const filters = (
-    <>
-      <SegmentedControl label="Grade" options={GRADE_OPTIONS} value={grade} onChange={setGrade} />
-      <SegmentedControl
-        label="Period"
-        hideLabel
-        wrap
-        options={[{ value: ALL_YEAR, label: "All year" }, ...months.map((value) => ({ value, label: monthName(value) }))]}
-        value={allYear ? ALL_YEAR : month}
-        onChange={setPicked}
-      />
-    </>
-  );
-
-  if (allYear) {
-    const report = openReport == null ? null : studentReport(data, openReport.userId, openReport.seriesKey);
-    return (
-      <div className="space-y-4">
-        {report != null && openReport != null && (
-          <StudentReport
-            report={report}
-            onSwitch={(seriesKey) => setOpenReport({ userId: openReport.userId, seriesKey })}
-            onBack={() => {
-              setOpenReport(null);
-              const scrollY = yearScroll.current;
-              if (scrollY > 0) requestAnimationFrame(() => window.scrollTo({ top: scrollY }));
-            }}
-          />
-        )}
-        {/* Kept mounted while a report is open, so the list's view, filters, sort and open rows survive. */}
-        <div hidden={report != null} className="space-y-4">
-          {filters}
-          <p className="text-sm font-medium text-text-primary">{yearScopeLine(data.papers, grade)}</p>
-          <YearPage
-            data={data}
-            grade={grade}
-            onDownloadWeakSubjects={(sheets, viewName) => downloadNvsWorkbook(sheets, schoolCode, weakSubjectsScope(grade, viewName))}
-            onDownloadStudents={(sheets, viewName) => downloadNvsWorkbook(sheets, schoolCode, yearStudentsScope(grade, viewName))}
-            onOpenReport={(userId, seriesKey) => {
-              yearScroll.current = window.scrollY;
-              setOpenReport({ userId, seriesKey });
-            }}
-          />
-        </div>
-      </div>
-    );
-  }
-
+  const filters = <PeriodFilters months={months} grade={grade} period={allYear ? ALL_YEAR : month} onGrade={setGrade} onPeriod={setPicked} />;
+  if (allYear) return <AllYearView data={data} grade={grade} schoolCode={schoolCode} filters={filters} />;
   return (
-    <div className="space-y-4">
-      {filters}
-      <p className="text-sm font-medium text-text-primary">{scopeLine(data.papers, month, grade)}</p>
-      <CompareControl value={compare} onChange={setCompare} />
-      <MonthTiles
-        tiles={monthTiles(data, month, grade)}
-        comparisons={monthComparisons(compare, data, month, grade)}
-      />
-      <MonthByPaper
-        data={data}
-        month={month}
-        grade={grade}
-        detail={monthDetail}
-        onRetry={() => load(month, true)}
-        onOpen={setOpenPaper}
-      />
-      {/* A new month opens on Struggled; the Grade filter keeps the list's tab and filters. */}
-      <StudentsList
-        key={month}
-        rows={monthStudentRows(data, month, grade)}
-        placement="school"
-        data={data}
-        detail={monthDetail?.status === "loaded" ? monthDetail.data : null}
-        onDownload={(sheets, listName) => downloadNvsWorkbook(sheets, schoolCode, studentsScope(month, grade, listName))}
-      />
-    </div>
+    <MonthView
+      data={data}
+      month={month}
+      grade={grade}
+      schoolCode={schoolCode}
+      filters={filters}
+      detail={details[month]}
+      compare={compare}
+      onCompareChange={setCompare}
+      onRetryDetail={() => load(month, true)}
+      onOpenPaper={setOpenPaper}
+    />
   );
 }
 
@@ -312,7 +416,7 @@ function MonthByPaper({
   onOpen: (paperKey: string) => void;
 }) {
   const status: MonthDetailStatus = detail?.status ?? "loading";
-  const rows = byPaperRows(data, month, grade, detail?.status === "loaded" ? detail.data : null);
+  const rows = byPaperRows(data, month, grade, loadedDetail(detail));
   return <ByPaperTable rows={rows} detail={status} onRetryDetail={onRetry} onOpen={onOpen} />;
 }
 

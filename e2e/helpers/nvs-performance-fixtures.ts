@@ -86,7 +86,7 @@ const pooled = (
  * West: JEE only, 2 students: 0.4 / 2 = 20%, 1.0 / 2 = 50%, 1.2 / 2 = 60%,
  * 9000 / 2 = 4500 s = 1h 15m; Attempted 70 of 80 = 87.5% → 88%.
  */
-export const NVS_COMPARISONS: NvsComparisons = {
+const NVS_COMPARISONS: NvsComparisons = {
   papers: [
     pooled(NOV_JEE.sessions[0].quizId, "all", [9, 4.5], [8, 4.0], [9, 7.2], [9, 54000]),
     pooled(NOV_NEET.sessions[0].quizId, "all", [1, 0.1], [1, 0.9], [1, 0.3], [1, 1800]),

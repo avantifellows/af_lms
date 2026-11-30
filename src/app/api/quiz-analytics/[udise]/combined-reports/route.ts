@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { authorizeSchoolAccess } from "@/lib/api-auth";
-import { resolvePerformanceProgram } from "@/lib/performance-program";
+import { resolvePerformanceProgram, withPerformanceRead } from "@/lib/performance-program";
 import { refuseOutsidePmuSession } from "@/lib/performance-session-pin";
 import {
   getSchoolRoster,
@@ -21,20 +21,7 @@ import {
 
 // GET /api/quiz-analytics/[udise]/combined-reports?session_id=...
 // List the combined-report jobs for this school + test (the Performance-tab view).
-export async function GET(
-  request: Request,
-  { params }: { params: Promise<{ udise: string }> },
-) {
-  const { udise } = await params;
-  const auth = await authorizeSchoolAccess(udise, { feature: "performance" });
-  if (!auth.authorized) return auth.response;
-
-  const url = new URL(request.url);
-  const pinned = resolvePerformanceProgram(
-    auth.permission,
-    url.searchParams.get("program") || undefined,
-  );
-  if (!pinned.ok) return pinned.response;
+export const GET = withPerformanceRead(async ({ auth, url }, udise) => {
 
   const sessionId = url.searchParams.get("session_id");
   if (!sessionId) {
@@ -74,7 +61,7 @@ export async function GET(
       { status: 502 },
     );
   }
-}
+});
 
 // POST /api/quiz-analytics/[udise]/combined-reports
 // Body: { session_id, test_name?, grade?, program?, stream? }
