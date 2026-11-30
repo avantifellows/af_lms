@@ -20,6 +20,7 @@ A Teacher asks for a Test Insight from the LMS, but the generator is AI Mentorsh
 ## Consequences
 
 - A Teacher's request is not lost while the server boots, which takes about two minutes: the row waits, and the generator also picks up queued requests on start-up.
+- If the generator is stopped, it can move a request from `running` back to `queued` so it can be picked up again. The LMS copes because its 20-minute stall rule and displayed elapsed time both measure from `requested_at`.
 - Past Test Insights open without waking the server.
 - The production AI Mentorship Guide server holds staging database credentials.
 - Validation stays off in AI Mentorship Guide, so v1 shows no validator warnings.
