@@ -10,6 +10,9 @@ import {
 import { FAKE_ELEVENLABS_PRELOAD } from "./e2e/helpers/fake-elevenlabs";
 
 const TEST_PORT = 3001;
+// e2e/helpers/db-service-stub.mjs: no spec may reach a real DB Service.
+const DB_SERVICE_STUB_PORT = 3902;
+const DB_SERVICE_STUB_TOKEN = "e2e-db-service-token";
 
 export default defineConfig({
   testDir: "./e2e/tests",
@@ -27,6 +30,7 @@ export default defineConfig({
         outputFile: "./monocart-report/index.html",
         coverage: {
           outputDir: "./coverage",
+          // fallow-ignore-next-line complexity
           entryFilter: (entry: { url: string }) => {
             const url = entry.url;
             // Only include our app's chunks, not Next.js internals/HMR/devtools
@@ -62,6 +66,13 @@ export default defineConfig({
     },
   ],
   webServer: [
+    {
+      command: "node e2e/helpers/db-service-stub.mjs",
+      url: `http://localhost:${DB_SERVICE_STUB_PORT}/__health`,
+      reuseExistingServer: false,
+      timeout: 15_000,
+      env: { E2E_DB_SERVICE_PORT: String(DB_SERVICE_STUB_PORT), E2E_DB_SERVICE_TOKEN: DB_SERVICE_STUB_TOKEN },
+    },
     {
       command: `npx next dev --port ${TEST_PORT}`,
       url: `http://localhost:${TEST_PORT}`,
@@ -109,6 +120,15 @@ export default defineConfig({
         HOLISTIC_DICTATION_ELEVENLABS_API_KEY: " ",
         HOLISTIC_DICTATION_ELEVENLABS_ZERO_RETENTION: "false",
         HOLISTIC_DICTATION_OPENROUTER_API_KEY: " ",
+        DB_SERVICE_URL: `http://localhost:${DB_SERVICE_STUB_PORT}/api`,
+        DB_SERVICE_TOKEN: DB_SERVICE_STUB_TOKEN,
+        // Exam-portal passwords are encrypted against the stub's fake KMS,
+        // never a real key; the credentials are placeholders it ignores.
+        EXAM_PASSWORD_KMS_ENDPOINT: `http://localhost:${DB_SERVICE_STUB_PORT}/kms`,
+        EXAM_PASSWORD_KMS_KEY_ID: "e2e-fake-kms-key",
+        EXAM_PASSWORD_KMS_REGION: "ap-south-1",
+        EXAM_PASSWORD_KMS_ACCESS_KEY_ID: "e2e-fake-access-key",
+        EXAM_PASSWORD_KMS_SECRET_ACCESS_KEY: "e2e-fake-secret-key",
         // AI Test Insights delivers every Generate to the fake generator
         // started below, never to AI Mentorship Guide: the enqueue URL, secret
         // and wake URL all point at it, and so do the artifact reader's
