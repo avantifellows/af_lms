@@ -232,7 +232,7 @@ async function answerPrograms(page: Page, programs: string[]) {
 /** The Students over the year rows on screen, as text. */
 async function yearStudentRows(page: Page) {
   const rows = page.getByRole("table", { name: "Students over the year" }).locator("tbody tr");
-  return (await rows.allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim());
+  return (await rows.allInnerTexts()).map((text) => text.replace(/[▾▸]/g, "").replace(/\s+/g, " ").trim());
 }
 
 // Students over the year, by hand (fixture NVS_PERFORMANCE_YEAR_STUDENTS_RESPONSE; columns Nov, Oct, Sep).
@@ -1204,5 +1204,108 @@ test.describe("NVS Performance tab", () => {
     expect(await yearStudentRows(page)).toEqual([YEAR_ROWS.dev, YEAR_ROWS.chitra]);
     await section.getByRole("button", { name: "Nov" }).click();
     expect(await yearStudentRows(page)).toEqual([YEAR_ROWS.chitra, YEAR_ROWS.dev]);
+  });
+
+  test("a student's name opens that paper's subjects sitting by sitting, in place, never reordering; red below the sitting's class average", async ({ page }) => {
+    await answerNvsPerformance(page, NVS_PERFORMANCE_YEAR_STUDENTS_RESPONSE);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await page.getByRole("group", { name: "Period" }).getByRole("button", { name: "All year" }).click();
+    const section = page.getByRole("region", { name: "Students over the year" });
+    await section.getByRole("group", { name: "Students over the year list" }).getByRole("button", { name: "All students (31)" }).click();
+    await section.getByLabel("Paper", { exact: true }).selectOption({ label: "Grade 12 · JEE" });
+    await section.getByLabel("Search name or student ID").fill("a");
+    // Nov high → low: Esha 55%, Asha 40%, Bala 0%.
+    await section.getByRole("button", { name: "Nov" }).click();
+    expect(await yearStudentRows(page)).toEqual([YEAR_ROWS.esha, YEAR_ROWS.asha, YEAR_ROWS.bala]);
+    // Bala has no subject results: nothing to open.
+    await expect(section.getByRole("button", { name: /Bala Nair/ })).toHaveCount(0);
+
+    const asha = section.getByRole("button", { name: /Asha Bose/ });
+    await expect(asha).toHaveAttribute("aria-expanded", "false");
+    await asha.click();
+    await expect(asha).toHaveAttribute("aria-expanded", "true");
+    // Under Asha (Nov, Oct, Sep), Physics before Chemistry; the list keeps its order.
+    expect(await yearStudentRows(page)).toEqual([YEAR_ROWS.esha, YEAR_ROWS.asha, "Physics 60% −10% 0%", "Chemistry 20% 0% 0%", YEAR_ROWS.bala]);
+    const physics = section.getByRole("row", { name: /^Physics/ });
+    const chemistry = section.getByRole("row", { name: /^Chemistry/ });
+    // Sep: 0% below the class's 25% (red); Oct: Asha alone, not below; Nov: 60% vs 50% not red, 20% vs 45% red.
+    await expect(physics.getByRole("cell").nth(5)).toHaveText("0%");
+    await expect(physics.getByRole("cell").nth(5).locator("span")).toHaveClass(/text-danger/);
+    await expect(physics.getByText("−10%")).not.toHaveClass(/text-danger/);
+    await expect(physics.getByText("60%")).not.toHaveClass(/text-danger/);
+    await expect(chemistry.getByText("20%")).toHaveClass(/text-danger/);
+
+    // Esha: "—" for October, held but not attempted; 40% below November's 50%.
+    await section.getByRole("button", { name: /Esha Iyer/ }).click();
+    expect(await yearStudentRows(page)).toEqual([
+      YEAR_ROWS.esha,
+      "Physics 40% — 50%",
+      "Chemistry 70% — 50%",
+      YEAR_ROWS.asha,
+      "Physics 60% −10% 0%",
+      "Chemistry 20% 0% 0%",
+      YEAR_ROWS.bala,
+    ]);
+    await expect(section.getByRole("row", { name: /^Physics/ }).first().getByText("40%")).toHaveClass(/text-danger/);
+
+    // Closing Asha closes her rows; the list never moved.
+    await asha.click();
+    expect(await yearStudentRows(page)).toEqual([YEAR_ROWS.esha, "Physics 40% — 50%", "Chemistry 70% — 50%", YEAR_ROWS.asha, YEAR_ROWS.bala]);
+  });
+
+  test("Download students on All year saves Students and Students + subjects, equal to the rows on screen, every row", async ({ page }) => {
+    await answerNvsPerformance(page, NVS_PERFORMANCE_YEAR_STUDENTS_RESPONSE);
+    await signInAs(page, TEST_ATTENDANCE_PMU);
+    await openPerformance(page);
+    await page.getByRole("group", { name: "Period" }).getByRole("button", { name: "All year" }).click();
+    const section = page.getByRole("region", { name: "Students over the year" });
+    const views = section.getByRole("group", { name: "Students over the year list" });
+    await expect(section.getByText("Students · Students + subjects", { exact: true })).toBeVisible();
+
+    // Struggling: 27 rows, 25 on screen; the file has all 27.
+    expect(await yearStudentRows(page)).toHaveLength(25);
+    const struggling = await downloadSheets(page, "Download students");
+    expect(struggling.filename).toBe(`nvs-performance-${SCHOOL}-year-students-struggling.xlsx`);
+    expect(struggling.sheets[0].rows).toHaveLength(27);
+
+    // All students on Grade 12 · JEE, "a", Nov high → low: Esha, Asha, Bala.
+    await views.getByRole("button", { name: "All students (31)" }).click();
+    await section.getByLabel("Paper", { exact: true }).selectOption({ label: "Grade 12 · JEE" });
+    await section.getByLabel("Search name or student ID").fill("a");
+    await section.getByRole("button", { name: "Nov" }).click();
+    expect(await yearStudentRows(page)).toEqual([YEAR_ROWS.esha, YEAR_ROWS.asha, YEAR_ROWS.bala]);
+
+    const file = await downloadSheets(page, "Download students");
+
+    expect(file.filename).toBe(`nvs-performance-${SCHOOL}-year-students-all-students.xlsx`);
+    expect(file.sheets.map((sheet) => [sheet.name, sheet.boldHeader, sheet.frozen])).toEqual([
+      ["Students", true, true],
+      ["Students + subjects", true, true],
+    ]);
+    const who = {
+      esha: ["Esha Iyer", "E2E-NP-5", "Grade 12 · Not set", "Grade 12 · JEE"],
+      asha: ["Asha Bose", "E2E-NP-1", "Grade 12 · Engineering", "Grade 12 · JEE"],
+      bala: ["Bala Nair", "E2E-NP-2", "Grade 12 · Medical", "Grade 12 · JEE"],
+    };
+    const line = {
+      esha: [["Not enough tests", "55%", "—", "50%"], ""],
+      asha: [["Up and down", "40%", "−5%", "0%"], "Struggling · Struggled in Sep, Oct"],
+      bala: [["Not enough tests", "0%", "", ""], "Struggled in Nov"],
+    } as const;
+    expect(file.sheets[0].header).toEqual(["Student", "Student ID", "Grade · Exam", "Paper", "Direction", "Nov", "Oct", "Sep", "Follow-up"]);
+    expect(file.sheets[0].rows).toEqual(
+      (["esha", "asha", "bala"] as const).map((name) => [...who[name], ...line[name][0], line[name][1]]),
+    );
+    expect(file.sheets[1].header).toEqual(["Student", "Student ID", "Grade · Exam", "Paper", "Subject", "Direction", "Nov", "Oct", "Sep", "Follow-up"]);
+    expect(file.sheets[1].rows).toEqual([
+      [...who.esha, "", ...line.esha[0], line.esha[1]],
+      [...who.esha, "Physics", "", "40%", "—", "50%", ""],
+      [...who.esha, "Chemistry", "", "70%", "—", "50%", ""],
+      [...who.asha, "", ...line.asha[0], line.asha[1]],
+      [...who.asha, "Physics", "", "60%", "−10%", "0%", ""],
+      [...who.asha, "Chemistry", "", "20%", "0%", "0%", ""],
+      [...who.bala, "", ...line.bala[0], line.bala[1]],
+    ]);
   });
 });

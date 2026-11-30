@@ -258,8 +258,14 @@ const YEAR_JEE = WEAK_MONTHS.map((month) => paper(month, "JEE", 12, "results"));
 const YEAR_NEET = WEAK_MONTHS.map((month) => paper(month, "NEET", 11, "results"));
 
 /** A result of marks out of 100 (so the score is the marks as a percentage). */
-const outOf100 = (userId: string, p: NvsPerformancePaper, marks: number) =>
-  result(userId, p.key, { marks, maxMarks: 100, correct: null, attempted: null, questions: null, timeSpent: null });
+const outOf100 = (userId: string, p: NvsPerformancePaper, marks: number, subjects: [string, number][] = []) =>
+  result(
+    userId,
+    p.key,
+    { marks, maxMarks: 100, correct: null, attempted: null, questions: null, timeSpent: null },
+    true,
+    subjects.map(([name, subjectMarks]) => subject(name, subjectMarks, 50)),
+  );
 
 /** Twenty-six students who scored 0 in every Grade 12 JEE sitting: Struggling, Flat. */
 const STRUGGLERS = Array.from({ length: 26 }, (_, index) => String(index + 1).padStart(2, "0"));
@@ -274,6 +280,16 @@ const STRUGGLERS = Array.from({ length: 26 }, (_, index) => String(index + 1).pa
  * Grade 11 NEET —
  *   Chitra: 70, 50, 30 → Declining. Dev: 10, 30, 50 → Improving.
  * Struggling 27 (Asha + 26), Declining 1, Improving 1, All students 31.
+ *
+ * Subjects (PF-H3), marks of 50, on Asha's and Esha's JEE papers only (no one
+ * else has subject rows):
+ *   Asha  Physics   Sep 0 → 0%,    Oct −5 → −10%, Nov 30 → 60%
+ *         Chemistry Sep 0 → 0%,    Oct 0 → 0%,    Nov 10 → 20%
+ *   Esha  Physics   Sep 25 → 50%,  Oct —,         Nov 20 → 40%
+ *         Chemistry Sep 25 → 50%,  Oct —,         Nov 35 → 70%
+ *   Class: Sep Physics (0 + 50) / 2 = 25%, Chemistry 25%; Oct Asha alone;
+ *          Nov Physics (60 + 40) / 2 = 50%, Chemistry (20 + 70) / 2 = 45%.
+ *   Red (below the sitting's class): Asha Sep Physics, Sep Chemistry, Nov Chemistry; Esha Nov Physics.
  */
 export const NVS_PERFORMANCE_YEAR_STUDENTS_RESPONSE: NvsPerformanceResponse = {
   ...NVS_PERFORMANCE_RESPONSE,
@@ -291,10 +307,12 @@ export const NVS_PERFORMANCE_YEAR_STUDENTS_RESPONSE: NvsPerformanceResponse = {
     ...STRUGGLERS.map((n) => ({ userId: `s${n}`, name: `Student ${n}`, studentId: `E2E-NP-S${n}`, grade: 12, examPreparingFor: "Engineering" as const })),
   ],
   results: [
-    ...[0, -5, 40].map((marks, index) => outOf100("asha", YEAR_JEE[index], marks)),
+    outOf100("asha", YEAR_JEE[0], 0, [["Physics", 0], ["Chemistry", 0]]),
+    outOf100("asha", YEAR_JEE[1], -5, [["Chemistry", 0], ["Physics", -5]]),
+    outOf100("asha", YEAR_JEE[2], 40, [["Physics", 30], ["Chemistry", 10]]),
     outOf100("bala", YEAR_JEE[2], 0),
-    outOf100("esha", YEAR_JEE[0], 50),
-    outOf100("esha", YEAR_JEE[2], 55),
+    outOf100("esha", YEAR_JEE[0], 50, [["Physics", 25], ["Chemistry", 25]]),
+    outOf100("esha", YEAR_JEE[2], 55, [["Physics", 20], ["Chemistry", 35]]),
     ...STRUGGLERS.flatMap((n) => YEAR_JEE.map((p) => outOf100(`s${n}`, p, 0))),
     ...[70, 50, 30].map((marks, index) => outOf100("chitra", YEAR_NEET[index], marks)),
     ...[10, 30, 50].map((marks, index) => outOf100("dev", YEAR_NEET[index], marks)),

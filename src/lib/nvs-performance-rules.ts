@@ -1697,8 +1697,68 @@ export function yearStudents(
 const bySeries = (a: Pick<NvsYearStudentRow, "seriesGrade" | "seriesLabel">, b: Pick<NvsYearStudentRow, "seriesGrade" | "seriesLabel">) =>
   a.seriesGrade - b.seriesGrade || a.seriesLabel.localeCompare(b.seriesLabel);
 
+/**
+ * One sitting's cell of a subject row under a Students over the year row
+ * (PF-H3): blank and "—" as on the student's row (blank also when the
+ * sitting's paper had no such subject; "—" when it had but the student has no
+ * result for it); else the student's subject score, red when below that
+ * sitting's class average on the subject.
+ */
+export interface NvsYearStudentSubjectCell {
+  /** `YYYY-MM`. */
+  month: string;
+  state: NvsYearStudentCell["state"];
+  /** The student's subject score on a `score` cell (null when max marks are unknown); else null. */
+  score: number | null;
+  /** The School average of the sitting's students on the subject; null when none. */
+  classAverage: number | null;
+  /** The shown score is below the shown class average (red). */
+  belowClassAverage: boolean;
+}
+
+/** A subject of a Students over the year row opened: a cell per month column, as the row's. */
+export interface NvsYearStudentSubjectRow {
+  subject: string;
+  cells: NvsYearStudentSubjectCell[];
+}
+
+/**
+ * A Students over the year row opened (PF-H3): the Paper Series' subjects the
+ * student has a result for (paper order), each sitting by sitting in the
+ * row's month columns, red below that sitting's class average (the mean over
+ * the sitting's students of each one's subject score, on the shown values).
+ * Blank and "—" follow the row's cell; on a sitting the student attempted, a
+ * subject not on that paper is blank and one with no result for them is "—".
+ */
+export function yearStudentSubjectRows(
+  data: Pick<NvsPerformanceResponse, "papers" | "results">,
+  row: NvsYearStudentRow,
+): NvsYearStudentSubjectRow[] {
+  const sittingOf = new Map(data.papers.filter((paper) => paper.seriesKey === row.seriesKey).map((paper) => [paper.month, paper.key]));
+  const results = data.results.filter((result) => [...sittingOf.values()].includes(result.paperKey));
+  const subjectsOf = (paperKey: string | undefined) => results.filter((result) => result.paperKey === paperKey).flatMap((result) => result.subjects);
+  const own = results.filter((result) => result.userId === row.userId);
+  const subjects = [...new Set(own.flatMap((result) => result.subjects.map((subject) => subject.subject)))].sort(paperSubjectOrder);
+  return subjects.map((subject) => ({
+    subject,
+    cells: row.cells.map((cell): NvsYearStudentSubjectCell => {
+      const paperKey = sittingOf.get(cell.month);
+      const onPaper = subjectsOf(paperKey).filter((theirs) => theirs.subject === subject);
+      const classAverage = mean(onPaper.map(scoreOf));
+      const blank = { month: cell.month, score: null, classAverage, belowClassAverage: false };
+      if (cell.state === "blank") return { ...blank, state: "blank" };
+      if (cell.state === "not_attempted") return { ...blank, state: "not_attempted" };
+      if (onPaper.length === 0) return { ...blank, state: "blank" };
+      const mine = own.find((result) => result.paperKey === paperKey)?.subjects.find((theirs) => theirs.subject === subject);
+      if (mine == null) return { ...blank, state: "not_attempted" };
+      const score = scoreOf(mine);
+      return { month: cell.month, state: "score", score, classAverage, belowClassAverage: isBelow(score, classAverage) };
+    }),
+  }));
+}
+
 /** A Students over the year cell as shown: the score ("30%"), "—" held but not attempted, "" blank. */
-export function yearCellText(cell: NvsYearStudentCell): string {
+export function yearCellText(cell: Pick<NvsYearStudentCell, "state" | "score">): string {
   if (cell.state === "blank") return "";
   if (cell.state === "not_attempted") return "—";
   return percentText(cell.score);
@@ -1707,6 +1767,49 @@ export function yearCellText(cell: NvsYearStudentCell): string {
 /** "Struggled in Oct, Nov": the months, of the last 3 sittings, the student Struggled; null when none. */
 export function struggledInText(row: Pick<NvsYearStudentRow, "struggledMonths">): string | null {
   return row.struggledMonths.length === 0 ? null : `Struggled in ${row.struggledMonths.map(shortMonthName).join(", ")}`;
+}
+
+/** The sheets of the Students over the year download, by depth (PF-H5). */
+export const YEAR_STUDENT_SHEET_NAMES = ["Students", "Students + subjects"];
+
+/** A row's Follow-up as on screen: "Struggling · Struggled in Oct, Nov"; "" when neither. */
+function followUpText(row: Pick<NvsYearStudentRow, "struggling" | "struggledMonths">): string {
+  return [row.struggling ? "Struggling" : null, struggledInText(row)].filter((part): part is string => part != null).join(" · ");
+}
+
+/**
+ * The Students over the year download (PF-H5): Students; Students +
+ * subjects — the rows given (the on-screen rows in their order: view,
+ * filters, search and sort applied; every row, not the first 25), a column
+ * per month (newest first), cells as shown ("—" not attempted, blank not held
+ * or before joining). A subject row repeats its student's names; Direction
+ * and Follow-up are on student rows only.
+ */
+export function yearStudentSheets(
+  data: Pick<NvsPerformanceResponse, "papers" | "results">,
+  months: string[],
+  rows: NvsYearStudentRow[],
+): NvsSheet[] {
+  const [students, withSubjects] = YEAR_STUDENT_SHEET_NAMES;
+  const whoHeader = ["Student", "Student ID", "Grade · Exam", "Paper"];
+  const who = (row: NvsYearStudentRow) => [row.name, row.studentId ?? "—", studentGradeExamText(row), row.seriesLabel];
+  const monthHeader = months.map(shortMonthName);
+  const cells = (list: Pick<NvsYearStudentCell, "state" | "score">[]) => list.map(yearCellText);
+  return [
+    {
+      name: students,
+      header: [...whoHeader, "Direction", ...monthHeader, "Follow-up"],
+      rows: rows.map((row) => [...who(row), directionText(row.direction), ...cells(row.cells), followUpText(row)]),
+    },
+    {
+      name: withSubjects,
+      header: [...whoHeader, "Subject", "Direction", ...monthHeader, "Follow-up"],
+      rows: rows.flatMap((row) => [
+        [...who(row), "", directionText(row.direction), ...cells(row.cells), followUpText(row)],
+        ...yearStudentSubjectRows(data, row).map((subject) => [...who(row), subject.subject, "", ...cells(subject.cells), ""]),
+      ]),
+    },
+  ];
 }
 
 /** The Students over the year views (PF-H2): Struggling (opens here), Declining, Improving, All students. */

@@ -48,6 +48,8 @@ import {
   yearStudentCounts,
   yearStudentFilterOptions,
   yearStudentsShown,
+  yearStudentSubjectRows,
+  yearStudentSheets,
   NO_YEAR_STUDENT_FILTERS,
   type NvsYearStudentFilters,
   type NvsYearStudentRow,
@@ -1846,6 +1848,113 @@ describe("Students over the year", () => {
       [[], "Not enough tests"],
     ])("%j → %s", (scores, expected) => {
       expect(directionText(studentDirection(scores))).toBe(expected);
+    });
+  });
+});
+
+// Students over the year opened (PF-H3) and its download (PF-H5).
+describe("Students over the year: subjects sitting by sitting and the download", () => {
+  // Grade 12 JEE is held July to October. Subject marks are out of 100 unless
+  // said, so a score is the marks as a percentage.
+  //
+  //   Jul: Asha  Physics 30, Mathematics 50 (no Chemistry on anyone's July paper)
+  //        Bala  Physics 50, Mathematics 50
+  //        class: Physics 40%, Mathematics 50%
+  //   Aug: Bala  Physics 20, Chemistry 30, Mathematics 40 (Asha didn't attempt)
+  //   Sep: Asha  Physics 10, Mathematics 20 (no Chemistry row for her)
+  //        Bala  Physics 30, Chemistry 40, Mathematics 20
+  //        Chen  Physics 0
+  //        class: Physics (10 + 30 + 0) / 3 = 13.3% → "13%", Chemistry 40%, Mathematics 20%
+  //   Oct: Asha  Physics 60, Chemistry 196 of 1000 = 19.6% → "20%", Mathematics 50
+  //        Bala  Physics 40, Chemistry 20, Mathematics 50 (Chen didn't attempt)
+  //        class: Physics 50%, Chemistry (19.6 + 20) / 2 = 19.8% → "20%", Mathematics 50%
+  // Chen joined in September (enrolled Sep, Oct).
+  // Overall, every paper is 1 of 1 (100%) except Chen's September, 0 of 300 (Struggled):
+  //   Asha Oct 100%, Sep 100%, Aug —, Jul 100% → Flat; Chen Oct —, Sep 0% → Not enough tests, "Struggled in Sep".
+  const JEE = (month: string) => paper(month, "G12 JEE", 12, "results");
+  const DATA = response({
+    papers: [JEE("2026-07"), JEE("2026-08"), JEE("2026-09"), JEE("2026-10")],
+    students: [
+      { userId: "A", name: "Asha", studentId: "S-A", grade: 12, examPreparingFor: "Engineering" },
+      { userId: "B", name: "Bala", studentId: "S-B", grade: 12, examPreparingFor: "Medical" },
+      { userId: "C", name: "Chen", studentId: "S-C", grade: 12, examPreparingFor: null },
+    ],
+    enrolled: [
+      { month: "2026-07", grade: 12, userIds: ["A", "B"] },
+      { month: "2026-08", grade: 12, userIds: ["A", "B"] },
+      { month: "2026-09", grade: 12, userIds: ["A", "B", "C"] },
+      { month: "2026-10", grade: 12, userIds: ["A", "B", "C"] },
+    ],
+    results: [
+      withSubjects("A", "2026-07/G12 JEE", [["Physics", 30, 100], ["Mathematics", 50, 100]]),
+      withSubjects("B", "2026-07/G12 JEE", [["Physics", 50, 100], ["Mathematics", 50, 100]]),
+      withSubjects("B", "2026-08/G12 JEE", [["Physics", 20, 100], ["Chemistry", 30, 100], ["Mathematics", 40, 100]]),
+      withSubjects("A", "2026-09/G12 JEE", [["Mathematics", 20, 100], ["Physics", 10, 100]]),
+      withSubjects("B", "2026-09/G12 JEE", [["Physics", 30, 100], ["Chemistry", 40, 100], ["Mathematics", 20, 100]]),
+      // Chen's September paper: 0 of 300 overall → Struggled.
+      { ...withSubjects("C", "2026-09/G12 JEE", [["Physics", 0, 100]]), overall: measures({ marks: 0, maxMarks: 300 }) },
+      withSubjects("A", "2026-10/G12 JEE", [["Mathematics", 50, 100], ["Chemistry", 196, 1000], ["Physics", 60, 100]]),
+      withSubjects("B", "2026-10/G12 JEE", [["Physics", 40, 100], ["Chemistry", 20, 100], ["Mathematics", 50, 100]]),
+    ],
+  });
+  const { months, rows } = yearStudents(DATA, "all");
+  const rowOf = (name: string) => rows.find((row) => row.name === name)!;
+
+  /** Subject rows as shown: the subject, then each cell newest first ("10%", red as "10%!", "—", blank ""). */
+  const opened = (name: string) =>
+    yearStudentSubjectRows(DATA, rowOf(name)).map((subject) => [
+      subject.subject,
+      subject.cells.map((cell) => yearCellText(cell) + (cell.belowClassAverage ? "!" : "")).join(" | "),
+    ]);
+
+  describe("yearStudentSubjectRows (PF-H3)", () => {
+    it("has the Paper Series' subjects in paper order, a cell per sitting, red below that sitting's class average", () => {
+      expect(months).toEqual(["2026-10", "2026-09", "2026-08", "2026-07"]);
+      expect(opened("Asha")).toEqual([
+        // Oct 60% vs 50%; Sep 10% vs 13% (red); Aug not attempted; Jul 30% vs 40% (red).
+        ["Physics", "60% | 10%! | — | 30%!"],
+        // Oct "20%" vs "20%": not below on the shown values; Sep held, no result for her: "—";
+        // Aug not attempted; Jul no Chemistry on the paper: blank.
+        ["Chemistry", "20% | — | — | "],
+        // Sep 20% vs 20%: not below.
+        ["Mathematics", "50% | 20% | — | 50%"],
+      ]);
+    });
+
+    it("keeps the row's blanks: before joining is blank, a sitting not attempted is \"—\"", () => {
+      // Chen joined in September: Aug and Jul blank; Oct not attempted; Sep 0% vs 13% (red).
+      expect(opened("Chen")).toEqual([["Physics", "— | 0%! |  | "]]);
+    });
+  });
+
+  describe("yearStudentSheets (the download, PF-H5)", () => {
+    it("is Students and Students + subjects, of the rows given in their order, figures as shown", () => {
+      // The rows on screen, in their order (here Chen, then Asha); Bala is filtered out.
+      const sheets = yearStudentSheets(DATA, months, [rowOf("Chen"), rowOf("Asha")]);
+      const chen = ["Chen", "S-C", "Grade 12 · Not set", "Grade 12 · G12 JEE"];
+      const asha = ["Asha", "S-A", "Grade 12 · Engineering", "Grade 12 · G12 JEE"];
+
+      expect(sheets.map((sheet) => sheet.name)).toEqual(["Students", "Students + subjects"]);
+      expect(sheets[0].header).toEqual(["Student", "Student ID", "Grade · Exam", "Paper", "Direction", "Oct", "Sep", "Aug", "Jul", "Follow-up"]);
+      expect(sheets[0].rows).toEqual([
+        [...chen, "Not enough tests", "—", "0%", "", "", "Struggled in Sep"],
+        [...asha, "Flat", "100%", "100%", "—", "100%", ""],
+      ]);
+      expect(sheets[1].header).toEqual(["Student", "Student ID", "Grade · Exam", "Paper", "Subject", "Direction", "Oct", "Sep", "Aug", "Jul", "Follow-up"]);
+      expect(sheets[1].rows).toEqual([
+        [...chen, "", "Not enough tests", "—", "0%", "", "", "Struggled in Sep"],
+        [...chen, "Physics", "", "—", "0%", "", "", ""],
+        [...asha, "", "Flat", "100%", "100%", "—", "100%", ""],
+        [...asha, "Physics", "", "60%", "10%", "—", "30%", ""],
+        [...asha, "Chemistry", "", "20%", "—", "—", "", ""],
+        [...asha, "Mathematics", "", "50%", "20%", "—", "50%", ""],
+      ]);
+    });
+
+    it("writes Follow-up as on screen: \"Struggling · Struggled in Sep, Oct\"", () => {
+      const struggling: NvsYearStudentRow = { ...rowOf("Asha"), struggling: true, struggledMonths: ["2026-09", "2026-10"] };
+      const [students] = yearStudentSheets(DATA, months, [struggling]);
+      expect(students.rows[0].at(-1)).toBe("Struggling · Struggled in Sep, Oct");
     });
   });
 });
