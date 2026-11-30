@@ -1,19 +1,20 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { mockQuery, mockWithTransaction } = vi.hoisted(() => {
+const { mockQuery, mockClientQuery, mockWithTransaction } = vi.hoisted(() => {
   const mockQuery = vi.fn();
+  // Dedicated transaction-client spy that still forwards to mockQuery so
+  // existing PATCH tests reading mockQuery.mock.calls keep working, while
+  // transaction assertions can distinguish client.query from pool query.
+  const mockClientQuery = vi.fn(async (...args: unknown[]) => {
+    const result = await mockQuery(...args);
+    return result && !Array.isArray(result) ? result : { rows: result ?? [] };
+  });
   return {
     mockQuery,
-    // Run the callback with a client whose query routes to the same mock, so
-    // top-level and in-transaction queries are captured in one call list.
+    mockClientQuery,
     mockWithTransaction: vi.fn(
-      async (fn: (client: { query: typeof mockQuery }) => Promise<unknown>) =>
-        fn({
-          query: async (...args: unknown[]) => {
-            const result = await mockQuery(...args);
-            return result && !Array.isArray(result) ? result : { rows: result ?? [] };
-          },
-        })
+      async (fn: (client: { query: typeof mockClientQuery }) => Promise<unknown>) =>
+        fn({ query: mockClientQuery })
     ),
   };
 });
@@ -46,14 +47,13 @@ const ADMIN_PERMISSION = { email: "admin@avantifellows.org", level: 3, role: "ad
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mockClientQuery.mockImplementation(async (...args: unknown[]) => {
+    const result = await mockQuery(...args);
+    return result && !Array.isArray(result) ? result : { rows: result ?? [] };
+  });
   mockWithTransaction.mockImplementation(
-    async (fn: (client: { query: typeof mockQuery }) => Promise<unknown>) =>
-      fn({
-        query: async (...args: unknown[]) => {
-          const result = await mockQuery(...args);
-          return result && !Array.isArray(result) ? result : { rows: result ?? [] };
-        },
-      })
+    async (fn: (client: { query: typeof mockClientQuery }) => Promise<unknown>) =>
+      fn({ query: mockClientQuery })
   );
 });
 
@@ -137,13 +137,12 @@ describe("DELETE /api/admin/users/[id] — delete and free seats", () => {
     return jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" });
   }
 
-  // Statements issued after the transaction opened, through its client (the
-  // client routes its queries to the same mock).
+  // Statements issued through the transaction client spy (not the pool).
   function transactionStatements() {
-    const opened = mockWithTransaction.mock.invocationCallOrder[0];
-    return mockQuery.mock.calls
-      .filter((_, i) => mockQuery.mock.invocationCallOrder[i] > opened)
-      .map(([sql, values]) => ({ sql: String(sql).replace(/\s+/g, " "), params: values }));
+    return mockClientQuery.mock.calls.map(([sql, values]) => ({
+      sql: String(sql).replace(/\s+/g, " "),
+      params: values,
+    }));
   }
 
   beforeEach(() => {
