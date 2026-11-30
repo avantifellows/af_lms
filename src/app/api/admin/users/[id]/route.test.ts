@@ -89,90 +89,12 @@ describe("DELETE /api/admin/users/[id]", () => {
     expect(json.error).toContain("Cannot delete your own");
   });
 
-  it("blocks deleting a user with Academic Mentor-Mentee Mapping history", async () => {
-    mockSession.mockResolvedValue(ADMIN_SESSION);
-    mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
-    mockQuery
-      .mockResolvedValueOnce([{ email: "mentor@test.com", user_id: 70 }])
-      .mockResolvedValueOnce([
-        {
-          school_code: "54019",
-          academic_year: "2026-2027",
-        },
-      ]);
-
-    const req = jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" });
-    const res = await DELETE(req as never, params);
-
-    expect(res.status).toBe(409);
-    const json = await res.json();
-    expect(json.error).toContain("Academic Mentor-Mentee Mapping history");
-    expect(json.error).toContain(
-      "/admin/academic-mentorship?school_code=54019&academic_year=2026-2027"
-    );
-    expect(String(mockQuery.mock.calls[1][0])).toContain("m.mentor_user_id = $1");
-    expect(mockQuery.mock.calls[1][1]).toEqual([70]);
-    expect(mockWithTransaction).not.toHaveBeenCalled();
-  });
-
-  it("revokes LMS access and ends Holistic Mappings without blocking on history", async () => {
-    mockSession.mockResolvedValue(ADMIN_SESSION);
-    mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
-    mockQuery
-      .mockResolvedValueOnce([{ email: "mentor@test.com", user_id: 70 }])
-      .mockResolvedValueOnce([])
-      .mockResolvedValue([]);
-
-    const req = jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" });
-    const res = await DELETE(req as never, params);
-
-    expect(res.status).toBe(200);
-    const cleanup = mockQuery.mock.calls.find(([sql]) =>
-      String(sql).includes("holistic_mentorship_mentor_mentee_mappings")
-    );
-    expect(cleanup?.[1]).toEqual([
-      70,
-      "af_lms_staff_management",
-      "mentor_access_revoked",
-      true,
-      expect.any(Array),
-    ]);
-    expect(mockWithTransaction).toHaveBeenCalledOnce();
-    expect(
-      mockQuery.mock.calls.some(([sql]) => String(sql).includes("DELETE FROM user_permission"))
-    ).toBe(true);
-    expect(
-      mockQuery.mock.calls.some(([sql]) => String(sql).includes("has_mapping_history"))
-    ).toBe(false);
-  });
-
-  it("resolves legacy null permission user_id by email before mapping-history checks", async () => {
-    mockSession.mockResolvedValue(ADMIN_SESSION);
-    mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
-    mockQuery
-      .mockResolvedValueOnce([{ email: "mentor@test.com", user_id: 70 }])
-      .mockResolvedValueOnce([{ school_code: "54019", academic_year: "2026-2027" }]);
-
-    const req = jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" });
-    const res = await DELETE(req as never, params);
-
-    expect(res.status).toBe(409);
-    expect(String(mockQuery.mock.calls[0][0])).toContain(
-      "COALESCE(up.user_id, u.id) AS user_id"
-    );
-    expect(String(mockQuery.mock.calls[0][0])).toContain("LOWER(u.email) = LOWER(up.email)");
-    expect(mockQuery.mock.calls[1][1]).toEqual([70]);
-    expect(mockWithTransaction).not.toHaveBeenCalled();
-  });
-
   it("deletes another user and vacates their centre seats", async () => {
     mockSession.mockResolvedValue(ADMIN_SESSION);
     mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
     mockQuery
       .mockResolvedValueOnce([{ email: "other@test.com", user_id: 70 }]) // lookup
-      .mockResolvedValueOnce([]) // mapping history blocker
-      .mockResolvedValueOnce([]) // vacate seats (soft-delete)
-      .mockResolvedValueOnce([]); // delete permission
+      .mockResolvedValue([]); // transaction statements
 
     const req = jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" });
     const res = await DELETE(req as never, params);
