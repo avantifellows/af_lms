@@ -508,7 +508,7 @@ describe("AddUserModal — role descriptions", () => {
     await user.selectOptions(roleSelect, "admin");
 
     expect(screen.getByText(
-      "Admins have access to all features, all schools, and all programs, including authoring Curriculum Plans — full edit unless marked read-only. AI Test Insights is view-only: only Teachers generate them",
+      "Admins have access to all features, all schools, and all programs, including authoring Curriculum Plans — full edit unless marked read-only. AI Test Insights is view-only: only Teachers generate AI Summaries and write Session Notes",
     )).toBeInTheDocument();
   });
 

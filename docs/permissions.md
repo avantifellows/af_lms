@@ -231,8 +231,8 @@ too.
 
 ### AI Test Insights (#550, physical centres only)
 
-`ai_test_insights` is `edit` for Teacher (only a Teacher generates a Test Insight; a
-`read_only` Teacher gets `view`), `view` for Program Manager, Program Admin and Admin, and
+`ai_test_insights` is `edit` for Teacher (only a Teacher generates AI Summaries and writes
+Session Notes; a `read_only` Teacher gets `view`), `view` for Program Manager, Program Admin and Admin, and
 `none` for every other role (both PMU roles, the Holistic Mentorship admin, the Blended
 Learning roles and the Alumni Manager). It is NVS-gated, so a user with only JNV NVS gets
 `none`.
