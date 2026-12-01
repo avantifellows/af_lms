@@ -22,7 +22,7 @@ export const EXAM_ACK_DOCUMENT_TYPE = "exam_acknowledgement";
  * `document-types.ts` until PR 4 switches Blended Learning to
  * `exam_acknowledgement` and the cleanup PR drops it.
  */
-export const LEGACY_JEE_CONFIRMATION_DOCUMENT_TYPE = "jee_main_confirmation";
+const LEGACY_JEE_CONFIRMATION_DOCUMENT_TYPE = "jee_main_confirmation";
 
 /** Document types tied to competitive exams: hidden from Documents tab and refused for NVS-only Students. */
 export function isExamDocumentType(documentType: string): boolean {

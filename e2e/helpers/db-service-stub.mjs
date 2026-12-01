@@ -116,15 +116,8 @@ async function writeHistory(entry) {
   );
 }
 
-async function retireAllExamDocs(record, reason, meta) {
-  const retired = await pool.query(
-    `UPDATE lms_student_documents
-     SET deleted_at = now(), updated_at = now()
-     WHERE student_exam_record_id = $1 AND deleted_at IS NULL
-     RETURNING id, exam_session`,
-    [record.id]
-  );
-  for (const doc of retired.rows) {
+async function recordRetiredDocs(record, docs, reason, meta) {
+  for (const doc of docs) {
     await writeHistory({
       student_exam_record_id: record.id,
       student_id: record.student_id,
@@ -135,6 +128,17 @@ async function retireAllExamDocs(record, reason, meta) {
       changes: { document_id: Number(doc.id), exam_session: doc.exam_session, reason },
     });
   }
+}
+
+async function retireAllExamDocs(record, reason, meta) {
+  const retired = await pool.query(
+    `UPDATE lms_student_documents
+     SET deleted_at = now(), updated_at = now()
+     WHERE student_exam_record_id = $1 AND deleted_at IS NULL
+     RETURNING id, exam_session`,
+    [record.id]
+  );
+  await recordRetiredDocs(record, retired.rows, reason, meta);
 }
 
 async function retireDocsOutsideSessions(record, sessions, meta) {
@@ -156,21 +160,7 @@ async function retireDocsOutsideSessions(record, sessions, meta) {
            RETURNING id, exam_session`,
           [record.id, list]
         );
-  for (const doc of retired.rows) {
-    await writeHistory({
-      student_exam_record_id: record.id,
-      student_id: record.student_id,
-      action: "document_retired",
-      source: meta.source,
-      actor_email: meta.actorEmail,
-      document_id: doc.id,
-      changes: {
-        document_id: Number(doc.id),
-        exam_session: doc.exam_session,
-        reason: "session_unticked",
-      },
-    });
-  }
+  await recordRetiredDocs(record, retired.rows, "session_unticked", meta);
 }
 
 // The keys the DB Service's changeset would cast, in a fixed order.

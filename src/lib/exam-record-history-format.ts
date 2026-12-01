@@ -127,22 +127,29 @@ export function formatExamHistorySource(source: string | null | undefined): stri
   return SOURCE_LABELS[source] ?? "Other";
 }
 
+function formatExamIdValue(
+  value: unknown,
+  examNamesById: Readonly<Record<number, string>>,
+): string {
+  const id = typeof value === "number" ? value : Number(value);
+  if (!Number.isInteger(id)) return "Unknown";
+  return examNamesById[id] || `Exam #${id}`;
+}
+
+function formatSessionsValue(value: unknown): string {
+  if (!Array.isArray(value)) return "None";
+  const sessions = value.map(Number).filter((n) => Number.isInteger(n));
+  return formatSessionsApplied(sessions) || "None";
+}
+
 function formatFieldValue(
   key: string,
   value: unknown,
   examNamesById: Readonly<Record<number, string>>,
 ): string {
   if (value === null || value === undefined || value === "") return "None";
-  if (key === "exam_id") {
-    const id = typeof value === "number" ? value : Number(value);
-    if (Number.isInteger(id) && examNamesById[id]) return examNamesById[id];
-    return Number.isInteger(id) ? `Exam #${id}` : "Unknown";
-  }
-  if (key === "sessions_applied") {
-    if (!Array.isArray(value)) return "None";
-    const sessions = value.map(Number).filter((n) => Number.isInteger(n));
-    return formatSessionsApplied(sessions) || "None";
-  }
+  if (key === "exam_id") return formatExamIdValue(value, examNamesById);
+  if (key === "sessions_applied") return formatSessionsValue(value);
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
     return String(value);
   }
@@ -151,6 +158,27 @@ function formatFieldValue(
 
 function isPair(value: unknown): value is [unknown, unknown] {
   return Array.isArray(value) && value.length === 2;
+}
+
+function formatOneFieldChange(
+  action: string,
+  key: string,
+  label: string,
+  raw: unknown,
+  examNamesById: Readonly<Record<number, string>>,
+): string | null {
+  if (!isPair(raw)) return null;
+  const [oldVal, newVal] = raw;
+
+  // On created/deleted, showing the recorded value (and old → new on update)
+  // keeps every tracked detail visible and unambiguous.
+  if (action === "created") {
+    return newVal == null ? null : `${label}: ${formatFieldValue(key, newVal, examNamesById)}`;
+  }
+  if (action === "deleted") {
+    return oldVal == null ? null : `${label}: ${formatFieldValue(key, oldVal, examNamesById)}`;
+  }
+  return `${label}: ${formatFieldValue(key, oldVal, examNamesById)} → ${formatFieldValue(key, newVal, examNamesById)}`;
 }
 
 function formatFieldChanges(
@@ -162,26 +190,8 @@ function formatFieldChanges(
 
   for (const [key, label] of KNOWN_FIELD_LABELS) {
     if (!(key in changes)) continue;
-    const raw = changes[key];
-    if (!isPair(raw)) continue;
-    const [oldVal, newVal] = raw;
-
-    // On created/deleted, exam_id is already reflected in the action headline
-    // when exam_name is known, but showing fields as old → new (or value on
-    // create/delete) keeps every tracked detail visible and unambiguous.
-    if (action === "created") {
-      if (newVal !== null && newVal !== undefined) {
-        parts.push(`${label}: ${formatFieldValue(key, newVal, examNamesById)}`);
-      }
-    } else if (action === "deleted") {
-      if (oldVal !== null && oldVal !== undefined) {
-        parts.push(`${label}: ${formatFieldValue(key, oldVal, examNamesById)}`);
-      }
-    } else {
-      parts.push(
-        `${label}: ${formatFieldValue(key, oldVal, examNamesById)} → ${formatFieldValue(key, newVal, examNamesById)}`,
-      );
-    }
+    const line = formatOneFieldChange(action, key, label, changes[key], examNamesById);
+    if (line) parts.push(line);
   }
 
   // Never render the password key's value — only the fixed label.
@@ -223,35 +233,41 @@ function formatDocumentAction(entry: ExamRecordHistoryEntry): string {
   }
 }
 
+const DOCUMENT_HISTORY_ACTIONS: ReadonlySet<string> = new Set([
+  "document_added",
+  "document_replaced",
+  "document_removed",
+  "document_retired",
+]);
+
+function withParenthesizedFields(headline: string, fields: string[]): string {
+  return fields.length > 0 ? `${headline} (${fields.join("; ")})` : headline;
+}
+
+function formatRecordSummary(entry: ExamRecordHistoryEntry, fields: string[]): string {
+  const examPrefix = entry.exam_name ? `${entry.exam_name} ` : "";
+  if (entry.action === "created") {
+    return withParenthesizedFields(`Added ${examPrefix}registration`, fields);
+  }
+  if (entry.action === "deleted") {
+    return withParenthesizedFields(`Removed ${examPrefix}registration`, fields);
+  }
+  const headline = entry.exam_name ? `Updated ${entry.exam_name}` : "Updated registration";
+  if (entry.action === "updated" && fields.length > 0) {
+    return `${headline}: ${fields.join("; ")}`;
+  }
+  return headline;
+}
+
 function formatSummary(
   entry: ExamRecordHistoryEntry,
   examNamesById: Readonly<Record<number, string>>,
 ): string {
-  if (
-    entry.action === "document_added" ||
-    entry.action === "document_replaced" ||
-    entry.action === "document_removed" ||
-    entry.action === "document_retired"
-  ) {
+  if (DOCUMENT_HISTORY_ACTIONS.has(entry.action)) {
     return formatDocumentAction(entry);
   }
-
   const fields = formatFieldChanges(entry.action, entry.changes ?? {}, examNamesById);
-  const examPrefix = entry.exam_name ? `${entry.exam_name} ` : "";
-
-  if (entry.action === "created") {
-    const headline = `Added ${examPrefix}registration`;
-    return fields.length > 0 ? `${headline} (${fields.join("; ")})` : headline;
-  }
-  if (entry.action === "deleted") {
-    const headline = `Removed ${examPrefix}registration`;
-    return fields.length > 0 ? `${headline} (${fields.join("; ")})` : headline;
-  }
-  if (entry.action === "updated") {
-    const headline = entry.exam_name ? `Updated ${entry.exam_name}` : "Updated registration";
-    return fields.length > 0 ? `${headline}: ${fields.join("; ")}` : headline;
-  }
-  return entry.exam_name ? `Updated ${entry.exam_name}` : "Updated registration";
+  return formatRecordSummary(entry, fields);
 }
 
 /** Turn a history row into display-ready IST timestamp, actor, source and change summary. */

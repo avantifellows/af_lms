@@ -5,11 +5,17 @@
 // A document is either up to MAX_PHOTOS photos (`page_1`, `page_2`, ...) or a
 // single PDF in `page_1`.
 
-import type { PageUpload } from "@/lib/s3";
+import {
+  deleteDocumentObjects,
+  S3UploadError,
+  uploadDocumentPages,
+  type PageUpload,
+  type UploadedPage,
+} from "@/lib/s3";
 
-export const MAX_PHOTO_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB raw (pre-downscale)
-export const MAX_PDF_SIZE_BYTES = 5 * 1024 * 1024; //  5 MB
-export const MAX_PHOTOS = 10;
+const MAX_PHOTO_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB raw (pre-downscale)
+const MAX_PDF_SIZE_BYTES = 5 * 1024 * 1024; //  5 MB
+const MAX_PHOTOS = 10;
 
 const ALLOWED_PHOTO_MIMES: ReadonlySet<string> = new Set([
   "image/jpeg",
@@ -111,4 +117,27 @@ export async function readDocumentPages(
       pageNumber: f.pageNumber,
     })),
   };
+}
+
+/**
+ * Upload pages to S3 and clean up any partially uploaded objects on failure.
+ * Returns null if the upload failed.
+ */
+export async function uploadDocumentPagesWithCleanup(params: {
+  studentId: number;
+  documentType: string;
+  documentUuid: string;
+  pages: PageUpload[];
+}): Promise<UploadedPage[] | null> {
+  try {
+    return await uploadDocumentPages(params);
+  } catch (err) {
+    if (err instanceof S3UploadError) {
+      console.error("S3 upload partial failure:", err.message, err.cause);
+      await deleteDocumentObjects(err.uploaded.map((p) => p.s3_key));
+    } else {
+      console.error("S3 upload unexpected error:", err);
+    }
+    return null;
+  }
 }

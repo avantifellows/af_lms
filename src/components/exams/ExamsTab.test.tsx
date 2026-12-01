@@ -733,4 +733,74 @@ describe("ExamsTab exam acknowledgements", () => {
       screen.getByText(`Showing the latest ${EXAM_RECORD_HISTORY_LIMIT} changes.`),
     ).toBeInTheDocument();
   });
+
+  it("refreshes History immediately when open after an upload, and lazily when opened later", async () => {
+    const user = userEvent.setup();
+    const initialHistory = {
+      exams: EXAMS,
+      records: [storedJee],
+      can_reveal_password: false,
+      acknowledgements_available: true,
+      history_available: true,
+      history_exam_names: { 1: "JEE Mains" },
+      history_truncated: false,
+      history: [],
+    };
+    const uploadedAck = {
+      id: 701,
+      exam_session: 1,
+      pages: [{ page_number: 1, mime_type: "application/pdf" }],
+      uploaded_by: "teacher@avantifellows.org",
+      uploaded_at: "2026-12-01T07:00:00.000Z",
+    };
+    const updatedHistoryEntry = {
+      id: 91,
+      student_exam_record_id: 10,
+      action: "document_added",
+      source: "exams_tab",
+      actor_email: "teacher@avantifellows.org",
+      changes: { document_id: 701, exam_session: 1 },
+      document_id: 701,
+      inserted_at: "2026-12-01T07:00:00.000Z",
+      exam_name: "JEE Mains",
+    };
+
+    // Case 1: History closed during upload -> lazy refresh when History is toggled open
+    mockFetch.mockResolvedValueOnce(jsonResponse(initialHistory));
+    const { unmount } = render(<ExamsTab studentId={7} boardStream="PCM" onSaved={vi.fn()} />);
+    await screen.findByLabelText("Add exam");
+
+    const fileInput = screen.getByLabelText("Choose JEE Mains session 1 exam acknowledgement file");
+    await user.upload(fileInput, new File(["%PDF-1.4"], "ack.pdf", { type: "application/pdf" }));
+    mockFetch.mockResolvedValueOnce(jsonResponse(uploadedAck, 201));
+    await user.click(screen.getByRole("button", { name: /Save JEE Mains/ }));
+    await waitFor(() => expect(screen.getByRole("link", { name: /Open JEE Mains/ })).toBeInTheDocument());
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+
+    // Toggling History open triggers refreshHistory GET
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        ...initialHistory,
+        history: [updatedHistoryEntry],
+      }),
+    );
+    await user.click(screen.getByRole("button", { name: /History/ }));
+    expect(await screen.findByText(/Session 1 acknowledgement uploaded/)).toBeInTheDocument();
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+
+    // Case 2: History already open -> remove triggers immediate refreshHistory (and tolerates non-ok)
+    await user.click(screen.getByRole("button", { name: /Remove JEE Mains session 1/ }));
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    mockFetch.mockResolvedValueOnce(new Response("err", { status: 500 }));
+    await user.click(screen.getByRole("button", { name: /Confirm removing/ }));
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(5));
+
+    // Case 3: Network error in refreshHistory is also non-blocking
+    await user.upload(fileInput, new File(["%PDF-1.4"], "ack2.pdf", { type: "application/pdf" }));
+    mockFetch.mockResolvedValueOnce(jsonResponse(uploadedAck, 201));
+    mockFetch.mockRejectedValueOnce(new Error("offline"));
+    await user.click(screen.getByRole("button", { name: /Save JEE Mains/ }));
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(7));
+    unmount();
+  });
 });

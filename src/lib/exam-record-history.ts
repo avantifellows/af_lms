@@ -40,20 +40,20 @@ function toNumber(value: string | number): number {
   return typeof value === "number" ? value : Number(value);
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function parseChanges(raw: unknown): Record<string, unknown> {
   if (typeof raw === "string") {
     try {
-      const parsed = JSON.parse(raw) as unknown;
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : {};
+      const parsed: unknown = JSON.parse(raw);
+      return isPlainObject(parsed) ? parsed : {};
     } catch {
       return {};
     }
   }
-  return raw && typeof raw === "object" && !Array.isArray(raw)
-    ? (raw as Record<string, unknown>)
-    : {};
+  return isPlainObject(raw) ? raw : {};
 }
 
 function extractExamIds(changes: Record<string, unknown>): number[] {

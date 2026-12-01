@@ -171,6 +171,63 @@ describe("listExamRecordHistory", () => {
       exam_session: 1,
     });
   });
+
+  it("handles JSON-string, invalid JSON, array, and null changes safely", async () => {
+    mockQuery.mockResolvedValueOnce([
+      {
+        id: "1",
+        student_exam_record_id: "10",
+        action: "updated",
+        source: "exams_tab",
+        actor_email: null,
+        changes: JSON.stringify({ exam_year: [2026, 2027] }),
+        document_id: null,
+        inserted_at: "2026-12-01T09:00:00.000Z",
+        live_exam_name: "JEE Mains",
+      },
+      {
+        id: "2",
+        student_exam_record_id: "10",
+        action: "updated",
+        source: "exams_tab",
+        actor_email: null,
+        changes: "{not-json",
+        document_id: null,
+        inserted_at: "2026-12-01T09:00:00.000Z",
+        live_exam_name: "JEE Mains",
+      },
+      {
+        id: "3",
+        student_exam_record_id: "10",
+        action: "updated",
+        source: "exams_tab",
+        actor_email: null,
+        changes: JSON.stringify([1, 2, 3]),
+        document_id: null,
+        inserted_at: "2026-12-01T09:00:00.000Z",
+        live_exam_name: "JEE Mains",
+      },
+      {
+        id: "4",
+        student_exam_record_id: "10",
+        action: "updated",
+        source: "exams_tab",
+        actor_email: null,
+        changes: null,
+        document_id: null,
+        inserted_at: "2026-12-01T09:00:00.000Z",
+        live_exam_name: "JEE Mains",
+      },
+    ]);
+
+    const result = await listExamRecordHistory(7);
+    expect(result.entries.map((e) => e.changes)).toEqual([
+      { exam_year: [2026, 2027] },
+      {},
+      {},
+      {},
+    ]);
+  });
 });
 
 describe("tryListExamRecordHistory", () => {

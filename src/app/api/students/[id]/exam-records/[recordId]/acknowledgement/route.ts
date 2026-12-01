@@ -13,7 +13,10 @@ import {
 } from "@/lib/exam-acknowledgements";
 import { readDocumentPages } from "@/lib/document-upload";
 import type { StudentExamSummary } from "@/lib/competitive-exams";
-import { storeExamAcknowledgement } from "@/lib/store-exam-acknowledgement";
+import {
+  storeExamAcknowledgement,
+  type StoreExamAcknowledgementResult,
+} from "@/lib/store-exam-acknowledgement";
 import {
   DbServiceError,
   softDeleteDocument,
@@ -82,14 +85,45 @@ function toAcknowledgement(row: LmsStudentDocumentRow): ExamAcknowledgement {
   };
 }
 
-export async function POST(
-  request: Request,
-  { params }: { params: Promise<{ id: string; recordId: string }> },
-) {
+function mapStoreFailure(
+  stored: Extract<StoreExamAcknowledgementResult, { ok: false }>,
+): NextResponse {
+  if (stored.reason === "s3_upload_failed") {
+    return error("Failed to upload pages to storage", 502);
+  }
+  if (stored.reason === "db_service_rejected" && stored.status === 422) {
+    return error(
+      "This exam changed while uploading. Reload the Exams tab and try again.",
+      409,
+    );
+  }
+  if (stored.reason === "unlinked_response") {
+    return error("Exam acknowledgements can't be stored yet. Try again later.", 502);
+  }
+  return error("Failed to record acknowledgement", 502);
+}
+
+async function withGatedRegistration(
+  params: Promise<{ id: string; recordId: string }>,
+  errorLogPrefix: string,
+  action: (gated: GatedRegistration) => Promise<NextResponse>,
+): Promise<NextResponse> {
   const { id, recordId } = await params;
   try {
     const gated = await gate(id, recordId);
     if (!gated.ok) return gated.response;
+    return await action(gated);
+  } catch (err) {
+    console.error(errorLogPrefix, err);
+    return error("Internal server error", 500);
+  }
+}
+
+export async function POST(
+  request: Request,
+  { params }: { params: Promise<{ id: string; recordId: string }> },
+) {
+  return withGatedRegistration(params, "Error uploading exam acknowledgement:", async (gated) => {
     const { studentId, record } = gated;
 
     let form: FormData;
@@ -119,38 +153,17 @@ export async function POST(
       uploadedBy: gated.viewerEmail,
       history: { source: "exams_tab", actorEmail: gated.actorEmail },
     });
-    if (!stored.ok) {
-      if (stored.reason === "s3_upload_failed") {
-        return error("Failed to upload pages to storage", 502);
-      }
-      if (stored.reason === "db_service_rejected" && stored.status === 422) {
-        return error(
-          "This exam changed while uploading. Reload the Exams tab and try again.",
-          409,
-        );
-      }
-      if (stored.reason === "unlinked_response") {
-        return error("Exam acknowledgements can't be stored yet. Try again later.", 502);
-      }
-      return error("Failed to record acknowledgement", 502);
-    }
+    if (!stored.ok) return mapStoreFailure(stored);
 
     return NextResponse.json(toAcknowledgement(stored.row), { status: 201 });
-  } catch (err) {
-    console.error("Error uploading exam acknowledgement:", err);
-    return error("Internal server error", 500);
-  }
+  });
 }
 
 export async function DELETE(
   request: Request,
   { params }: { params: Promise<{ id: string; recordId: string }> },
 ) {
-  const { id, recordId } = await params;
-  try {
-    const gated = await gate(id, recordId);
-    if (!gated.ok) return gated.response;
-
+  return withGatedRegistration(params, "Error removing exam acknowledgement:", async (gated) => {
     const documentId = parsePositiveId(
       new URL(request.url).searchParams.get("document_id") ?? "",
     );
@@ -173,8 +186,5 @@ export async function DELETE(
       throw err;
     }
     return new NextResponse(null, { status: 204 });
-  } catch (err) {
-    console.error("Error removing exam acknowledgement:", err);
-    return error("Internal server error", 500);
-  }
+  });
 }

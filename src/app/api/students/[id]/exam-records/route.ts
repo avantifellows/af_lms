@@ -39,24 +39,35 @@ import {
 // reading one back is a separate, logged reveal
 // (`[recordId]/password/route.ts`).
 
+async function authorizeRequest(
+  params: Promise<{ id: string }>,
+): Promise<
+  | { ok: true; studentId: number; session: Session }
+  | { ok: false; response: NextResponse }
+> {
+  const { id } = await params;
+  const session = await getServerSession(authOptions);
+  const gated = await gateExamRecords(session, id);
+  if (!gated.ok) return gated;
+  return { ok: true, studentId: gated.studentId, session: session as Session };
+}
+
 export async function GET(
   _request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const { id } = await params;
-  const session = await getServerSession(authOptions);
-  const gated = await gateExamRecords(session, id);
-  if (!gated.ok) return gated.response;
+  const auth = await authorizeRequest(params);
+  if (!auth.ok) return auth.response;
 
   try {
     const [exams, stored, viewer, historyResult] = await Promise.all([
       listExamOptions(),
-      listStudentExamRecords(gated.studentId),
-      examPasswordViewer(session as Session),
-      tryListExamRecordHistory(gated.studentId),
+      listStudentExamRecords(auth.studentId),
+      examPasswordViewer(auth.session),
+      tryListExamRecordHistory(auth.studentId),
     ]);
     const { records, acknowledgementsAvailable } = await attachAcknowledgements(
-      gated.studentId,
+      auth.studentId,
       stored,
     );
     return NextResponse.json({
@@ -219,30 +230,120 @@ async function applyUpserts(
   }
 }
 
+async function parseJsonBody(
+  request: Request,
+): Promise<{ ok: true; body: unknown } | { ok: false; response: NextResponse }> {
+  try {
+    return { ok: true, body: await request.json() };
+  } catch {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: "Request body must be an object" }, { status: 400 }),
+    };
+  }
+}
+
+/**
+ * Validate `exam_year` for one row that will actually be written (create or
+ * changed row). An existing row edited without changing its stored year stays
+ * allowed as long as db-service accepts that year (1990 .. UTC year + 1), so
+ * fixing a password or session on an older year does not force retiring its files.
+ */
+function validateWrittenExamYear(
+  exam: CanonicalExamRecordInput,
+  keptCurrent: StudentExamSummary | undefined,
+  now: Date,
+  lmsRange: { min: number; max: number },
+): NextResponse | null {
+  if (exam.exam_year === null) {
+    return NextResponse.json(
+      { error: `Exam year is required for ${exam.exam_name}` },
+      { status: 400 },
+    );
+  }
+  const keptSameStoredYear =
+    keptCurrent !== undefined &&
+    keptCurrent.exam_year != null &&
+    keptCurrent.exam_year === exam.exam_year;
+  const yearValid = keptSameStoredYear
+    ? isDbServiceExamYear(exam.exam_year, now)
+    : isAllowedExamYear(exam.exam_year, now);
+  if (yearValid) return null;
+
+  const errMin = keptSameStoredYear ? DB_EARLIEST_EXAM_YEAR : lmsRange.min;
+  const errMax = keptSameStoredYear ? now.getUTCFullYear() + 1 : lmsRange.max;
+  return NextResponse.json(
+    { error: `Exam year for ${exam.exam_name} must be between ${errMin} and ${errMax}` },
+    { status: 400 },
+  );
+}
+
+/**
+ * Range-check `exam_year` only for rows that will actually be written.
+ * Untouched rows keep whatever stored year they have (including NULL or a prior
+ * year like 2025) and are skipped.
+ */
+function validateExamYearsForWrite(
+  exams: CanonicalExamRecordInput[],
+  existingByExam: Map<number, StudentExamSummary>,
+  removedSet: Set<number>,
+): NextResponse | null {
+  const now = new Date();
+  const lmsRange = examYearRange(now);
+  for (const exam of exams) {
+    const current = existingByExam.get(exam.exam_id);
+    const keptCurrent = current && !removedSet.has(current.id) ? current : undefined;
+    if (keptCurrent && unchanged(keptCurrent, exam)) continue;
+    const error = validateWrittenExamYear(exam, keptCurrent, now, lmsRange);
+    if (error) return error;
+  }
+  return null;
+}
+
+async function loadSavedResponse(
+  studentId: number,
+  warnings: string[],
+): Promise<NextResponse> {
+  // Unticking a session, changing a set year/number, or removing an exam
+  // retires its acknowledgements in the DB Service, so they and the history
+  // are read back after the writes.
+  const [freshRecords, historyResult] = await Promise.all([
+    listStudentExamRecords(studentId),
+    tryListExamRecordHistory(studentId),
+  ]);
+  const { records, acknowledgementsAvailable } = await attachAcknowledgements(
+    studentId,
+    freshRecords,
+  );
+  const saved = {
+    records,
+    acknowledgements_available: acknowledgementsAvailable,
+    history: historyResult.entries,
+    history_exam_names: historyResult.examNamesById,
+    history_truncated: historyResult.truncated,
+    history_available: historyResult.available,
+  };
+  return NextResponse.json(warnings.length ? { ...saved, warnings } : saved);
+}
+
 export async function PUT(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const { id } = await params;
-  const session = await getServerSession(authOptions);
-  const gated = await gateExamRecords(session, id);
-  if (!gated.ok) return gated.response;
-  const studentId = gated.studentId;
+  const auth = await authorizeRequest(params);
+  if (!auth.ok) return auth.response;
+  const { studentId, session } = auth;
   const history: HistoryContext = {
     source: "exams_tab",
-    actorEmail: session?.user?.email || undefined,
+    actorEmail: session.user?.email || undefined,
   };
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Request body must be an object" }, { status: 400 });
-  }
+  const jsonBody = await parseJsonBody(request);
+  if (!jsonBody.ok) return jsonBody.response;
 
   try {
     const examOptions = await listExamOptions();
-    const parsed = canonicalizeExamRecordsPayload(body, examOptions);
+    const parsed = canonicalizeExamRecordsPayload(jsonBody.body, examOptions);
     if (!parsed.ok) {
       return NextResponse.json({ error: parsed.error }, { status: 400 });
     }
@@ -253,47 +354,15 @@ export async function PUT(
     const removedIds = parsed.payload.removed_record_ids.filter((recordId) =>
       existingById.has(recordId),
     );
-    const removedSet = new Set(removedIds);
 
-    // Range-check `exam_year` only for rows that will actually be written
-    // (creates and changed rows). Untouched rows keep whatever stored year
-    // they have (including NULL or a prior year like 2025) and are skipped.
-    // An existing row edited without changing its stored year stays allowed as
-    // long as db-service accepts that year (1990 .. UTC year + 1), so fixing a
-    // password or session on an older year does not force retiring its files.
-    const now = new Date();
-    const { min: minYear, max: maxYear } = examYearRange(now);
-    for (const exam of parsed.payload.exams) {
-      const current = existingByExam.get(exam.exam_id);
-      const keptCurrent = current && !removedSet.has(current.id) ? current : undefined;
-      if (keptCurrent && unchanged(keptCurrent, exam)) continue;
-      if (exam.exam_year === null) {
-        return NextResponse.json(
-          { error: `Exam year is required for ${exam.exam_name}` },
-          { status: 400 },
-        );
-      }
-      const keptSameStoredYear =
-        keptCurrent !== undefined &&
-        keptCurrent.exam_year != null &&
-        keptCurrent.exam_year === exam.exam_year;
-      const yearValid = keptSameStoredYear
-        ? isDbServiceExamYear(exam.exam_year, now)
-        : isAllowedExamYear(exam.exam_year, now);
-      if (!yearValid) {
-        const errMin = keptSameStoredYear ? DB_EARLIEST_EXAM_YEAR : minYear;
-        const errMax = keptSameStoredYear ? now.getUTCFullYear() + 1 : maxYear;
-        return NextResponse.json(
-          {
-            error: `Exam year for ${exam.exam_name} must be between ${errMin} and ${errMax}`,
-          },
-          { status: 400 },
-        );
-      }
-    }
+    const yearError = validateExamYearsForWrite(
+      parsed.payload.exams,
+      existingByExam,
+      new Set(removedIds),
+    );
+    if (yearError) return yearError;
 
     const outcome: WriteOutcome = { attempted: 0, failed: 0, warnings: [] };
-
     await applyRemovals(removedIds, existingById, existingByExam, history, outcome);
 
     const clash = clashingApplicationNumber(parsed.payload.exams, existingByExam.values());
@@ -306,28 +375,7 @@ export async function PUT(
       return NextResponse.json({ error: outcome.warnings.join("; ") }, { status: 502 });
     }
 
-    // Unticking a session, changing a set year/number, or removing an exam
-    // retires its acknowledgements in the DB Service, so they and the history
-    // are read back after the writes.
-    const [freshRecords, historyResult] = await Promise.all([
-      listStudentExamRecords(studentId),
-      tryListExamRecordHistory(studentId),
-    ]);
-    const { records, acknowledgementsAvailable } = await attachAcknowledgements(
-      studentId,
-      freshRecords,
-    );
-    const saved = {
-      records,
-      acknowledgements_available: acknowledgementsAvailable,
-      history: historyResult.entries,
-      history_exam_names: historyResult.examNamesById,
-      history_truncated: historyResult.truncated,
-      history_available: historyResult.available,
-    };
-    return NextResponse.json(
-      outcome.warnings.length ? { ...saved, warnings: outcome.warnings } : saved,
-    );
+    return await loadSavedResponse(studentId, outcome.warnings);
   } catch (error) {
     console.error("Error saving student exam records:", error);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });

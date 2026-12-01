@@ -1,4 +1,9 @@
 import type { UploadedPage } from "./s3";
+import {
+  historyBodyFields,
+  withHistoryQuery,
+  type DbServiceHistoryContext,
+} from "./db-service-history";
 
 // Mirror of the db-service `LmsStudentDocument` schema (PR #514). Read by the
 // LMS API routes and the documents UI.
@@ -100,25 +105,7 @@ export async function listDocuments(
   return rows.filter((d) => d.student_id === studentId);
 }
 
-export interface DocumentHistoryContext {
-  source?: string;
-  actorEmail?: string;
-}
-
-function historyBodyFields(history?: DocumentHistoryContext): Record<string, string> {
-  const fields: Record<string, string> = {};
-  if (history?.source) fields.history_source = history.source;
-  if (history?.actorEmail) fields.history_actor_email = history.actorEmail;
-  return fields;
-}
-
-function withHistoryQuery(url: string, history?: DocumentHistoryContext): string {
-  const params = new URLSearchParams();
-  if (history?.source) params.set("history_source", history.source);
-  if (history?.actorEmail) params.set("history_actor_email", history.actorEmail);
-  const qs = params.toString();
-  return qs ? `${url}?${qs}` : url;
-}
+export type DocumentHistoryContext = DbServiceHistoryContext;
 
 export type CreateDocumentInput = Omit<
   LmsStudentDocumentRow,

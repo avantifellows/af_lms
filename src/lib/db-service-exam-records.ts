@@ -20,29 +20,17 @@ export interface ExamRecordWrite {
   application_password_ciphertext?: string | null;
 }
 
+import {
+  historyBodyFields,
+  withHistoryQuery,
+  type DbServiceHistoryContext,
+} from "./db-service-history";
+
 /**
  * Optional top-level audit metadata sent to the DB Service for
  * `student_exam_record_history`. Never stored as model fields.
  */
-export interface HistoryContext {
-  source?: string;
-  actorEmail?: string;
-}
-
-function historyBodyFields(history?: HistoryContext): Record<string, string> {
-  const fields: Record<string, string> = {};
-  if (history?.source) fields.history_source = history.source;
-  if (history?.actorEmail) fields.history_actor_email = history.actorEmail;
-  return fields;
-}
-
-function withHistoryQuery(url: string, history?: HistoryContext): string {
-  const params = new URLSearchParams();
-  if (history?.source) params.set("history_source", history.source);
-  if (history?.actorEmail) params.set("history_actor_email", history.actorEmail);
-  const qs = params.toString();
-  return qs ? `${url}?${qs}` : url;
-}
+export type HistoryContext = DbServiceHistoryContext;
 
 /** Thrown on a non-2xx from the DB Service; carries the upstream body. */
 class DbServiceExamRecordError extends Error {

@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { query } from "@/lib/db";
 import { EXAM_ACK_DOCUMENT_TYPE } from "@/lib/exam-acknowledgements";
+import { uploadDocumentPagesWithCleanup } from "@/lib/document-upload";
 import {
   deleteDocumentObjects,
-  S3UploadError,
-  uploadDocumentPages,
   type PageUpload,
   type UploadedPage,
 } from "@/lib/s3";
@@ -81,26 +80,71 @@ async function cleanupIfDefinitelyNotStored(
 
 const UNCERTAIN_GATEWAY_STATUSES = new Set([502, 503, 504]);
 
+function uncertainFailureDetail(err: unknown): string {
+  if (err instanceof DbServiceError) return `status ${err.status}`;
+  return err instanceof Error ? err.message : String(err);
+}
+
+async function handleCreateFailure(
+  err: unknown,
+  studentId: number,
+  uploaded: UploadedPage[],
+): Promise<StoreExamAcknowledgementResult> {
+  const s3Keys = uploaded.map((p) => p.s3_key);
+  if (err instanceof DbServiceConfigError) {
+    // Misconfiguration thrown before fetch was called: no request was ever
+    // sent, so clean up the uploaded S3 bytes immediately.
+    console.error("db-service createDocument (acknowledgement) misconfigured:", err.message);
+    await deleteDocumentObjects(s3Keys);
+    return { ok: false, reason: "db_service_failed" };
+  }
+  if (err instanceof DbServiceError && err.status >= 400 && err.status < 500) {
+    // Definite DB Service refusal: no row was created, so clean up S3.
+    console.error("db-service createDocument (acknowledgement) refused:", err.status, err.body);
+    await deleteDocumentObjects(s3Keys);
+    return { ok: false, reason: "db_service_rejected", status: err.status };
+  }
+  if (!(err instanceof DbServiceError) || UNCERTAIN_GATEWAY_STATUSES.has(err.status)) {
+    // On 502/503/504 or a network/timeout error, db-service may still be
+    // waiting on its row lock and commit after a lookup misses it. Keep the
+    // S3 bytes (an orphan costs less than a lost file) and log.
+    console.error(
+      `db-service createDocument (acknowledgement) uncertain outcome (${uncertainFailureDetail(err)}); keeping S3 bytes:`,
+      s3Keys,
+    );
+    return {
+      ok: false,
+      reason: "db_service_failed",
+      status: err instanceof DbServiceError ? err.status : undefined,
+    };
+  }
+  // Unparseable 2xx body or another 5xx (e.g. 500): look up the row by S3
+  // key first and only delete S3 if no row exists.
+  console.error("db-service createDocument (acknowledgement) failed:", err.status, err.body);
+  await cleanupIfDefinitelyNotStored(studentId, uploaded);
+  return { ok: false, reason: "db_service_failed", status: err.status };
+}
+
+function hasExpectedExamLink(
+  row: LmsStudentDocumentRow,
+  input: StoreExamAcknowledgementInput,
+): boolean {
+  return (
+    row.student_exam_record_id === input.recordId &&
+    (row.exam_session ?? null) === input.examSession
+  );
+}
+
 export async function storeExamAcknowledgement(
   input: StoreExamAcknowledgementInput,
 ): Promise<StoreExamAcknowledgementResult> {
-  let uploaded: UploadedPage[];
-  try {
-    uploaded = await uploadDocumentPages({
-      studentId: input.studentId,
-      documentType: EXAM_ACK_DOCUMENT_TYPE,
-      documentUuid: randomUUID(),
-      pages: input.pages,
-    });
-  } catch (err) {
-    if (err instanceof S3UploadError) {
-      console.error("S3 upload partial failure:", err.message, err.cause);
-      await deleteDocumentObjects(err.uploaded.map((p) => p.s3_key));
-    } else {
-      console.error("S3 upload unexpected error:", err);
-    }
-    return { ok: false, reason: "s3_upload_failed" };
-  }
+  const uploaded = await uploadDocumentPagesWithCleanup({
+    studentId: input.studentId,
+    documentType: EXAM_ACK_DOCUMENT_TYPE,
+    documentUuid: randomUUID(),
+    pages: input.pages,
+  });
+  if (!uploaded) return { ok: false, reason: "s3_upload_failed" };
 
   let row: LmsStudentDocumentRow;
   try {
@@ -117,57 +161,13 @@ export async function storeExamAcknowledgement(
       input.history,
     );
   } catch (err) {
-    if (err instanceof DbServiceConfigError) {
-      // Misconfiguration thrown before fetch was called: no request was ever
-      // sent, so clean up the uploaded S3 bytes immediately.
-      console.error("db-service createDocument (acknowledgement) misconfigured:", err.message);
-      await deleteDocumentObjects(uploaded.map((p) => p.s3_key));
-      return { ok: false, reason: "db_service_failed" };
-    }
-    if (err instanceof DbServiceError && err.status >= 400 && err.status < 500) {
-      // Definite DB Service refusal: no row was created, so clean up S3.
-      console.error("db-service createDocument (acknowledgement) refused:", err.status, err.body);
-      await deleteDocumentObjects(uploaded.map((p) => p.s3_key));
-      return { ok: false, reason: "db_service_rejected", status: err.status };
-    }
-    if (!(err instanceof DbServiceError) || UNCERTAIN_GATEWAY_STATUSES.has(err.status)) {
-      // On 502/503/504 or a network/timeout error, db-service may still be
-      // waiting on its row lock and commit after a lookup misses it. Keep the
-      // S3 bytes (an orphan costs less than a lost file) and log.
-      const detail =
-        err instanceof DbServiceError
-          ? `status ${err.status}`
-          : err instanceof Error
-            ? err.message
-            : String(err);
-      console.error(
-        `db-service createDocument (acknowledgement) uncertain outcome (${detail}); keeping S3 bytes:`,
-        uploaded.map((p) => p.s3_key),
-      );
-      return {
-        ok: false,
-        reason: "db_service_failed",
-        status: err instanceof DbServiceError ? err.status : undefined,
-      };
-    }
-    // Unparseable 2xx body or another 5xx (e.g. 500): look up the row by S3
-    // key first and only delete S3 if no row exists.
-    console.error("db-service createDocument (acknowledgement) failed:", err.status, err.body);
-    await cleanupIfDefinitelyNotStored(input.studentId, uploaded);
-    return {
-      ok: false,
-      reason: "db_service_failed",
-      status: err.status,
-    };
+    return handleCreateFailure(err, input.studentId, uploaded);
   }
 
   // Verify the link came back. With db-service#889's CHECK constraint a live
   // unlinked acknowledgement cannot exist, and soft-deleting after a replace
   // would empty the slot — so log and report 502 without deleting anything.
-  if (
-    row.student_exam_record_id !== input.recordId ||
-    (row.exam_session ?? null) !== input.examSession
-  ) {
+  if (!hasExpectedExamLink(row, input)) {
     console.error("db-service returned acknowledgement without expected exam link:", row.id);
     return { ok: false, reason: "unlinked_response" };
   }
