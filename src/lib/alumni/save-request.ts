@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { CONTACT_FIELDS, type Contact } from "./contact-fields";
 import type { EntryContext } from "./entry";
 import { remarkNote, type Remark } from "./remarks";
 import { saveAlumni } from "./save";
@@ -12,11 +13,13 @@ export interface SaveBody {
   version?: string;
   /** This call's remark (saved with the history row). */
   remark: Remark;
+  /** Phone / WhatsApp / email as typed (only the ones the form sent). */
+  contact: Contact;
 }
 
 /** The form's answers, the warnings the person confirmed and the version they edited, or a 400. */
 export async function readSaveBody(request: Request): Promise<SaveBody | NextResponse> {
-  let body: { values?: unknown; confirmed?: unknown; version?: unknown; remark?: unknown };
+  let body: { values?: unknown; confirmed?: unknown; version?: unknown; remark?: unknown; contact?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -38,7 +41,17 @@ export async function readSaveBody(request: Request): Promise<SaveBody | NextRes
     option: typeof r.option === "string" ? r.option : "",
     details: typeof r.details === "string" ? r.details.slice(0, 1000) : "",
   };
-  return { values, confirmed, version, remark };
+  return { values, confirmed, version, remark, contact: readContact(body.contact) };
+}
+
+function readContact(raw: unknown): Contact {
+  const contact: Contact = {};
+  if (!raw || typeof raw !== "object") return contact;
+  for (const { key } of CONTACT_FIELDS) {
+    const v = (raw as Record<string, unknown>)[key];
+    if (typeof v === "string") contact[key] = v.slice(0, 200);
+  }
+  return contact;
 }
 
 /** Who is saving, for the alumni history. */
@@ -60,7 +73,7 @@ export async function respondWithSave(context: EntryContext, body: SaveBody, act
       actorRole: actor.role || undefined,
       ...(remark.note ? { notes: remark.note } : {}),
     };
-    const result = await saveAlumni(context, body.values, body.confirmed, body.version, journey);
+    const result = await saveAlumni(context, body.values, body.confirmed, body.version, journey, body.contact);
     if (!result.ok) {
       return NextResponse.json(
         { error: result.error, fieldErrors: result.fieldErrors, warnings: result.warnings },

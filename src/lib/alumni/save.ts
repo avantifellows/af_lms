@@ -4,6 +4,8 @@ import { needsConfirm, type Issue } from "./checks";
 import { CODE_COLUMNS, type EntryContext } from "./entry";
 import { ALUMNI_FIELDS, type Values } from "./fields";
 import { lookupCodes, type CodeLookup } from "./reference";
+import { contactNote, prepareContact, writeContact, type ContactChange, type PreparedContact } from "./contact";
+import type { Contact } from "./contact-fields";
 import { postJourney, type JourneyNote } from "./journey";
 import { checkContext, reviewSave } from "./validation";
 
@@ -199,12 +201,37 @@ export async function prepareSave(
 /** Field labels, for messages. */
 export const fieldLabels = (columns: string[]) => columns.map((c) => FIELD.get(c)?.label ?? c);
 
+/** One stop for both checks: field errors together, then every warning to confirm together. */
+function combineChecks(prepared: PreparedSave, contact: PreparedContact): Failure | null {
+  if (!contact.ok) {
+    if (!prepared.ok && prepared.fieldErrors && contact.fieldErrors) {
+      return { ...prepared, fieldErrors: { ...prepared.fieldErrors, ...contact.fieldErrors } };
+    }
+    return contact;
+  }
+  if (!prepared.ok && !prepared.nothing) {
+    return prepared.warnings ? { ...prepared, warnings: [...prepared.warnings, ...contact.warnings] } : prepared;
+  }
+  if (contact.warnings.length) {
+    return { ok: false, status: 409, error: "Some answers look unusual — please confirm.", warnings: contact.warnings };
+  }
+  return null;
+}
+
+/** The remark and the contact changes (old → new), as the call's history note. */
+const withContactNote = (journey: JourneyNote, changes: ContactChange[]): JourneyNote => {
+  const notes = [journey.notes, changes.length ? contactNote(changes) : ""].filter(Boolean).join(" · ");
+  return notes ? { ...journey, notes } : journey;
+};
+
 /**
  * `context` must be the student's entry context (already loaded by the route
  * to check school access). `confirmed`: ids of the unusual-answer warnings the
  * person has accepted; any other warning stops the save and is sent back.
  * `version`: the record's version when the form loaded it (edits must send it).
  * `journey`: who is saving and how, for the history row.
+ * `contact`: the phone/WhatsApp/email as typed (contact.ts); changed ones are
+ * saved on the user record first, and noted in the history row.
  */
 export async function saveAlumni(
   context: EntryContext,
@@ -212,17 +239,32 @@ export async function saveAlumni(
   confirmed: string[],
   version: string | undefined,
   journey: JourneyNote,
+  contact: Contact = {},
 ): Promise<SaveResult> {
   const prepared = await prepareSave(context, submitted, confirmed, version);
-  if (!prepared.ok) {
-    // A call where nothing changed but something happened ("Wrong phone number").
-    if (prepared.nothing && journey.notes && context.kind === "edit") {
-      return saveRemarkOnly(context, journey, prepared.notCleared ?? []);
-    }
-    return prepared;
-  }
-  const { values, changed, notCleared, codes } = prepared;
+  const checkedContact = await prepareContact(context, contact, confirmed);
+  const blocked = combineChecks(prepared, checkedContact);
+  if (blocked) return blocked;
+  const changes = checkedContact.ok ? checkedContact.changes : [];
+  const note = withContactNote(journey, changes);
 
+  if (changes.length) {
+    const written = await writeContact(context.ids.enrollmentUserId, changes);
+    if (!written.ok) return written;
+  }
+  const saved = prepared.ok
+    ? await saveAnswers(context, prepared, note)
+    : await saveCallOnly(context, note, prepared, changes.length > 0);
+  if (!saved.ok && changes.length) {
+    return { ...saved, error: `${saved.error} The contact details were saved (${contactNote(changes)}).` };
+  }
+  if (saved.ok && changes.length) saved.changed = [...saved.changed, ...changes.map((c) => c.label)];
+  return saved;
+}
+
+/** The changed answers, as a call through the DB Service. */
+async function saveAnswers(context: EntryContext, prepared: Extract<PreparedSave, { ok: true }>, journey: JourneyNote): Promise<SaveResult> {
+  const { values, changed, notCleared, codes } = prepared;
   const sent = await sendToDbService(context, toDbFields(changed, values, codes), journey);
   if (!sent.ok) return sent;
   return {
@@ -232,6 +274,21 @@ export async function saveAlumni(
     changed: fieldLabels(changed),
     notCleared: fieldLabels(notCleared),
   };
+}
+
+/**
+ * No answer changed: a call that still happened (a remark, or new contact
+ * details) is a history row on its own. A pass-out is added to the alumni
+ * table only for new contact details (their old values are kept in that row),
+ * not for a remark alone.
+ */
+async function saveCallOnly(context: EntryContext, journey: JourneyNote, nothing: Failure, contactChanged: boolean): Promise<SaveResult> {
+  if (!journey.notes) return nothing;
+  if (context.kind === "edit") return saveRemarkOnly(context, journey, nothing.notCleared ?? []);
+  if (!contactChanged) return nothing;
+  const sent = await sendToDbService(context, {}, journey);
+  if (!sent.ok) return sent;
+  return { ...sent, changed: [], notCleared: [], version: await currentVersion(sent.alumniId), remark: journey.notes };
 }
 
 /**

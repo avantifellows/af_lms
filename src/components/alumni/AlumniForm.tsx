@@ -9,11 +9,13 @@ import { Badge, Button, Card, FormLabel, Input, Select } from "@/components/ui";
 import HistoryPanel, { HistoryButton, formatDate, restoreVersion, useJourney, type JourneyEntry } from "./AlumniHistory";
 import Initials from "./Initials";
 import ReferencePicker from "./ReferencePicker";
+import ContactFields, { contactErrors } from "./ContactFields";
 import {
   ALUMNI_SECTIONS, ENUMS, PROFILE_GROUPS, isFieldShown, isFieldStale,
   type FieldDef, type SectionDef, type Values,
 } from "@/lib/alumni/fields";
 import { needsConfirm, type Issue } from "@/lib/alumni/checks";
+import { CONTACT_FIELDS, contactFieldId, type Contact, type ContactKey } from "@/lib/alumni/contact-fields";
 import { MAX_REMARK_DETAILS, REMARK_OPTIONS, remarkNote, type Remark } from "@/lib/alumni/remarks";
 import { allowedDegrees, isDegreeCompatible } from "@/lib/alumni/compat";
 import {
@@ -33,6 +35,8 @@ interface EntryContext {
   codeNames: Record<string, string>;
   /** The record's version; sent back on save so another person's save isn't overwritten. */
   version: string;
+  /** The phone is the student's login (it can't be changed here). */
+  phoneLocked?: boolean;
 }
 
 interface SavedEntry {
@@ -129,12 +133,16 @@ type SaveOutcome =
   | { kind: "failed"; error: string; fieldErrors: Record<string, string> };
 
 /** Sends the answers; the server re-checks everything and saves through the DB Service. */
-async function postSave(url: string, values: Values, confirmed: string[], version: string, remark: Remark): Promise<SaveOutcome> {
+async function postSave(url: string, values: Values, confirmed: string[], version: string, remark: Remark, contact: Contact): Promise<SaveOutcome> {
   try {
     const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ values, confirmed, version, ...(remark.option ? { remark } : {}) }),
+      body: JSON.stringify({
+        values, confirmed, version,
+        ...(Object.keys(contact).length ? { contact } : {}),
+        ...(remark.option ? { remark } : {}),
+      }),
     });
     const body = await res.json();
     if (res.status === 409 && body?.warnings) return { kind: "confirm", warnings: body.warnings };
@@ -271,6 +279,7 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
   const { errors, dirty, saving, justSaved, formError, confirming, confirmed } = flow;
   /** This call's remark; starts empty for every call. */
   const [remark, setRemark] = useState<Remark>(NO_REMARK);
+  const contact = useContactEdit(flow.edited);
   const history = useHistoryView(context, version);
   useReportDirty(dirty, onDirtyChange);
 
@@ -295,9 +304,10 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
 
   const submit = async (ids: string[]) => {
     flow.start(ids);
-    const saved = flow.finish(await postSave(url, values, ids, flow.versionFor(context), remark), context);
+    const saved = flow.finish(await postSave(url, values, ids, flow.versionFor(context), remark, contact.typed), context);
     if (!saved) return;
     setRemark(NO_REMARK);
+    contact.clear();
     // Reload what's now in the database, as the alumnus (a saved pass-out now is one).
     setRef({ kind: "alumnus", id: saved.alumniId });
     setVersion((v) => v + 1);
@@ -307,7 +317,7 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
 
   const save = () => {
     // Same review the server runs — catch problems without a round trip.
-    const fieldErrors = withRemarkError(review.errors, remark);
+    const fieldErrors = withContactErrors(withRemarkError(review.errors, remark), contact.typed, context.profile);
     flow.reviewed(fieldErrors);
     runStep(nextStep({ ...review, errors: fieldErrors }), { fix: scrollToField, confirm: flow.setConfirming, send: () => submit([]) });
   };
@@ -317,6 +327,7 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
     history.select(null);
     flow.reset();
     setRemark(NO_REMARK);
+    contact.clear();
     setVersion((v) => v + 1);
     onSaved?.();
   };
@@ -329,10 +340,19 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
     <div className="space-y-5">
       <FormHeader
         context={context}
-        actions={<HistoryButton count={history.journey ? history.count : null} onClick={history.show} />}
+        actions={<HistoryButton count={history.count} onClick={history.show} />}
       />
 
       <EditNote kind={context.kind} />
+
+      <ContactFields
+        profile={context.profile}
+        typed={contact.typed}
+        errors={errors}
+        canEdit={canEdit}
+        phoneLocked={context.phoneLocked}
+        onChange={contact.set}
+      />
 
       <ProfileSummary profile={context.profile} />
 
@@ -512,6 +532,24 @@ function withRemarkError(errors: Record<string, string>, remark: Remark): Record
   return "error" in note ? { ...errors, remark: note.error } : errors;
 }
 
+/** The errors so far, plus the changed contact fields' (a bad phone or email). */
+const withContactErrors = (errors: Record<string, string>, typed: Contact, profile: Values) => ({
+  ...errors, ...contactErrors(typed, profile),
+});
+
+/** Phone / WhatsApp / email as typed this call (untouched ones aren't in `typed`). */
+function useContactEdit(edited: (field: string) => void) {
+  const [typed, setTyped] = useState<Contact>({});
+  return {
+    typed,
+    set(key: ContactKey, value: string) {
+      setTyped((prev) => ({ ...prev, [key]: value }));
+      edited(contactFieldId(key));
+    },
+    clear: () => setTyped({}),
+  };
+}
+
 /** Tells the parent (a popup) when the form gets or loses answers not saved yet. */
 function useReportDirty(dirty: boolean, onDirtyChange: ((dirty: boolean) => void) | undefined) {
   useEffect(() => {
@@ -571,7 +609,8 @@ function useHistoryView(context: EntryContext | null, reloadKey: number) {
     journey,
     preview,
     select,
-    count: journey?.entries.length ?? 0,
+    /** Versions so far, or null while the history loads (or is off). */
+    count: journey ? journey.entries.length : null,
     show: () => setOpen(true),
     panel: open && journey ? <HistoryPanel journey={journey} selectedId={previewId} onSelect={select} onClose={close} /> : null,
   };
@@ -801,6 +840,10 @@ function ConfirmDialog({ issues, saving, onCancel, onConfirm }: { issues: Issue[
   );
 }
 
+/** The profile, minus the contact fields (editable above it). */
+const CONTACT_PROFILE = new Set(CONTACT_FIELDS.map((f) => f.profile));
+const SUMMARY_GROUPS = PROFILE_GROUPS.map((g) => ({ ...g, fields: g.fields.filter(([column]) => !CONTACT_PROFILE.has(column)) }));
+
 function ProfileSummary({ profile }: { profile: Values }) {
   return (
     <details className="group rounded-xl border border-border bg-bg-card-alt/40">
@@ -809,7 +852,7 @@ function ProfileSummary({ profile }: { profile: Values }) {
         <ChevronDown className="h-4 w-4 text-text-muted transition-transform group-open:rotate-180" aria-hidden />
       </summary>
       <div className="grid gap-4 border-t border-border p-4 sm:grid-cols-3">
-        {PROFILE_GROUPS.map((group) => (
+        {SUMMARY_GROUPS.map((group) => (
           <div key={group.title}>
             <p className="mb-1 text-xs font-bold uppercase tracking-wide text-text-muted">{group.title}</p>
             <dl className="space-y-1 text-xs">
