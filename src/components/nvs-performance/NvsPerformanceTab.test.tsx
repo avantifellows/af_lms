@@ -113,7 +113,8 @@ describe("NvsPerformanceTab — month detail", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Couldn't load chapter results. Please try again.");
-    expect(within(jeeRow()).getByText("—", { selector: "td:nth-of-type(6)" })).toBeInTheDocument();
+    // Distinct from "—", which means the Paper has no chapter level (#553 browser check 7).
+    expect(within(jeeRow()).getByText("Couldn't load", { selector: "td:nth-of-type(6)" })).toBeInTheDocument();
 
     failNovember = false;
     await user.click(within(alert).getByRole("button", { name: "Retry" }));

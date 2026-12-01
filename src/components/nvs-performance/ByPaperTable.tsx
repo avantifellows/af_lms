@@ -1,7 +1,7 @@
 // The whole-school month's By paper table (#553, PF-C1): one row per Paper
 // held for the grade that month. Every figure comes from the rules module;
 // this component only formats. Chapter counts need the month's detail, which
-// loads separately: "…" while it loads. A Paper with results here has an Open
+// loads separately: "…" while it loads, "Couldn't load" when it failed. A Paper with results here has an Open
 // button to its Paper's page (PF-C2).
 import { Button, Card } from "@/components/ui";
 import SortableTable, { AccuracyHelp, SortHelp, type SortableColumn } from "@/components/nvs-performance/SortableTable";
@@ -20,9 +20,15 @@ const STATUS_MESSAGE: Record<NvsByPaperRow["status"], string | null> = {
 const withResults = (row: NvsByPaperRow) => row.status === "results";
 const valueOf = (row: NvsByPaperRow, value: number | null) => (withResults(row) ? value : null);
 
+/**
+ * "1 of 3"; "…" while the month's detail loads; "Couldn't load" on a Paper
+ * with results when it failed (so it never reads as "—", a Paper with no
+ * chapter level); else "—".
+ */
 function chaptersText(row: NvsByPaperRow, detail: MonthDetailStatus): string {
   if (row.chapters) return `${row.chapters.toFocusOn} of ${row.chapters.total}`;
-  return detail === "loading" ? "…" : "—";
+  if (detail === "loading") return "…";
+  return detail === "failed" && withResults(row) ? "Couldn't load" : "—";
 }
 
 const struggledText = (row: NvsByPaperRow) => `${row.struggled} of ${row.attempted}`;
@@ -86,7 +92,7 @@ export default function ByPaperTable({
               <p><strong>Avg score</strong>: the average of each student&apos;s marks ÷ the paper&apos;s maximum marks; negative marks count.</p>
               <AccuracyHelp />
               <p><strong>Avg time</strong>: the average time students spent on the paper.</p>
-              <p><strong>Chapters to focus on</strong>: chapters whose school average score is under 20%, of the paper&apos;s chapters. A paper whose questions carry no chapter shows —.</p>
+              <p><strong>Chapters to focus on</strong>: chapters whose school average score is under 20%, of the paper&apos;s chapters. A paper whose questions carry no chapter shows —; &quot;Couldn&apos;t load&quot; means the chapter results didn&apos;t load (Retry below the table).</p>
               <p><strong>Students who struggled</strong>: students who opened the paper and scored 0 or less, submitted or not, of those who attempted it.</p>
               <SortHelp />
             </>
