@@ -5,8 +5,8 @@ import { recordJeeForm, type ConfirmationFile } from "@/lib/blended-learning-jee
 // Record a Mentee's JEE Main 2027 form status from the JEE Form tab:
 // multipart `status` (filled | not_filled), `applicationNumber`, one
 // `sessions` entry per JEE Main session applied for (1, 2; at least one,
-// saved to the exam record's `sessions_applied`), the exam-portal `password`
-// (required while none is saved; blank keeps the saved one) and an optional
+// saved to the exam record's `sessions_applied`), an optional exam-portal
+// `password` (blank keeps a saved one) and an optional
 // `confirmation` PDF when filled, or one `reasons` entry
 // per reason and optional `details` when not. Only the Mentor of an active
 // Mapping records it; Blended Learning Admins and read-only accounts get 403

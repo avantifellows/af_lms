@@ -138,6 +138,10 @@ async function fakeQuery(text: string, params?: unknown[]) {
     const legacyCleared = !text.includes("ser.application_password IS NULL") || legacyPlaintext === null;
     return storedCiphertext === params?.[3] && legacyCleared ? [{ id: 77 }] : [];
   }
+  if (text.includes("application_password_ciphertext IS NULL")) {
+    const legacyCleared = !text.includes("ser.application_password IS NULL") || legacyPlaintext === null;
+    return storedCiphertext === null && legacyCleared ? [{ id: params?.[0] ?? 55 }] : [];
+  }
   if (text.includes("FROM student_exam_record")) return examRecords;
   if (text.includes("FROM blended_learning_jee_form_updates u")) {
     const [studentId] = params?.[0] as number[];
@@ -302,8 +306,9 @@ beforeEach(() => {
       fetchCalls.push({ url, method, body: init.body as string | undefined });
       const status = fetchStatus[`${method} ${new URL(url).pathname}`] ?? (method === "POST" ? 201 : 200);
       const sent = init.body ? (JSON.parse(init.body as string) as Record<string, unknown>) : {};
-      if (status < 300 && dbServiceStoresCiphertext && typeof sent.application_password_ciphertext === "string") {
-        storedCiphertext = sent.application_password_ciphertext;
+      if (status < 300 && dbServiceStoresCiphertext) {
+        if (typeof sent.application_password_ciphertext === "string") storedCiphertext = sent.application_password_ciphertext;
+        else if (sent.application_password_ciphertext === null) storedCiphertext = null;
       }
       if (status < 300 && dbServiceClearsLegacy && sent.application_password === null) legacyPlaintext = null;
       if (status < 300 && url.includes("student-exam-record") && typeof sent.application_number === "string") {
@@ -489,15 +494,62 @@ describe("POST /api/blended-learning/students/[id]/jee-form: filled", () => {
       signedInAs(MENTOR_A);
     });
 
-    it("requires a password (422): the old registration's doesn't count, and nothing is written", async () => {
+    it("clears both password columns and confirms the clear when no password is typed", async () => {
+      legacyPlaintext = STORED_PASSWORD;
       const res = await record("501", FILLED_KEEP);
-      expect(res.status).toBe(422);
-      expect(res.body.fieldErrors).toEqual({ password: expect.any(String) });
-      expect(fetchCalls).toEqual([]);
+      expect(res.status).toBe(201);
+      expect(fetchCalls.map((call) => [call.method, call.url, call.body])).toEqual([
+        [
+          "PATCH",
+          "http://db-service.test/api/student-exam-record/55",
+          JSON.stringify({
+            application_number: "270310000001",
+            exam_year: 2027,
+            sessions_applied: [1],
+            application_password: null,
+            application_password_ciphertext: null,
+          }),
+        ],
+      ]);
+      expect(storedCiphertext).toBeNull();
+      expect(legacyPlaintext).toBeNull();
       expect(kms.commandCalls(EncryptCommand)).toEqual([]);
+      // The read-back tests both columns IS NULL; neither value is selected.
+      const readBack = txSql.find((text) => text.includes("application_password_ciphertext IS NULL"))!;
+      expect(readBack).toContain("AND ser.application_password IS NULL");
+      expect(readBack).toMatch(/^\s*SELECT ser\.id\s+FROM/);
+      expect(writesTo("INSERT INTO blended_learning_jee_form_updates")).toHaveLength(1);
+      expect(res.text).not.toContain(OLD_CIPHERTEXT);
+      expect(res.text).not.toContain(STORED_PASSWORD);
+      expect(res.body.form.passwordSaved).toBe(false);
+    });
+
+    it("records nothing (502) and withdraws the PDF when the DB Service fails to clear the old ciphertext", async () => {
+      dbServiceStoresCiphertext = false;
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const res = await record("501", FILLED_KEEP, PDF);
+
+      expect(res.status).toBe(502);
+      expect(fetchCalls.at(-1)).toMatchObject({ method: "DELETE", url: "http://db-service.test/api/lms-student-document/4401" });
       expect(txWrites).toEqual([]);
       expect(txOutcomes).toEqual(["rolled back"]);
       expect(storedCiphertext).toBe(OLD_CIPHERTEXT);
+      expect(error.mock.calls).toEqual([["JEE form external write failed:", "PasswordNotCleared"]]);
+      error.mockRestore();
+    });
+
+    it("records nothing (502) when the DB Service leaves the old legacy plaintext in place on takeover", async () => {
+      legacyPlaintext = STORED_PASSWORD;
+      dbServiceClearsLegacy = false;
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const res = await record("501", FILLED_KEEP);
+
+      expect(res.status).toBe(502);
+      expect(res.text).not.toContain(STORED_PASSWORD);
+      expect(txWrites).toEqual([]);
+      expect(txOutcomes).toEqual(["rolled back"]);
+      expect(error.mock.calls).toEqual([["JEE form external write failed:", "PasswordNotCleared"]]);
+      error.mockRestore();
     });
 
     it("replaces the old ciphertext with the new one, clearing the legacy column, on the record made 2027", async () => {
@@ -704,18 +756,63 @@ describe("POST /api/blended-learning/students/[id]/jee-form: filled", () => {
     error.mockRestore();
   });
 
-  it("needs a password while the record has none, writing nothing", async () => {
+  it("saves Filled without a password when none is saved: creates a new 2027 record with no password keys", async () => {
+    signedInAs(MENTOR_A);
+    const res = await record("501", FILLED_KEEP);
+
+    expect(res.status).toBe(201);
+    expect(fetchCalls).toEqual([
+      {
+        url: "http://db-service.test/api/student-exam-record",
+        method: "POST",
+        body: JSON.stringify({
+          student_id: 501,
+          exam_id: JEE_EXAM_ID,
+          exam_year: 2027,
+          application_number: "270310000001",
+          sessions_applied: [1],
+        }),
+      },
+    ]);
+    expect(kms.commandCalls(EncryptCommand)).toEqual([]);
+    expect(writesTo("INSERT INTO blended_learning_jee_form_updates")).toHaveLength(1);
+    expect(writesTo("UPDATE blended_learning_action_items")).toHaveLength(1);
+    expect(res.body.form.passwordSaved).toBe(false);
+  });
+
+  it("patches an existing 2027 record without a password when none is saved (blank password included)", async () => {
     examRecords = [{ id: 77, exam_id: JEE_EXAM_ID, exam_name: "JEE Mains", exam_year: 2027, application_number: "111" }];
     signedInAs(MENTOR_A);
-    for (const fields of [FILLED_KEEP, [...FILLED_KEEP, ["password", "   "]] as [string, string][]]) {
-      const res = await record("501", fields);
-      expect(res.status).toBe(422);
-      expect(res.body.fieldErrors).toEqual({ password: "Enter the exam portal password." });
-    }
+
+    const res = await record("501", [...FILLED_KEEP, ["password", "   "]]);
+    expect(res.status).toBe(201);
+    expect(fetchCalls.map((call) => [call.method, call.url, call.body])).toEqual([
+      [
+        "PATCH",
+        "http://db-service.test/api/student-exam-record/77",
+        JSON.stringify({ application_number: "270310000001", sessions_applied: [1] }),
+      ],
+    ]);
+    expect(kms.commandCalls(EncryptCommand)).toEqual([]);
+    expect(res.body.form.passwordSaved).toBe(false);
+  });
+
+  it("treats a Filled re-save with no password and no saved password as the same form (200), still ticking", async () => {
+    signedInAs(MENTOR_A);
+    expect((await record("501", FILLED_KEEP)).status).toBe(201);
+    txWrites = [];
+    fetchCalls = [];
+    examRecords = [
+      { id: 77, exam_id: JEE_EXAM_ID, exam_name: "JEE Mains", exam_year: 2027, application_number: "270310000001", sessions_applied: [1] },
+    ];
+
+    const again = await record("501", FILLED_KEEP);
+    expect(again.status).toBe(200);
     expect(fetchCalls).toEqual([]);
     expect(kms.commandCalls(EncryptCommand)).toEqual([]);
-    expect(txWrites).toEqual([]);
-    expect(txOutcomes).toEqual(["rolled back", "rolled back"]);
+    expect(writesTo("INSERT INTO blended_learning_jee_form_updates")).toEqual([]);
+    expect(writesTo("UPDATE blended_learning_action_items").map((write) => write.params[2])).toEqual([900]);
+    expect(again.body.form.passwordSaved).toBe(false);
   });
 
   it("replaces a saved password on its own when the number is unchanged", async () => {
@@ -811,22 +908,22 @@ describe("POST /api/blended-learning/students/[id]/jee-form: filled", () => {
     expect(txOutcomes).toEqual(["rolled back"]);
   });
 
-  // Accepted on review of #507 (Blended Learning has no NVS Students): Filled
-  // needs a password, which is refused for an NVS-only Student.
-  it("can't record a JNV NVS-only Student without a saved password as Filled, but records Not filled", async () => {
+  it("refuses Filled (403) for a JNV NVS-only Student with or without a password before any external write, but records Not filled", async () => {
     MAPPINGS[502] = 9001;
     try {
       signedInAs(MENTOR_A);
-      const blank = await record("502", FILLED_KEEP);
-      expect(blank.status).toBe(422);
-      expect(blank.body.fieldErrors).toEqual({ password: "Enter the exam portal password." });
+      const blank = await record("502", FILLED_KEEP, PDF);
+      expect(blank.status).toBe(403);
+      expect(blank.body.error).toBe("Exam registrations are not collected for JNV NVS Students");
 
-      const typed = await record("502", FILLED);
+      const typed = await record("502", FILLED, PDF);
       expect(typed.status).toBe(403);
       expect(typed.body.error).toBe("Exam registrations are not collected for JNV NVS Students");
       expect(kms.commandCalls(EncryptCommand)).toEqual([]);
+      expect(s3.commandCalls(PutObjectCommand)).toEqual([]);
       expect(fetchCalls).toEqual([]);
       expect(txWrites).toEqual([]);
+      expect(txOutcomes).toEqual(["rolled back", "rolled back"]);
 
       const notFilled = await record("502", NOT_FILLED);
       expect(notFilled.status).toBe(201);
@@ -1142,6 +1239,10 @@ describe("the password is write-only and never plaintext", () => {
     responses.push(
       await record("501", [["status", "filled"], ["applicationNumber", "999"], ["sessions", "2"], ["password", TYPED_PASSWORD]])
     );
+    examRecords = [{ id: 55, exam_id: JEE_EXAM_ID, exam_name: "JEE Mains", exam_year: 2026, application_number: "2601", sessions_applied: [1] }];
+    responses.push(
+      await record("501", [["status", "filled"], ["applicationNumber", "998"], ["sessions", "2"]])
+    );
 
     for (const text of [...sql, ...txSql]) {
       // The legacy plaintext column is only ever tested IS NULL (the
@@ -1152,9 +1253,14 @@ describe("the password is write-only and never plaintext", () => {
     expect(fetchCalls.length).toBeGreaterThan(0);
     for (const call of fetchCalls) {
       const sent = JSON.parse(call.body ?? "{}") as Record<string, unknown>;
-      // Sent only as null, and only alongside a new ciphertext.
-      if ("application_password" in sent) expect(sent.application_password).toBeNull();
-      expect("application_password" in sent).toBe(typeof sent.application_password_ciphertext === "string");
+      // Sent only as null, alongside a ciphertext write or a takeover clear.
+      if ("application_password" in sent) {
+        expect(sent.application_password).toBeNull();
+        expect(
+          sent.application_password_ciphertext === null || typeof sent.application_password_ciphertext === "string"
+        ).toBe(true);
+      }
+      expect("application_password" in sent).toBe("application_password_ciphertext" in sent);
       expect(call.body ?? "").not.toContain(TYPED_PASSWORD);
     }
     for (const res of responses) {

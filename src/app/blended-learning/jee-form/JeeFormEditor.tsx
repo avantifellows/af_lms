@@ -27,11 +27,10 @@ import { JeePasswordField } from "./JeePassword";
 // The JEE form's Filled / Not filled form, opened in a JEE Form tab row.
 // Filled takes the application number, the session(s) applied for (Session
 // 1, Session 2 or both, as on the Exams tab; pre-filled from the exam
-// record), the exam-portal password (required until one is saved, then
-// optional to replace) and, optionally, the
-// confirmation page PDF, and ticks the "JEE Form Filling (Reminder)" Action
-// Item; Not filled takes one or more reasons (details required for Other) and
-// flags the program team. The password is write-only: it is posted, never
+// record) and, optionally, the exam-portal password and the confirmation
+// page PDF, and ticks the "JEE Form Filling (Reminder)" Action Item; Not
+// filled takes one or more reasons (details required for Other) and flags
+// the program team. The password is write-only: it is posted, never
 // prefilled, and dropped with the draft.
 
 const STATUS_OPTIONS = (Object.keys(JEE_FORM_STATUS_LABEL) as JeeFormStatus[]).map((value) => ({
@@ -248,8 +247,8 @@ function NotFilledFields({ draft, change, fieldErrors }: FieldsProps) {
   );
 }
 
-function clientErrors(draft: Draft, passwordSaved: boolean): JeeFormFieldErrors | null {
-  const validated = validateJeeForm(draft, { requirePassword: !passwordSaved });
+function clientErrors(draft: Draft): JeeFormFieldErrors | null {
+  const validated = validateJeeForm(draft);
   const errors: JeeFormFieldErrors = validated.ok ? {} : { ...validated.fieldErrors };
   if (draft.status === "filled" && draft.confirmation) {
     const error = confirmationError(draft.confirmation);
@@ -349,7 +348,7 @@ export function JeeFormEditor({
 
   async function save(event: FormEvent) {
     event.preventDefault();
-    const errors = clientErrors(draft, passwordSaved);
+    const errors = clientErrors(draft);
     if (errors) {
       setFieldErrors(errors);
       return;

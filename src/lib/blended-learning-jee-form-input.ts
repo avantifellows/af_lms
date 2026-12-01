@@ -135,7 +135,8 @@ export function jeeRowStatus(form: { current: { status: JeeFormStatus } | null }
 }
 
 export type JeeFormInput =
-  // `password` null keeps the saved password (allowed only when one is saved).
+  // `password` null means no password typed (keeps any saved 2027 password;
+  // clears an older record's password on takeover).
   // `sessions`: sorted, without repeats, at least one.
   | { status: "filled"; applicationNumber: string; password: string | null; sessions: number[] }
   | { status: "not_filled"; reasons: JeeFormReason[]; details: string | null };
@@ -160,7 +161,6 @@ function trimmed(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-export const JEE_PASSWORD_REQUIRED = "Enter the exam portal password.";
 const JEE_SESSIONS_REQUIRED = "Choose the session the student applied for: Session 1, Session 2 or both.";
 
 function applicationNumberError(applicationNumber: string): string | null {
@@ -169,10 +169,10 @@ function applicationNumberError(applicationNumber: string): string | null {
   return null;
 }
 
-// Trimmed as the Exams tab trims it; blank means "keep the saved one".
-function passwordError(raw: unknown, password: string, requirePassword: boolean): string | null {
+// Trimmed as the Exams tab trims it; optional (blank keeps a saved password).
+function passwordError(raw: unknown, password: string): string | null {
   if (raw != null && typeof raw !== "string") return "The password must be text.";
-  if (!password) return requirePassword ? JEE_PASSWORD_REQUIRED : null;
+  if (!password) return null;
   if (password.length > APPLICATION_PASSWORD_MAX_LENGTH) return "This password is too long.";
   return null;
 }
@@ -190,13 +190,13 @@ function parseSessions(raw: unknown): { ok: true; sessions: number[] } | { ok: f
   return { ok: true, sessions: result.sessions };
 }
 
-function validateFilled(raw: RawJeeForm, requirePassword: boolean): JeeFormValidation {
+function validateFilled(raw: RawJeeForm): JeeFormValidation {
   const applicationNumber = trimmed(raw.applicationNumber);
   const password = trimmed(raw.password);
   const fieldErrors: JeeFormFieldErrors = {};
   const numberError = applicationNumberError(applicationNumber);
   if (numberError) fieldErrors.applicationNumber = numberError;
-  const secretError = passwordError(raw.password, password, requirePassword);
+  const secretError = passwordError(raw.password, password);
   if (secretError) fieldErrors.password = secretError;
   const sessions = parseSessions(raw.sessions);
   if (!sessions.ok) fieldErrors.sessions = sessions.error;
@@ -231,12 +231,10 @@ function validateNotFilled(raw: RawJeeForm): JeeFormValidation {
 
 // Reasons come back in the list's order, without repeats. The fields of the
 // other status are ignored, so the form can keep them while the Mentor
-// switches back and forth. `requirePassword` is set when no password is saved
-// yet: a Filled form can't be saved without one (the program team won't take
-// the details now and the password later). The server, which knows whether
-// one is saved only once the Student is in scope, checks that itself.
-export function validateJeeForm(raw: RawJeeForm, { requirePassword = false } = {}): JeeFormValidation {
-  if (raw.status === "filled") return validateFilled(raw, requirePassword);
+// switches back and forth. The exam-portal password is optional: blank means
+// no new password (keeping any saved one on a 2027 record).
+export function validateJeeForm(raw: RawJeeForm): JeeFormValidation {
+  if (raw.status === "filled") return validateFilled(raw);
   if (raw.status === "not_filled") return validateNotFilled(raw);
   return { ok: false, fieldErrors: { status: "Choose Filled or Not filled." } };
 }

@@ -46,18 +46,13 @@ describe("validateJeeForm", () => {
     expect(validateJeeForm({ status: "filled", applicationNumber: "1".repeat(255), sessions: [1] }).ok).toBe(true);
   });
 
-  it("needs the exam portal password for Filled while none is saved, and keeps a saved one when left blank", () => {
+  it("treats the exam portal password as optional for Filled, trimming it when typed and returning null when blank", () => {
     const filled = { status: "filled", applicationNumber: "2703", sessions: [1, 2] };
-    expect(validateJeeForm({ ...filled, password: "  " }, { requirePassword: true })).toEqual({
-      ok: false,
-      fieldErrors: { password: "Enter the exam portal password." },
+    expect(validateJeeForm({ ...filled, password: "  " })).toEqual({
+      ok: true,
+      input: { status: "filled", applicationNumber: "2703", password: null, sessions: [1, 2] },
     });
-    // Both missing fields are named at once.
-    expect(validateJeeForm({ status: "filled", applicationNumber: "", sessions: [1] }, { requirePassword: true })).toEqual({
-      ok: false,
-      fieldErrors: { applicationNumber: "Enter the application number.", password: "Enter the exam portal password." },
-    });
-    expect(validateJeeForm({ ...filled, password: " fake-secret-1 " }, { requirePassword: true })).toEqual({
+    expect(validateJeeForm({ ...filled, password: " fake-secret-1 " })).toEqual({
       ok: true,
       input: { status: "filled", applicationNumber: "2703", password: "fake-secret-1", sessions: [1, 2] },
     });
@@ -113,7 +108,7 @@ describe("validateJeeForm", () => {
     expect(validateJeeForm({ ...filled, password: "p".repeat(256) }).ok).toBe(false);
     expect(validateJeeForm({ ...filled, password: "p".repeat(255) }).ok).toBe(true);
     expect(
-      validateJeeForm({ status: "not_filled", reasons: ["not_aware"], password: "" }, { requirePassword: true })
+      validateJeeForm({ status: "not_filled", reasons: ["not_aware"], password: 42 })
     ).toEqual({ ok: true, input: { status: "not_filled", reasons: ["not_aware"], details: null } });
   });
 

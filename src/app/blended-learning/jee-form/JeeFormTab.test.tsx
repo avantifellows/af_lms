@@ -211,7 +211,7 @@ describe("JeeFormTab rows", () => {
     await userEvent.click(within(asha).getByRole("radio", { name: "Filled" }));
     await userEvent.type(within(asha).getByLabelText("Application number"), "2703");
     await userEvent.click(within(asha).getByRole("checkbox", { name: "Session 1" }));
-    await userEvent.type(within(asha).getByLabelText("Exam portal password"), "fake-portal-pass-1");
+    await userEvent.type(within(asha).getByLabelText(/Exam portal password/), "fake-portal-pass-1");
     await userEvent.click(within(asha).getByRole("button", { name: "Save" }));
 
     expect(await within(asha).findByRole("status")).toHaveTextContent("Saved");

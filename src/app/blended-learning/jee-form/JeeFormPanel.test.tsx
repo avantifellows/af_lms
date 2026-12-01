@@ -74,7 +74,7 @@ afterEach(() => {
 });
 
 describe("JeeFormPanel for a recorder", () => {
-  it("opens straight to the choice; Filled asks for a required, masked, write-only password", async () => {
+  it("opens straight to the choice; Filled offers an optional, masked, write-only password", async () => {
     panel(EMPTY);
 
     const group = screen.getByRole("group", { name: "Has the student filled the form?" });
@@ -86,8 +86,8 @@ describe("JeeFormPanel for a recorder", () => {
     await userEvent.click(screen.getByRole("radio", { name: "Filled" }));
     expect(screen.getByLabelText("Application number")).toBeInTheDocument();
     expect(screen.getByLabelText(/Confirmation page/)).toHaveAttribute("accept", "application/pdf,.pdf");
-    const password = screen.getByLabelText("Exam portal password");
-    expect(password).toBeRequired();
+    const password = screen.getByLabelText("Exam portal password (optional)");
+    expect(password).not.toBeRequired();
     expect(password).toHaveAttribute("type", "password");
     expect(password).toHaveAttribute("autocomplete", "new-password");
     expect(password).toHaveValue("");
@@ -114,24 +114,25 @@ describe("JeeFormPanel for a recorder", () => {
     );
   });
 
-  it("needs an application number and, while none is saved, the password before posting", async () => {
+  it("needs an application number and at least one session before posting, and saves Filled without a password", async () => {
     panel(EMPTY);
     await userEvent.click(screen.getByRole("radio", { name: "Filled" }));
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
 
     expect(screen.getByText("Enter the application number.")).toBeInTheDocument();
-    expect(screen.getByText("Enter the exam portal password.")).toBeInTheDocument();
     expect(
       screen.getByText("Choose the session the student applied for: Session 1, Session 2 or both.")
     ).toBeInTheDocument();
-
-    // A number alone is still not enough: no partial details now, password later.
-    await userEvent.type(screen.getByLabelText("Application number"), "270310000001");
-    await userEvent.type(screen.getByLabelText("Exam portal password"), "   ");
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(screen.getByText("Enter the exam portal password.")).toBeInTheDocument();
-    expect(screen.getByLabelText("Exam portal password")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.queryByText(/password/i, { selector: "p.text-danger" })).not.toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalled();
+
+    await userEvent.type(screen.getByLabelText("Application number"), "270310000001");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Session 1" }));
+    await userEvent.type(screen.getByLabelText(/Exam portal password/), "   ");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const body = sentForm();
+    expect([...new Set(body.keys())].sort()).toEqual(["applicationNumber", "sessions", "status"]);
+    expect(body.has("password")).toBe(false);
   });
 
   it("names the open reminder by its current text, so a renamed one reads right", async () => {
@@ -148,7 +149,7 @@ describe("JeeFormPanel for a recorder", () => {
     await userEvent.type(screen.getByLabelText("Application number"), "270310000001");
     await userEvent.click(screen.getByRole("checkbox", { name: "Session 2" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "Session 1" }));
-    await userEvent.type(screen.getByLabelText("Exam portal password"), TYPED);
+    await userEvent.type(screen.getByLabelText(/Exam portal password/), TYPED);
     const pdf = new File(["%PDF-"], "confirmation.pdf", { type: "application/pdf" });
     await userEvent.upload(screen.getByLabelText(/Confirmation page/), pdf);
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -176,7 +177,7 @@ describe("JeeFormPanel for a recorder", () => {
     await userEvent.click(screen.getByRole("button", { name: "Change status" }));
     expect(screen.getByRole("radio", { name: "Filled" })).toBeChecked();
     expect(screen.getByText("Password saved")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Exam portal password")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Exam portal password/)).not.toBeInTheDocument();
   });
 
   it("refuses a confirmation that isn't a PDF in the browser", async () => {
@@ -206,7 +207,7 @@ describe("JeeFormPanel for a recorder", () => {
     await userEvent.click(screen.getByRole("radio", { name: "Filled" }));
     await userEvent.type(screen.getByLabelText("Application number"), "2703");
     await userEvent.click(screen.getByRole("checkbox", { name: "Session 1" }));
-    await userEvent.type(screen.getByLabelText("Exam portal password"), TYPED);
+    await userEvent.type(screen.getByLabelText(/Exam portal password/), TYPED);
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
 
     expect(await screen.findByText("This application number is already saved for JEE Advanced.")).toBeInTheDocument();
@@ -220,7 +221,7 @@ describe("JeeFormPanel for a recorder", () => {
     await userEvent.click(screen.getByRole("radio", { name: "Filled" }));
     await userEvent.type(screen.getByLabelText("Application number"), "2703");
     await userEvent.click(screen.getByRole("checkbox", { name: "Session 1" }));
-    await userEvent.type(screen.getByLabelText("Exam portal password"), TYPED);
+    await userEvent.type(screen.getByLabelText(/Exam portal password/), TYPED);
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't save. Check your connection and try again.");
@@ -244,7 +245,7 @@ describe("JeeFormPanel sessions applied", () => {
     expect(within(sessions).getByRole("checkbox", { name: "Session 1" })).not.toBeChecked();
 
     await userEvent.type(screen.getByLabelText("Application number"), "270310000001");
-    await userEvent.type(screen.getByLabelText("Exam portal password"), TYPED);
+    await userEvent.type(screen.getByLabelText(/Exam portal password/), TYPED);
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(
       screen.getByText("Choose the session the student applied for: Session 1, Session 2 or both.")
@@ -301,7 +302,7 @@ describe("JeeFormPanel with a password already saved", () => {
   it("shows Password saved, posts without a password to keep it, and offers Replace", async () => {
     panel(SAVED_FILLED);
     expect(screen.getByText("Password saved")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Exam portal password")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Exam portal password/)).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(sentForm().has("password")).toBe(false);
@@ -310,7 +311,7 @@ describe("JeeFormPanel with a password already saved", () => {
   it("replaces it only when a new one is typed; blank keeps the saved one", async () => {
     panel(SAVED_FILLED);
     await userEvent.click(screen.getByRole("button", { name: "Replace password" }));
-    const field = screen.getByLabelText(/Exam portal password/);
+    const field = screen.getByLabelText("Exam portal password (optional)");
     expect(field).not.toBeRequired();
     await userEvent.click(screen.getByRole("button", { name: "Keep saved password" }));
     expect(screen.getByText("Password saved")).toBeInTheDocument();

@@ -128,18 +128,18 @@ export async function updateExamRecord(
 //
 // The JEE form never sends, reads or stores a plaintext password. The legacy
 // plaintext `application_password` column is only ever cleared: a write that
-// sets a ciphertext also sends `application_password: null`, as the Exams tab
-// does, so a record never holds both. Each body is built from named fields
-// only (never a spread); the legacy key, when present, always goes out as the
-// literal null, whatever the caller passed; and a PATCH without a key leaves
-// that column as it is (the DB Service casts only the keys sent). A password
-// travels only as the KMS ciphertext the caller made
-// (`application_password_ciphertext`). The DB Service answers with the whole
-// record, legacy password included, so the response body is never read: only
-// the status is looked at, and on failure only the status is logged. The
-// caller confirms the write by reading back from Postgres that the ciphertext
-// is stored and the legacy column is null (an IS NULL test; its value is
-// never selected).
+// sets a ciphertext, or clears the password on a takeover, also sends
+// `application_password: null`, as the Exams tab does, so a record never holds
+// both (or keeps an old registration's password). Each body is built from named
+// fields only (never a spread); the legacy key, when present, always goes out
+// as the literal null, whatever the caller passed; and a PATCH without a key
+// leaves that column as it is (the DB Service casts only the keys sent). A
+// password travels only as the KMS ciphertext the caller made
+// (`application_password_ciphertext`), or `null` on a PATCH to clear it. The DB
+// Service answers with the whole record, legacy password included, so the
+// response body is never read: only the status is looked at, and on failure
+// only the status is logged. The caller confirms a password write or clear by
+// reading back from Postgres (IS NULL tests only; values are never selected).
 
 export interface ExamRecordCreateWithoutPlaintext {
   student_id: number;
@@ -156,9 +156,10 @@ export interface ExamRecordPatchWithoutPlaintext {
   application_number?: string;
   exam_year?: number;
   sessions_applied?: number[];
-  /** Only ever null: clears the legacy plaintext. Send it with a ciphertext. */
+  /** Only ever null: clears the legacy plaintext. Send it with a ciphertext or when clearing the password. */
   application_password?: null;
-  application_password_ciphertext?: string;
+  /** Base64 KMS ciphertext, or null to clear the password. */
+  application_password_ciphertext?: string | null;
 }
 
 /** Thrown on a non-2xx; carries the status only, never the response body. */

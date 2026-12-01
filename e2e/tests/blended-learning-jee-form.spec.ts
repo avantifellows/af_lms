@@ -365,7 +365,7 @@ test.describe("Blended Learning JEE Form tab — Mentor, desktop", () => {
     await expect(row(page, mentee)).toBeInViewport();
   });
 
-  test("Filled needs the number, the sessions and the password, records them through the DB Service (the password as ciphertext) and ticks the reminder", async ({ page }) => {
+  test("Filled needs the number and the sessions (password optional), records them through the DB Service (the password as ciphertext) and ticks the reminder", async ({ page }) => {
     await fetch(`${STUB}/__requests`, { method: "DELETE" });
     await signInAs(page, BLENDED_MENTOR_C);
     await page.goto(tabFor(mentee));
@@ -373,7 +373,9 @@ test.describe("Blended Learning JEE Form tab — Mentor, desktop", () => {
     await open.getByRole("radio", { name: "Filled", exact: true }).check();
     await expect(open.getByText(/Saving ticks the student's “JEE Form Filling \(Reminder\)” action item/)).toBeVisible();
     await expect(open.getByLabel(/Confirmation page/)).toHaveAttribute("type", "file");
+    await expect(open.locator("label", { hasText: PASSWORD_LABEL })).toContainText("(optional)");
     await expect(open.getByLabel(PASSWORD_LABEL)).toHaveAttribute("type", "password");
+    await expect(open.getByLabel(PASSWORD_LABEL)).not.toHaveAttribute("required");
     // Session 1 / Session 2, as on the Exams tab, none ticked yet (the record has none).
     const sessions = open.getByRole("group", { name: SESSIONS });
     await expect(sessions.getByRole("checkbox")).toHaveCount(2);
@@ -381,25 +383,18 @@ test.describe("Blended Learning JEE Form tab — Mentor, desktop", () => {
     await expect(sessions.getByRole("checkbox", { name: "Session 2" })).not.toBeChecked();
     await open.getByRole("button", { name: "Save" }).click();
     await expect(open.getByText("Enter the application number.")).toBeVisible();
-    await expect(open.getByText("Enter the exam portal password.")).toBeVisible();
     await expect(open.getByText(SESSIONS_REQUIRED)).toBeVisible();
     await open.getByLabel("Application number").fill("E2E-JEE-0001");
     await open.getByRole("button", { name: "Save" }).click();
-    // No number now and password later: the form isn't sent without it.
-    await expect(open.getByText("Enter the exam portal password.")).toBeVisible();
+    // Still no session ticked: not sent.
+    await expect(open.getByText(SESSIONS_REQUIRED)).toBeVisible();
     expect(await stubRequests()).toEqual([]);
-    // Nor does the server take one, or one without a session (checked first:
-    // whether a password is saved is known only once the Student is in scope).
+    // Nor does the server take one without a session or with a disallowed session.
     const noSession = await page.request.post(jeeFormUrl(mentee), {
       multipart: { status: "filled", applicationNumber: "E2E-JEE-0001" },
     });
     expect(noSession.status()).toBe(422);
     expect((await noSession.json()).fieldErrors).toEqual({ sessions: SESSIONS_REQUIRED });
-    const partial = await page.request.post(jeeFormUrl(mentee), {
-      multipart: { status: "filled", applicationNumber: "E2E-JEE-0001", sessions: "1" },
-    });
-    expect(partial.status()).toBe(422);
-    expect((await partial.json()).fieldErrors).toEqual({ password: "Enter the exam portal password." });
     const badSession = await page.request.post(jeeFormUrl(mentee), {
       multipart: { status: "filled", applicationNumber: "E2E-JEE-0001", sessions: "3", password: MENTOR_PASSWORD },
     });
@@ -778,7 +773,7 @@ test.describe("Blended Learning JEE Form tab — Mentor, phone 390", () => {
     // will keep them per year).
     await open.getByLabel("Application number").fill(PHONE_NUMBER);
     // A legacy plaintext password doesn't count as saved, nor does anything
-    // on a record of another year: the form asks again.
+    // on a record of another year, so the optional password field is shown.
     await open.getByLabel(PASSWORD_LABEL).fill(PHONE_PASSWORD);
     // The session checkboxes are comfortable tap targets too.
     const session2 = open.getByRole("group", { name: SESSIONS }).getByText("Session 2", { exact: true });
@@ -911,11 +906,13 @@ test.describe("Blended Learning JEE Form tab — Blended Learning Admin", () => 
 test("no request the tab made to the DB Service carried a plaintext password or a typed password", async () => {
   for (const request of await allStubRequests()) {
     const body = JSON.stringify(request.body ?? {});
-    // The legacy column is only ever cleared, alongside a new ciphertext.
+    // The legacy column is only ever cleared, alongside a ciphertext or a takeover clear.
     const sent = (request.body ?? {}) as Record<string, unknown>;
     if ("application_password" in sent) {
       expect(sent.application_password).toBeNull();
-      expect(typeof sent.application_password_ciphertext).toBe("string");
+      expect(
+        sent.application_password_ciphertext === null || typeof sent.application_password_ciphertext === "string"
+      ).toBe(true);
     }
     for (const secret of [MENTOR_PASSWORD, PHONE_PASSWORD, ADMIN_PASSWORD, RACED_PASSWORD]) {
       expect(body).not.toContain(secret);
