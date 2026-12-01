@@ -11,11 +11,11 @@ function labelsFor(programIds: number[]): Set<string> {
   );
 }
 
-export const GET = withPerformanceRead(async ({ auth, program }, udise) => {
+export const GET = withPerformanceRead(async ({ auth, program, programFilter }, udise) => {
 
   try {
     const [grades, allPrograms] = await Promise.all([
-      getAvailableGrades(udise, program),
+      getAvailableGrades(udise, programFilter),
       getAvailablePrograms(udise),
     ]);
 

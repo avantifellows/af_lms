@@ -6,6 +6,7 @@ import {
   isPmuRole,
 } from "@/lib/constants";
 import { type UserPermission, getFeatureAccess, getProgramContextSync } from "@/lib/permissions";
+import type { ProgramFilter } from "@/lib/program-filter";
 
 type PerformanceProgram =
   | { ok: true; program: string | undefined }
@@ -47,15 +48,50 @@ export function resolvePerformanceProgram(
   return accessDenied();
 }
 
+/**
+ * Whether this caller's Performance reads at this School must leave out JNV
+ * NVS (#607): a caller without `nvs_performance` (teachers, Program Managers,
+ * program admins) at a JNV School, the only Schools with JNV NVS Students and
+ * NVS Monthly Test Papers. Every read then drops JNV NVS Students' rows even
+ * when no program is named, and refuses or hides NVS Monthly Test sessions.
+ * Other Schools, and `nvs_performance` viewers, read exactly as before.
+ */
+export function hidesNvs(
+  permission: UserPermission | null | undefined,
+  school: { af_school_category?: string | null },
+): boolean {
+  return Boolean(permission) && !canReadNvsPerformance(permission) && school.af_school_category === "JNV";
+}
+
+/**
+ * The program filter a read applies: the resolved program, else (no program
+ * named) JNV NVS left out when the caller `hidesNvs`, else every row.
+ */
+export function programFilterFor(program: string | undefined, hideNvs: boolean): ProgramFilter {
+  if (program || !hideNvs) return program;
+  return { exclude: NVS_PROGRAM };
+}
+
 type AuthorizedSchool = Extract<Awaited<ReturnType<typeof authorizeSchoolAccess>>, { authorized: true }>;
 
 export type PerformanceRead =
-  | { ok: true; auth: AuthorizedSchool; url: URL; program: string | undefined }
+  | {
+      ok: true;
+      auth: AuthorizedSchool;
+      url: URL;
+      /** The program named (or pinned), as resolvePerformanceProgram gives it. */
+      program: string | undefined;
+      /** What the reads filter on: `program`, or JNV NVS left out (programFilterFor). */
+      programFilter: ProgramFilter;
+      /** See hidesNvs. */
+      hidesNvs: boolean;
+    }
   | { ok: false; response: NextResponse };
 
 /**
  * The gate every Performance read starts with: Performance access to the
- * School, then the program pin above on the `program` query param.
+ * School, then the program pin above on the `program` query param, then the
+ * JNV NVS exclusion for callers who may not read it (#607).
  */
 export async function authorizePerformanceRead(request: Request, udise: string): Promise<PerformanceRead> {
   const auth = await authorizeSchoolAccess(udise, { feature: "performance" });
@@ -63,7 +99,15 @@ export async function authorizePerformanceRead(request: Request, udise: string):
   const url = new URL(request.url);
   const pinned = resolvePerformanceProgram(auth.permission, url.searchParams.get("program") || undefined);
   if (!pinned.ok) return pinned;
-  return { ok: true, auth, url, program: pinned.program };
+  const hideNvs = hidesNvs(auth.permission, auth.school);
+  return {
+    ok: true,
+    auth,
+    url,
+    program: pinned.program,
+    programFilter: programFilterFor(pinned.program, hideNvs),
+    hidesNvs: hideNvs,
+  };
 }
 
 /** A Performance GET handler: the gate above, then `handler` with what it let through. */

@@ -2,11 +2,20 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { authorizeSchoolAccess } from "@/lib/api-auth";
-import { resolvePerformanceProgram, withPerformanceRead } from "@/lib/performance-program";
-import { refuseOutsidePmuSession } from "@/lib/performance-session-pin";
+import {
+  hidesNvs,
+  programFilterFor,
+  resolvePerformanceProgram,
+  withPerformanceRead,
+} from "@/lib/performance-program";
+import {
+  refuseNvsMonthlyTestSession,
+  refuseOutsidePmuSession,
+} from "@/lib/performance-session-pin";
 import {
   getSchoolRoster,
   filterActiveRosterStudents,
+  type RosterFilters,
 } from "@/lib/school-students";
 import {
   submitCombinedReport,
@@ -21,7 +30,7 @@ import {
 
 // GET /api/quiz-analytics/[udise]/combined-reports?session_id=...
 // List the combined-report jobs for this school + test (the Performance-tab view).
-export const GET = withPerformanceRead(async ({ auth, url }, udise) => {
+export const GET = withPerformanceRead(async ({ auth, url, hidesNvs: hideNvs }, udise) => {
 
   const sessionId = url.searchParams.get("session_id");
   if (!sessionId) {
@@ -32,6 +41,10 @@ export const GET = withPerformanceRead(async ({ auth, url }, udise) => {
     // A PMU caller may only list a JNV NVS test's jobs (and their links).
     const outside = await refuseOutsidePmuSession(auth.permission, udise, sessionId);
     if (outside) return outside;
+    // A caller who hides JNV NVS (#607) gets no NVS Monthly Test's reports:
+    // they cover the whole session, so they can't be filtered row by row.
+    const nvsSession = await refuseNvsMonthlyTestSession(hideNvs, sessionId);
+    if (nvsSession) return nvsSession;
     const jobs = await listCombinedReportJobs(sessionId, auth.school.code);
     // The panel renders its button from this, so it needs the same verdict the
     // POST route will apply — otherwise the button invites a click that 409s.
@@ -62,6 +75,39 @@ export const GET = withPerformanceRead(async ({ auth, url }, udise) => {
     );
   }
 });
+
+/**
+ * Why this caller may not generate a report for this session, or null: a PMU
+ * caller only for a JNV NVS test (ADR 0007), and a caller who hides JNV NVS
+ * never for an NVS Monthly Test (#607).
+ */
+async function refuseGeneration(
+  permission: Parameters<typeof refuseOutsidePmuSession>[0],
+  hideNvs: boolean,
+  udise: string,
+  sessionId: string,
+): Promise<NextResponse | null> {
+  return (
+    (await refuseOutsidePmuSession(permission, udise, sessionId)) ??
+    (await refuseNvsMonthlyTestSession(hideNvs, sessionId))
+  );
+}
+
+const idText = (value: unknown) => (value != null ? String(value) : null);
+
+/**
+ * The School's roster narrowed to the cohort the test belongs to (and without
+ * dropouts), so the combined report matches what the teacher sees for this
+ * test, as the reporting engine's student ids.
+ */
+async function cohortStudents(schoolId: string, filters: RosterFilters) {
+  const { students: roster } = await getSchoolRoster(schoolId);
+  return filterActiveRosterStudents(roster, filters).map((s) => ({
+    user_id: idText(s.user_id),
+    student_id: idText(s.student_id),
+    apaar_id: idText(s.apaar_id),
+  }));
+}
 
 // POST /api/quiz-analytics/[udise]/combined-reports
 // Body: { session_id, test_name?, grade?, program?, stream? }
@@ -100,13 +146,9 @@ export async function POST(
   }
 
   try {
-    // A PMU caller may only generate a report for a JNV NVS test.
-    const outside = await refuseOutsidePmuSession(
-      auth.permission,
-      udise,
-      body.session_id,
-    );
-    if (outside) return outside;
+    const hideNvs = hidesNvs(auth.permission, auth.school);
+    const refused = await refuseGeneration(auth.permission, hideNvs, udise, body.session_id);
+    if (refused) return refused;
     // Gate before doing any work: the session must have closed, and this test
     // must not already have an in-flight report. An existing finished report
     // only blocks unless the caller explicitly asked to regenerate.
@@ -128,18 +170,11 @@ export async function POST(
       );
     }
 
-    const { students: roster } = await getSchoolRoster(auth.school.id);
-    // Narrow to the cohort the test belongs to (and drop dropouts), so the
-    // combined report matches what the teacher sees for this test.
-    const students = filterActiveRosterStudents(roster, {
+    const students = await cohortStudents(auth.school.id, {
       grade: body.grade,
-      program: pinned.program,
+      program: programFilterFor(pinned.program, hideNvs),
       stream: body.stream,
-    }).map((s) => ({
-      user_id: s.user_id != null ? String(s.user_id) : null,
-      student_id: s.student_id != null ? String(s.student_id) : null,
-      apaar_id: s.apaar_id != null ? String(s.apaar_id) : null,
-    }));
+    });
 
     if (students.length === 0) {
       return NextResponse.json(

@@ -60,7 +60,7 @@ export async function GET(
   const { udise } = await params;
   const read = await authorizeSessionRead(request, udise);
   if (!read.ok) return read.response;
-  const { auth, program, grade, sessionId, stream } = read;
+  const { auth, program, programFilter, grade, sessionId, stream } = read;
 
   try {
     const nvs = isNvsProgram(program);
@@ -70,7 +70,7 @@ export async function GET(
         auth.school.name,
         grade,
         sessionId,
-        program,
+        programFilter,
         stream
       ),
       nvs ? lookupTimeSpent(udise, grade, sessionId, program, stream) : null,

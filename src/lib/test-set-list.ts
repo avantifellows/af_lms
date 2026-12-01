@@ -73,20 +73,44 @@ export function testSetsFrom(rows: PaperRow[]): TestSet[] {
  * NVS auth group, with a quiz id, starting in the current academic year, in
  * start-time order. The one copy every reader here uses.
  */
+/** What makes a `session` row an NVS Paper, binding $1–$3 (see NVS_PAPER_PARAMS). */
+const NVS_PAPER_WHERE = `meta_data->>'test_purpose' = $1
+        AND meta_data->>'group' = $2
+        AND meta_data->>'grade' = ANY($3::text[])`;
+const NVS_PAPER_PARAMS = [MANDATED_TEST_PURPOSE, NVS_AUTH_GROUP, TEST_ATTENDANCE_GRADES.map(String)];
+
 function monthlyTestPapersSql(): { from: string; params: unknown[] } {
   const { from, to } = academicYearBounds();
   return {
     from: `FROM session
-      WHERE meta_data->>'test_purpose' = $1
-        AND meta_data->>'group' = $2
-        AND meta_data->>'grade' = ANY($3::text[])
+      WHERE ${NVS_PAPER_WHERE}
         AND is_active = true
         AND start_time >= $4::timestamp
         AND start_time < $5::timestamp
         AND COALESCE(btrim(platform_id), '') <> ''
       ORDER BY start_time, platform_id`,
-    params: [MANDATED_TEST_PURPOSE, NVS_AUTH_GROUP, TEST_ATTENDANCE_GRADES.map(String), from, to],
+    params: [...NVS_PAPER_PARAMS, from, to],
   };
+}
+
+/**
+ * Which of these sessions (by `session.session_id`, the key BigQuery's
+ * `session_id` and the combined-report routes use) are NVS Monthly Test
+ * Papers. The Monthly Test rule without its on/off, quiz id and academic-year
+ * parts, so a switched-off Paper or an earlier year's still counts: callers
+ * use it to keep NVS Papers away from viewers who may not see NVS results
+ * (#607). Throws when the `session` read fails.
+ */
+export async function nvsMonthlyTestSessionKeys(sessionKeys: string[]): Promise<Set<string>> {
+  const keys = [...new Set(sessionKeys.filter(Boolean))];
+  if (keys.length === 0) return new Set();
+  const rows = await query<{ session_id: string }>(
+    `SELECT session_id FROM session
+      WHERE ${NVS_PAPER_WHERE}
+        AND session_id = ANY($4::text[])`,
+    [...NVS_PAPER_PARAMS, keys],
+  );
+  return new Set(rows.map((row) => row.session_id));
 }
 
 /**
