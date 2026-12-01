@@ -1,4 +1,9 @@
 import type { UploadedPage } from "./s3";
+import {
+  historyBodyFields,
+  withHistoryQuery,
+  type DbServiceHistoryContext,
+} from "./db-service-history";
 
 // Mirror of the db-service `LmsStudentDocument` schema (PR #514). Read by the
 // LMS API routes and the documents UI.
@@ -8,6 +13,14 @@ export interface LmsStudentDocumentRow {
   document_type: string;
   pages: UploadedPage[];
   metadata: Record<string, unknown>;
+  /**
+   * The exam registration an exam acknowledgement belongs to, and
+   * its sitting (JEE Mains Session 1 or 2; null for an exam without sessions).
+   * Null on every other document type. Optional: a DB Service that predates
+   * the columns leaves them out.
+   */
+  student_exam_record_id?: number | null;
+  exam_session?: number | null;
   uploaded_by: string;
   deleted_at: string | null;
   inserted_at: string;
@@ -27,15 +40,23 @@ export class DbServiceError extends Error {
   }
 }
 
+// Thrown before any request is sent when DB_SERVICE_URL or DB_SERVICE_TOKEN is missing.
+export class DbServiceConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DbServiceConfigError";
+  }
+}
+
 function dbServiceUrl(): string {
   const url = process.env.DB_SERVICE_URL;
-  if (!url) throw new Error("DB_SERVICE_URL is not set");
+  if (!url) throw new DbServiceConfigError("DB_SERVICE_URL is not set");
   return url;
 }
 
 function dbServiceToken(): string {
   const token = process.env.DB_SERVICE_TOKEN;
-  if (!token) throw new Error("DB_SERVICE_TOKEN is not set");
+  if (!token) throw new DbServiceConfigError("DB_SERVICE_TOKEN is not set");
   return token;
 }
 
@@ -84,6 +105,8 @@ export async function listDocuments(
   return rows.filter((d) => d.student_id === studentId);
 }
 
+export type DocumentHistoryContext = DbServiceHistoryContext;
+
 export type CreateDocumentInput = Omit<
   LmsStudentDocumentRow,
   "id" | "deleted_at" | "inserted_at" | "updated_at"
@@ -91,12 +114,13 @@ export type CreateDocumentInput = Omit<
 
 export async function createDocument(
   input: CreateDocumentInput,
+  history?: DocumentHistoryContext,
 ): Promise<LmsStudentDocumentRow> {
   const url = `${dbServiceUrl()}/lms-student-document`;
   const res = await fetch(url, {
     method: "POST",
     headers: authHeaders(),
-    body: JSON.stringify(input),
+    body: JSON.stringify({ ...input, ...historyBodyFields(history) }),
   });
   if (!res.ok) {
     const body = await res.text();
@@ -122,8 +146,11 @@ export async function createDocument(
   return row;
 }
 
-export async function softDeleteDocument(id: number): Promise<void> {
-  const url = `${dbServiceUrl()}/lms-student-document/${id}`;
+export async function softDeleteDocument(
+  id: number,
+  history?: DocumentHistoryContext,
+): Promise<void> {
+  const url = withHistoryQuery(`${dbServiceUrl()}/lms-student-document/${id}`, history);
   const res = await fetch(url, {
     method: "DELETE",
     headers: authHeaders(),

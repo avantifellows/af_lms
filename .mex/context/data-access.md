@@ -44,7 +44,20 @@ tab's Data completeness table (#468): one `SELECT DISTINCT student_id, document_
 student_id = ANY($1::bigint[]) AND deleted_at IS NULL` for the whole School, behind
 `GET /api/schools/[code]/document-status`. The older consent summary still asks the DB Service once
 per Student in capped batches, which is why it could never answer "who is missing which of the seven
-types". Uploads and deletes stay on the DB Service.
+types". Uploads and deletes stay on the DB Service. `storeExamAcknowledgement`
+(`src/lib/store-exam-acknowledgement.ts`) also reads `lms_student_documents` directly by S3 key
+(`pages @> ...::jsonb`) before cleaning up S3 on an uncertain DB Service error.
+
+**Exam registration history (`student_exam_record_history`, db-service#889)** is written only by the
+DB Service (in the same transaction as every `/student-exam-record` and linked
+`/lms-student-document` write; callers pass optional `history_source` and `history_actor_email` as
+top-level JSON params on POST/PATCH or query params on DELETE) and read directly from Postgres via
+`listExamRecordHistory` / `tryListExamRecordHistory` (`src/lib/exam-record-history.ts`, capped at 50
+newest-first, failing soft when the table is missing). E2E mirrors the three db-service#889 schema
+migrations (`20261125120000_add_exam_link_to_lms_student_documents.sql`,
+`20261130193832_add_exam_acknowledgement_record_check_to_lms_student_documents.sql`, and
+`20261130193835_create_student_exam_record_history.sql`, all re-runnable and `pg_dump`-verified
+identical to Ecto).
 
 **One visible-School predicate.** `findVisibleSchool` (`src/lib/school-lookup.ts`) resolves a School
 by UDISE or code as the School page does — the historical JNV set plus any School linked to an active

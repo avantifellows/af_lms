@@ -1,7 +1,9 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ExamsTab } from "./ExamsTab";
 import type { StudentExamRecord } from "@/lib/competitive-exams";
+import { EXAM_RECORD_HISTORY_LIMIT } from "@/lib/exam-record-history-format";
 
 const EXAMS = [
   { id: 1, name: "JEE Mains" },
@@ -55,9 +57,11 @@ const storedJee: StudentExamRecord = {
   id: 10,
   exam_id: 1,
   exam_name: "JEE Mains",
+  exam_year: 2027,
   application_number: "JEE123",
   has_password: true,
   sessions_applied: [1],
+  acknowledgements: [],
 };
 
 /** The tab opened on a Student with a stored JEE Mains password. */
@@ -182,6 +186,7 @@ describe("ExamsTab", () => {
 
     expect(await saveFirstExam(user, [storedJee])).toEqual({
       exam_id: 1,
+      exam_year: 2027,
       application_number: "JEE123",
       sessions_applied: [1, 2],
     });
@@ -248,6 +253,7 @@ describe("ExamsTab", () => {
       exams: [
         {
           exam_id: 3,
+          exam_year: 2027,
           application_number: "CU-9",
           sessions_applied: [],
         },
@@ -348,5 +354,453 @@ describe("ExamsTab", () => {
     await user.click(screen.getByRole("button", { name: "Try again" }));
 
     expect(await screen.findByLabelText("Add exam")).toBeInTheDocument();
+  });
+});
+
+describe("ExamsTab exam acknowledgements", () => {
+  const ack = {
+    id: 501,
+    exam_session: 2,
+    pages: [{ page_number: 1, mime_type: "application/pdf" }],
+    uploaded_by: "teacher@avantifellows.org",
+    uploaded_at: "2026-11-25T10:00:00.000Z",
+  };
+  const jeeBoth: StudentExamRecord = {
+    ...storedJee,
+    has_password: false,
+    sessions_applied: [1, 2],
+    acknowledgements: [ack],
+  };
+
+  function serveWithAcks(records: StudentExamRecord[], available = true) {
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        exams: EXAMS,
+        records,
+        can_reveal_password: false,
+        acknowledgements_available: available,
+      }),
+    );
+  }
+
+  async function open(records: StudentExamRecord[], available = true, boardStream = "PCM") {
+    serveWithAcks(records, available);
+    render(<ExamsTab studentId={7} boardStream={boardStream} onSaved={vi.fn()} />);
+    await screen.findByLabelText("Add exam");
+  }
+
+  it("gives JEE Mains one slot per saved session, with the stored acknowledgement", async () => {
+    await open([jeeBoth]);
+
+    const s1 = screen.getByTestId("ack-slot-10-1");
+    const s2 = screen.getByTestId("ack-slot-10-2");
+    expect(within(s1).getByText("Session 1 exam acknowledgement")).toBeInTheDocument();
+    expect(
+      within(s1).getByRole("button", { name: "Upload JEE Mains session 1 exam acknowledgement" }),
+    ).toBeInTheDocument();
+    expect(within(s2).getByRole("link", { name: /^Open JEE Mains session [12] exam acknowledgement$/ })).toHaveAttribute(
+      "href",
+      "/api/students/7/documents/501/page/1",
+    );
+    expect(
+      within(s2).getByRole("button", { name: "Replace JEE Mains session 2 exam acknowledgement" }),
+    ).toBeInTheDocument();
+  });
+
+  it("gives an exam without sessions a single slot", async () => {
+    await open([
+      { ...storedJee, id: 11, exam_id: 2, exam_name: "NEET", sessions_applied: null },
+    ], true, "PCB");
+
+    expect(within(screen.getByTestId("ack-slot-11-single")).getByText("Exam acknowledgement"))
+      .toBeInTheDocument();
+  });
+
+  it("asks for a save before an unsaved exam can take an upload", async () => {
+    await open([]);
+    expect(
+      screen.getByText("Save this exam to upload its exam acknowledgement."),
+    ).toBeInTheDocument();
+  });
+
+  it("asks for a saved session before JEE Mains can take an upload", async () => {
+    await open([{ ...storedJee, sessions_applied: null }]);
+    expect(
+      screen.getByText("Tick a session and save to upload its exam acknowledgement."),
+    ).toBeInTheDocument();
+  });
+
+  it("offers no uploads while acknowledgements can't be read", async () => {
+    await open([jeeBoth], false);
+    expect(screen.queryByText("Exam acknowledgement")).not.toBeInTheDocument();
+  });
+
+  it("warns that unticking a session removes its acknowledgement", async () => {
+    const user = userEvent.setup();
+    await open([jeeBoth]);
+
+    await user.click(screen.getByLabelText("Session 2"));
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Saving will also remove: JEE Mains session 2 exam acknowledgement.",
+    );
+  });
+
+  it("warns that removing an exam removes its acknowledgements", async () => {
+    const user = userEvent.setup();
+    await open([jeeBoth]);
+
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Saving will also remove: JEE Mains session 2 exam acknowledgement.",
+    );
+  });
+
+  it("uploads a PDF for a session and shows it without a save", async () => {
+    const user = userEvent.setup();
+    await open([{ ...jeeBoth, acknowledgements: [] }]);
+    const stored = { ...ack, id: 601, exam_session: 1 };
+    mockFetch.mockResolvedValueOnce(jsonResponse(stored, 201));
+
+    const slot = screen.getByTestId("ack-slot-10-1");
+    await user.upload(
+      within(slot).getByLabelText("Choose JEE Mains session 1 exam acknowledgement file"),
+      new File(["%PDF"], "confirmation.pdf", { type: "application/pdf" }),
+    );
+    await user.click(
+      within(slot).getByRole("button", { name: "Save JEE Mains session 1 exam acknowledgement" }),
+    );
+
+    await waitFor(() =>
+      expect(within(slot).getByRole("link", { name: /^Open JEE Mains session [12] exam acknowledgement$/ })).toHaveAttribute(
+        "href",
+        "/api/students/7/documents/601/page/1",
+      ),
+    );
+    const [url, init] = mockFetch.mock.calls[1];
+    expect(url).toBe("/api/students/7/exam-records/10/acknowledgement");
+    expect(init.method).toBe("POST");
+    expect((init.body as FormData).get("exam_session")).toBe("1");
+    expect((init.body as FormData).get("page_1")).toBeInstanceOf(Blob);
+    expect(mockFetch.mock.calls.some((call) => call[1]?.method === "PUT")).toBe(false);
+  });
+
+  it("removes an acknowledgement after a confirm", async () => {
+    const user = userEvent.setup();
+    await open([jeeBoth]);
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    const slot = screen.getByTestId("ack-slot-10-2");
+    await user.click(
+      within(slot).getByRole("button", { name: "Remove JEE Mains session 2 exam acknowledgement" }),
+    );
+    await user.click(
+      within(slot).getByRole("button", {
+        name: "Confirm removing JEE Mains session 2 exam acknowledgement",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(
+        within(slot).getByRole("button", { name: "Upload JEE Mains session 2 exam acknowledgement" }),
+      ).toBeInTheDocument(),
+    );
+    expect(mockFetch.mock.calls[1][0]).toBe(
+      "/api/students/7/exam-records/10/acknowledgement?document_id=501",
+    );
+    expect(mockFetch.mock.calls[1][1].method).toBe("DELETE");
+  });
+
+  it("warns when a set exam year changes, and does not warn when NULL year is filled in", async () => {
+    const user = userEvent.setup();
+    await open([{ ...jeeBoth, exam_year: 2026 }]);
+
+    await user.selectOptions(screen.getByLabelText("Exam year"), "2027");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Saving will also remove: JEE Mains session 2 exam acknowledgement.",
+    );
+  });
+
+  it("keeps acknowledgements without warning when filling a legacy NULL-year row", async () => {
+    const user = userEvent.setup();
+    await open([{ ...jeeBoth, exam_year: null }]);
+
+    expect(screen.getByLabelText("Exam year")).toHaveValue("");
+    await user.selectOptions(screen.getByLabelText("Exam year"), "2027");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("auto-fills the latest year when editing a legacy NULL-year row, while untouched NULL-year rows stay NULL", async () => {
+    const user = userEvent.setup();
+    await open([
+      { ...storedJee, id: 10, exam_id: 1, exam_name: "JEE Mains", exam_year: null, has_password: false },
+      { ...storedJee, id: 11, exam_id: 2, exam_name: "NEET", exam_year: null, application_number: "N1", has_password: false, sessions_applied: null },
+    ], true, "PCMB");
+
+    const yearSelects = screen.getAllByLabelText("Exam year");
+    expect(yearSelects[0]).toHaveValue("");
+    expect(yearSelects[1]).toHaveValue("");
+
+    // Edit only NEET's application number — JEE stays untouched (null), NEET auto-fills 2027
+    const appInputs = screen.getAllByLabelText("Application number");
+    await user.type(appInputs[1], "2");
+    expect(yearSelects[0]).toHaveValue("");
+    expect(yearSelects[1]).toHaveValue("2027");
+
+    mockFetch.mockResolvedValueOnce(jsonResponse({ records: [] }));
+    await user.click(screen.getByRole("button", { name: "Save Exams" }));
+    await waitFor(() => expect(mockFetch.mock.calls.some((c) => c[1]?.method === "PUT")).toBe(true));
+    expect(savedBody().exams).toEqual([
+      { exam_id: 1, exam_year: null, application_number: "JEE123", sessions_applied: [1] },
+      { exam_id: 2, exam_year: 2027, application_number: "N12", sessions_applied: [] },
+    ]);
+  });
+
+  it("warns on a real application-number change, not whitespace or case only", async () => {
+    const user = userEvent.setup();
+    await open([jeeBoth]);
+
+    const appInput = screen.getByLabelText("Application number");
+    await user.clear(appInput);
+    await user.type(appInput, "  jee123  ");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    await user.clear(appInput);
+    await user.type(appInput, "JEE999");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Saving will also remove: JEE Mains session 2 exam acknowledgement.",
+    );
+  });
+
+  it("shows a collapsed History section that expands to display formatted entries, and hides it when unavailable", async () => {
+    const user = userEvent.setup();
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        exams: EXAMS,
+        records: [storedJee],
+        can_reveal_password: false,
+        acknowledgements_available: true,
+        history_available: true,
+        history_exam_names: { 1: "JEE Mains" },
+        history: [
+          {
+            id: 42,
+            student_exam_record_id: 10,
+            action: "created",
+            source: "exams_tab",
+            actor_email: "teacher@avantifellows.org",
+            changes: { exam_id: [null, 1], exam_year: [null, 2027], application_number: [null, "JEE123"] },
+            document_id: null,
+            inserted_at: "2026-12-01T06:30:00.000Z",
+            exam_name: "JEE Mains",
+          },
+        ],
+      }),
+    );
+    render(<ExamsTab studentId={7} boardStream="PCM" onSaved={vi.fn()} />);
+    await screen.findByLabelText("Add exam");
+
+    const toggle = screen.getByRole("button", { name: /History/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("exam-history-list")).not.toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const list = screen.getByTestId("exam-history-list");
+    expect(within(list).getByText(/Added JEE Mains registration/)).toBeInTheDocument();
+    expect(within(list).getByText("teacher@avantifellows.org")).toBeInTheDocument();
+    expect(within(list).getByText("Exams tab")).toBeInTheDocument();
+  });
+
+  it("hides the History section when history_available is false", async () => {
+    await open([storedJee]);
+    expect(screen.queryByTestId("exam-history-section")).not.toBeInTheDocument();
+  });
+
+  it("keeps an untouched 2025 sibling selectable and saves a newly added exam alongside it (B1)", async () => {
+    const user = userEvent.setup();
+    await open([{ ...storedJee, exam_year: 2025, has_password: false }], true, "PCM");
+
+    expect(screen.getByLabelText("Exam year")).toHaveValue("2025");
+
+    await user.selectOptions(screen.getByLabelText("Add exam"), "2");
+    const appInputs = screen.getAllByLabelText("Application number");
+    await user.type(appInputs[1], "NEET27");
+
+    mockFetch.mockResolvedValueOnce(jsonResponse({ records: [] }));
+    await user.click(screen.getByRole("button", { name: "Save Exams" }));
+    await waitFor(() => expect(mockFetch.mock.calls.some((c) => c[1]?.method === "PUT")).toBe(true));
+
+    expect(savedBody().exams).toEqual([
+      { exam_id: 1, exam_year: 2025, application_number: "JEE123", sessions_applied: [1] },
+      { exam_id: 2, exam_year: 2027, application_number: "NEET27", sessions_applied: [] },
+    ]);
+  });
+
+  it("lets a teacher switch a stored out-of-range year (2025) to 2026 and back, clearing the retire warning", async () => {
+    const user = userEvent.setup();
+    await open(
+      [
+        {
+          ...storedJee,
+          exam_year: 2025,
+          has_password: false,
+          acknowledgements: [
+            {
+              id: 501,
+              exam_session: 1,
+              pages: [{ page_number: 1, mime_type: "application/pdf" }],
+              uploaded_by: "teacher@avantifellows.org",
+              uploaded_at: "2026-11-25T10:00:00.000Z",
+            },
+          ],
+        },
+      ],
+      true,
+      "PCM",
+    );
+
+    const yearSelect = screen.getByLabelText("Exam year");
+    expect(yearSelect).toHaveValue("2025");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    await user.selectOptions(yearSelect, "2026");
+    expect(yearSelect).toHaveValue("2026");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /Saving will also remove: JEE Mains session 1 exam acknowledgement/,
+    );
+
+    await user.selectOptions(yearSelect, "2025");
+    expect(yearSelect).toHaveValue("2025");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("shows the cap notice only when history_truncated is true (N7)", async () => {
+    const user = userEvent.setup();
+    const entries = Array.from({ length: EXAM_RECORD_HISTORY_LIMIT }, (_, index) => ({
+      id: index + 1,
+      student_exam_record_id: 10,
+      action: "updated",
+      source: "exams_tab",
+      actor_email: "teacher@avantifellows.org",
+      changes: { exam_year: [2026, 2027] },
+      document_id: null,
+      inserted_at: "2026-12-01T06:30:00.000Z",
+      exam_name: "JEE Mains",
+    }));
+
+    // Exactly 50 rows, not truncated -> no notice
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        exams: EXAMS,
+        records: [storedJee],
+        can_reveal_password: false,
+        acknowledgements_available: true,
+        history_available: true,
+        history_exam_names: { 1: "JEE Mains" },
+        history_truncated: false,
+        history: entries,
+      }),
+    );
+    const { unmount } = render(<ExamsTab studentId={7} boardStream="PCM" onSaved={vi.fn()} />);
+    await screen.findByLabelText("Add exam");
+
+    await user.click(screen.getByRole("button", { name: /History/ }));
+    expect(
+      screen.queryByText(`Showing the latest ${EXAM_RECORD_HISTORY_LIMIT} changes.`),
+    ).not.toBeInTheDocument();
+    unmount();
+
+    // 50 rows with history_truncated: true -> notice shown
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        exams: EXAMS,
+        records: [storedJee],
+        can_reveal_password: false,
+        acknowledgements_available: true,
+        history_available: true,
+        history_exam_names: { 1: "JEE Mains" },
+        history_truncated: true,
+        history: entries,
+      }),
+    );
+    render(<ExamsTab studentId={7} boardStream="PCM" onSaved={vi.fn()} />);
+    await screen.findByLabelText("Add exam");
+
+    await user.click(screen.getByRole("button", { name: /History/ }));
+    expect(
+      screen.getByText(`Showing the latest ${EXAM_RECORD_HISTORY_LIMIT} changes.`),
+    ).toBeInTheDocument();
+  });
+
+  it("refreshes History immediately when open after an upload, and lazily when opened later", async () => {
+    const user = userEvent.setup();
+    const initialHistory = {
+      exams: EXAMS,
+      records: [storedJee],
+      can_reveal_password: false,
+      acknowledgements_available: true,
+      history_available: true,
+      history_exam_names: { 1: "JEE Mains" },
+      history_truncated: false,
+      history: [],
+    };
+    const uploadedAck = {
+      id: 701,
+      exam_session: 1,
+      pages: [{ page_number: 1, mime_type: "application/pdf" }],
+      uploaded_by: "teacher@avantifellows.org",
+      uploaded_at: "2026-12-01T07:00:00.000Z",
+    };
+    const updatedHistoryEntry = {
+      id: 91,
+      student_exam_record_id: 10,
+      action: "document_added",
+      source: "exams_tab",
+      actor_email: "teacher@avantifellows.org",
+      changes: { document_id: 701, exam_session: 1 },
+      document_id: 701,
+      inserted_at: "2026-12-01T07:00:00.000Z",
+      exam_name: "JEE Mains",
+    };
+
+    // Case 1: History closed during upload -> lazy refresh when History is toggled open
+    mockFetch.mockResolvedValueOnce(jsonResponse(initialHistory));
+    const { unmount } = render(<ExamsTab studentId={7} boardStream="PCM" onSaved={vi.fn()} />);
+    await screen.findByLabelText("Add exam");
+
+    const fileInput = screen.getByLabelText("Choose JEE Mains session 1 exam acknowledgement file");
+    await user.upload(fileInput, new File(["%PDF-1.4"], "ack.pdf", { type: "application/pdf" }));
+    mockFetch.mockResolvedValueOnce(jsonResponse(uploadedAck, 201));
+    await user.click(screen.getByRole("button", { name: /Save JEE Mains/ }));
+    await waitFor(() => expect(screen.getByRole("link", { name: /Open JEE Mains/ })).toBeInTheDocument());
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+
+    // Toggling History open triggers refreshHistory GET
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        ...initialHistory,
+        history: [updatedHistoryEntry],
+      }),
+    );
+    await user.click(screen.getByRole("button", { name: /History/ }));
+    expect(await screen.findByText(/Session 1 acknowledgement uploaded/)).toBeInTheDocument();
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+
+    // Case 2: History already open -> remove triggers immediate refreshHistory (and tolerates non-ok)
+    await user.click(screen.getByRole("button", { name: /Remove JEE Mains session 1/ }));
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    mockFetch.mockResolvedValueOnce(new Response("err", { status: 500 }));
+    await user.click(screen.getByRole("button", { name: /Confirm removing/ }));
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(5));
+
+    // Case 3: Network error in refreshHistory is also non-blocking
+    await user.upload(fileInput, new File(["%PDF-1.4"], "ack2.pdf", { type: "application/pdf" }));
+    mockFetch.mockResolvedValueOnce(jsonResponse(uploadedAck, 201));
+    mockFetch.mockRejectedValueOnce(new Error("offline"));
+    await user.click(screen.getByRole("button", { name: /Save JEE Mains/ }));
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(7));
+    unmount();
   });
 });

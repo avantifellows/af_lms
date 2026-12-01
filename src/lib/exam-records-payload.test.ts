@@ -26,6 +26,7 @@ describe("canonicalizeExamRecordsPayload", () => {
             application_number: "JEE123",
             password: { action: "clear" },
             sessions_applied: null,
+            exam_year: null,
           },
         ],
         removed_record_ids: [],
@@ -180,6 +181,54 @@ describe("canonicalizeExamRecordsPayload", () => {
     expect(canonicalize({ exams: "none" })).toEqual({
       ok: false,
       error: "exams must be a list",
+    });
+  });
+
+  it("accepts positive integer exam_year values (including older years for unchanged rows) and refuses non-integers", () => {
+    expect(canonicalize({ exams: [{ exam_id: 1, application_number: "A1", exam_year: 2027 }] })).toEqual({
+      ok: true,
+      payload: {
+        exams: [
+          {
+            exam_id: 1,
+            exam_name: "JEE Mains",
+            application_number: "A1",
+            password: { action: "keep" },
+            sessions_applied: null,
+            exam_year: 2027,
+          },
+        ],
+        removed_record_ids: [],
+      },
+    });
+    // Older stored years pass payload type parsing so the route's unchanged() check can skip them
+    expect(canonicalize({ exams: [{ exam_id: 1, application_number: "A1", exam_year: 2025 }] })).toEqual({
+      ok: true,
+      payload: {
+        exams: [
+          {
+            exam_id: 1,
+            exam_name: "JEE Mains",
+            application_number: "A1",
+            password: { action: "keep" },
+            sessions_applied: null,
+            exam_year: 2025,
+          },
+        ],
+        removed_record_ids: [],
+      },
+    });
+    expect(canonicalize({ exams: [{ exam_id: 1, application_number: "A1", exam_year: "2027" }] })).toEqual({
+      ok: false,
+      error: "Exam year for JEE Mains must be a valid integer",
+    });
+    expect(canonicalize({ exams: [{ exam_id: 1, application_number: "A1", exam_year: 2027.5 }] })).toEqual({
+      ok: false,
+      error: "Exam year for JEE Mains must be a valid integer",
+    });
+    expect(canonicalize({ exams: [{ exam_id: 1, application_number: "A1", exam_year: 0 }] })).toEqual({
+      ok: false,
+      error: "Exam year for JEE Mains must be a valid integer",
     });
   });
 });
