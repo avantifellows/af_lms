@@ -10,6 +10,7 @@ import HistoryPanel, { HistoryButton, formatDate, restoreVersion, useJourney, ty
 import Initials from "./Initials";
 import ReferencePicker from "./ReferencePicker";
 import ContactFields, { contactErrors } from "./ContactFields";
+import ContactPutBack from "./ContactPutBack";
 import {
   ALUMNI_SECTIONS, ENUMS, PROFILE_GROUPS, isFieldShown, isFieldStale,
   type FieldDef, type SectionDef, type Values,
@@ -579,6 +580,18 @@ function VersionView({ context, history, preview, canEdit, unsaved, onRestored }
         unsaved={unsaved}
         onRestored={onRestored}
         onBack={() => history.select(null)}
+        contact={
+          <ContactPutBack
+            notes={preview.notes}
+            alumniId={context.ids.alumniId}
+            alumni={context.alumni}
+            version={context.version}
+            profile={context.profile}
+            phoneLocked={context.phoneLocked}
+            canEdit={canEdit}
+            onDone={onRestored}
+          />
+        }
       />
       {history.panel}
     </div>
@@ -620,7 +633,7 @@ const noop = () => {};
 
 /** One version of the record, read-only, with the fields it changed highlighted; it can be restored from here. */
 function VersionPreview({
-  entry, alumniId, version, canEdit, unsaved, onRestored, onBack,
+  entry, alumniId, version, canEdit, unsaved, onRestored, onBack, contact,
 }: {
   entry: JourneyEntry;
   alumniId: string;
@@ -630,6 +643,8 @@ function VersionPreview({
   unsaved: boolean;
   onRestored: () => void;
   onBack: () => void;
+  /** Put back the contact details this version's note says changed (restore doesn't touch them). */
+  contact?: ReactNode;
 }) {
   const [confirming, setConfirming] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -669,6 +684,7 @@ function VersionPreview({
           ))}
         </ul>
       )}
+      {contact}
       <fieldset disabled className="min-w-0 space-y-5">
         {sections.map((section, i) => (
           <FormSectionBlock

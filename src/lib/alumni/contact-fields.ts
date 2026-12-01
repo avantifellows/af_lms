@@ -55,3 +55,27 @@ export function changedContact(typed: Contact, before: Contact): Contact {
   }
   return changed;
 }
+
+export interface NotedContactChange {
+  key: ContactKey;
+  label: string;
+  before: string;
+  after: string;
+}
+
+const LABEL_KEY = new Map(CONTACT_FIELDS.map((f) => [f.label, f.key]));
+const NOTE_PART = /\b(Phone|WhatsApp|Email): ([^\s;]+) → ([^\s;]+)/g;
+
+/**
+ * The contact changes written in a history note ("WhatsApp: 96… → 97…"),
+ * one per field, leaving out ones that were blank before (putting a blank
+ * back would erase the value).
+ */
+export function contactChangesInNote(notes: string): NotedContactChange[] {
+  const found = new Map<ContactKey, NotedContactChange>();
+  for (const [, label, before, after] of notes.matchAll(NOTE_PART)) {
+    const key = LABEL_KEY.get(label)!;
+    if (before !== "(blank)" && !found.has(key)) found.set(key, { key, label, before, after });
+  }
+  return [...found.values()];
+}

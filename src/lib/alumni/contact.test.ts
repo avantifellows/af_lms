@@ -11,7 +11,7 @@ vi.mock("@/lib/student-addition-access", () => ({
 import { query } from "@/lib/db";
 import { getDbServiceConfig } from "@/lib/db-service-config";
 import { getPhoneRegistrationStudentFacts, isPhoneRegistrationStudent } from "@/lib/student-addition-access";
-import { changedContact, contactError, normalizePhone } from "./contact-fields";
+import { changedContact, contactChangesInNote, contactError, normalizePhone } from "./contact-fields";
 import { contactNote, prepareContact, withContactLock } from "./contact";
 import type { EntryContext } from "./entry";
 import { lookupCodes } from "./reference";
@@ -86,6 +86,16 @@ describe("contact fields", () => {
     expect(changedContact({ phone: "98123 45678", whatsapp_phone: "", email: "NEW@Mail.com" }, { phone: "9812345678", whatsapp_phone: "", email: "old@mail.com" }))
       .toEqual({ email: "new@mail.com" });
     expect(changedContact({ email: "" }, { email: "old@mail.com" })).toEqual({ email: "" });
+  });
+});
+
+describe("contactChangesInNote", () => {
+  it("reads each field's change from a note, after a remark too, skipping blanks before", () => {
+    expect(contactChangesInNote("Updated by student · Phone: 9812345678 → 9798765432; Email: (blank) → a@b.in")).toEqual([
+      { key: "phone", label: "Phone", before: "9812345678", after: "9798765432" },
+    ]);
+    expect(contactChangesInNote("WhatsApp: 9603239394 → 9603239393; Email: old@mail.com → new@mail.com").map((c) => c.key)).toEqual(["whatsapp_phone", "email"]);
+    expect(contactChangesInNote("Wrong Phone number")).toEqual([]);
   });
 });
 
