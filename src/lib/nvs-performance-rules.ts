@@ -537,7 +537,7 @@ export function yearChartComparison(
 
 /** A chart figure as shown: whole percentage points, or whole minutes (as `percentText` / `durationText` round). */
 function shownFigure(figure: NvsChartFigure, value: number): number {
-  return figure === "timeSpent" ? Math.floor(value / 60) : Math.round(value * 100);
+  return figure === "timeSpent" ? Math.round(value / 60) : Math.round(value * 100);
 }
 
 /** The gist under a compared chart: in how many of the months with both figures the School is at or above the group. */
@@ -1536,10 +1536,13 @@ export function marksText(marks: number | null, maxMarks: number | null): string
   return maxMarks != null && maxMarks > 0 ? `${numberText(marks)} / ${numberText(maxMarks)}` : numberText(marks);
 }
 
-/** Seconds as "1h 30m" or "45m" (whole minutes, rounded down); none is "—". */
+/**
+ * Seconds as "1h 30m" or "45m", rounded to the nearest minute (1,788 s is
+ * "30m"); none is "—". Display only: the Under 90 min tag reads raw seconds.
+ */
 export function durationText(seconds: number | null): string {
   if (seconds == null || !Number.isFinite(seconds)) return "—";
-  const minutes = Math.floor(seconds / 60);
+  const minutes = Math.round(seconds / 60);
   const hours = Math.floor(minutes / 60);
   return hours > 0 ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
 }

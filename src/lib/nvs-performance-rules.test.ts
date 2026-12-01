@@ -207,6 +207,14 @@ describe("durationText", () => {
     expect(durationText(45 * 60 + 29)).toBe("45m");
     expect(durationText(null)).toBe("—");
   });
+
+  it("rounds to the nearest minute (#553 browser check 4)", () => {
+    expect(durationText(1788)).toBe("30m");
+    expect(durationText(29 * 60 + 29)).toBe("29m");
+    expect(durationText(29 * 60 + 30)).toBe("30m");
+    expect(durationText(59 * 60 + 45)).toBe("1h 0m");
+    expect(durationText(0)).toBe("0m");
+  });
 });
 
 describe("months on the strip", () => {
@@ -1162,6 +1170,14 @@ describe("Students in a month (PF-E1, PF-E2, PF-E4–PF-E6)", () => {
     expect(rows.filter((row) => row.under90).map((row) => row.userId).sort()).toEqual(["asha", "esha"]);
   });
 
+  it("keeps the Under 90 min tag on raw seconds when the shown time rounds up to 1h 30m (#553 browser check 4)", () => {
+    const asha = monthStudentRows(MONTH, "2026-11", "all").find((row) => row.userId === "asha")!;
+
+    expect(asha.timeSpent).toBe(5399);
+    expect(durationText(asha.timeSpent)).toBe("1h 30m");
+    expect(asha.under90).toBe(true);
+  });
+
   it("lists All students lowest score first, with students enrolled and absent this month at the bottom, marked Absent", () => {
     const rows = monthStudentRows(MONTH, "2026-11", "all");
     const all = studentsInTab(rows, "all");
@@ -1738,7 +1754,7 @@ describe("All year charts: Compare → All JNVs and JNVs in our region (PF-F3)",
       ["2026-09", ["40%", "90%", "60%", "1h 50m"]],
       // The group has October figures, but the School line breaks there, so the group's does too.
       ["2026-10", null],
-      ["2026-11", ["10%", "30%", "50%", "49m"]],
+      ["2026-11", ["10%", "30%", "50%", "50m"]],
     ]);
   });
 
@@ -1749,7 +1765,7 @@ describe("All year charts: Compare → All JNVs and JNVs in our region (PF-F3)",
       ["2026-08", null],
       ["2026-09", ["40%", "90%", "60%", "1h 50m"]],
       ["2026-10", null],
-      ["2026-11", ["10%", "30%", "50%", "49m"]],
+      ["2026-11", ["10%", "30%", "50%", "50m"]],
     ]);
     expect(groupShown(yearChartComparison(DATA, 12, "all", "all"))).toEqual([
       ["2026-08", ["10%", "50%", "20%", "2h 0m"]],
@@ -2463,9 +2479,9 @@ describe("Student report", () => {
       expect([tiles.student.score, tiles.student.accuracy, tiles.student.attemptRate].map(percentText)).toEqual(["18%", "54%", "50%"]);
       expect(durationText(tiles.student.timeSpent)).toBe("1h 34m");
       // Class over the same sittings (Jul, Sep, Oct, Nov: 10 student rows): scores 310 / 10 = 31%;
-      // accuracy 607.4 / 10 = 61%; attempt rate 560 / 10 = 56%; time 64000 / 10 s = 1h 46m.
+      // accuracy 607.4 / 10 = 61%; attempt rate 560 / 10 = 56%; time 64000 / 10 = 6400 s = 106.7 min → 1h 47m (nearest minute).
       expect([tiles.class.score, tiles.class.accuracy, tiles.class.attemptRate].map(percentText)).toEqual(["31%", "61%", "56%"]);
-      expect(durationText(tiles.class.timeSpent)).toBe("1h 46m");
+      expect(durationText(tiles.class.timeSpent)).toBe("1h 47m");
     });
   });
 
@@ -2487,7 +2503,7 @@ describe("Student report", () => {
     it("has a column per sitting since joining, newest first; Change since the previous attempted sitting; red below the class average", () => {
       expect(sittingsShown("A")).toEqual([
         // 35% − 0% = +35.
-        ["Nov", "35 / 100", "35%", "27%", "+35 pts", "67%", "60%", "1h 56m", ""],
+        ["Nov", "35 / 100", "35%", "27%", "+35 pts", "67%", "60%", "1h 57m", ""],
         // 0% − (−5%) = +5; opened, not submitted; 90 minutes exactly is not Under 90 min.
         ["Oct", "0 / 100", "0%!", "30%", "+5 pts", "50%", "40%", "1h 30m", "Struggled, Not submitted"],
         // August not attempted, so −5% − 40% (July) = −45.
@@ -2506,8 +2522,8 @@ describe("Student report", () => {
         durationText(sitting.class.timeSpent),
       ]);
       expect(classOf).toEqual([
-        ["Nov", "57%", "53%", "1h 45m"],
-        ["Oct", "65%", "53%", "1h 46m"],
+        ["Nov", "57%", "53%", "1h 46m"],
+        ["Oct", "65%", "53%", "1h 47m"],
         ["Sep", "43%", "55%", "1h 20m"],
         ["Aug", "83%", "60%", "1h 40m"],
         ["Jul", "78%", "65%", "2h 15m"],
@@ -2547,7 +2563,7 @@ describe("Student report", () => {
       expect([report.tiles.attempted, report.tiles.held]).toEqual([2, 2]);
       expect(sittingsShown("B")).toEqual([
         // −10% − 30% = −40.
-        ["Nov", "−10 / 100", "−10%!", "27%", "−40 pts", "20%", "40%", "1h 6m", "Struggled, Under 90 min"],
+        ["Nov", "−10 / 100", "−10%!", "27%", "−40 pts", "20%", "40%", "1h 7m", "Struggled, Under 90 min"],
         // 30% is not below the class's 30%.
         ["Oct", "30 / 100", "30%", "30%", "—", "60%", "50%", "1h 40m", ""],
       ]);

@@ -301,7 +301,7 @@ test.describe("NVS Performance tab", () => {
       ["Average score", "AVERAGE SCORE 100%"],
       ["Accuracy", "ACCURACY 100%"],
       ["Attempt rate", "ATTEMPT RATE 100%"],
-      ["Time spent", "TIME SPENT 1m"],
+      ["Time spent", "TIME SPENT 2m"],
     ]);
   });
 
@@ -356,7 +356,7 @@ test.describe("NVS Performance tab", () => {
       ["Average score", "AVERAGE SCORE 26% Previous (October): 100%"],
       ["Accuracy", "ACCURACY 63% Previous (October): 100%"],
       ["Attempt rate", "ATTEMPT RATE 48% Previous (October): 100%"],
-      ["Time spent", "TIME SPENT 1h 30m Previous (October): 1m"],
+      ["Time spent", "TIME SPENT 1h 30m Previous (October): 2m"],
     ]);
     // Comparing never changes a count or a tag.
     expect(await byPaperRows(page)).toEqual([JEE_ROW, NEET_ROW, NDA_ROW]);
@@ -401,7 +401,7 @@ test.describe("NVS Performance tab", () => {
       ["Average score", "AVERAGE SCORE 26% Previous (October): 100%"],
       ["Accuracy", "ACCURACY 45% Previous (October): 100%"],
       ["Attempt rate", "ATTEMPT RATE 60% Previous (October): 100%"],
-      ["Time spent", "TIME SPENT 1h 30m Previous (October): 1m"],
+      ["Time spent", "TIME SPENT 1h 30m Previous (October): 2m"],
     ]);
     await expect(studentTabs(page).getByRole("button")).toHaveText(["Struggled (1)", "Under 90 min (1)", "All students (2)"]);
 
@@ -412,7 +412,7 @@ test.describe("NVS Performance tab", () => {
       ["Average score", "AVERAGE SCORE 100% Previous: First sitting"],
       ["Accuracy", "ACCURACY 100% Previous: First sitting"],
       ["Attempt rate", "ATTEMPT RATE 100% Previous: First sitting"],
-      ["Time spent", "TIME SPENT 1m Previous: First sitting"],
+      ["Time spent", "TIME SPENT 2m Previous: First sitting"],
     ]);
 
     await previous.uncheck();
@@ -421,7 +421,7 @@ test.describe("NVS Performance tab", () => {
       ["Average score", "AVERAGE SCORE 100%"],
       ["Accuracy", "ACCURACY 100%"],
       ["Attempt rate", "ATTEMPT RATE 100%"],
-      ["Time spent", "TIME SPENT 1m"],
+      ["Time spent", "TIME SPENT 2m"],
     ]);
   });
 
@@ -656,7 +656,7 @@ test.describe("NVS Performance tab", () => {
       ["Average score", "AVERAGE SCORE 100%"],
       ["Accuracy", "ACCURACY 100%"],
       ["Attempt rate", "ATTEMPT RATE 100%"],
-      ["Time spent", "TIME SPENT 1m"],
+      ["Time spent", "TIME SPENT 2m"],
     ]);
 
     await page.getByRole("button", { name: "← Back to whole school" }).click();
@@ -1093,7 +1093,7 @@ test.describe("NVS Performance tab", () => {
       ["Average score", ["Oct 100%", "Nov 26%"]],
       ["Accuracy", ["Oct 100%", "Nov 63%"]],
       ["Attempt rate", ["Oct 100%", "Nov 48%"]],
-      ["Time spent", ["Oct 1m", "Nov 1h 30m"]],
+      ["Time spent", ["Oct 2m", "Nov 1h 30m"]],
     ]);
     await expect(page.getByText("Papers held: Oct 1 · Nov 2")).toBeVisible();
 
@@ -1110,7 +1110,7 @@ test.describe("NVS Performance tab", () => {
       ["Average score", ["Oct 100%", "Nov 26%"]],
       ["Accuracy", ["Oct 100%", "Nov 45%"]],
       ["Attempt rate", ["Oct 100%", "Nov 60%"]],
-      ["Time spent", ["Oct 1m", "Nov 1h 30m"]],
+      ["Time spent", ["Oct 2m", "Nov 1h 30m"]],
     ]);
     await expect(page.getByText("Papers held: Oct 1 · Nov 1")).toBeVisible();
 
@@ -1216,7 +1216,7 @@ test.describe("NVS Performance tab", () => {
       ["Average score", ["Oct 100%", "Nov 26%"]],
       ["Accuracy", ["Oct 100%", "Nov 63%"]],
       ["Attempt rate", ["Oct 100%", "Nov 48%"]],
-      ["Time spent", ["Oct 1m", "Nov 1h 30m"]],
+      ["Time spent", ["Oct 2m", "Nov 1h 30m"]],
     ]);
 
     // By hand (fixture): All JNVs Oct 60%, 90%, 80%, 10m; Nov 46%, 54%, 75%, 1h 33m. West: Nov 20%, 50%, 60%, 1h 15m.
@@ -1225,7 +1225,7 @@ test.describe("NVS Performance tab", () => {
       ["Average score", ["Oct 100% All JNVs 60%", "Nov 26% All JNVs 46%"]],
       ["Accuracy", ["Oct 100% All JNVs 90%", "Nov 63% All JNVs 54%"]],
       ["Attempt rate", ["Oct 100% All JNVs 80%", "Nov 48% All JNVs 75%"]],
-      ["Time spent", ["Oct 1m All JNVs 10m", "Nov 1h 30m All JNVs 1h 33m"]],
+      ["Time spent", ["Oct 2m All JNVs 10m", "Nov 1h 30m All JNVs 1h 33m"]],
     ]);
     const chart = (name: string) => page.getByRole("region", { name });
     await expect(chart("Average score").getByText("Dashed: All JNVs")).toBeVisible();
