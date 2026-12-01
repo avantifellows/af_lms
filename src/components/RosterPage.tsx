@@ -883,7 +883,7 @@ function performanceContent(
     scope.kind === "school" &&
     scope.school.af_school_category === "JNV" &&
     roster.some(isTestAttendanceStudent);
-  const nvsView = showNvs ? <NvsPerformanceTab schoolUdise={schoolUdise} schoolCode={scope.school.code} /> : undefined;
+  const nvsView = showNvs ? <NvsPerformanceTab schoolUdise={schoolUdise} schoolCode={scope.school.code} schoolName={scope.school.name} /> : undefined;
   if (nvsView && isPmu) return nvsView;
   return <PerformanceTab schoolUdise={schoolUdise} lockedProgram={lockedProgram} nvsView={nvsView} />;
 }

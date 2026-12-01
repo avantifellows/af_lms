@@ -42,9 +42,23 @@ function studentReportPdfName(report: NvsStudentReport): string {
 const MARGIN = 14;
 const RED: [number, number, number] = [185, 28, 28];
 const AMBER: [number, number, number] = [180, 83, 9];
-const ACCENT: [number, number, number] = [37, 99, 235];
 const MUTED: [number, number, number] = [120, 120, 120];
+/** The screen's chart colours (`globals.css`): the student's line in `--color-accent`, the class average in `--color-text-muted`, dashed. */
+const STUDENT_LINE: [number, number, number] = [173, 47, 47];
+const CLASS_LINE: [number, number, number] = [104, 88, 81];
 const TABLE_STYLES = { fontSize: 8, cellPadding: 1.5 };
+/** Every table keeps a row on one page: a row never splits across a page break. */
+const KEEP_ROWS_TOGETHER = { rowPageBreak: "avoid" as const };
+
+/** The day the PDF is made, in IST ("1 December 2026"). */
+const generatedOn = (now: Date) =>
+  new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Kolkata" }).format(now);
+
+/** What the PDF says about where and when it was made, beside the student. */
+export interface StudentReportPdfContext {
+  schoolName: string;
+  now?: Date;
+}
 const HEAD_STYLES = { fillColor: [240, 240, 240] as [number, number, number], textColor: 20, fontStyle: "bold" as const };
 
 /** Where the last table ended. */
@@ -60,7 +74,7 @@ function heading(doc: JsPdf, text: string, y: number): number {
   return y + 2;
 }
 
-function header(doc: JsPdf, autoTable: AutoTable, report: NvsStudentReport): number {
+function header(doc: JsPdf, autoTable: AutoTable, report: NvsStudentReport, context: StudentReportPdfContext): number {
   const { row } = report;
   doc.setFont("helvetica", "bold").setFontSize(16).setTextColor(20);
   doc.text(pdfText(row.name), MARGIN, MARGIN + 4);
@@ -69,10 +83,13 @@ function header(doc: JsPdf, autoTable: AutoTable, report: NvsStudentReport): num
     doc.setFontSize(9).setTextColor(...RED);
     doc.text("Struggling", x, MARGIN + 4);
   }
-  doc.setFont("helvetica", "normal").setFontSize(8).setTextColor(...MUTED);
-  doc.text("NVS Performance · Student report", MARGIN, MARGIN + 9);
+  doc.setFont("helvetica", "normal").setFontSize(9).setTextColor(20);
+  doc.text(pdfText(context.schoolName), MARGIN, MARGIN + 9.5);
+  doc.setFontSize(8).setTextColor(...MUTED);
+  doc.text(`NVS Performance · Student report · Generated ${generatedOn(context.now ?? new Date())}`, MARGIN, MARGIN + 13.5);
   autoTable(doc, {
-    startY: MARGIN + 12,
+    ...KEEP_ROWS_TOGETHER,
+    startY: MARGIN + 16,
     margin: { left: MARGIN, right: MARGIN },
     theme: "grid",
     styles: TABLE_STYLES,
@@ -86,6 +103,7 @@ function header(doc: JsPdf, autoTable: AutoTable, report: NvsStudentReport): num
 function tiles(doc: JsPdf, autoTable: AutoTable, report: NvsStudentReport, y: number): number {
   const { tiles: figures } = report;
   autoTable(doc, {
+    ...KEEP_ROWS_TOGETHER,
     startY: y + 4,
     margin: { left: MARGIN, right: MARGIN },
     theme: "grid",
@@ -130,9 +148,9 @@ function chart(doc: JsPdf, figure: NvsReportFigureSpec, sittings: NvsStudentRepo
       if (value != null && next != null) doc.line(px(index), py(value), px(index + 1), py(next));
     });
   };
-  doc.setDrawColor(...MUTED).setLineWidth(0.4).setLineDashPattern([1.5, 1.2], 0);
+  doc.setDrawColor(...CLASS_LINE).setLineWidth(0.4).setLineDashPattern([1.5, 1.2], 0);
   drawLine(classLine);
-  doc.setLineDashPattern([], 0).setDrawColor(...ACCENT).setFillColor(...ACCENT).setLineWidth(0.5);
+  doc.setLineDashPattern([], 0).setDrawColor(...STUDENT_LINE).setFillColor(...STUDENT_LINE).setLineWidth(0.5);
   drawLine(student);
   student.forEach((value, index) => {
     if (value != null && sittings[index].attempted) doc.circle(px(index), py(value), 0.8, "F");
@@ -186,6 +204,7 @@ function sittingsTable(doc: JsPdf, autoTable: AutoTable, report: NvsStudentRepor
   ];
   const start = heading(doc, "Sitting by sitting", y + 8);
   autoTable(doc, {
+    ...KEEP_ROWS_TOGETHER,
     startY: start,
     margin: { left: MARGIN, right: MARGIN },
     theme: "grid",
@@ -213,6 +232,7 @@ function subjectsTable(doc: JsPdf, autoTable: AutoTable, report: NvsStudentRepor
     return start + 4;
   }
   autoTable(doc, {
+    ...KEEP_ROWS_TOGETHER,
     startY: start,
     margin: { left: MARGIN, right: MARGIN },
     theme: "grid",
@@ -235,12 +255,12 @@ function subjectsTable(doc: JsPdf, autoTable: AutoTable, report: NvsStudentRepor
   return end;
 }
 
-/** The Student report as PDF bytes: header, tiles with class figures, charts, sitting by sitting and subjects. */
-async function studentReportPdf(report: NvsStudentReport): Promise<ArrayBuffer> {
+/** The Student report as PDF bytes: header (with the School and the day made), tiles with class figures, charts, sitting by sitting and subjects. */
+async function studentReportPdf(report: NvsStudentReport, context: StudentReportPdfContext): Promise<ArrayBuffer> {
   const [{ jsPDF }, { autoTable }] = await Promise.all([import("jspdf"), import("jspdf-autotable")]);
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   doc.setProperties({ title: `${report.row.name} · ${report.row.seriesLabel}` });
-  let y = header(doc, autoTable, report);
+  let y = header(doc, autoTable, report, context);
   y = tiles(doc, autoTable, report, y);
   y = charts(doc, report, y);
   y = sittingsTable(doc, autoTable, report, y);
@@ -249,7 +269,7 @@ async function studentReportPdf(report: NvsStudentReport): Promise<ArrayBuffer> 
 }
 
 /** Builds the Student report's PDF and saves it; rejects when it cannot be made (the caller says so beside its button). */
-export async function downloadStudentReportPdf(report: NvsStudentReport): Promise<void> {
-  const file = await studentReportPdf(report);
+export async function downloadStudentReportPdf(report: NvsStudentReport, context: StudentReportPdfContext): Promise<void> {
+  const file = await studentReportPdf(report, context);
   saveBlob(new Blob([file], { type: "application/pdf" }), studentReportPdfName(report));
 }

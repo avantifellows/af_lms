@@ -350,12 +350,12 @@ function SubjectsTable({ months, subjects }: { months: string[]; subjects: NvsSt
 // --- Download PDF ----------------------------------------------------------
 
 /** "Download PDF", and a line beside it when the PDF could not be made. */
-function PdfDownload({ report }: { report: NvsStudentReport }) {
+function PdfDownload({ report, schoolName }: { report: NvsStudentReport; schoolName: string }) {
   const [failed, setFailed] = useState(false);
   const download = async () => {
     setFailed(false);
     try {
-      await downloadStudentReportPdf(report);
+      await downloadStudentReportPdf(report, { schoolName });
     } catch {
       setFailed(true);
     }
@@ -378,10 +378,13 @@ function PdfDownload({ report }: { report: NvsStudentReport }) {
 
 export default function StudentReport({
   report,
+  schoolName,
   onSwitch,
   onBack,
 }: {
   report: NvsStudentReport;
+  /** The School, for the PDF's header. */
+  schoolName: string;
   /** Opens the student's report on another Paper Series. */
   onSwitch: (seriesKey: string) => void;
   onBack: () => void;
@@ -403,7 +406,7 @@ export default function StudentReport({
             {`Switch to ${other.label} paper`}
           </Button>
         ))}
-        <PdfDownload key={report.row.key} report={report} />
+        <PdfDownload key={report.row.key} report={report} schoolName={schoolName} />
       </div>
       <Header report={report} />
       <Tiles report={report} />

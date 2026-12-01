@@ -56,7 +56,7 @@ const DATA: Pick<NvsPerformanceResponse, "papers" | "results" | "students" | "en
 };
 
 const renderReport = (onSwitch = vi.fn(), onBack = vi.fn()) =>
-  render(<StudentReport report={studentReport(DATA, "A", "G12 JEE")!} onSwitch={onSwitch} onBack={onBack} />);
+  render(<StudentReport report={studentReport(DATA, "A", "G12 JEE")!} schoolName="JNV Test School" onSwitch={onSwitch} onBack={onBack} />);
 
 describe("StudentReport", () => {
   it("shows the score red below the class average on the shown values, and \"—\" for a sitting not attempted", () => {
@@ -127,6 +127,9 @@ describe("StudentReport", () => {
       expect(text.startsWith("%PDF")).toBe(true);
       // By hand (fixture): 2 of 3 sittings; Sep Struggled and Under 90 min; Oct not attempted; Nov 39.6 / 100; Physics +40 pts.
       for (const words of ["Asha", "2 of 3", "Struggled, Under 90 min", "Not attempted", "39.6 / 100", "Physics", "+40 pts"]) expect(text).toContain(words);
+      // The header names the School and the day the PDF was made (#553 browser check 5).
+      expect(text).toContain("JNV Test School");
+      expect(text).toMatch(/Generated \d{1,2} [A-Z][a-z]+ \d{4}/);
       expect(screen.queryByRole("alert")).toBeNull();
     });
   });

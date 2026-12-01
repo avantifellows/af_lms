@@ -203,11 +203,13 @@ function AllYearView({
   data,
   grade,
   schoolCode,
+  schoolName,
   filters,
 }: {
   data: NvsPerformanceResponse;
   grade: NvsGradeFilter;
   schoolCode: string;
+  schoolName: string;
   filters: ReactNode;
 }) {
   // The Student report open on All year; null on the year itself.
@@ -220,6 +222,7 @@ function AllYearView({
       {report != null && openReport != null && (
         <StudentReport
           report={report}
+          schoolName={schoolName}
           onSwitch={(seriesKey) => setOpenReport({ userId: openReport.userId, seriesKey })}
           onBack={() => {
             setOpenReport(null);
@@ -342,7 +345,17 @@ function OpenPaperView({
 const paperMonthOf = (data: NvsPerformanceResponse, paperKey: string | null) =>
   paperKey == null ? null : (data.papers.find((paper) => paper.key === paperKey)?.month ?? null);
 
-function LoadedView({ data, schoolUdise, schoolCode }: { data: NvsPerformanceResponse; schoolUdise: string; schoolCode: string }) {
+function LoadedView({
+  data,
+  schoolUdise,
+  schoolCode,
+  schoolName,
+}: {
+  data: NvsPerformanceResponse;
+  schoolUdise: string;
+  schoolCode: string;
+  schoolName: string;
+}) {
   const months = monthsWithResults(data.papers);
   // Null until the viewer picks a period (All year or a month): the latest month with results.
   const [picked, setPicked] = useState<string | null>(null);
@@ -383,7 +396,7 @@ function LoadedView({ data, schoolUdise, schoolCode }: { data: NvsPerformanceRes
   }
 
   const filters = <PeriodFilters months={months} grade={grade} period={allYear ? ALL_YEAR : month} onGrade={setGrade} onPeriod={setPicked} />;
-  if (allYear) return <AllYearView data={data} grade={grade} schoolCode={schoolCode} filters={filters} />;
+  if (allYear) return <AllYearView data={data} grade={grade} schoolCode={schoolCode} schoolName={schoolName} filters={filters} />;
   return (
     <MonthView
       data={data}
@@ -420,7 +433,16 @@ function MonthByPaper({
   return <ByPaperTable rows={rows} detail={status} onRetryDetail={onRetry} onOpen={onOpen} />;
 }
 
-export default function NvsPerformanceTab({ schoolUdise, schoolCode }: { schoolUdise: string; schoolCode: string }) {
+export default function NvsPerformanceTab({
+  schoolUdise,
+  schoolCode,
+  schoolName,
+}: {
+  schoolUdise: string;
+  schoolCode: string;
+  /** For the Student report PDF's header. */
+  schoolName: string;
+}) {
   const { state, retry } = useNvsPerformance(schoolUdise);
 
   return (
@@ -435,7 +457,7 @@ export default function NvsPerformanceTab({ schoolUdise, schoolCode }: { schoolU
           </Button>
         </div>
       )}
-      {state.status === "loaded" && <LoadedView data={state.data} schoolUdise={schoolUdise} schoolCode={schoolCode} />}
+      {state.status === "loaded" && <LoadedView data={state.data} schoolUdise={schoolUdise} schoolCode={schoolCode} schoolName={schoolName} />}
     </div>
   );
 }
