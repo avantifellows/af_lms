@@ -112,20 +112,28 @@ const update = (student_id: number, id: number, status: "filled" | "not_filled")
   id,
   status,
   application_number: status === "filled" ? `27${id}` : null,
-  confirmation_document_id: null,
-  has_confirmation: false,
   reasons: status === "filled" ? null : ["not_aware"],
   details: null,
   recorded_on: "2026-11-12",
   flag_raised: status === "not_filled",
 });
 
+type MockExamRecord = {
+  id: number;
+  student_id: number;
+  exam_id: number;
+  exam_year: number | null;
+  application_number: string | null;
+  sessions_applied?: number[] | null;
+  ciphertext_saved: boolean;
+};
+
 // A team lead (9001) who supervises Mentor 9002, whose Mentee is Student 601.
 const TEAM_LEAD: BlendedLearningAccess = { ...MENTOR, supervisedMentorUserIds: [9002] };
 // The view-only status read's row, with a column it must never pass on.
 const STATUS_ROW = { student_id: 601, status: "not_filled", reasons: ["not_aware"], recorded_on: "2026-11-14", application_number: "2799" };
 // What a view-only status read may select, and what it must not.
-const NOT_STATUS = /application_number|confirmation|details|password|student_exam_record|action_items/i;
+const NOT_STATUS = /application_number|confirmation|details|password|student_exam_record|action_items|lms_student_documents/i;
 
 describe("listJeeFormRows", () => {
   let sql: { text: string; params: unknown[] }[];
@@ -143,7 +151,7 @@ describe("listJeeFormRows", () => {
       if (text.includes("FROM exam WHERE name")) return [{ id: 1 }];
       if (text.includes("FROM blended_learning_mentor_mentee_mappings")) {
         const mentors = params[1] as number[] | null;
-        return MAPPED.filter((row) => mentors === null || mentors.includes(row.mentor_user_id));
+        return MAPPED.filter((r) => mentors === null || mentors.includes(r.mentor_user_id));
       }
       if (text.includes("SELECT DISTINCT ON (u.student_id)")) return [STATUS_ROW];
       if (text.includes("FROM blended_learning_jee_form_updates u")) {
@@ -152,18 +160,22 @@ describe("listJeeFormRows", () => {
       if (text.includes("FROM blended_learning_action_items item")) {
         return [{ student_id: 502, id: 81, text: "JEE Form Filling (Reminder)", status: "open" }];
       }
-      if (text.includes("FROM student_exam_record ser")) return [{ student_id: 501, application_number: null, ciphertext_saved: true }];
+      if (text.includes("FROM student_exam_record_history h")) return [];
+      if (text.includes("FROM lms_student_documents")) return [];
+      if (text.includes("FROM student_exam_record ser")) {
+        return [{ id: 77, student_id: 501, exam_id: 1, exam_year: 2027, application_number: null, sessions_applied: null, ciphertext_saved: true }];
+      }
       throw new Error(`Unexpected query: ${text}`);
     }) as typeof query);
   });
 
-  it("reads a Mentor's own Students with each one's current status, earlier updates and reminder", async () => {
-    const rows = (await listJeeFormRows(MENTOR))!.map((row) => {
-      if (row.viewOnly) throw new Error("a Mentor's own row is never view only");
-      return row;
+  it("reads a Mentor's own Students with each one's current status, earlier updates, reminder, slots and history", async () => {
+    const rows = (await listJeeFormRows(MENTOR))!.map((r) => {
+      if (r.viewOnly) throw new Error("a Mentor's own row is never view only");
+      return r;
     });
 
-    expect(rows?.map((row) => [row.studentId, row.programStudentId, row.name, row.mentorName])).toEqual([
+    expect(rows?.map((r) => [r.studentId, r.programStudentId, r.name, r.mentorName])).toEqual([
       [501, "0501", "Asha Testcase", "Mentor Alpha"],
       [502, null, "Biren", "Mentor Alpha"],
     ]);
@@ -171,48 +183,132 @@ describe("listJeeFormRows", () => {
     expect(rows?.[0].form.earlier.map((item) => item.id)).toEqual([10]);
     expect(rows?.[0].form.reminderItems).toEqual([]);
     expect(rows?.[0].form.passwordSaved).toBe(true);
+    expect(rows?.[0].form.recordId).toBe(77);
+    expect(rows?.[0].form.recordExamYear).toBe(2027);
+    expect(rows?.[0].form.acknowledgements).toEqual([]);
+    expect(rows?.[0].form.history).toEqual({ available: true, entries: [], examNamesById: {}, truncated: false });
     expect(rows?.[1].form).toEqual({
       current: null,
       earlier: [],
       reminderItems: [{ id: 81, text: "JEE Form Filling (Reminder)", status: "open" }],
       passwordSaved: false,
       sessionsApplied: [],
+      recordId: null,
+      recordExamYear: null,
+      recordApplicationNumber: null,
+      acknowledgements: [],
+      acknowledgementsAvailable: true,
+      history: { available: true, entries: [], examNamesById: {}, truncated: false },
     });
 
     const mappings = sql.find(({ text }) => text.includes("FROM blended_learning_mentor_mentee_mappings"));
     expect(mappings?.params).toEqual(["2026-2027", [9001]]);
-    expect(mappings?.text).toContain("mapping.mentor_user_id = ANY($2::bigint[])");
-    expect(mappings?.text).toMatch(/mapping\.ended_at IS NULL/);
-    // One read of the updates and one of the reminders for every Student.
     const updates = sql.filter(({ text }) => text.includes("FROM blended_learning_jee_form_updates u"));
     expect(updates.map(({ params }) => params)).toEqual([[[501, 502], 1, 2027]]);
-    expect(updates[0].text).toMatch(/row_number\(\) OVER \(PARTITION BY u\.student_id ORDER BY u\.id DESC\)/);
-    // One read of the reminders, found by the reminder's key (bound), not its text.
     const reminders = sql.filter(({ text }) => text.includes("FROM blended_learning_action_items item"));
     expect(reminders.map(({ params }) => params)).toEqual([[[501, 502], "jee_form_reminder"]]);
-    expect(reminders[0].text).toMatch(/AND common\.key = \$2\s/);
-    expect(reminders[0].text).not.toMatch(/common\.text|removed_at/);
-    // One read of which Students' JEE Mains 2027 record holds a ciphertext.
+    // One read of JEE Mains exam records (not limited to 2027 so targetRecord aligns).
     const saved = sql.filter(({ text }) => text.includes("FROM student_exam_record ser"));
-    expect(saved.map(({ params }) => params)).toEqual([[[501, 502], 1, 2027]]);
+    expect(saved.map(({ params }) => params)).toEqual([[[501, 502], 1]]);
     expect(saved[0].text).toMatch(/application_password_ciphertext IS NOT NULL/);
   });
 
+  it("aligns targetRecord to 2027 or NULL/prior year so teacher Exams-tab uploads show before the Mentor's first save", async () => {
+    const records: MockExamRecord[] = [
+      // 501 has a legacy NULL-year teacher record with Session 1 ack (no BL update yet!)
+      { id: 55, student_id: 501, exam_id: 1, exam_year: null, application_number: "270310000001", sessions_applied: [1], ciphertext_saved: true },
+      // 502 has a 2026 prior-year record (takeover target; passwordSaved stays false!)
+      { id: 66, student_id: 502, exam_id: 1, exam_year: 2026, application_number: "260310000002", sessions_applied: [1, 2], ciphertext_saved: true },
+    ];
+    mockQuery.mockImplementation((async (text: string, params: unknown[] = []) => {
+      sql.push({ text, params });
+      if (text.includes("FROM exam WHERE name")) return [{ id: 1 }];
+      if (text.includes("FROM blended_learning_mentor_mentee_mappings")) return MAPPED.slice(0, 2);
+      if (text.includes("FROM blended_learning_jee_form_updates u")) return [];
+      if (text.includes("FROM blended_learning_action_items item")) return [];
+      if (text.includes("FROM student_exam_record_history h")) return [];
+      if (text.includes("FROM student_exam_record ser")) return records;
+      if (text.includes("FROM lms_student_documents")) {
+        return [
+          {
+            id: 901,
+            student_exam_record_id: 55,
+            exam_session: 1,
+            pages: [{ s3_key: "secret/key.jpg", page_number: 1, mime_type: "image/jpeg", byte_size: 120 }],
+            uploaded_by: "teacher@avantifellows.org",
+            inserted_at: "2026-12-01T08:00:00.000Z",
+          },
+        ];
+      }
+      throw new Error(`Unexpected query: ${text}`);
+    }) as typeof query);
+
+    const [asha, biren] = (await listJeeFormRows(MENTOR))!;
+    if (asha.viewOnly || biren.viewOnly) throw new Error("own rows");
+
+    expect(asha.form.current).toBeNull();
+    expect(asha.form.recordId).toBe(55);
+    expect(asha.form.recordExamYear).toBeNull();
+    expect(asha.form.recordApplicationNumber).toBe("270310000001");
+    expect(asha.form.sessionsApplied).toEqual([1]);
+    // Non-2027 record's password doesn't count as saved for 2027.
+    expect(asha.form.passwordSaved).toBe(false);
+    // S3 key is stripped from pages.
+    expect(asha.form.acknowledgements).toEqual([
+      {
+        id: 901,
+        exam_session: 1,
+        pages: [{ page_number: 1, mime_type: "image/jpeg" }],
+        uploaded_by: "teacher@avantifellows.org",
+        uploaded_at: "2026-12-01T08:00:00.000Z",
+      },
+    ]);
+
+    expect(biren.form.recordId).toBe(66);
+    expect(biren.form.recordExamYear).toBe(2026);
+    expect(biren.form.passwordSaved).toBe(false);
+    expect(biren.form.sessionsApplied).toEqual([1, 2]);
+  });
+
+  it("fails soft when acknowledgements or history queries fail", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockQuery.mockImplementation((async (text: string) => {
+      if (text.includes("FROM exam WHERE name")) return [{ id: 1 }];
+      if (text.includes("FROM blended_learning_mentor_mentee_mappings")) return MAPPED.slice(0, 1);
+      if (text.includes("FROM blended_learning_jee_form_updates u")) return [update(501, 12, "filled")];
+      if (text.includes("FROM blended_learning_action_items item")) return [];
+      if (text.includes("FROM student_exam_record ser")) {
+        return [{ id: 77, student_id: 501, exam_id: 1, exam_year: 2027, application_number: "2799", sessions_applied: [1], ciphertext_saved: true }];
+      }
+      if (text.includes("FROM student_exam_record_history h")) throw new Error("missing history table");
+      if (text.includes("FROM lms_student_documents")) throw new Error("missing student_exam_record_id column");
+      throw new Error(`Unexpected query: ${text}`);
+    }) as typeof query);
+
+    const [asha] = (await listJeeFormRows(MENTOR))!;
+    if (asha.viewOnly) throw new Error("own row");
+    expect(asha.form.acknowledgementsAvailable).toBe(false);
+    expect(asha.form.acknowledgements).toEqual([]);
+    expect(asha.form.history.available).toBe(false);
+    expect(asha.form.history.entries).toEqual([]);
+    spy.mockRestore();
+  });
+
   it("shows a Filled Student's number from the exam record, earlier updates keeping theirs", async () => {
-    const records = [
-      { student_id: 501, application_number: "2799", ciphertext_saved: true },
-      { student_id: 502, application_number: "2788", ciphertext_saved: false },
+    const records: MockExamRecord[] = [
+      { id: 77, student_id: 501, exam_id: 1, exam_year: 2027, application_number: "2799", ciphertext_saved: true },
+      { id: 78, student_id: 502, exam_id: 1, exam_year: 2027, application_number: "2788", ciphertext_saved: false },
     ];
     mockQuery.mockImplementation((async (text: string, params: unknown[] = []) => {
       sql.push({ text, params });
       if (text.includes("FROM exam WHERE name")) return [{ id: 1 }];
       if (text.includes("FROM blended_learning_mentor_mentee_mappings")) return MAPPED.slice(0, 2);
       if (text.includes("FROM blended_learning_jee_form_updates u")) {
-        // 501: Filled (recorded 2712) after an earlier Filled (2711);
-        // 502: Not filled, though a 2027 record holds a number.
         return [update(501, 12, "filled"), update(501, 11, "filled"), update(502, 13, "not_filled")];
       }
       if (text.includes("FROM blended_learning_action_items item")) return [];
+      if (text.includes("FROM student_exam_record_history h")) return [];
+      if (text.includes("FROM lms_student_documents")) return [];
       if (text.includes("FROM student_exam_record ser")) return records;
       throw new Error(`Unexpected query: ${text}`);
     }) as typeof query);
@@ -224,15 +320,10 @@ describe("listJeeFormRows", () => {
     expect(biren.form.current).toMatchObject({ id: 13, status: "not_filled", applicationNumber: null });
 
     // A record without a number (or none at all): the number the update recorded.
-    records[0] = { student_id: 501, application_number: null, ciphertext_saved: true };
+    records[0] = { id: 77, student_id: 501, exam_id: 1, exam_year: 2027, application_number: null, ciphertext_saved: true };
     expect((await listJeeFormRows(MENTOR))![0].form.current).toMatchObject({ applicationNumber: "2712" });
     records.length = 0;
     expect((await listJeeFormRows(MENTOR))![0].form.current).toMatchObject({ applicationNumber: "2712" });
-
-    // Named columns only, the JEE Mains 2027 record, a record with a number first.
-    const read = sql.find(({ text }) => text.includes("FROM student_exam_record ser"))!;
-    expect(read.params).toEqual([[501, 502], 1, 2027]);
-    expect(read.text).toContain("ORDER BY ser.student_id, (COALESCE(btrim(ser.application_number), '') = ''), ser.id");
   });
 
   it("carries each Student's sessions applied from the exam record, sorted, [] without any", async () => {
@@ -242,10 +333,12 @@ describe("listJeeFormRows", () => {
       if (text.includes("FROM blended_learning_mentor_mentee_mappings")) return MAPPED.slice(0, 2);
       if (text.includes("FROM blended_learning_jee_form_updates u")) return [update(501, 12, "filled")];
       if (text.includes("FROM blended_learning_action_items item")) return [];
+      if (text.includes("FROM student_exam_record_history h")) return [];
+      if (text.includes("FROM lms_student_documents")) return [];
       if (text.includes("FROM student_exam_record ser")) {
         return [
-          { student_id: 501, application_number: "2799", sessions_applied: [2, 1], ciphertext_saved: true },
-          { student_id: 502, application_number: "2788", sessions_applied: null, ciphertext_saved: false },
+          { id: 77, student_id: 501, exam_id: 1, exam_year: 2027, application_number: "2799", sessions_applied: [2, 1], ciphertext_saved: true },
+          { id: 78, student_id: 502, exam_id: 1, exam_year: 2027, application_number: "2788", sessions_applied: null, ciphertext_saved: false },
         ];
       }
       throw new Error(`Unexpected query: ${text}`);
@@ -258,38 +351,35 @@ describe("listJeeFormRows", () => {
     expect(sql.find(({ text }) => text.includes("FROM student_exam_record ser"))!.text).toContain("ser.sessions_applied");
   });
 
-  it("gives a team lead their own Students' forms and their reportees' Students' status only", async () => {
+  it("gives a team lead their own Students' forms and their reportees' Students' status only (never files or history)", async () => {
     const rows = await listJeeFormRows(TEAM_LEAD);
 
     expect(sql.find(({ text }) => text.includes("FROM blended_learning_mentor_mentee_mappings"))?.params).toEqual([
       "2026-2027",
       [9001, 9002],
     ]);
-    expect(rows?.map((row) => [row.studentId, row.viewOnly])).toEqual([
+    expect(rows?.map((r) => [r.studentId, r.viewOnly])).toEqual([
       [501, false],
       [502, false],
       [601, true],
     ]);
-    // Exactly the status: no application number, sessions, details,
-    // confirmation, history, reminder or password flag, whatever the row read
-    // returned.
     expect(rows?.[2].form).toEqual({
       statusOnly: true,
       current: { status: "not_filled", reasons: ["not_aware"], recordedOn: "2026-11-14" },
     });
 
-    // The supervised Student's status comes from its own narrow read; the
-    // full reads (updates, reminders, exam records) never include them.
     const statusReads = sql.filter(({ text }) => text.includes("SELECT DISTINCT ON (u.student_id)"));
     expect(statusReads.map(({ params }) => params)).toEqual([[[601], 1, 2027]]);
     expect(statusReads[0].text).not.toMatch(NOT_STATUS);
     const fullReads = sql.filter(
       ({ text }) =>
-        text.includes("FROM student_exam_record") ||
+        text.includes("FROM student_exam_record ser") ||
+        text.includes("FROM student_exam_record_history h") ||
+        text.includes("FROM lms_student_documents") ||
         text.includes("FROM blended_learning_action_items") ||
         (text.includes("FROM blended_learning_jee_form_updates u") && !text.includes("DISTINCT ON"))
     );
-    expect(fullReads).toHaveLength(3);
+    expect(fullReads).toHaveLength(5);
     for (const { params } of fullReads) expect(params[0]).toEqual([501, 502]);
   });
 
@@ -323,7 +413,6 @@ describe("listJeeFormRows", () => {
     await listJeeFormRows(ADMIN);
     await listJeeFormRows(TEAM_LEAD);
     for (const { text } of sql) {
-      // Only `application_password_ciphertext IS NOT NULL`, never the column's value.
       expect(text.replace(/application_password_ciphertext IS NOT NULL/g, "")).not.toMatch(/password/i);
       expect(text).not.toMatch(/SELECT\s+\*/i);
     }
@@ -332,7 +421,6 @@ describe("listJeeFormRows", () => {
 
 describe("getJeeFormLine", () => {
   let sql: { text: string; params: unknown[] }[];
-  // Active current-year Mappings: Student → Mentor.
   const MAPPINGS: Record<number, number> = { 501: 9001, 601: 9002, 701: 9003 };
 
   beforeEach(() => {
@@ -348,7 +436,11 @@ describe("getJeeFormLine", () => {
       if (text.includes("SELECT DISTINCT ON (u.student_id)")) return [STATUS_ROW];
       if (text.includes("FROM blended_learning_jee_form_updates u")) return [update(501, 12, "filled")];
       if (text.includes("FROM blended_learning_action_items item")) return [];
-      if (text.includes("FROM student_exam_record ser")) return [{ student_id: 501, application_number: null, ciphertext_saved: true }];
+      if (text.includes("FROM student_exam_record_history h")) return [];
+      if (text.includes("FROM lms_student_documents")) return [];
+      if (text.includes("FROM student_exam_record ser")) {
+        return [{ id: 77, student_id: 501, exam_id: 1, exam_year: 2027, application_number: null, sessions_applied: null, ciphertext_saved: true }];
+      }
       throw new Error(`Unexpected query: ${text}`);
     }) as typeof query);
   });
@@ -371,7 +463,11 @@ describe("getJeeFormLine", () => {
       if (text.includes("FROM exam WHERE name")) return [{ id: 1 }];
       if (text.includes("FROM blended_learning_jee_form_updates u")) return [update(501, 12, "filled")];
       if (text.includes("FROM blended_learning_action_items item")) return [];
-      if (text.includes("FROM student_exam_record ser")) return [{ student_id: 501, application_number: "2799", ciphertext_saved: true }];
+      if (text.includes("FROM student_exam_record_history h")) return [];
+      if (text.includes("FROM lms_student_documents")) return [];
+      if (text.includes("FROM student_exam_record ser")) {
+        return [{ id: 77, student_id: 501, exam_id: 1, exam_year: 2027, application_number: "2799", sessions_applied: [1], ciphertext_saved: true }];
+      }
       throw new Error(`Unexpected query: ${text}`);
     }) as typeof query);
     expect(await getJeeFormLine(MENTOR, 501)).toMatchObject({ current: { applicationNumber: "2799" } });

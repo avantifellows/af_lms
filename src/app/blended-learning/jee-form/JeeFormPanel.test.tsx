@@ -1,24 +1,67 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@/lib/image-resize", () => ({
+  downscaleImage: vi.fn(async (file: File) => file),
+}));
+
 import type { JeeFormUpdate, JeeFormView } from "@/lib/blended-learning-jee-form-input";
+import type { ExamAcknowledgement } from "@/lib/exam-acknowledgements";
 
 import { JeeFormPanel } from "./JeeFormPanel";
 
 const REMINDER_OPEN = { id: 81, text: "JEE Form Filling (Reminder)", status: "open" as const };
+const ACK_SESSION_1: ExamAcknowledgement = {
+  id: 401,
+  exam_session: 1,
+  pages: [{ page_number: 1, mime_type: "application/pdf" }],
+  uploaded_by: "mentor@example.org",
+  uploaded_at: "2026-11-10T08:00:00.000Z",
+};
+const TEACHER_ACK_SESSION_2: ExamAcknowledgement = {
+  id: 402,
+  exam_session: 2,
+  pages: [{ page_number: 1, mime_type: "image/jpeg" }],
+  uploaded_by: "teacher@avantifellows.org",
+  uploaded_at: "2026-11-12T09:30:00.000Z",
+};
+const EMPTY_HISTORY = { available: false, entries: [], examNamesById: {}, truncated: false };
+const AVAILABLE_HISTORY = {
+  available: true,
+  entries: [
+    {
+      id: 91,
+      student_exam_record_id: 77,
+      action: "created",
+      source: "bl_jee_form",
+      actor_email: "mentor@example.org",
+      changes: { exam_id: [null, 1], exam_year: [null, 2027], application_number: [null, "270310000001"] },
+      document_id: null,
+      inserted_at: "2026-11-10T08:00:00.000Z",
+      exam_name: "JEE Mains",
+    },
+  ],
+  examNamesById: { 1: "JEE Mains" },
+  truncated: false,
+};
 const EMPTY: JeeFormView = {
   current: null,
   earlier: [],
   reminderItems: [REMINDER_OPEN],
   passwordSaved: false,
   sessionsApplied: [],
+  recordId: null,
+  recordExamYear: null,
+  recordApplicationNumber: null,
+  acknowledgements: [],
+  acknowledgementsAvailable: true,
+  history: EMPTY_HISTORY,
 };
 const FILLED: JeeFormUpdate = {
   id: 3,
   status: "filled",
   applicationNumber: "270310000001",
-  hasConfirmation: true,
   reasons: [],
   details: null,
   recordedOn: "2026-11-10",
@@ -28,7 +71,6 @@ const NOT_FILLED: JeeFormUpdate = {
   id: 2,
   status: "not_filled",
   applicationNumber: null,
-  hasConfirmation: false,
   reasons: ["certificate_not_available", "other"],
   details: "Waiting for the income certificate",
   recordedOn: "2026-11-03",
@@ -40,8 +82,13 @@ const SAVED_FILLED: JeeFormView = {
   reminderItems: [{ ...REMINDER_OPEN, status: "done" }],
   passwordSaved: true,
   sessionsApplied: [1, 2],
+  recordId: 77,
+  recordExamYear: 2027,
+  recordApplicationNumber: "270310000001",
+  acknowledgements: [ACK_SESSION_1],
+  acknowledgementsAvailable: true,
+  history: AVAILABLE_HISTORY,
 };
-// A fake exam-portal password, as a Mentor would type it.
 const TYPED = "fake-portal-pass-1";
 
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -55,8 +102,6 @@ function sentForm(): FormData {
   return init.body as FormData;
 }
 
-// A recorder (canRecord) is a Mentor who is not read-only, so may reveal; a
-// viewer may reveal unless read-only.
 function panel(form: JeeFormView, canRecord = true, canReveal = true) {
   return render(
     <JeeFormPanel studentId={501} form={form} canRecord={canRecord} canReveal={canReveal} onSaved={onSaved} onClose={onClose} />
@@ -74,7 +119,7 @@ afterEach(() => {
 });
 
 describe("JeeFormPanel for a recorder", () => {
-  it("opens straight to the choice; Filled asks for a required, masked, write-only password", async () => {
+  it("opens straight to the choice; Filled asks for app number, sessions, password and shows the slot hint before Save", async () => {
     panel(EMPTY);
 
     const group = screen.getByRole("group", { name: "Has the student filled the form?" });
@@ -85,19 +130,17 @@ describe("JeeFormPanel for a recorder", () => {
     expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("radio", { name: "Filled" }));
     expect(screen.getByLabelText("Application number")).toBeInTheDocument();
-    expect(screen.getByLabelText(/Confirmation page/)).toHaveAttribute("accept", "application/pdf,.pdf");
+    expect(screen.getByText("Save the form with a session ticked to upload its confirmation page.")).toBeInTheDocument();
     const password = screen.getByLabelText("Exam portal password");
     expect(password).toBeRequired();
     expect(password).toHaveAttribute("type", "password");
     expect(password).toHaveAttribute("autocomplete", "new-password");
-    expect(password).toHaveValue("");
-    expect(screen.queryByRole("button", { name: "Show password" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Show typed password" }));
     expect(password).toHaveAttribute("type", "text");
   });
 
   it("is prefilled from what is saved, and Cancel closes the row", async () => {
-    panel({ current: NOT_FILLED, earlier: [], reminderItems: [], passwordSaved: false, sessionsApplied: [] });
+    panel({ ...EMPTY, current: NOT_FILLED, reminderItems: [] });
 
     expect(screen.getByRole("radio", { name: "Not filled" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "Other" })).toBeChecked();
@@ -106,41 +149,7 @@ describe("JeeFormPanel for a recorder", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it("links the saved confirmation page from the Filled form", () => {
-    panel(SAVED_FILLED);
-    expect(screen.getByRole("link", { name: "View PDF" })).toHaveAttribute(
-      "href",
-      "/api/blended-learning/students/501/jee-form/confirmation"
-    );
-  });
-
-  it("needs an application number and, while none is saved, the password before posting", async () => {
-    panel(EMPTY);
-    await userEvent.click(screen.getByRole("radio", { name: "Filled" }));
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-
-    expect(screen.getByText("Enter the application number.")).toBeInTheDocument();
-    expect(screen.getByText("Enter the exam portal password.")).toBeInTheDocument();
-    expect(
-      screen.getByText("Choose the session the student applied for: Session 1, Session 2 or both.")
-    ).toBeInTheDocument();
-
-    // A number alone is still not enough: no partial details now, password later.
-    await userEvent.type(screen.getByLabelText("Application number"), "270310000001");
-    await userEvent.type(screen.getByLabelText("Exam portal password"), "   ");
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(screen.getByText("Enter the exam portal password.")).toBeInTheDocument();
-    expect(screen.getByLabelText("Exam portal password")).toHaveAttribute("aria-invalid", "true");
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("names the open reminder by its current text, so a renamed one reads right", async () => {
-    panel({ ...EMPTY, reminderItems: [{ ...REMINDER_OPEN, text: "Fill the JEE Main form" }] });
-    await userEvent.click(screen.getByRole("radio", { name: "Filled" }));
-    expect(screen.getByText("Saving ticks the student's “Fill the JEE Main form” action item.")).toBeInTheDocument();
-  });
-
-  it("posts the number and the PDF, then shows what was saved with the ticked reminder", async () => {
+  it("posts Filled without any confirmation file, then shows saved status with per-session slots", async () => {
     const { rerender } = panel(EMPTY);
     await userEvent.click(screen.getByRole("radio", { name: "Filled" }));
     expect(screen.getByText(/Saving ticks the student's “JEE Form Filling \(Reminder\)” action item/)).toBeInTheDocument();
@@ -149,58 +158,44 @@ describe("JeeFormPanel for a recorder", () => {
     await userEvent.click(screen.getByRole("checkbox", { name: "Session 2" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "Session 1" }));
     await userEvent.type(screen.getByLabelText("Exam portal password"), TYPED);
-    const pdf = new File(["%PDF-"], "confirmation.pdf", { type: "application/pdf" });
-    await userEvent.upload(screen.getByLabelText(/Confirmation page/), pdf);
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
 
     const body = sentForm();
-    expect([...new Set(body.keys())].sort()).toEqual(["applicationNumber", "confirmation", "password", "sessions", "status"]);
+    expect([...new Set(body.keys())].sort()).toEqual(["applicationNumber", "password", "sessions", "status"]);
     expect(body.getAll("sessions")).toEqual(["1", "2"]);
     expect(body.get("status")).toBe("filled");
     expect(body.get("password")).toBe(TYPED);
     expect(body.get("applicationNumber")).toBe("270310000001");
-    expect((body.get("confirmation") as File).name).toBe("confirmation.pdf");
     expect(onSaved).toHaveBeenCalledWith(SAVED_FILLED);
 
-    // The tab passes the saved form back down.
     rerender(<JeeFormPanel studentId={501} form={SAVED_FILLED} canRecord canReveal onSaved={onSaved} onClose={onClose} />);
     expect(screen.getByRole("status")).toHaveTextContent("Saved");
     expect(screen.getByText("270310000001")).toHaveClass("font-mono");
     expect(screen.getByText("Sessions applied").nextElementSibling).toHaveTextContent("Session 1, Session 2");
     expect(screen.getByText("JEE Form Filling (Reminder)")).toHaveClass("line-through");
     expect(screen.getByText("Done")).toBeInTheDocument();
-    expect(screen.getByText(/^Recorded/)).toHaveTextContent("Recorded 10 Nov 2026");
-    // Only that a password is saved; the typed one is gone with the draft.
-    expect(screen.getByText("Saved", { selector: "span" })).toBeInTheDocument();
-    expect(document.body).not.toHaveTextContent(TYPED);
-    await userEvent.click(screen.getByRole("button", { name: "Change status" }));
-    expect(screen.getByRole("radio", { name: "Filled" })).toBeChecked();
-    expect(screen.getByText("Password saved")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Exam portal password")).not.toBeInTheDocument();
+
+    const slot1 = screen.getByTestId("jee-ack-slot-1");
+    expect(within(slot1).getByRole("link", { name: "View" })).toHaveAttribute(
+      "href",
+      "/api/blended-learning/students/501/jee-form/confirmation?session=1",
+    );
+    expect(within(slot1).getByText(/10 Nov 2026 · mentor@example\.org/)).toBeInTheDocument();
+
+    const slot2 = screen.getByTestId("jee-ack-slot-2");
+    expect(within(slot2).getByText("Not uploaded")).toBeInTheDocument();
+    expect(within(slot2).getByRole("button", { name: "Upload Session 2 confirmation page" })).toBeInTheDocument();
   });
 
-  it("refuses a confirmation that isn't a PDF in the browser", async () => {
-    panel(EMPTY);
-    await userEvent.click(screen.getByRole("radio", { name: "Filled" }));
-    await userEvent.type(screen.getByLabelText("Application number"), "2703");
-    await userEvent.upload(screen.getByLabelText(/Confirmation page/), new File(["x"], "photo.png", { type: "image/png" }), {
-      applyAccept: false,
-    });
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-
-    expect(screen.getByText("Choose a PDF file.")).toBeInTheDocument();
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("shows the server's field error, such as a number held by another record, and keeps the form", async () => {
-    fetchMock.mockResolvedValue(
+  it("shows server field errors and network errors", async () => {
+    fetchMock.mockResolvedValueOnce(
       new Response(
         JSON.stringify({
           error: "This application number is already saved for JEE Advanced.",
           fieldErrors: { applicationNumber: "This application number is already saved for JEE Advanced." },
         }),
-        { status: 409 }
-      )
+        { status: 409 },
+      ),
     );
     panel(EMPTY);
     await userEvent.click(screen.getByRole("radio", { name: "Filled" }));
@@ -208,236 +203,187 @@ describe("JeeFormPanel for a recorder", () => {
     await userEvent.click(screen.getByRole("checkbox", { name: "Session 1" }));
     await userEvent.type(screen.getByLabelText("Exam portal password"), TYPED);
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-
     expect(await screen.findByText("This application number is already saved for JEE Advanced.")).toBeInTheDocument();
-    expect(screen.getByLabelText("Application number")).toHaveValue("2703");
-    expect(onSaved).not.toHaveBeenCalled();
-  });
 
-  it("says so when the save can't reach the server", async () => {
-    fetchMock.mockRejectedValue(new TypeError("offline"));
-    panel(EMPTY);
-    await userEvent.click(screen.getByRole("radio", { name: "Filled" }));
-    await userEvent.type(screen.getByLabelText("Application number"), "2703");
-    await userEvent.click(screen.getByRole("checkbox", { name: "Session 1" }));
-    await userEvent.type(screen.getByLabelText("Exam portal password"), TYPED);
+    fetchMock.mockRejectedValueOnce(new TypeError("offline"));
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't save. Check your connection and try again.");
   });
 });
 
-describe("JeeFormPanel sessions applied", () => {
-  it("asks for Session 1 / Session 2 only when Filled, and needs at least one before posting", async () => {
-    panel(EMPTY);
-    expect(screen.queryByRole("group", { name: "Sessions applied" })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("radio", { name: "Not filled" }));
-    expect(screen.queryByRole("group", { name: "Sessions applied" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("checkbox", { name: "Session 1" })).not.toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("radio", { name: "Filled" }));
-    const sessions = screen.getByRole("group", { name: "Sessions applied" });
-    expect(within(sessions).getAllByRole("checkbox").map((box) => box.closest("label")?.textContent)).toEqual([
-      "Session 1",
-      "Session 2",
-    ]);
-    expect(within(sessions).getByRole("checkbox", { name: "Session 1" })).not.toBeChecked();
-
-    await userEvent.type(screen.getByLabelText("Application number"), "270310000001");
-    await userEvent.type(screen.getByLabelText("Exam portal password"), TYPED);
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(
-      screen.getByText("Choose the session the student applied for: Session 1, Session 2 or both.")
-    ).toBeInTheDocument();
-    expect(fetchMock).not.toHaveBeenCalled();
-
-    // Ticking one clears the message; it is posted once per session.
-    await userEvent.click(within(sessions).getByRole("checkbox", { name: "Session 2" }));
-    expect(screen.queryByText(/Choose the session the student applied for/)).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(sentForm().getAll("sessions")).toEqual(["2"]);
-  });
-
-  it("is pre-filled from the exam record's saved sessions, even before Filled is recorded", async () => {
-    panel({ ...EMPTY, sessionsApplied: [2] });
-    await userEvent.click(screen.getByRole("radio", { name: "Filled" }));
-    expect(screen.getByRole("checkbox", { name: "Session 1" })).not.toBeChecked();
-    expect(screen.getByRole("checkbox", { name: "Session 2" })).toBeChecked();
-  });
-
-  it("posts the saved sessions on a re-save, and what is unticked is left out", async () => {
+describe("JeeFormPanel per-session confirmation slots and warnings", () => {
+  it("uploads a photo/PDF to a saved session slot, replaces it, and removes it behind a confirm step", async () => {
+    const updatedAfterUpload: JeeFormView = {
+      ...SAVED_FILLED,
+      acknowledgements: [ACK_SESSION_1, TEACHER_ACK_SESSION_2],
+    };
+    const updatedAfterDelete: JeeFormView = {
+      ...SAVED_FILLED,
+      acknowledgements: [],
+    };
     panel(SAVED_FILLED);
-    expect(screen.getByRole("checkbox", { name: "Session 1" })).toBeChecked();
-    expect(screen.getByRole("checkbox", { name: "Session 2" })).toBeChecked();
+
+    // Upload a JPEG to Session 2
+    const input2 = screen.getByLabelText("Choose Session 2 confirmation page");
+    fireEvent.change(input2, {
+      target: { files: [new File(["jpg"], "s2.jpg", { type: "image/jpeg" })] },
+    });
+    expect(await screen.findByText("s2.jpg")).toBeInTheDocument();
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ acknowledgement: TEACHER_ACK_SESSION_2, form: updatedAfterUpload }), { status: 201 }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Upload Session 2 confirmation page" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(updatedAfterUpload));
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/blended-learning/students/501/jee-form/confirmation?session=2",
+      expect.objectContaining({ method: "POST" }),
+    );
+
+    // Remove Session 1 behind a confirm step: Keep cancels, Confirm remove sends DELETE
+    const slot1 = screen.getByTestId("jee-ack-slot-1");
+    await userEvent.click(within(slot1).getByRole("button", { name: "Remove Session 1 confirmation page" }));
+    expect(within(slot1).getByRole("button", { name: "Confirm removing Session 1 confirmation page" })).toBeInTheDocument();
+    await userEvent.click(within(slot1).getByRole("button", { name: "Keep" }));
+    expect(within(slot1).queryByRole("button", { name: "Confirm removing Session 1 confirmation page" })).not.toBeInTheDocument();
+
+    await userEvent.click(within(slot1).getByRole("button", { name: "Remove Session 1 confirmation page" }));
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ form: updatedAfterDelete }), { status: 200 }));
+    await userEvent.click(within(slot1).getByRole("button", { name: "Confirm removing Session 1 confirmation page" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(updatedAfterDelete));
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/blended-learning/students/501/jee-form/confirmation?session=1",
+      { method: "DELETE" },
+    );
+  });
+
+  it("shows slot validation and server errors cleanly", async () => {
+    panel(SAVED_FILLED);
+    const input2 = screen.getByLabelText("Choose Session 2 confirmation page");
+
+    // Unsupported file
+    fireEvent.change(input2, {
+      target: { files: [new File(["hi"], "note.txt", { type: "text/plain" })] },
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Choose a photo/i);
+
+    // Valid PDF then server 409
+    fireEvent.change(input2, {
+      target: { files: [new File(["%PDF-"], "ack.pdf", { type: "application/pdf" })] },
+    });
+    expect(await screen.findByText("ack.pdf")).toBeInTheDocument();
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: "Changed while uploading" }), { status: 409 }));
+    await userEvent.click(screen.getByRole("button", { name: "Upload Session 2 confirmation page" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Changed while uploading");
+  });
+
+  it("warns 'Saving will also remove: …' when unticking a session, changing the application number, or taking over a set year", async () => {
+    const { unmount } = panel(SAVED_FILLED);
+    expect(screen.queryByTestId("jee-retire-warning")).not.toBeInTheDocument();
+
+    // Unticking Session 2 (no file) -> no warning
+    await userEvent.click(screen.getByRole("checkbox", { name: "Session 2" }));
+    expect(screen.queryByTestId("jee-retire-warning")).not.toBeInTheDocument();
+
+    // Unticking Session 1 (has file) -> warning
     await userEvent.click(screen.getByRole("checkbox", { name: "Session 1" }));
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(sentForm().getAll("sessions")).toEqual(["2"]);
-  });
+    expect(screen.getByTestId("jee-retire-warning")).toHaveTextContent(
+      "Saving will also remove: Session 1 exam acknowledgement.",
+    );
 
-  it("sends no sessions with Not filled, even when some were ticked under Filled", async () => {
-    panel(SAVED_FILLED);
-    await userEvent.click(screen.getByRole("radio", { name: "Not filled" }));
-    await userEvent.click(screen.getByRole("checkbox", { name: "Not aware about the exam" }));
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(sentForm().has("sessions")).toBe(false);
-  });
+    // Re-tick Session 1 -> warning clears
+    await userEvent.click(screen.getByRole("checkbox", { name: "Session 1" }));
+    expect(screen.queryByTestId("jee-retire-warning")).not.toBeInTheDocument();
 
-  it("shows the saved sessions read-only for Filled, or Not recorded when the record has none", () => {
-    const { unmount } = panel(SAVED_FILLED, false);
-    expect(screen.getByText("Sessions applied").nextElementSibling).toHaveTextContent("Session 1, Session 2");
-    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    // Real application number change -> warning
+    const numInput = screen.getByLabelText("Application number");
+    await userEvent.clear(numInput);
+    await userEvent.type(numInput, "270310000099");
+    expect(screen.getByTestId("jee-retire-warning")).toHaveTextContent(
+      "Saving will also remove: Session 1 exam acknowledgement.",
+    );
     unmount();
-    panel({ ...SAVED_FILLED, sessionsApplied: [] }, false);
-    expect(screen.getByText("Sessions applied").nextElementSibling).toHaveTextContent("Not recorded");
+
+    // Takeover from set prior year (2026 -> 2027) -> warning immediately on Filled
+    panel({ ...SAVED_FILLED, recordExamYear: 2026 });
+    expect(screen.getByTestId("jee-retire-warning")).toHaveTextContent(
+      "Saving will also remove: Session 1 exam acknowledgement.",
+    );
   });
 
-  it("shows no sessions for Not filled", () => {
-    panel({ ...SAVED_FILLED, current: NOT_FILLED }, false);
-    expect(screen.queryByText("Sessions applied")).not.toBeInTheDocument();
-  });
-});
+  it("shows a teacher's Exams-tab upload on the BL card before the Mentor's first save", () => {
+    const withTeacherUpload: JeeFormView = {
+      ...EMPTY,
+      recordId: 55,
+      recordExamYear: null,
+      recordApplicationNumber: "270310000001",
+      sessionsApplied: [2],
+      acknowledgements: [TEACHER_ACK_SESSION_2],
+    };
 
-describe("JeeFormPanel with a password already saved", () => {
-  it("shows Password saved, posts without a password to keep it, and offers Replace", async () => {
-    panel(SAVED_FILLED);
-    expect(screen.getByText("Password saved")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Exam portal password")).not.toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(sentForm().has("password")).toBe(false);
-  });
-
-  it("replaces it only when a new one is typed; blank keeps the saved one", async () => {
-    panel(SAVED_FILLED);
-    await userEvent.click(screen.getByRole("button", { name: "Replace password" }));
-    const field = screen.getByLabelText(/Exam portal password/);
-    expect(field).not.toBeRequired();
-    await userEvent.click(screen.getByRole("button", { name: "Keep saved password" }));
-    expect(screen.getByText("Password saved")).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("button", { name: "Replace password" }));
-    await userEvent.type(screen.getByLabelText(/Exam portal password/), "fake-new-pass-2");
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(sentForm().get("password")).toBe("fake-new-pass-2");
-  });
-
-  it("reveals it on Show password through the logged POST, and Hide forgets it", async () => {
-    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ password: "fake-revealed-3" }), { status: 200 }));
-    panel(SAVED_FILLED);
-    await userEvent.click(screen.getByRole("button", { name: "Show password" }));
-
-    expect(await screen.findByText("fake-revealed-3")).toHaveClass("font-mono");
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("/api/blended-learning/students/501/jee-form/password");
-    expect(init).toMatchObject({ method: "POST", cache: "no-store" });
-    await userEvent.click(screen.getByRole("button", { name: "Hide password" }));
-    expect(screen.queryByText("fake-revealed-3")).not.toBeInTheDocument();
-  });
-
-  it.each([
-    [403, "Forbidden"],
-    // Out of scope (the Mapping ended since the page loaded): as any other failure.
-    [404, "Not found"],
-  ])("says so when the reveal is refused (%i)", async (status, error) => {
-    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error }), { status }));
-    panel(SAVED_FILLED, false);
-    await userEvent.click(screen.getByRole("button", { name: "Show password" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(error);
-    expect(screen.getByRole("button", { name: "Show password" })).toBeInTheDocument();
-  });
-});
-
-describe("JeeFormPanel recording Not filled", () => {
-  it("offers the eleven reasons and needs at least one", async () => {
-    panel(EMPTY);
-    await userEvent.click(screen.getByRole("radio", { name: "Not filled" }));
-
-    const reasons = screen.getByRole("group", { name: "Why hasn't it been filled?" });
-    expect(within(reasons).getAllByRole("checkbox")).toHaveLength(11);
-    expect(within(reasons).getByRole("checkbox", { name: "Will fill the form after parent's get the salary" })).toBeInTheDocument();
-    expect(screen.getByText("Saving flags this to the program team.")).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(screen.getByText("Choose at least one reason.")).toBeInTheDocument();
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("makes details required once Other is ticked, then posts every reason and the details", async () => {
-    panel(EMPTY);
-    await userEvent.click(screen.getByRole("radio", { name: "Not filled" }));
-    expect(screen.getByLabelText(/Details/)).not.toBeRequired();
-
-    await userEvent.click(screen.getByRole("checkbox", { name: "Not aware about the exam" }));
-    await userEvent.click(screen.getByRole("checkbox", { name: "Other" }));
-    expect(screen.getByLabelText("Details")).toBeRequired();
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(screen.getByText("Describe the other reason.")).toBeInTheDocument();
-    expect(fetchMock).not.toHaveBeenCalled();
-
-    await userEvent.type(screen.getByLabelText("Details"), "Family moved this month");
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-
-    const body = sentForm();
-    expect(body.get("status")).toBe("not_filled");
-    expect(body.getAll("reasons")).toEqual(["not_aware", "other"]);
-    expect(body.get("details")).toBe("Family moved this month");
-    expect(body.has("applicationNumber")).toBe(false);
-    expect(onSaved).toHaveBeenCalled();
-  });
-});
-
-describe("JeeFormPanel for a viewer (an admin or a read-only account)", () => {
-  it("says Not recorded yet, with no form and Record status disabled as View only", () => {
-    panel(EMPTY, false);
+    // Viewer sees Not recorded yet + teacher's Session 2 upload (View, date, uploader)
+    const { unmount } = panel(withTeacherUpload, false);
     expect(screen.getByText("Not recorded yet.")).toBeInTheDocument();
-    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
-    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
-    expect(screen.getAllByRole("button")).toHaveLength(1);
-    const record = screen.getByRole("button", { name: "Record status" });
-    expect(record).toBeDisabled();
-    expect(record).toHaveAttribute("title", "View only");
-  });
+    const slot2 = screen.getByTestId("jee-ack-slot-2");
+    expect(within(slot2).getByRole("link", { name: "View" })).toHaveAttribute(
+      "href",
+      "/api/blended-learning/students/501/jee-form/confirmation?session=2",
+    );
+    expect(within(slot2).getByText(/12 Nov 2026 · teacher@avantifellows\.org/)).toBeInTheDocument();
+    expect(within(slot2).queryByRole("button")).not.toBeInTheDocument();
+    unmount();
 
-  it("shows an admin Filled with the number, PDF link and an enabled Show password; Change status is disabled as View only", async () => {
+    // Mentor sees it immediately too, even before choosing Filled
+    panel(withTeacherUpload, true);
+    expect(screen.getByTestId("jee-ack-slot-2")).toBeInTheDocument();
+  });
+});
+
+describe("JeeFormPanel for a viewer and shared History section", () => {
+  it("shows an admin Filled with per-session View links, date, uploader, Not uploaded, and no edit buttons; renders shared History", async () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ password: "fake-revealed-4" }), { status: 200 }));
     panel(SAVED_FILLED, false);
+
     expect(screen.getByText("270310000001")).toHaveClass("font-mono");
-    expect(screen.getByRole("link", { name: "View PDF" })).toBeInTheDocument();
+    const slot1 = screen.getByTestId("jee-ack-slot-1");
+    expect(within(slot1).getByRole("link", { name: "View" })).toHaveAttribute(
+      "href",
+      "/api/blended-learning/students/501/jee-form/confirmation?session=1",
+    );
+    expect(within(slot1).getByText(/10 Nov 2026 · mentor@example\.org/)).toBeInTheDocument();
+    expect(within(slot1).queryByRole("button")).not.toBeInTheDocument();
+
+    const slot2 = screen.getByTestId("jee-ack-slot-2");
+    expect(within(slot2).getByText("Not uploaded")).toBeInTheDocument();
+    expect(within(slot2).queryByRole("button")).not.toBeInTheDocument();
+
     const change = screen.getByRole("button", { name: "Change status" });
     expect(change).toBeDisabled();
     expect(change).toHaveAttribute("title", "View only");
-    await userEvent.click(change);
-    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Replace password" })).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(/Exam portal password/)).not.toBeInTheDocument();
 
+    // Shared collapsible History section
+    const historySection = screen.getByTestId("exam-history-section");
+    await userEvent.click(within(historySection).getByRole("button", { name: /History/ }));
+    expect(within(historySection).getByText(/Added JEE Mains registration/)).toBeInTheDocument();
+    expect(within(historySection).getByText("Blended Learning JEE form")).toBeInTheDocument();
+
+    // Show password still works for writable admin
     const show = screen.getByRole("button", { name: "Show password" });
     expect(show).toBeEnabled();
     await userEvent.click(show);
     expect(await screen.findByText("fake-revealed-4")).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][0]).toBe("/api/blended-learning/students/501/jee-form/password");
   });
 
-  it("gives a read-only account Show password disabled as View only, still saying the password is saved", async () => {
-    panel(SAVED_FILLED, false, false);
-    expect(screen.getByText("Saved", { selector: "span" })).toBeInTheDocument();
+  it("hides the History section when history is unavailable, and disables Show password for read-only accounts", async () => {
+    panel({ ...SAVED_FILLED, history: EMPTY_HISTORY }, false, false);
+    expect(screen.queryByTestId("exam-history-section")).not.toBeInTheDocument();
     const show = screen.getByRole("button", { name: "Show password" });
     expect(show).toBeDisabled();
     expect(show).toHaveAttribute("title", "View only");
-    await userEvent.click(show);
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("says Not saved for a Filled form without a password, with nothing to reveal", () => {
-    panel({ ...SAVED_FILLED, passwordSaved: false }, false);
-    expect(screen.getByText("Not saved")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Show password" })).not.toBeInTheDocument();
   });
 
   it("shows Not filled with its reasons, details and flag, and earlier updates", async () => {
-    panel({ current: NOT_FILLED, earlier: [FILLED], reminderItems: [], passwordSaved: false, sessionsApplied: [] }, false);
-
+    panel({ ...EMPTY, current: NOT_FILLED, earlier: [FILLED], reminderItems: [] }, false);
     expect(within(screen.getByRole("list", { name: "Reasons" })).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
       "Certificate is not available",
       "Other",

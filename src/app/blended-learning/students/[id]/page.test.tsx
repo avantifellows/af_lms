@@ -678,12 +678,20 @@ describe("MenteeDetailPage", () => {
 
   describe("the JEE form status line", () => {
     const FILLED = {
-      id: 3, status: "filled" as const, applicationNumber: "270310000001", hasConfirmation: false, reasons: [],
+      id: 3, status: "filled" as const, applicationNumber: "270310000001", reasons: [],
       details: null, recordedOn: "2026-11-10", flagRaised: false,
     };
     const NOT_FILLED = {
       ...FILLED, status: "not_filled" as const, applicationNumber: null, reasons: ["not_aware" as const, "other" as const],
       details: "Moving", flagRaised: true,
+    };
+    const VIEW_EXTRA = {
+      recordId: null,
+      recordExamYear: null,
+      recordApplicationNumber: null,
+      acknowledgements: [],
+      acknowledgementsAvailable: true,
+      history: { available: false, entries: [], examNamesById: {}, truncated: false },
     };
     const line = () => screen.getByRole("region", { name: "JEE Main 2027 form" });
 
@@ -713,6 +721,7 @@ describe("MenteeDetailPage", () => {
         reminderItems: [],
         passwordSaved: false,
         sessionsApplied: [1, 2],
+        ...VIEW_EXTRA,
       });
 
       await renderPage();
@@ -733,6 +742,7 @@ describe("MenteeDetailPage", () => {
         reminderItems: [],
         passwordSaved: false,
         sessionsApplied: [1],
+        ...VIEW_EXTRA,
       });
 
       await renderPage();

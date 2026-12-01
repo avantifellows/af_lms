@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   JEE_FORM_REASONS,
-  confirmationError,
+  acknowledgementsRetiredByJeeSave,
   jeeFormFlagComment,
   validateJeeForm,
 } from "./blended-learning-jee-form-input";
+import type { ExamAcknowledgement } from "./exam-acknowledgements";
 
 describe("the JEE form reasons", () => {
   it("are the program team's ten reasons, worded as their sheet, then Other", () => {
@@ -149,19 +150,109 @@ describe("validateJeeForm", () => {
   });
 });
 
-describe("confirmationError", () => {
-  it("accepts a PDF up to 5 MB, including a .pdf a phone sends without a type", () => {
-    expect(confirmationError({ name: "c.pdf", type: "application/pdf", size: 5 * 1024 * 1024 })).toBeNull();
-    expect(confirmationError({ name: "C.PDF", type: "", size: 10 })).toBeNull();
+describe("acknowledgementsRetiredByJeeSave", () => {
+  const ack = (id: number, session: number | null): ExamAcknowledgement => ({
+    id,
+    exam_session: session,
+    pages: [{ page_number: 1, mime_type: "application/pdf" }],
+    uploaded_by: "mentor@example.org",
+    uploaded_at: "2026-12-01T08:00:00.000Z",
   });
 
-  it("refuses anything else, an empty file and one over 5 MB", () => {
-    expect(confirmationError({ name: "c.jpg", type: "image/jpeg", size: 10 })).toBe("Choose a PDF file.");
-    expect(confirmationError({ name: "c", type: "", size: 10 })).toBe("Choose a PDF file.");
-    expect(confirmationError({ name: "c.pdf", type: "application/pdf", size: 0 })).toBe("This PDF is empty.");
-    expect(confirmationError({ name: "c.pdf", type: "application/pdf", size: 5 * 1024 * 1024 + 1 })).toBe(
-      "The PDF must be 5 MB or smaller."
-    );
+  const saved2027 = {
+    recordId: 77,
+    recordExamYear: 2027,
+    recordApplicationNumber: "270310000001",
+    acknowledgements: [ack(10, 1), ack(11, 2)],
+  };
+
+  it("returns empty for Not filled, unselected status, missing record, or no acknowledgements", () => {
+    expect(
+      acknowledgementsRetiredByJeeSave(saved2027, {
+        status: "not_filled",
+        applicationNumber: "OTHER",
+        sessions: [],
+      }),
+    ).toEqual([]);
+    expect(
+      acknowledgementsRetiredByJeeSave(saved2027, {
+        status: null,
+        applicationNumber: "OTHER",
+        sessions: [],
+      }),
+    ).toEqual([]);
+    expect(
+      acknowledgementsRetiredByJeeSave(
+        { ...saved2027, recordId: null },
+        { status: "filled", applicationNumber: "OTHER", sessions: [1] },
+      ),
+    ).toEqual([]);
+    expect(
+      acknowledgementsRetiredByJeeSave(
+        { ...saved2027, acknowledgements: [] },
+        { status: "filled", applicationNumber: "OTHER", sessions: [1] },
+      ),
+    ).toEqual([]);
+  });
+
+  it("warns only about sessions being unticked when year and application number are unchanged", () => {
+    expect(
+      acknowledgementsRetiredByJeeSave(saved2027, {
+        status: "filled",
+        applicationNumber: " 270310000001 ",
+        sessions: [1, 2],
+      }),
+    ).toEqual([]);
+    expect(
+      acknowledgementsRetiredByJeeSave(saved2027, {
+        status: "filled",
+        applicationNumber: "270310000001",
+        sessions: [1],
+      }),
+    ).toEqual(["Session 2 exam acknowledgement"]);
+    expect(
+      acknowledgementsRetiredByJeeSave(
+        { ...saved2027, acknowledgements: [ack(10, 1)] },
+        { status: "filled", applicationNumber: "270310000001", sessions: [1] },
+      ),
+    ).toEqual([]);
+  });
+
+  it("warns about all acknowledgements on a real application number change, but ignores case and outer whitespace", () => {
+    expect(
+      acknowledgementsRetiredByJeeSave(
+        { ...saved2027, recordApplicationNumber: "ab12" },
+        { status: "filled", applicationNumber: "  AB12  ", sessions: [1, 2] },
+      ),
+    ).toEqual([]);
+    expect(
+      acknowledgementsRetiredByJeeSave(saved2027, {
+        status: "filled",
+        applicationNumber: "270310000099",
+        sessions: [1, 2],
+      }),
+    ).toEqual(["Session 1 exam acknowledgement", "Session 2 exam acknowledgement"]);
+  });
+
+  it("warns about all acknowledgements on takeover from a set prior year, but keeps them on NULL → 2027", () => {
+    expect(
+      acknowledgementsRetiredByJeeSave(
+        { ...saved2027, recordExamYear: 2026 },
+        { status: "filled", applicationNumber: "270310000001", sessions: [1, 2] },
+      ),
+    ).toEqual(["Session 1 exam acknowledgement", "Session 2 exam acknowledgement"]);
+    expect(
+      acknowledgementsRetiredByJeeSave(
+        { ...saved2027, recordExamYear: null },
+        { status: "filled", applicationNumber: "270310000001", sessions: [1, 2] },
+      ),
+    ).toEqual([]);
+    expect(
+      acknowledgementsRetiredByJeeSave(
+        { ...saved2027, recordExamYear: null },
+        { status: "filled", applicationNumber: "270310000001", sessions: [2] },
+      ),
+    ).toEqual(["Session 1 exam acknowledgement"]);
   });
 });
 

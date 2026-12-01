@@ -7,6 +7,7 @@ import {
   EXAM_RECORD_HISTORY_LIMIT,
   listExamRecordHistory,
   tryListExamRecordHistory,
+  tryListExamRecordHistoryForStudents,
 } from "./exam-record-history";
 
 const mockQuery = vi.mocked(query);
@@ -240,5 +241,60 @@ describe("tryListExamRecordHistory", () => {
     const result = await tryListExamRecordHistory(7);
 
     expect(result).toEqual({ entries: [], examNamesById: {}, truncated: false, available: false });
+  });
+});
+
+describe("tryListExamRecordHistoryForStudents", () => {
+  it("returns empty without querying when studentIds is empty", async () => {
+    const result = await tryListExamRecordHistoryForStudents([]);
+    expect(mockQuery).not.toHaveBeenCalled();
+    expect(result).toEqual({ byStudent: new Map(), examNamesById: {}, available: true });
+  });
+
+  it("batches history across students, sets per-student truncation, and resolves exam names", async () => {
+    const row = (id: number, studentId: number, recordId: number, examId?: number) => ({
+      id: String(id),
+      student_id: String(studentId),
+      student_exam_record_id: String(recordId),
+      action: "updated",
+      source: "bl_jee_form",
+      actor_email: "mentor@example.org",
+      changes: examId ? { exam_id: [null, examId] } : { exam_year: [2026, 2027] },
+      document_id: null,
+      inserted_at: "2026-12-01T09:00:00.000Z",
+      live_exam_name: examId ? null : "JEE Mains",
+    });
+
+    mockQuery
+      .mockResolvedValueOnce([
+        row(30, 501, 10),
+        row(29, 501, 10),
+        row(28, 501, 10, 99), // truncated away (limit=2)
+        row(15, 502, 20, 2),
+      ])
+      .mockResolvedValueOnce([{ id: "2", name: "NEET" }]);
+
+    const result = await tryListExamRecordHistoryForStudents([501, 502], 2);
+
+    expect(result.available).toBe(true);
+    expect(result.examNamesById).toEqual({ 2: "NEET" });
+    expect(result.byStudent.get(501)).toMatchObject({
+      truncated: true,
+      entries: [{ id: 30, exam_name: "JEE Mains" }, { id: 29, exam_name: "JEE Mains" }],
+    });
+    expect(result.byStudent.get(502)).toMatchObject({
+      truncated: false,
+      entries: [{ id: 15, exam_name: "NEET" }],
+    });
+  });
+
+  it("fails soft with available: false when the history table cannot be read", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockQuery.mockRejectedValueOnce(new Error("relation does not exist"));
+
+    const result = await tryListExamRecordHistoryForStudents([501]);
+
+    expect(result).toEqual({ byStudent: new Map(), examNamesById: {}, available: false });
+    spy.mockRestore();
   });
 });

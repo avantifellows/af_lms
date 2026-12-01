@@ -1,6 +1,6 @@
 "use client";
 
-import { FileText, Flag } from "lucide-react";
+import { Flag } from "lucide-react";
 import { useId, useState, type FormEvent } from "react";
 
 import { Button } from "@/components/ui";
@@ -12,7 +12,7 @@ import {
   JEE_FORM_REASONS,
   JEE_FORM_SESSIONS,
   JEE_FORM_STATUS_LABEL,
-  confirmationError,
+  acknowledgementsRetiredByJeeSave,
   validateJeeForm,
   type JeeFormFieldErrors,
   type JeeFormReason,
@@ -22,17 +22,17 @@ import {
 } from "@/lib/blended-learning-jee-form-input";
 
 import { FieldError, GrowingTextarea, LABEL_CLASSES, Optional, SegmentedChoice } from "../students/[id]/log/formParts";
+import { JeeConfirmationSlots } from "./JeeConfirmationSlots";
 import { JeePasswordField } from "./JeePassword";
 
 // The JEE form's Filled / Not filled form, opened in a JEE Form tab row.
 // Filled takes the application number, the session(s) applied for (Session
 // 1, Session 2 or both, as on the Exams tab; pre-filled from the exam
-// record), the exam-portal password (required until one is saved, then
-// optional to replace) and, optionally, the
-// confirmation page PDF, and ticks the "JEE Form Filling (Reminder)" Action
+// record) and the exam-portal password (required until one is saved, then
+// optional to replace), and ticks the "JEE Form Filling (Reminder)" Action
 // Item; Not filled takes one or more reasons (details required for Other) and
-// flags the program team. The password is write-only: it is posted, never
-// prefilled, and dropped with the draft.
+// flags the program team. Confirmation pages are uploaded per saved session
+// independently of Save, via `JeeConfirmationSlots`.
 
 const STATUS_OPTIONS = (Object.keys(JEE_FORM_STATUS_LABEL) as JeeFormStatus[]).map((value) => ({
   value,
@@ -47,7 +47,6 @@ type Draft = {
   replacePassword: boolean;
   // Sorted session numbers (Filled only).
   sessions: number[];
-  confirmation: File | null;
   reasons: JeeFormReason[];
   details: string;
 };
@@ -59,28 +58,9 @@ function draftFrom(current: JeeFormUpdate | null, sessionsApplied: number[]): Dr
     password: "",
     replacePassword: false,
     sessions: sessionsApplied.filter((session) => JEE_FORM_SESSIONS.includes(session)),
-    confirmation: null,
     reasons: current?.reasons ?? [],
     details: current?.details ?? "",
   };
-}
-
-function confirmationHref(studentId: number): string {
-  return `/api/blended-learning/students/${studentId}/jee-form/confirmation`;
-}
-
-export function ConfirmationLink({ studentId, label }: { studentId: number; label: string }) {
-  return (
-    <a
-      href={confirmationHref(studentId)}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="inline-flex min-h-11 items-center gap-1.5 font-bold text-accent underline-offset-2 hover:text-accent-hover hover:underline sm:min-h-0"
-    >
-      <FileText aria-hidden="true" className="h-4 w-4" />
-      {label}
-    </a>
-  );
 }
 
 type FieldsProps = {
@@ -124,13 +104,16 @@ function FilledFields({
   draft,
   change,
   fieldErrors,
-  openReminder,
-  confirmationOf,
   studentId,
-  passwordSaved,
-}: FieldsProps & { openReminder: string | null; confirmationOf: number | null; studentId: number; passwordSaved: boolean }) {
+  form,
+  onFormUpdated,
+}: FieldsProps & {
+  studentId: number;
+  form: JeeFormView;
+  onFormUpdated: (next: JeeFormView) => void;
+}) {
   const numberId = useId();
-  const fileId = useId();
+  const openReminder = form.reminderItems.find((item) => item.status === "open")?.text ?? null;
   return (
     <div className="space-y-4">
       <div>
@@ -153,33 +136,29 @@ function FilledFields({
       <SessionChoices draft={draft} change={change} fieldErrors={fieldErrors} />
       <JeePasswordField
         studentId={studentId}
-        passwordSaved={passwordSaved}
+        passwordSaved={form.passwordSaved}
         value={draft.password}
         replacing={draft.replacePassword}
         error={fieldErrors.password}
         onChange={(password) => change({ password })}
         onReplace={(replacePassword) => change({ replacePassword, password: "" })}
       />
-      <div>
-        <label htmlFor={fileId} className={LABEL_CLASSES}>
-          Confirmation page <Optional />
-        </label>
-        {/* The Student whose saved confirmation page can be opened, if any. */}
-        {confirmationOf !== null && (
-          <p className="mb-1 text-sm text-text-secondary">
-            Saved: <ConfirmationLink studentId={confirmationOf} label="View PDF" />
+      {form.acknowledgementsAvailable && (
+        <div className="space-y-2">
+          <p className={LABEL_CLASSES}>
+            Confirmation pages <Optional />
           </p>
-        )}
-        <input
-          id={fileId}
-          type="file"
-          accept="application/pdf,.pdf"
-          onChange={(event) => change({ confirmation: event.target.files?.[0] ?? null })}
-          className="block w-full max-w-sm text-sm text-text-secondary file:mr-3 file:min-h-11 file:cursor-pointer file:rounded-lg file:border-2 file:border-border file:bg-bg-card file:px-3 file:text-sm file:font-bold file:text-text-primary hover:file:bg-hover-bg"
-        />
-        <p className="mt-1 text-xs text-text-muted">PDF, up to 5 MB.</p>
-        <FieldError message={fieldErrors.confirmation} />
-      </div>
+          <JeeConfirmationSlots
+            studentId={studentId}
+            sessionsApplied={form.sessionsApplied}
+            acknowledgements={form.acknowledgements}
+            canEdit
+            onFormUpdated={onFormUpdated}
+            emptyHint="Save the form with a session ticked to upload its confirmation page."
+          />
+          <p className="text-xs text-text-muted">Photo (JPEG, PNG, WebP, HEIC up to 10 MB) or PDF (up to 5 MB), one per session.</p>
+        </div>
+      )}
       {openReminder !== null && (
         <p className="text-sm text-text-secondary">Saving ticks the student&apos;s “{openReminder}” action item.</p>
       )}
@@ -248,16 +227,6 @@ function NotFilledFields({ draft, change, fieldErrors }: FieldsProps) {
   );
 }
 
-function clientErrors(draft: Draft, passwordSaved: boolean): JeeFormFieldErrors | null {
-  const validated = validateJeeForm(draft, { requirePassword: !passwordSaved });
-  const errors: JeeFormFieldErrors = validated.ok ? {} : { ...validated.fieldErrors };
-  if (draft.status === "filled" && draft.confirmation) {
-    const error = confirmationError(draft.confirmation);
-    if (error) errors.confirmation = error;
-  }
-  return Object.keys(errors).length > 0 ? errors : null;
-}
-
 function formBody(draft: Draft): FormData {
   const body = new FormData();
   body.set("status", draft.status ?? "");
@@ -266,7 +235,6 @@ function formBody(draft: Draft): FormData {
     // Blank keeps the saved password, so it isn't sent.
     if (draft.password.trim()) body.set("password", draft.password);
     for (const session of draft.sessions) body.append("sessions", String(session));
-    if (draft.confirmation) body.set("confirmation", draft.confirmation);
   } else {
     for (const reason of draft.reasons) body.append("reasons", reason);
     body.set("details", draft.details);
@@ -314,24 +282,18 @@ function FormActions({ show, saving, onCancel }: { show: boolean; saving: boolea
 // as the server now reads it.
 export function JeeFormEditor({
   studentId,
-  current,
-  passwordSaved,
-  sessionsApplied,
-  openReminder,
+  form,
   onCancel,
   onSaved,
+  onFormUpdated,
 }: {
   studentId: number;
-  current: JeeFormUpdate | null;
-  passwordSaved: boolean;
-  // The exam record's saved sessions, to pre-fill.
-  sessionsApplied: number[];
-  // The open reminder's text (as the program team named it), or null.
-  openReminder: string | null;
+  form: JeeFormView;
   onCancel: () => void;
   onSaved: (form: JeeFormView) => void;
+  onFormUpdated: (form: JeeFormView) => void;
 }) {
-  const [draft, setDraft] = useState(() => draftFrom(current, sessionsApplied));
+  const [draft, setDraft] = useState(() => draftFrom(form.current, form.sessionsApplied));
   const [fieldErrors, setFieldErrors] = useState<JeeFormFieldErrors>({});
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -349,9 +311,9 @@ export function JeeFormEditor({
 
   async function save(event: FormEvent) {
     event.preventDefault();
-    const errors = clientErrors(draft, passwordSaved);
-    if (errors) {
-      setFieldErrors(errors);
+    const validated = validateJeeForm(draft, { requirePassword: !form.passwordSaved });
+    if (!validated.ok) {
+      setFieldErrors(validated.fieldErrors);
       return;
     }
     setSaving(true);
@@ -363,7 +325,7 @@ export function JeeFormEditor({
     else setError(outcome.error ?? null);
   }
 
-  const confirmationOf = current?.status === "filled" && current.hasConfirmation ? studentId : null;
+  const retiredBySave = acknowledgementsRetiredByJeeSave(form, draft);
   return (
     <form onSubmit={save} noValidate className="space-y-5" aria-label={`${JEE_FORM_EXAM.label} form status`}>
       <SegmentedChoice
@@ -374,18 +336,38 @@ export function JeeFormEditor({
         onChange={(status) => change({ status })}
         error={fieldErrors.status}
       />
+      {draft.status === null && form.acknowledgementsAvailable && form.acknowledgements.length > 0 && (
+        <div className="space-y-2">
+          <p className={LABEL_CLASSES}>Confirmation pages</p>
+          <JeeConfirmationSlots
+            studentId={studentId}
+            sessionsApplied={form.sessionsApplied}
+            acknowledgements={form.acknowledgements}
+            canEdit
+            onFormUpdated={onFormUpdated}
+          />
+        </div>
+      )}
       {draft.status === "filled" && (
         <FilledFields
           draft={draft}
           change={change}
           fieldErrors={fieldErrors}
-          openReminder={openReminder}
-          confirmationOf={confirmationOf}
           studentId={studentId}
-          passwordSaved={passwordSaved}
+          form={form}
+          onFormUpdated={onFormUpdated}
         />
       )}
       {draft.status === "not_filled" && <NotFilledFields draft={draft} change={change} fieldErrors={fieldErrors} />}
+      {retiredBySave.length > 0 && (
+        <div
+          role="status"
+          data-testid="jee-retire-warning"
+          className="rounded-lg border border-warning-border bg-warning-bg px-3 py-2 text-sm text-warning-text"
+        >
+          Saving will also remove: {retiredBySave.join(", ")}.
+        </div>
+      )}
       {error && (
         <p role="alert" className="text-sm text-danger">
           {error}

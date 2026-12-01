@@ -9,18 +9,17 @@ import {
 import {
   acknowledgementSlots,
   parseAcknowledgementSession,
-  type ExamAcknowledgement,
 } from "@/lib/exam-acknowledgements";
 import { readDocumentPages } from "@/lib/document-upload";
 import type { StudentExamSummary } from "@/lib/competitive-exams";
 import {
+  describeStoreAcknowledgementFailure,
   storeExamAcknowledgement,
-  type StoreExamAcknowledgementResult,
+  toExamAcknowledgement,
 } from "@/lib/store-exam-acknowledgement";
 import {
   DbServiceError,
   softDeleteDocument,
-  type LmsStudentDocumentRow,
 } from "@/lib/db-service-documents";
 
 // An exam registration's exam acknowledgement: the confirmation page
@@ -73,36 +72,6 @@ async function gate(rawStudentId: string, rawRecordId: string): Promise<Gate> {
   };
 }
 
-function toAcknowledgement(row: LmsStudentDocumentRow): ExamAcknowledgement {
-  return {
-    id: row.id,
-    exam_session: row.exam_session ?? null,
-    pages: [...row.pages]
-      .map((page) => ({ page_number: page.page_number, mime_type: page.mime_type }))
-      .sort((a, b) => a.page_number - b.page_number),
-    uploaded_by: row.uploaded_by,
-    uploaded_at: row.inserted_at,
-  };
-}
-
-function mapStoreFailure(
-  stored: Extract<StoreExamAcknowledgementResult, { ok: false }>,
-): NextResponse {
-  if (stored.reason === "s3_upload_failed") {
-    return error("Failed to upload pages to storage", 502);
-  }
-  if (stored.reason === "db_service_rejected" && stored.status === 422) {
-    return error(
-      "This exam changed while uploading. Reload the Exams tab and try again.",
-      409,
-    );
-  }
-  if (stored.reason === "unlinked_response") {
-    return error("Exam acknowledgements can't be stored yet. Try again later.", 502);
-  }
-  return error("Failed to record acknowledgement", 502);
-}
-
 async function withGatedRegistration(
   params: Promise<{ id: string; recordId: string }>,
   errorLogPrefix: string,
@@ -153,9 +122,15 @@ export async function POST(
       uploadedBy: gated.viewerEmail,
       history: { source: "exams_tab", actorEmail: gated.actorEmail },
     });
-    if (!stored.ok) return mapStoreFailure(stored);
+    if (!stored.ok) {
+      const failure = describeStoreAcknowledgementFailure(
+        stored,
+        "This exam changed while uploading. Reload the Exams tab and try again.",
+      );
+      return error(failure.error, failure.status);
+    }
 
-    return NextResponse.json(toAcknowledgement(stored.row), { status: 201 });
+    return NextResponse.json(toExamAcknowledgement(stored.row), { status: 201 });
   });
 }
 

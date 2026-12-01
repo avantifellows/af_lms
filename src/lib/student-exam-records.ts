@@ -8,8 +8,8 @@ import {
 } from "@/lib/competitive-exams";
 import {
   EXAM_ACK_DOCUMENT_TYPE,
+  parseAcknowledgementPages,
   type ExamAcknowledgement,
-  type ExamAcknowledgementPage,
 } from "@/lib/exam-acknowledgements";
 
 // Reads for the Exams tab and the roster card, plus the reveal log. Writes to
@@ -141,23 +141,11 @@ interface ExamAcknowledgementRow {
   inserted_at: Date | string;
 }
 
-function toPages(raw: unknown): ExamAcknowledgementPage[] {
-  const list = typeof raw === "string" ? (JSON.parse(raw) as unknown) : raw;
-  if (!Array.isArray(list)) return [];
-  return list
-    .map((page) => ({
-      page_number: Number((page as Record<string, unknown>)?.page_number),
-      mime_type: String((page as Record<string, unknown>)?.mime_type ?? ""),
-    }))
-    .filter((page) => Number.isInteger(page.page_number) && page.page_number > 0)
-    .sort((a, b) => a.page_number - b.page_number);
-}
-
 function toAcknowledgement(row: ExamAcknowledgementRow): ExamAcknowledgement {
   return {
     id: toNumber(row.id),
     exam_session: row.exam_session,
-    pages: toPages(row.pages),
+    pages: parseAcknowledgementPages(row.pages),
     uploaded_by: row.uploaded_by,
     uploaded_at:
       row.inserted_at instanceof Date ? row.inserted_at.toISOString() : String(row.inserted_at),

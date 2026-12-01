@@ -28,7 +28,6 @@ const FILLED: JeeFormUpdate = {
   id: 3,
   status: "filled",
   applicationNumber: "270310000001",
-  hasConfirmation: false,
   reasons: [],
   details: null,
   recordedOn: "2026-11-10",
@@ -38,13 +37,20 @@ const NOT_FILLED: JeeFormUpdate = {
   id: 4,
   status: "not_filled",
   applicationNumber: null,
-  hasConfirmation: false,
   reasons: ["not_aware", "other"],
   details: "Moving house",
   recordedOn: "2026-11-11",
   flagRaised: true,
 };
 const REMINDER = { id: 81, text: "JEE Form Filling (Reminder)", status: "open" as const };
+const VIEW_EXTRA = {
+  recordId: null,
+  recordExamYear: null,
+  recordApplicationNumber: null,
+  acknowledgements: [],
+  acknowledgementsAvailable: true,
+  history: { available: false, entries: [], examNamesById: {}, truncated: false },
+};
 
 function row(
   studentId: number,
@@ -60,7 +66,7 @@ function row(
     mentorUserId: mentor,
     mentorName: mentor === 9001 ? "Mentor Alpha" : "Mentor Beta",
     viewOnly: false,
-    form: { current, earlier: [], reminderItems: [REMINDER], passwordSaved: false, sessionsApplied },
+    form: { current, earlier: [], reminderItems: [REMINDER], passwordSaved: false, sessionsApplied, ...VIEW_EXTRA },
   };
 }
 
@@ -202,6 +208,10 @@ describe("JeeFormTab rows", () => {
       reminderItems: [],
       passwordSaved: true,
       sessionsApplied: [1],
+      ...VIEW_EXTRA,
+      recordId: 77,
+      recordExamYear: 2027,
+      recordApplicationNumber: "2703",
     };
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ form: saved }), { status: 201 }));
     goTo("?status=not_recorded&student=501");

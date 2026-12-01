@@ -20,6 +20,13 @@ import {
   LATEST_EXAM_YEAR,
   examSessionsFor,
 } from "./competitive-exams";
+import {
+  acknowledgementLabel,
+  acknowledgementSlots,
+  willRetireAllAcknowledgements,
+  type ExamAcknowledgement,
+} from "./exam-acknowledgements";
+import type { ExamRecordHistoryEntry } from "./exam-record-history-format";
 import { canonicalizeSessions } from "./exam-records-payload";
 
 export const JEE_FORM_EXAM = {
@@ -71,13 +78,11 @@ export const JEE_FORM_STATUS_LABEL: Record<JeeFormStatus, string> = {
 
 export const JEE_APPLICATION_NUMBER_MAX_LENGTH = 255;
 export const JEE_FORM_DETAILS_MAX_LENGTH = 2000;
-const JEE_CONFIRMATION_MAX_BYTES = 5 * 1024 * 1024;
 
 export type JeeFormUpdate = {
   id: number;
   status: JeeFormStatus;
   applicationNumber: string | null;
-  hasConfirmation: boolean;
   reasons: JeeFormReason[];
   details: string | null;
   // IST calendar date the update was recorded.
@@ -87,6 +92,20 @@ export type JeeFormUpdate = {
 };
 
 export type JeeReminderItem = { id: number; text: string; status: "open" | "done" };
+
+export type JeeFormHistory = {
+  available: boolean;
+  entries: ExamRecordHistoryEntry[];
+  examNamesById: Record<number, string>;
+  truncated: boolean;
+};
+
+export const EMPTY_JEE_FORM_HISTORY: JeeFormHistory = {
+  available: false,
+  entries: [],
+  examNamesById: {},
+  truncated: false,
+};
 
 export type JeeFormView = {
   // Null until anything is recorded ("Not recorded yet").
@@ -98,9 +117,17 @@ export type JeeFormView = {
   // The JEE Main 2027 record holds an exam-portal password (as ciphertext).
   // Only ever this flag: the password itself never reaches page data.
   passwordSaved: boolean;
-  // The JEE Main 2027 record's sessions applied, sorted; [] when it has none
+  // The target JEE Mains record's sessions applied, sorted; [] when it has none
   // (or there is no record). Shown for Filled and pre-fills the form.
   sessionsApplied: number[];
+  // The save's target JEE Mains record (2027, else newest older/NULL-year record),
+  // used for per-session acknowledgement slots and retirement warnings.
+  recordId: number | null;
+  recordExamYear: number | null;
+  recordApplicationNumber: string | null;
+  acknowledgements: ExamAcknowledgement[];
+  acknowledgementsAvailable: boolean;
+  history: JeeFormHistory;
 };
 
 // The JEE status a view-only viewer (a team lead on a supervised Mentor's
@@ -149,7 +176,7 @@ export type JeeFormInput =
   | { status: "not_filled"; reasons: JeeFormReason[]; details: string | null };
 
 export type JeeFormFieldErrors = Partial<
-  Record<"status" | "applicationNumber" | "password" | "sessions" | "reasons" | "details" | "confirmation", string>
+  Record<"status" | "applicationNumber" | "password" | "sessions" | "reasons" | "details", string>
 >;
 
 export type JeeFormValidation = { ok: true; input: JeeFormInput } | { ok: false; fieldErrors: JeeFormFieldErrors };
@@ -249,14 +276,37 @@ export function validateJeeForm(raw: RawJeeForm, { requirePassword = false } = {
   return { ok: false, fieldErrors: { status: "Choose Filled or Not filled." } };
 }
 
-// A confirmation page is one PDF up to 5 MB. Phones sometimes send no type,
-// so a `.pdf` name with an empty type passes too.
-export function confirmationError(file: { name: string; type: string; size: number }): string | null {
-  const isPdf = file.type === "application/pdf" || (file.type === "" && /\.pdf$/i.test(file.name));
-  if (!isPdf) return "Choose a PDF file.";
-  if (file.size < 1) return "This PDF is empty.";
-  if (file.size > JEE_CONFIRMATION_MAX_BYTES) return "The PDF must be 5 MB or smaller.";
-  return null;
+/**
+ * Labels of live acknowledgements on the target JEE Mains record that saving
+ * this draft will retire in the DB Service. Mirrors `ExamsTab` and db-service:
+ * - taking over a record whose set year differs from 2027 (NULL → 2027 keeps files);
+ * - changing the application number (trimmed, case-insensitive);
+ * - unticking a session that holds a live acknowledgement.
+ */
+export function acknowledgementsRetiredByJeeSave(
+  saved: {
+    recordId: number | null;
+    recordExamYear: number | null;
+    recordApplicationNumber: string | null;
+    acknowledgements: readonly ExamAcknowledgement[];
+  },
+  draft: { status: JeeFormStatus | null; applicationNumber: string; sessions: readonly number[] },
+): string[] {
+  if (draft.status !== "filled" || saved.recordId === null || saved.acknowledgements.length === 0) {
+    return [];
+  }
+  if (
+    willRetireAllAcknowledgements(
+      { examYear: saved.recordExamYear, applicationNumber: saved.recordApplicationNumber ?? "" },
+      { examYear: JEE_FORM_EXAM.examYear, applicationNumber: draft.applicationNumber },
+    )
+  ) {
+    return saved.acknowledgements.map((ack) => acknowledgementLabel(ack.exam_session));
+  }
+  const kept = new Set(acknowledgementSlots(JEE_FORM_EXAM.examName, [...draft.sessions]));
+  return saved.acknowledgements
+    .filter((ack) => !kept.has(ack.exam_session))
+    .map((ack) => acknowledgementLabel(ack.exam_session));
 }
 
 // The flag's comment for the program team: the reasons, then the details.

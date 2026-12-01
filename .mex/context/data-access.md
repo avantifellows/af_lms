@@ -1003,44 +1003,42 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   (`bl_jee_form_updates_academic_year_format_check`); mirrored by
   `e2e/fixtures/migrations/20261124151706_tighten_blended_learning_jee_form_update_checks.sql`
   (re-runnable).
-- **Write:** `POST /api/blended-learning/students/[id]/jee-form` (multipart) → `recordJeeForm` in
+- **Write:** `POST /api/blended-learning/students/[id]/jee-form` (multipart, no file) → `recordJeeForm` in
   `src/lib/blended-learning-jee-form.ts`, behind `record_jee_form` (a Mentor mutation: only the
   Mentor of the active Mapping, never read-only; Blended Learning Admins and LMS admins get 403 and
   see the form view only, with "Change status" disabled as "View only" but "Show password"
   working unless read-only) + `canAccessBlendedStudent`. Filled:
-  `planExamRecordWrite` picks the Student's JEE Mains 2027 `student_exam_record` (PATCH), else
-  takes over their older JEE Mains record of any other year or none, whatever number it holds
-  (PATCH + `exam_year: 2027`; the newest by id should there be several; its score/rank/date fields
-  are left as is), else POST only when the Student has no JEE Mains record at all. Until
-  registrations are kept per year (af_lms#568), a new JEE form entry overrides the older
-  registration, as the Exams tab does with one row per exam, so the form never leaves a Student
-  with two JEE Mains records. A number held by any record other than that target (another exam's,
-  or another JEE Mains record should there ever be two) is a 409 and is never moved (the DB
-  Service's create upserts on student + number). The
-  PDF (≤ 5 MB) goes through `uploadDocumentPages` + `createDocument` as document type
-  `jee_main_confirmation` (labelled in the Documents tab by `documentTypeLabel`, not offered in its
-  picker). The update (Mapping's Mentor/program/year, actor as `recorded_by_email`) then either
-  raises the `jee_form` flag (comment = exam + reason labels + details) or ticks the Student's open
-  Action Items whose Common Action Item holds the key `jee_form_reminder` (whatever its text; no id
-  is hard-coded). **Save order (one transaction):** a per-Student
-  `pg_advisory_xact_lock(hashtextextended('blended_learning_jee_form:<studentId>', 0))` (serializes
-  two tabs) → `lockMappingInScope` (out of scope → 404 before any KMS/S3/DB Service write) →
-  latest update → for Filled, `writeApplication` (plan/409, password/422/403, KMS, PDF, exam record;
-  its reads on the transaction client; a refusal rolls back with the same status) → append the
-  update + flag/tick → commit. The lock is held across those HTTP calls (accepted). Left as is: if
-  the insert/commit fails after the exam record write, the record keeps the new number/password
-  while the tab shows the old status (the PDF is still withdrawn); saving again repairs it. A
-  same-form re-save still runs `writeApplication`, which sends nothing while the record holds the
-  number shown (it writes the record again if it was removed elsewhere). E2E: the JEE spec holds
-  the lock, ends the Mapping, and expects 404 with no stub write. Re-saving the same values
-  (no new PDF, no password typed) appends nothing (200), but a Filled re-save still ticks an open
-  reminder, done by the latest update. For Filled, "the same" compares with the number the tab
-  shows (`shownNumber`: the exam record's as it was before the save, else the latest update's), so
-  re-saving the form after an Exams tab edit is no change (200, ticks), a different number is a
-  change (201, the record patched), and a typed password with the number shown keeps the PDF; the POST's `form` is read after the save, so the tab's
-  "Reminder" line shows Done. A typed password can't be compared with the saved ciphertext, so it
-  always counts as a change (201, a new update that keeps the PDF). A failed DB Service/S3 call is
-  a 502 and withdraws the stored PDF.
+  refuses JNV NVS-only Students (`isPmuOnlyStudent`) with 403 in every case (whether or not a
+  password is typed or saved; Not filled still works). `planExamRecordWrite` picks the Student's
+  JEE Mains 2027 `student_exam_record` (PATCH), else takes over their older JEE Mains record of any
+  other year or none, whatever number it holds (PATCH + `exam_year: 2027`; the newest by id should
+  there be several; its score/rank/date fields are left as is), else POST only when the Student has
+  no JEE Mains record at all. Every DB Service exam-record write (create, update, takeover patch,
+  and password-only patch) sends `history_source: "bl_jee_form"` and `history_actor_email`.
+  `blended_learning_jee_form_updates.confirmation_document_id` is always written as `NULL` (taking
+  S3 out of the save transaction; the legacy `jee_main_confirmation` write path is removed).
+  `JeeFormEditor` warns ("Saving will also remove: …") before Save via `acknowledgementsRetiredByJeeSave`
+  (reusing `willRetireAllAcknowledgements` and `acknowledgementSlots`) when unticking a session with
+  a file, changing the application number, or taking over a record from a set prior year to 2027.
+  **Save order (one transaction):** a per-Student
+  `pg_advisory_xact_lock(hashtextextended('blended_learning_jee_form:<studentId>', 0))` →
+  `lockMappingInScope` (out of scope → 404 before any KMS/DB Service write) → latest update → for
+  Filled, `writeApplication` (NVS 403, plan/409, password/422, KMS, exam record with history params)
+  → append the update (`confirmation_document_id = NULL`) + flag/tick → commit.
+- **Per-session confirmation pages (`exam_acknowledgement`, 2026-12-01):**
+  `src/lib/blended-learning-jee-confirmation.ts` + `src/app/api/blended-learning/students/[id]/jee-form/confirmation/route.ts`.
+  - `POST …/confirmation?session=N` (`record_jee_form` + `canAccessBlendedStudent` + not NVS 403):
+    validates `session` is 1 or 2 (400 otherwise), requires the session to be saved on the target
+    record (404 otherwise), reads one photo or PDF via shared `readDocumentPages` (`document-upload.ts`,
+    including empty-MIME `%PDF-` files), and stores via shared `storeExamAcknowledgement` with
+    `history: { source: "bl_jee_form", actorEmail }`, returning `201 { acknowledgement, form }`.
+  - `DELETE …/confirmation?session=N` (same write gate + NVS 403): soft-deletes only that session's
+    live `exam_acknowledgement` on the target record via `softDeleteDocument` with `history_source`
+    and `history_actor_email`, returning `200 { form }`. UI confirms before removing (`JeeConfirmationSlots`).
+  - `GET …/confirmation[?session=N]` (`view_student` + `canAccessBlendedStudent` + not NVS 403; team
+    lead on supervised Mentee gets 404): with `?session=N` redirects (302, `no-store`) to a 5-minute
+    presigned GET using the page's stored `mime_type` (so teacher photos open); without `?session`,
+    serves only when exactly one acknowledgement is live on the target record (400 if >1, 404 if 0).
 - **Sessions applied (2026-11-24):** Filled also takes one multipart `sessions` entry per JEE Main
   session applied for (Session 1 / Session 2 checkboxes in `JeeFormEditor`, worded as the Exams
   tab's "Sessions applied"; at least one, 422 `fieldErrors.sessions` in the browser and on the
@@ -1098,17 +1096,17 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   only. Nothing logs a password or ciphertext (error names only). E2E encrypts against a fake KMS in
   the DB Service stub (`EXAM_PASSWORD_KMS_ENDPOINT`, e2e only; in production only a localhost
   endpoint is honoured, see `context/student-addition.md`).
-- **Current number from the exam record:** for a Filled current status, the tab's rows, the
-  Student's form (the POST's `form`, `getJeeForm`) and the Mentee page's status line show the
-  application number of the Student's JEE Mains 2027 `student_exam_record` (`listSavedRecords`, one
-  read with `passwordSaved` and `sessionsApplied`: `DISTINCT ON` the Student, the first record with a
-  non-blank number, `bool_or` over a window for the ciphertext; named columns only, never
-  `application_password`), so an Exams
-  tab edit shows here. Without a 2027 record, or one with a blank number, they show the number the
-  update recorded (not "—": Filled was recorded with that number, and blanking it would hide it).
-  Not filled shows no number. Earlier updates (history) keep the number recorded at the time; the
-  updates table stays the record of who recorded Filled / Not filled and when. Team leads'
-  status-only rows still never read the exam record or carry a number.
+- **Current number, target record, slots, and history:** `listSavedRecords` reads all JEE Mains
+  `student_exam_record` rows for the Students in view (named columns only, never `application_password`)
+  and picks each Student's target record with the same `selectTargetJeeRecord` helper that
+  `planExamRecordWrite` uses (2027 preferring a non-blank number, else newest older/NULL-year row;
+  `passwordSaved` is true only on 2027 rows). Live `exam_acknowledgement` rows on those target
+  records load in one batched fail-soft query (`listAcknowledgementsByRecord`, S3 keys omitted) so
+  teacher Exams-tab uploads show on the BL card before the Mentor's first save. Full-scope rows
+  also load the Student's exam history in one batched fail-soft query
+  (`tryListExamRecordHistoryForStudents` in `src/lib/exam-record-history.ts`, full exam history
+  matching the Exams tab) and render it via the shared `ExamRecordHistorySection`. Team leads'
+  status-only rows never read the exam record, acknowledgements, or history.
 - **Read/UI:** the JEE Form tab `/blended-learning/jee-form` (`view_list`) reads `listJeeFormRows`:
   the Students with an active current-year Mapping (a Mentor's own; a team lead's own and their
   reportees', the latter `viewOnly` with the status only from a separate status-only read; every

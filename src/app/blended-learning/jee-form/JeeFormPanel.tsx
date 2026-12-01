@@ -3,6 +3,7 @@
 import { CheckCircle2, Flag } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
+import { ExamRecordHistorySection } from "@/components/exams/ExamRecordHistorySection";
 import { Button } from "@/components/ui";
 import { formatCalendarDate } from "@/lib/blended-learning-format";
 import { formatSessionsApplied } from "@/lib/competitive-exams";
@@ -13,17 +14,17 @@ import {
   type JeeReminderItem,
 } from "@/lib/blended-learning-jee-form-input";
 
-import { ConfirmationLink, JeeFormEditor } from "./JeeFormEditor";
+import { JeeConfirmationSlots } from "./JeeConfirmationSlots";
+import { JeeFormEditor } from "./JeeFormEditor";
 import { JeePasswordReveal } from "./JeePassword";
 import { RecordedOn, updateSummary } from "./jeeFormDisplay";
 
 // An open row of the JEE Form tab. A recorder (the Mentor, not read-only)
 // gets the Filled / Not filled form straight away, prefilled from what is
-// saved; after saving, what was saved shows with "Change status". Anyone else
-// (a Blended Learning Admin, or a read-only account) sees what is saved, view
-// only: the status button stays in place, disabled. "Show password" works for
-// anyone not read-only (each reveal is logged); for a read-only account it is
-// disabled as View only. The earlier updates are listed under either.
+// saved; after saving, what was saved shows with "Change status" and live
+// per-session confirmation upload slots. Anyone else (a Blended Learning
+// Admin, LMS admin, or read-only account) sees what is saved, view only,
+// with read-only confirmation links and the shared exam-record History.
 
 // One label/value row of a saved status.
 function Row({ label, children }: { label: string; children: ReactNode }) {
@@ -61,15 +62,17 @@ function ReminderItems({ items }: { items: JeeReminderItem[] }) {
 function SavedFilled({
   studentId,
   update,
-  passwordSaved,
-  sessionsApplied,
+  form,
+  canRecord,
   canReveal,
+  onFormUpdated,
 }: {
   studentId: number;
   update: JeeFormUpdate;
-  passwordSaved: boolean;
-  sessionsApplied: number[];
+  form: JeeFormView;
+  canRecord: boolean;
   canReveal: boolean;
+  onFormUpdated: (next: JeeFormView) => void;
 }) {
   return (
     <>
@@ -77,14 +80,14 @@ function SavedFilled({
         <span className="font-mono">{update.applicationNumber}</span>
       </Row>
       <Row label="Sessions applied">
-        {sessionsApplied.length > 0 ? (
-          formatSessionsApplied(sessionsApplied)
+        {form.sessionsApplied.length > 0 ? (
+          formatSessionsApplied(form.sessionsApplied)
         ) : (
           <span className="text-text-secondary">Not recorded</span>
         )}
       </Row>
       <Row label="Exam portal password">
-        {passwordSaved ? (
+        {form.passwordSaved ? (
           <span className="inline-flex flex-wrap items-center gap-x-3">
             <span>Saved</span>
             <JeePasswordReveal studentId={studentId} canReveal={canReveal} />
@@ -93,13 +96,17 @@ function SavedFilled({
           <span className="text-text-secondary">Not saved</span>
         )}
       </Row>
-      <Row label="Confirmation page">
-        {update.hasConfirmation ? (
-          <ConfirmationLink studentId={studentId} label="View PDF" />
-        ) : (
-          <span className="text-text-secondary">Not uploaded</span>
-        )}
-      </Row>
+      {form.acknowledgementsAvailable && (
+        <Row label="Confirmation pages">
+          <JeeConfirmationSlots
+            studentId={studentId}
+            sessionsApplied={form.sessionsApplied}
+            acknowledgements={form.acknowledgements}
+            canEdit={canRecord}
+            onFormUpdated={onFormUpdated}
+          />
+        </Row>
+      )}
     </>
   );
 }
@@ -125,9 +132,43 @@ function SavedNotFilled({ update }: { update: JeeFormUpdate }) {
   );
 }
 
-function SavedStatus({ studentId, form, canReveal }: { studentId: number; form: JeeFormView; canReveal: boolean }) {
+function SavedStatus({
+  studentId,
+  form,
+  canRecord,
+  canReveal,
+  onFormUpdated,
+}: {
+  studentId: number;
+  form: JeeFormView;
+  canRecord: boolean;
+  canReveal: boolean;
+  onFormUpdated: (next: JeeFormView) => void;
+}) {
   const { current } = form;
-  if (!current) return <p className="text-sm text-text-secondary">Not recorded yet.</p>;
+  if (!current) {
+    const showExistingSlots =
+      form.acknowledgementsAvailable &&
+      (form.sessionsApplied.length > 0 || form.acknowledgements.length > 0);
+    return (
+      <div className="space-y-3">
+        <p className="text-sm text-text-secondary">Not recorded yet.</p>
+        {showExistingSlots && (
+          <dl className="space-y-3">
+            <Row label="Confirmation pages">
+              <JeeConfirmationSlots
+                studentId={studentId}
+                sessionsApplied={form.sessionsApplied}
+                acknowledgements={form.acknowledgements}
+                canEdit={canRecord}
+                onFormUpdated={onFormUpdated}
+              />
+            </Row>
+          </dl>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="space-y-3">
       <dl className="space-y-3">
@@ -135,12 +176,26 @@ function SavedStatus({ studentId, form, canReveal }: { studentId: number; form: 
           <SavedFilled
             studentId={studentId}
             update={current}
-            passwordSaved={form.passwordSaved}
-            sessionsApplied={form.sessionsApplied}
+            form={form}
+            canRecord={canRecord}
             canReveal={canReveal}
+            onFormUpdated={onFormUpdated}
           />
         ) : (
-          <SavedNotFilled update={current} />
+          <>
+            <SavedNotFilled update={current} />
+            {form.acknowledgementsAvailable && form.acknowledgements.length > 0 && (
+              <Row label="Confirmation pages">
+                <JeeConfirmationSlots
+                  studentId={studentId}
+                  sessionsApplied={form.sessionsApplied}
+                  acknowledgements={form.acknowledgements}
+                  canEdit={canRecord}
+                  onFormUpdated={onFormUpdated}
+                />
+              </Row>
+            )}
+          </>
         )}
         <ReminderItems items={form.reminderItems} />
       </dl>
@@ -179,14 +234,18 @@ function SavedView({
   studentId,
   form,
   saved,
+  canRecord,
   canReveal,
   onChange,
+  onFormUpdated,
 }: {
   studentId: number;
   form: JeeFormView;
   saved: boolean;
+  canRecord: boolean;
   canReveal: boolean;
   onChange: (() => void) | null;
+  onFormUpdated: (next: JeeFormView) => void;
 }) {
   return (
     <div className="space-y-3">
@@ -196,7 +255,13 @@ function SavedView({
           Saved
         </p>
       )}
-      <SavedStatus studentId={studentId} form={form} canReveal={canReveal} />
+      <SavedStatus
+        studentId={studentId}
+        form={form}
+        canRecord={canRecord}
+        canReveal={canReveal}
+        onFormUpdated={onFormUpdated}
+      />
       {onChange ? (
         <Button type="button" variant="secondary" size="md" onClick={onChange}>
           Change status
@@ -227,6 +292,7 @@ export function JeeFormPanel({
 }) {
   const [editing, setEditing] = useState(canRecord);
   const [saved, setSaved] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   function handleSaved(next: JeeFormView) {
     onSaved(next);
@@ -239,23 +305,32 @@ export function JeeFormPanel({
       {editing ? (
         <JeeFormEditor
           studentId={studentId}
-          current={form.current}
-          passwordSaved={form.passwordSaved}
-          sessionsApplied={form.sessionsApplied}
-          openReminder={form.reminderItems.find((item) => item.status === "open")?.text ?? null}
+          form={form}
           onCancel={onClose}
           onSaved={handleSaved}
+          onFormUpdated={onSaved}
         />
       ) : (
         <SavedView
           studentId={studentId}
           form={form}
           saved={saved}
+          canRecord={canRecord}
           canReveal={canReveal}
           onChange={canRecord ? () => setEditing(true) : null}
+          onFormUpdated={onSaved}
         />
       )}
       <EarlierUpdates updates={form.earlier} />
+      {form.history.available && (
+        <ExamRecordHistorySection
+          entries={form.history.entries}
+          examNamesById={form.history.examNamesById}
+          truncated={form.history.truncated}
+          open={historyOpen}
+          onToggle={() => setHistoryOpen((open) => !open)}
+        />
+      )}
     </div>
   );
 }

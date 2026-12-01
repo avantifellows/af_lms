@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { query } from "@/lib/db";
-import { EXAM_ACK_DOCUMENT_TYPE } from "@/lib/exam-acknowledgements";
+import {
+  EXAM_ACK_DOCUMENT_TYPE,
+  type ExamAcknowledgement,
+} from "@/lib/exam-acknowledgements";
 import { uploadDocumentPagesWithCleanup } from "@/lib/document-upload";
 import {
   deleteDocumentObjects,
@@ -173,4 +176,34 @@ export async function storeExamAcknowledgement(
   }
 
   return { ok: true, row };
+}
+
+/** Convert a stored DB Service document row into the client-safe acknowledgement shape. */
+export function toExamAcknowledgement(row: LmsStudentDocumentRow): ExamAcknowledgement {
+  return {
+    id: row.id,
+    exam_session: row.exam_session ?? null,
+    pages: [...row.pages]
+      .map((page) => ({ page_number: page.page_number, mime_type: page.mime_type }))
+      .sort((a, b) => a.page_number - b.page_number),
+    uploaded_by: row.uploaded_by,
+    uploaded_at: row.inserted_at,
+  };
+}
+
+/** Map a failed `storeExamAcknowledgement` result to an HTTP status and message. */
+export function describeStoreAcknowledgementFailure(
+  stored: Extract<StoreExamAcknowledgementResult, { ok: false }>,
+  conflictMessage = "This exam changed while uploading. Reload and try again.",
+): { status: 409 | 502; error: string } {
+  if (stored.reason === "s3_upload_failed") {
+    return { status: 502, error: "Failed to upload pages to storage" };
+  }
+  if (stored.reason === "db_service_rejected" && stored.status === 422) {
+    return { status: 409, error: conflictMessage };
+  }
+  if (stored.reason === "unlinked_response") {
+    return { status: 502, error: "Exam acknowledgements can't be stored yet. Try again later." };
+  }
+  return { status: 502, error: "Failed to record acknowledgement" };
 }

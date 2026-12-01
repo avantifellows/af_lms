@@ -1,21 +1,19 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef } from "react";
 import { ExternalLink, FileText, Image as ImageIcon, Upload } from "lucide-react";
 import { Button } from "@/components/ui";
-import { downscaleImage } from "@/lib/image-resize";
+import {
+  ACK_FILE_ACCEPT,
+  ACK_PDF_MIME,
+  formatAcknowledgementDate,
+  useAcknowledgementSlotControls,
+  type PickedAckFile,
+} from "@/lib/exam-acknowledgement-file";
 import {
   acknowledgementLabel,
   type ExamAcknowledgement,
 } from "@/lib/exam-acknowledgements";
-
-// One file per acknowledgement: a single photo or a single PDF. Size limits
-// match the server's check (`src/lib/document-upload.ts`).
-const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
-const MAX_PDF_BYTES = 5 * 1024 * 1024;
-const PHOTO_MIMES = ["image/jpeg", "image/png", "image/webp", "image/heic"];
-const PDF_MIME = "application/pdf";
-const ACCEPT = [...PHOTO_MIMES, PDF_MIME].join(",");
 
 interface ExamAcknowledgementSlotProps {
   studentId: number;
@@ -28,64 +26,11 @@ interface ExamAcknowledgementSlotProps {
   onChange: (acknowledgement: ExamAcknowledgement | null) => void;
 }
 
-interface Picked {
-  blob: Blob;
-  /** The chosen file's own name, shown before the upload. */
-  name: string;
-}
-
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
-}
-
-function formatMb(bytes: number): string {
-  return `${(bytes / (1024 * 1024)).toFixed(0)} MB`;
-}
-
-type PickResult = { ok: true; picked: Picked } | { ok: false; error: string };
-
-function validatePdf(file: File): PickResult {
-  if (file.size > MAX_PDF_BYTES) {
-    return { ok: false, error: `PDF too large. Max ${formatMb(MAX_PDF_BYTES)}.` };
-  }
-  return { ok: true, picked: { blob: file, name: file.name } };
-}
-
-async function processPhoto(file: File): Promise<PickResult> {
-  if (!PHOTO_MIMES.includes(file.type)) {
-    return { ok: false, error: "Choose a photo (JPEG, PNG, WebP, HEIC) or a PDF." };
-  }
-  if (file.size > MAX_PHOTO_BYTES) {
-    return { ok: false, error: `Photo too large. Max ${formatMb(MAX_PHOTO_BYTES)}.` };
-  }
-  try {
-    return { ok: true, picked: { blob: await downscaleImage(file), name: file.name } };
-  } catch {
-    return {
-      ok: false,
-      error:
-        file.type === "image/heic"
-          ? "This phone may not support HEIC in the browser. Try sharing the photo as JPEG."
-          : "Could not process this image.",
-    };
-  }
-}
-
-/** Turn the chosen file into what the upload sends, or say why it can't. */
-async function pickFile(file: File): Promise<PickResult> {
-  const isPdf = file.type === PDF_MIME || (file.type === "" && /\.pdf$/i.test(file.name));
-  return isPdf ? validatePdf(file) : processPhoto(file);
-}
-
 async function postAcknowledgement(
   studentId: number,
   recordId: number,
   session: number | null,
-  picked: Picked,
+  picked: PickedAckFile,
 ): Promise<{ ok: true; acknowledgement: ExamAcknowledgement } | { ok: false; error: string }> {
   const form = new FormData();
   if (session !== null) form.set("exam_session", String(session));
@@ -194,7 +139,7 @@ function StoredAcknowledgementMeta({
   targetLabel: string;
 }) {
   const firstPage = acknowledgement.pages[0];
-  const isPdf = firstPage?.mime_type === PDF_MIME;
+  const isPdf = firstPage?.mime_type === ACK_PDF_MIME;
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2">
       {isPdf ? (
@@ -203,7 +148,7 @@ function StoredAcknowledgementMeta({
         <ImageIcon className="h-4 w-4 text-accent" aria-hidden="true" />
       )}
       <span className="font-mono text-xs text-text-muted">
-        {formatDate(acknowledgement.uploaded_at)} · {acknowledgement.uploaded_by}
+        {formatAcknowledgementDate(acknowledgement.uploaded_at)} · {acknowledgement.uploaded_by}
       </span>
       <a
         href={`/api/students/${studentId}/documents/${acknowledgement.id}/page/${
@@ -268,75 +213,21 @@ function useAcknowledgementSlot({
   ExamAcknowledgementSlotProps,
   "studentId" | "recordId" | "session" | "acknowledgement" | "onChange"
 >) {
-  const mounted = useRef(true);
-  const [picked, setPicked] = useState<Picked | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [confirmRemove, setConfirmRemove] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-
-  async function onPick(event: React.ChangeEvent<HTMLInputElement>) {
-    const list = Array.from(event.target.files ?? []);
-    event.target.value = "";
-    if (list.length === 0) return;
-    if (list.length > 1) {
-      setError("Choose one file: a photo or a PDF.");
-      return;
-    }
-    setError(null);
-    const result = await pickFile(list[0]);
-    if (!mounted.current) return;
-    if (result.ok) setPicked(result.picked);
-    else setError(result.error);
-  }
-
-  async function upload() {
-    if (!picked) return;
-    setBusy(true);
-    setError(null);
-    const result = await postAcknowledgement(studentId, recordId, session, picked);
-    if (!mounted.current) return;
-    setBusy(false);
-    if (!result.ok) {
-      setError(result.error);
-      return;
-    }
-    setPicked(null);
-    onChange(result.acknowledgement);
-  }
-
-  async function remove() {
-    if (!acknowledgement) return;
-    setBusy(true);
-    setError(null);
-    const result = await deleteAcknowledgement(studentId, recordId, acknowledgement.id);
-    if (!mounted.current) return;
-    setBusy(false);
-    if (!result.ok) {
-      setError(result.error);
-      return;
-    }
-    setConfirmRemove(false);
-    onChange(null);
-  }
-
-  return {
-    picked,
-    setPicked,
-    busy,
-    confirmRemove,
-    setConfirmRemove,
-    error,
-    onPick,
-    upload,
-    remove,
-  };
+  return useAcknowledgementSlotControls({
+    performUpload: async (picked) => {
+      const result = await postAcknowledgement(studentId, recordId, session, picked);
+      if (!result.ok) return result;
+      onChange(result.acknowledgement);
+      return { ok: true };
+    },
+    performRemove: async () => {
+      if (!acknowledgement) return { ok: true };
+      const result = await deleteAcknowledgement(studentId, recordId, acknowledgement.id);
+      if (!result.ok) return result;
+      onChange(null);
+      return { ok: true };
+    },
+  });
 }
 
 /**
@@ -378,7 +269,7 @@ export function ExamAcknowledgementSlot({
       <input
         ref={inputRef}
         type="file"
-        accept={ACCEPT}
+        accept={ACK_FILE_ACCEPT}
         className="hidden"
         onChange={(event) => void onPick(event)}
         aria-label={`Choose ${targetLabel} file`}

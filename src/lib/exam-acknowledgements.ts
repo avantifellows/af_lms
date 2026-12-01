@@ -99,6 +99,19 @@ export function parseAcknowledgementSession(
   return { ok: true, session };
 }
 
+/** Parse a stored `lms_student_documents.pages` JSON value, stripping S3 keys. */
+export function parseAcknowledgementPages(raw: unknown): ExamAcknowledgementPage[] {
+  const list = typeof raw === "string" ? (JSON.parse(raw) as unknown) : raw;
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((page) => ({
+      page_number: Number((page as Record<string, unknown>)?.page_number),
+      mime_type: String((page as Record<string, unknown>)?.mime_type ?? ""),
+    }))
+    .filter((page) => Number.isInteger(page.page_number) && page.page_number > 0)
+    .sort((a, b) => a.page_number - b.page_number);
+}
+
 /**
  * Mirrors the DB Service retirement rule for edits to a stored registration:
  * - changing a set `exam_year` to another year or null retires all acknowledgements

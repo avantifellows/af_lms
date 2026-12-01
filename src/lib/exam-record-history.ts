@@ -13,6 +13,7 @@ export { EXAM_RECORD_HISTORY_LIMIT };
 
 interface HistoryRow {
   id: string | number;
+  student_id?: string | number;
   student_exam_record_id: string | number;
   action: string;
   source: string | null;
@@ -33,6 +34,12 @@ export interface ExamRecordHistoryResult {
    * False when `student_exam_record_history` could not be read (e.g. db-service#889
    * migration not deployed yet). The caller still loads registrations and hides history.
    */
+  available: boolean;
+}
+
+export interface BatchExamRecordHistoryResult {
+  byStudent: Map<number, { entries: ExamRecordHistoryEntry[]; truncated: boolean }>;
+  examNamesById: Record<number, string>;
   available: boolean;
 }
 
@@ -68,40 +75,9 @@ function extractExamIds(changes: Record<string, unknown>): number[] {
   return ids;
 }
 
-/**
- * Read a Student's exam registration & acknowledgement history directly from
- * Postgres, newest first, including rows for deleted registrations.
- */
-export async function listExamRecordHistory(
-  studentId: number,
-  limit: number = EXAM_RECORD_HISTORY_LIMIT,
-): Promise<{
-  entries: ExamRecordHistoryEntry[];
-  examNamesById: Record<number, string>;
-  truncated: boolean;
-}> {
-  const allRows = await query<HistoryRow>(
-    `SELECT h.id,
-            h.student_exam_record_id,
-            h.action,
-            h.source,
-            h.actor_email,
-            h.changes,
-            h.document_id,
-            h.inserted_at AT TIME ZONE 'UTC' AS inserted_at,
-            e.name AS live_exam_name
-     FROM student_exam_record_history h
-     LEFT JOIN student_exam_record ser ON ser.id = h.student_exam_record_id
-     LEFT JOIN exam e ON e.id = ser.exam_id
-     WHERE h.student_id = $1
-     ORDER BY h.id DESC
-     LIMIT $2`,
-    [studentId, limit + 1],
-  );
-
-  const truncated = allRows.length > limit;
-  const rows = truncated ? allRows.slice(0, limit) : allRows;
-
+async function resolveExamNamesAndEntries(
+  rows: HistoryRow[],
+): Promise<{ entries: ExamRecordHistoryEntry[]; examNamesById: Record<number, string> }> {
   const parsedChanges = rows.map((row) => parseChanges(row.changes));
 
   // Collect every exam_id mentioned in `changes` so deleted registrations and
@@ -151,6 +127,43 @@ export async function listExamRecordHistory(
     };
   });
 
+  return { entries, examNamesById };
+}
+
+/**
+ * Read a Student's exam registration & acknowledgement history directly from
+ * Postgres, newest first, including rows for deleted registrations.
+ */
+export async function listExamRecordHistory(
+  studentId: number,
+  limit: number = EXAM_RECORD_HISTORY_LIMIT,
+): Promise<{
+  entries: ExamRecordHistoryEntry[];
+  examNamesById: Record<number, string>;
+  truncated: boolean;
+}> {
+  const allRows = await query<HistoryRow>(
+    `SELECT h.id,
+            h.student_exam_record_id,
+            h.action,
+            h.source,
+            h.actor_email,
+            h.changes,
+            h.document_id,
+            h.inserted_at AT TIME ZONE 'UTC' AS inserted_at,
+            e.name AS live_exam_name
+     FROM student_exam_record_history h
+     LEFT JOIN student_exam_record ser ON ser.id = h.student_exam_record_id
+     LEFT JOIN exam e ON e.id = ser.exam_id
+     WHERE h.student_id = $1
+     ORDER BY h.id DESC
+     LIMIT $2`,
+    [studentId, limit + 1],
+  );
+
+  const truncated = allRows.length > limit;
+  const rows = truncated ? allRows.slice(0, limit) : allRows;
+  const { entries, examNamesById } = await resolveExamNamesAndEntries(rows);
   return { entries, examNamesById, truncated };
 }
 
@@ -172,5 +185,89 @@ export async function tryListExamRecordHistory(
       error instanceof Error ? error.message : error,
     );
     return { entries: [], examNamesById: {}, truncated: false, available: false };
+  }
+}
+
+/**
+ * Batched fail-soft history read for a list of Students (one query + one exam
+ * name lookup), capped at `limit` newest-first entries per Student. Used by
+ * the Blended Learning JEE Form tab so listing a Mentor's or admin's Mentees
+ * never fans out per Student.
+ */
+export async function tryListExamRecordHistoryForStudents(
+  studentIds: number[],
+  limit: number = EXAM_RECORD_HISTORY_LIMIT,
+): Promise<BatchExamRecordHistoryResult> {
+  const byStudent = new Map<number, { entries: ExamRecordHistoryEntry[]; truncated: boolean }>();
+  if (studentIds.length === 0) return { byStudent, examNamesById: {}, available: true };
+
+  try {
+    const allRows = await query<HistoryRow>(
+      `SELECT ranked.id,
+              ranked.student_id,
+              ranked.student_exam_record_id,
+              ranked.action,
+              ranked.source,
+              ranked.actor_email,
+              ranked.changes,
+              ranked.document_id,
+              ranked.inserted_at,
+              ranked.live_exam_name
+       FROM (
+         SELECT h.id,
+                h.student_id,
+                h.student_exam_record_id,
+                h.action,
+                h.source,
+                h.actor_email,
+                h.changes,
+                h.document_id,
+                h.inserted_at AT TIME ZONE 'UTC' AS inserted_at,
+                e.name AS live_exam_name,
+                row_number() OVER (PARTITION BY h.student_id ORDER BY h.id DESC) AS newest
+         FROM student_exam_record_history h
+         LEFT JOIN student_exam_record ser ON ser.id = h.student_exam_record_id
+         LEFT JOIN exam e ON e.id = ser.exam_id
+         WHERE h.student_id = ANY($1::bigint[])
+       ) ranked
+       WHERE ranked.newest <= $2
+       ORDER BY ranked.student_id, ranked.id DESC`,
+      [studentIds, limit + 1],
+    );
+
+    const rowsByStudent = new Map<number, HistoryRow[]>();
+    for (const row of allRows) {
+      const sid = toNumber(row.student_id ?? 0);
+      const list = rowsByStudent.get(sid) ?? [];
+      list.push(row);
+      rowsByStudent.set(sid, list);
+    }
+
+    const keptRows: HistoryRow[] = [];
+    const truncatedStudents = new Set<number>();
+    for (const [sid, list] of rowsByStudent) {
+      if (list.length > limit) {
+        truncatedStudents.add(sid);
+        keptRows.push(...list.slice(0, limit));
+      } else {
+        keptRows.push(...list);
+      }
+    }
+
+    const { entries, examNamesById } = await resolveExamNamesAndEntries(keptRows);
+    for (let i = 0; i < keptRows.length; i += 1) {
+      const sid = toNumber(keptRows[i].student_id ?? 0);
+      const bucket = byStudent.get(sid) ?? { entries: [], truncated: truncatedStudents.has(sid) };
+      bucket.entries.push(entries[i]);
+      byStudent.set(sid, bucket);
+    }
+
+    return { byStudent, examNamesById, available: true };
+  } catch (error) {
+    console.error(
+      "Failed to load exam record history:",
+      error instanceof Error ? error.message : error,
+    );
+    return { byStudent: new Map(), examNamesById: {}, available: false };
   }
 }

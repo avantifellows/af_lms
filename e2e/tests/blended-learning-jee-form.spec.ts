@@ -217,6 +217,20 @@ async function jeeRecords(studentId: number) {
   });
 }
 
+// History rows written by the DB Service for a Student's exam registrations.
+async function examHistory(studentId: number) {
+  return withPool(async (pool) => {
+    const result = await pool.query<{ action: string; source: string | null; actor_email: string | null }>(
+      `SELECT action, source, actor_email
+       FROM student_exam_record_history
+       WHERE student_id = $1
+       ORDER BY id`,
+      [studentId]
+    );
+    return result.rows;
+  });
+}
+
 // Change the Student's JEE Mains 2027 application number directly, as an
 // Exams tab edit would.
 async function setJeeRecordNumber(studentId: number, applicationNumber: string) {
@@ -372,7 +386,7 @@ test.describe("Blended Learning JEE Form tab — Mentor, desktop", () => {
     const open = row(page, mentee);
     await open.getByRole("radio", { name: "Filled", exact: true }).check();
     await expect(open.getByText(/Saving ticks the student's “JEE Form Filling \(Reminder\)” action item/)).toBeVisible();
-    await expect(open.getByLabel(/Confirmation page/)).toHaveAttribute("type", "file");
+    await expect(open.getByText("Save the form with a session ticked to upload its confirmation page.")).toBeVisible();
     await expect(open.getByLabel(PASSWORD_LABEL)).toHaveAttribute("type", "password");
     // Session 1 / Session 2, as on the Exams tab, none ticked yet (the record has none).
     const sessions = open.getByRole("group", { name: SESSIONS });
@@ -425,7 +439,8 @@ test.describe("Blended Learning JEE Form tab — Mentor, desktop", () => {
     await expect(rowToggle(page, mentee)).toContainText("Sessions 1, 2");
     await expect(open.getByText(SESSIONS, { exact: true })).toBeVisible();
     await expect(open.getByText("Session 1, Session 2")).toBeVisible();
-    await expect(open.getByText("Not uploaded")).toBeVisible();
+    await expect(open.getByTestId("jee-ack-slot-1")).toContainText("Not uploaded");
+    await expect(open.getByTestId("jee-ack-slot-2")).toContainText("Not uploaded");
     await expect(open.getByText(JEE_REMINDER_TEXT)).toHaveClass(/line-through/);
     await expect(open.getByText("Done")).toBeVisible();
     await open.getByText("Earlier updates (1)").click();
@@ -445,7 +460,14 @@ test.describe("Blended Learning JEE Form tab — Mentor, desktop", () => {
         sessions_applied: [1, 2],
         application_password: null,
         application_password_ciphertext: expect.any(String),
+        history_source: "bl_jee_form",
+        history_actor_email: BLENDED_MENTOR_C.email,
       },
+    });
+    expect(await examHistory(studentId)).toContainEqual({
+      action: "created",
+      source: "bl_jee_form",
+      actor_email: BLENDED_MENTOR_C.email,
     });
     expect(created.body?.application_password_ciphertext).not.toContain(MENTOR_PASSWORD);
     expect(await kmsCalls()).toEqual(["TrentService.Encrypt"]);
@@ -551,15 +573,22 @@ test.describe("Blended Learning JEE Form tab — Mentor, desktop", () => {
     await open.getByRole("button", { name: "Save" }).click();
     expect((await response).status()).toBe(201);
     await expect(open.getByRole("status")).toHaveText("Saved");
-    await expect(open.getByText("Session 2", { exact: true })).toBeVisible();
+    await expect(open.getByRole("definition").filter({ hasText: /^Session 2$/ })).toBeVisible();
+    await expect(open.getByTestId("jee-ack-slot-2")).toContainText("Not uploaded");
+    await expect(open.getByTestId("jee-ack-slot-1")).toHaveCount(0);
     await expect(rowToggle(page, mentee)).toContainText("Session 2");
 
-    // Only the number and the sessions go out; no password key, nothing encrypted.
+    // Only the number, sessions, and history metadata go out; no password key, nothing encrypted.
     expect(await stubRequests()).toEqual([
       {
         method: "PATCH",
         path: `/api/student-exam-record/${record.id}`,
-        body: { application_number: "E2E-JEE-0001", sessions_applied: [2] },
+        body: {
+          application_number: "E2E-JEE-0001",
+          sessions_applied: [2],
+          history_source: "bl_jee_form",
+          history_actor_email: BLENDED_MENTOR_C.email,
+        },
       },
     ]);
     expect(await kmsCalls()).toEqual([]);
@@ -633,11 +662,12 @@ test.describe("Blended Learning JEE Form tab — Mentor, desktop", () => {
     await expect(change).toHaveAttribute("title", "View only");
 
     // The server refuses an admin's save too, with or without a new password.
-    for (const multipart of [
+    const adminPayloads: Record<string, string>[] = [
       { status: "filled", applicationNumber: "E2E-JEE-0009", password: ADMIN_PASSWORD },
       { status: "filled", applicationNumber: "E2E-JEE-0001" },
       { status: "not_filled", reasons: "not_aware" },
-    ]) {
+    ];
+    for (const multipart of adminPayloads) {
       const res = await page.request.post(jeeFormUrl(mentee), { multipart });
       expect(res.status()).toBe(403);
     }
@@ -792,7 +822,8 @@ test.describe("Blended Learning JEE Form tab — Mentor, phone 390", () => {
     expect(saved.status()).toBe(201);
     const savedText = await saved.text();
     for (const secret of [JEE_EXISTING_RECORD.password, PHONE_PASSWORD]) expect(savedText).not.toContain(secret);
-    expect(savedText).not.toMatch(/application_password|ciphertext/i);
+    // History entries carry only the redacted marker `"application_password":"changed"`, never a password or ciphertext.
+    expect(savedText.replaceAll('"application_password":"changed"', "")).not.toMatch(/application_password|ciphertext/i);
     expect((await saved.json()).form.passwordSaved).toBe(true);
     await expect(rowToggle(page, mentee)).toContainText(PHONE_NUMBER);
     await expect(rowToggle(page, mentee)).not.toContainText(JEE_EXISTING_RECORD.applicationNumber);
@@ -807,6 +838,8 @@ test.describe("Blended Learning JEE Form tab — Mentor, phone 390", () => {
           sessions_applied: [2],
           application_password: null,
           application_password_ciphertext: expect.any(String),
+          history_source: "bl_jee_form",
+          history_actor_email: BLENDED_MENTOR_C.email,
         },
       },
     ]);
