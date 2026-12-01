@@ -22,12 +22,13 @@ import {
   type NvsBreakdownSubject,
   type NvsPaperBreakdown,
   type NvsSheet,
+  subjectLabel,
 } from "@/lib/nvs-performance-rules";
 
 type Row = NvsBreakdownSubject | NvsBreakdownChapter;
 
 const isChapter = (row: Row): row is NvsBreakdownChapter => "chapter" in row;
-const nameOf = (row: Row) => (isChapter(row) ? row.chapter : row.subject);
+const nameOf = (row: Row) => (isChapter(row) ? row.chapter : subjectLabel(row.subject));
 const chapterKey = (chapter: NvsBreakdownChapter) => `${chapter.subject}|${chapter.chapter}`;
 
 /** Sorts priorities High → Medium → Low first; anything else after them. */
@@ -107,7 +108,7 @@ function ChaptersToFocusOn({
         ) : (
           focus.subjects.map((group) => (
             <div key={group.subject} className="space-y-2">
-              <h5 className="text-xs font-semibold uppercase tracking-wide text-text-muted">{group.subject}</h5>
+              <h5 className="text-xs font-semibold uppercase tracking-wide text-text-muted">{subjectLabel(group.subject)}</h5>
               <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                 {group.chapters.map((chapter) => (
                   <li key={chapter.chapter}>
@@ -248,13 +249,13 @@ export default function PaperBreakdown({
     const rows = [
       <tr key={`subject-${subject.subject}`} className="border-b border-border bg-bg-subtle">
         <th scope="row" className="py-2 pr-3 text-left font-semibold text-text-primary">
-          {toggleButton(subject.subject, open, () => setClosedSubjects((current) => toggle(current, subject.subject)))}
+          {toggleButton(subjectLabel(subject.subject), open, () => setClosedSubjects((current) => toggle(current, subject.subject)))}
         </th>
         {valueCells(subject)}
       </tr>,
     ];
     if (!open) return rows;
-    if (!breakdown.chapterLevel) return [...rows, questionsRow(subject.subject, `Questions · ${subject.subject}`, subject.questions)];
+    if (!breakdown.chapterLevel) return [...rows, questionsRow(subject.subject, `Questions · ${subjectLabel(subject.subject)}`, subject.questions)];
     for (const chapter of subject.chapters) {
       const key = chapterKey(chapter);
       const chapterOpen = openChapters.has(key);

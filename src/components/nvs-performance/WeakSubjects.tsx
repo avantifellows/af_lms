@@ -37,6 +37,7 @@ import {
   type NvsWeakSubjectFilters,
   type NvsWeakSubjectRow,
   type NvsWeakSubjectView,
+  subjectLabel,
 } from "@/lib/nvs-performance-rules";
 import type { NvsComparisonScope, NvsPerformanceResponse } from "@/types/nvs-performance";
 
@@ -99,7 +100,7 @@ function columnsFor(months: string[], firstOfGroup: ReadonlySet<string>, groups:
       cell: (row) => (firstOfGroup.has(row.key) ? row.seriesLabel : null),
       className: "whitespace-nowrap",
     },
-    { key: "subject", header: "Subject", rowHeader: true, sortValue: (row) => row.subject, cell: (row) => row.subject },
+    { key: "subject", header: "Subject", rowHeader: true, sortValue: (row) => subjectLabel(row.subject), cell: (row) => subjectLabel(row.subject) },
     ...months.map(
       (month, index): SortableColumn<NvsWeakSubjectRow> => ({
         key: `month-${month}`,
@@ -123,7 +124,7 @@ function WeakSubjectCard({ row, months, groups }: { row: NvsWeakSubjectRow; mont
   return (
     <>
       <div className="text-sm font-medium text-text-primary">
-        {row.subject} <span className="font-normal text-text-muted">· {row.seriesLabel}</span>
+        {subjectLabel(row.subject)} <span className="font-normal text-text-muted">· {row.seriesLabel}</span>
       </div>
       <dl className="grid grid-cols-3 gap-x-3 gap-y-1 text-xs text-text-secondary">
         {months.map((month, index) => (
@@ -218,7 +219,7 @@ function Filters({
           name: "subject",
           label: "Subject",
           value: filters.subject,
-          options: options.subjects.map((subject) => ({ value: subject, label: subject })),
+          options: options.subjects.map((subject) => ({ value: subject, label: subjectLabel(subject) })),
           onChange: (subject) => onChange({ ...filters, subject }),
         },
         paperField(filters.seriesKey, options.papers, (seriesKey) => onChange({ ...filters, seriesKey })),

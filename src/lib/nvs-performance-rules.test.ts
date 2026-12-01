@@ -28,6 +28,7 @@ import {
   studentSheetNames,
   studentSheets,
   studentSubjectRows,
+  subjectLabel,
   studentFilterOptions,
   studentTabCounts,
   teacherSheets,
@@ -179,6 +180,24 @@ describe("marksText", () => {
     expect(marksText(90, 0)).toBe("90");
     expect(marksText(90, null)).toBe("90");
     expect(marksText(null, 300)).toBe("—");
+  });
+});
+
+describe("subjectLabel (#553 browser check 3)", () => {
+  it("puts a space where a lower-case letter meets an upper-case one", () => {
+    expect(subjectLabel("QuantitativeAptitude")).toBe("Quantitative Aptitude");
+    expect(subjectLabel("LogicalReasoning")).toBe("Logical Reasoning");
+    expect(subjectLabel("CurrentAffair")).toBe("Current Affair");
+    expect(subjectLabel("BusinessEco")).toBe("Business Eco");
+    expect(subjectLabel("GeneralAbility")).toBe("General Ability");
+    expect(subjectLabel("LegalReasoning")).toBe("Legal Reasoning");
+  });
+
+  it("leaves acronyms and names already spaced or in one word as they are", () => {
+    expect(subjectLabel("GK")).toBe("GK");
+    expect(subjectLabel("General Knowledge")).toBe("General Knowledge");
+    expect(subjectLabel("Physics")).toBe("Physics");
+    expect(subjectLabel("Maths")).toBe("Maths");
   });
 });
 
@@ -2040,6 +2059,13 @@ describe("Subjects weak again and again (PF-G1–PF-G3, PF-G5)", () => {
   });
 
   describe("weakSubjectSheet (the download, PF-G5)", () => {
+    it("writes run-together subject names with spaces (display only)", () => {
+      const table = weakSubjects(WEAK, "all");
+      const renamed = table.rows.slice(0, 1).map((row) => ({ ...row, subject: "LogicalReasoning" }));
+
+      expect(weakSubjectSheet(table.months, renamed).rows[0][1]).toBe("Logical Reasoning");
+    });
+
     it("is one sheet of the rows given (as filtered and sorted on screen, every row), figures as shown", () => {
       const table = weakSubjects(WEAK, "all");
       const onScreen = weakSubjectsShown(table.rows, "all", { subject: "Physics", seriesKey: "all" });

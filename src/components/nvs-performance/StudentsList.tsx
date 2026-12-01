@@ -53,6 +53,7 @@ import {
   type NvsStudentsPlacement,
   type NvsStudentSubjectRow,
   type NvsStudentTab,
+  subjectLabel,
 } from "@/lib/nvs-performance-rules";
 import type { NvsMonthResponse, NvsPerformanceResponse } from "@/types/nvs-performance";
 
@@ -236,10 +237,10 @@ function StudentsTable({
   const subjectName = (row: NvsStudentRow, subject: NvsStudentSubjectRow) =>
     subject.chapters.length > 0 ? (
       <Toggle open={openSubjects.has(subjectKey(row, subject))} onClick={() => setOpenSubjects((current) => toggled(current, subjectKey(row, subject)))}>
-        {subject.name}
+        {subjectLabel(subject.name)}
       </Toggle>
     ) : (
-      subject.name
+      subjectLabel(subject.name)
     );
 
   const partRow = (key: string, part: NvsStudentPartRow, name: ReactNode, indent: string) => (

@@ -55,6 +55,7 @@ import {
   type NvsYearStudentSubjectCell,
   type NvsYearStudentSubjectRow,
   type NvsYearStudentView,
+  subjectLabel,
 } from "@/lib/nvs-performance-rules";
 import type { NvsPerformanceResponse } from "@/types/nvs-performance";
 
@@ -146,7 +147,7 @@ function columnsFor(
 function SubjectCard({ subject, months }: { subject: NvsYearStudentSubjectRow; months: string[] }) {
   return (
     <div className="space-y-1 border-l-2 border-border pl-2">
-      <div className="text-xs font-medium text-text-primary">{subject.subject}</div>
+      <div className="text-xs font-medium text-text-primary">{subjectLabel(subject.subject)}</div>
       <dl className="grid grid-cols-3 gap-x-3 gap-y-1 text-xs text-text-secondary">
         {months.map((month, index) => (
           <div key={month} className="flex justify-between gap-2">
@@ -250,7 +251,7 @@ function YearStudentsTable({
       <Fragment key={`${row.key}|${subject.subject}`}>
         <tr className="border-b border-border bg-bg-subtle">
           <th scope="row" className="py-2 pl-5 pr-3 text-left font-medium text-text-primary">
-            {subject.subject}
+            {subjectLabel(subject.subject)}
           </th>
           {/* Grade · Exam, Paper and Direction are the student's. */}
           <td className="py-2 pr-3" />

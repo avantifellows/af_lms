@@ -35,6 +35,7 @@ import {
   type NvsStudentReport,
   type NvsStudentReportSitting,
   type NvsStudentReportSubjectRow,
+  subjectLabel,
 } from "@/lib/nvs-performance-rules";
 
 const RED = "font-semibold text-danger";
@@ -295,7 +296,7 @@ function SubjectsTable({ months, subjects }: { months: string[]; subjects: NvsSt
             {subjects.map((subject) => (
               <li key={subject.subject}>
                 <Card elevation="sm" className="space-y-1 p-3">
-                  <p className="text-sm font-bold text-text-primary">{subject.subject}</p>
+                  <p className="text-sm font-bold text-text-primary">{subjectLabel(subject.subject)}</p>
                   <dl className="grid grid-cols-3 gap-x-3 gap-y-1 text-xs text-text-secondary">
                     {subject.cells.map((cell) => (
                       <div key={cell.month} className="flex justify-between gap-2">
@@ -328,7 +329,7 @@ function SubjectsTable({ months, subjects }: { months: string[]; subjects: NvsSt
                 {subjects.map((subject) => (
                   <tr key={subject.subject} className="border-b border-border last:border-0">
                     <th scope="row" className="py-2 pr-3 text-left font-medium text-text-primary">
-                      {subject.subject}
+                      {subjectLabel(subject.subject)}
                     </th>
                     {subject.cells.map((cell) => (
                       <td key={cell.month} className="py-2 pr-3 font-mono text-text-primary">

@@ -1374,7 +1374,7 @@ export function teacherSheets(breakdown: NvsPaperBreakdown): NvsSheet[] {
   const subjects: NvsSheet = {
     name: "Subjects",
     header: ["Subject", ...FIGURE_HEADER],
-    rows: breakdown.subjects.map((subject) => [subject.subject, ...figures(subject)]),
+    rows: breakdown.subjects.map((subject) => [subjectLabel(subject.subject), ...figures(subject)]),
   };
 
   if (!chapterLevel) {
@@ -1384,8 +1384,8 @@ export function teacherSheets(breakdown: NvsPaperBreakdown): NvsSheet[] {
         name: "Subjects + questions",
         header: ["Subject", "Question", ...FIGURE_HEADER, ...countHeader],
         rows: breakdown.subjects.flatMap((subject) => [
-          [subject.subject, "", ...figures(subject), ...noCounts],
-          ...subject.questions.map((q) => [subject.subject, questionText(q), ...blankFigures, ...counts(q)]),
+          [subjectLabel(subject.subject), "", ...figures(subject), ...noCounts],
+          ...subject.questions.map((q) => [subjectLabel(subject.subject), questionText(q), ...blankFigures, ...counts(q)]),
         ]),
       },
     ];
@@ -1397,18 +1397,18 @@ export function teacherSheets(breakdown: NvsPaperBreakdown): NvsSheet[] {
       name: "Subjects + chapters",
       header: ["Subject", "Chapter", ...FIGURE_HEADER, ...tagHeader],
       rows: breakdown.subjects.flatMap((subject) => [
-        [subject.subject, "", ...figures(subject), ...tags(null)],
-        ...subject.chapters.map((chapter) => [subject.subject, chapter.chapter, ...figures(chapter), ...tags(chapter)]),
+        [subjectLabel(subject.subject), "", ...figures(subject), ...tags(null)],
+        ...subject.chapters.map((chapter) => [subjectLabel(subject.subject), chapter.chapter, ...figures(chapter), ...tags(chapter)]),
       ]),
     },
     {
       name: "Subjects + chapters + questions",
       header: ["Subject", "Chapter", "Question", ...FIGURE_HEADER, ...tagHeader, ...countHeader],
       rows: breakdown.subjects.flatMap((subject) => [
-        [subject.subject, "", "", ...figures(subject), ...tags(null), ...noCounts],
+        [subjectLabel(subject.subject), "", "", ...figures(subject), ...tags(null), ...noCounts],
         ...subject.chapters.flatMap((chapter) => [
-          [subject.subject, chapter.chapter, "", ...figures(chapter), ...tags(chapter), ...noCounts],
-          ...chapter.questions.map((q) => [subject.subject, chapter.chapter, questionText(q), ...blankFigures, ...tags(null), ...counts(q)]),
+          [subjectLabel(subject.subject), chapter.chapter, "", ...figures(chapter), ...tags(chapter), ...noCounts],
+          ...chapter.questions.map((q) => [subjectLabel(subject.subject), chapter.chapter, questionText(q), ...blankFigures, ...tags(null), ...counts(q)]),
         ]),
       ]),
     },
@@ -1487,7 +1487,7 @@ export function studentSheets(
       header: [...whoHeader, "Subject", ...figuresHeader],
       rows: opened.flatMap(({ row, subjects }) => [
         studentLine(row, 1),
-        ...subjects.map((subject) => [...who(row), subject.name, ...figures(subject, "")]),
+        ...subjects.map((subject) => [...who(row), subjectLabel(subject.name), ...figures(subject, "")]),
       ]),
     },
   ];
@@ -1498,12 +1498,23 @@ export function studentSheets(
     rows: opened.flatMap(({ row, subjects }) => [
       studentLine(row, 2),
       ...subjects.flatMap((subject) => [
-        [...who(row), subject.name, "", ...figures(subject, "")],
-        ...subject.chapters.map((chapter) => [...who(row), subject.name, chapter.name, ...figures(chapter, "")]),
+        [...who(row), subjectLabel(subject.name), "", ...figures(subject, "")],
+        ...subject.chapters.map((chapter) => [...who(row), subjectLabel(subject.name), chapter.name, ...figures(chapter, "")]),
       ]),
     ]),
   });
   return sheets;
+}
+
+/**
+ * A subject name as shown, on screen and in every download: the warehouse's
+ * run-together names get a space where a lower-case letter meets an upper-case
+ * one ("QuantitativeAptitude" → "Quantitative Aptitude"); acronyms ("GK") and
+ * names already spaced stay as they are. Display only: subjects are matched,
+ * merged and keyed on the raw name.
+ */
+export function subjectLabel(subject: string): string {
+  return subject.replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2");
 }
 
 /** A share as a whole percentage ("26%"); negatives with a minus sign ("−1%"); a rounded −0 is "0%"; none is "—". */
@@ -1740,7 +1751,7 @@ export function weakSubjectSheet(months: string[], rows: NvsWeakSubjectRow[]): N
     header: ["Grade · Paper", "Subject", ...months.map(shortMonthName), "Last 3 sittings", "Weak again and again"],
     rows: rows.map((row) => [
       row.seriesLabel,
-      row.subject,
+      subjectLabel(row.subject),
       ...row.cells.map((cell) => percentText(cell.score)),
       weakSubjectVerdict(row),
       row.weak ? "Yes" : "No",
@@ -2029,7 +2040,7 @@ export function yearStudentSheets(
       header: [...whoHeader, "Subject", "Direction", ...monthHeader, "Follow-up"],
       rows: rows.flatMap((row) => [
         [...who(row), "", directionText(row.direction), ...cells(row.cells), followUpText(row)],
-        ...yearStudentSubjectRows(data, row).map((subject) => [...who(row), subject.subject, "", ...cells(subject.cells), ""]),
+        ...yearStudentSubjectRows(data, row).map((subject) => [...who(row), subjectLabel(subject.subject), "", ...cells(subject.cells), ""]),
       ]),
     },
   ];

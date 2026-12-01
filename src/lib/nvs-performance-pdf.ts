@@ -23,6 +23,7 @@ import {
   type NvsReportFigureSpec,
   type NvsStudentReport,
   type NvsStudentReportSitting,
+  subjectLabel,
 } from "@/lib/nvs-performance-rules";
 
 type AutoTable = (typeof import("jspdf-autotable"))["autoTable"];
@@ -219,7 +220,7 @@ function subjectsTable(doc: JsPdf, autoTable: AutoTable, report: NvsStudentRepor
     headStyles: HEAD_STYLES,
     head: [["Subject", ...report.sittings.map((sitting) => shortMonthName(sitting.month))]],
     body: report.subjects.map((subject) => [
-      subject.subject,
+      subjectLabel(subject.subject),
       ...subject.cells.map((cell) => pdfText(cell.state === "score" ? `${yearCellText(cell)}\n${changeText(cell.change)}` : yearCellText(cell))),
     ]),
     columnStyles: { 0: { fontStyle: "bold" } },

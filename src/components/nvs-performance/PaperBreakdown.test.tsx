@@ -127,6 +127,25 @@ describe("PaperBreakdown", () => {
     expect(screen.getByRole("table", { name: "Questions · English" })).toBeInTheDocument();
   });
 
+  it("shows a run-together warehouse subject name with spaces, on screen and in the download (#553 browser check 3)", async () => {
+    const detail: NvsMonthResponse = {
+      month: "2026-11",
+      chapters: [],
+      questions: [question(CLAT.key, "QuantitativeAptitude", null, 1, 1), question(CLAT.key, "GK", null, 2, 0)],
+    };
+    const onDownload = vi.fn<(sheets: NvsSheet[]) => Promise<void>>(async () => {});
+    render(<PaperBreakdown breakdown={paperBreakdown({ papers: [CLAT], results: [] }, detail, CLAT.key)} onDownload={onDownload} />);
+
+    expect(within(table()).getByRole("button", { name: /^Quantitative Aptitude/ })).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Questions · Quantitative Aptitude" })).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Questions · GK" })).toBeInTheDocument();
+    expect(screen.queryByText("QuantitativeAptitude")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Download for teachers" }));
+    const [subjects] = onDownload.mock.calls[0][0];
+    expect(subjects.rows.map((row) => row[0])).toEqual(expect.arrayContaining(["Quantitative Aptitude", "GK"]));
+  });
+
   it("names the sheets beside Download for teachers and hands them over on click", async () => {
     const onDownload = vi.fn<(sheets: NvsSheet[]) => Promise<void>>(async () => {});
     renderJee(onDownload);
