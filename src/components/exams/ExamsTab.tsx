@@ -2,9 +2,20 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, FormSection } from "@/components/ui";
+import { ExamAcknowledgementSlot } from "@/components/exams/ExamAcknowledgementSlot";
+import { ExamRecordHistorySection } from "@/components/exams/ExamRecordHistorySection";
+import {
+  acknowledgementLabel,
+  acknowledgementSlots,
+  willRetireAllAcknowledgements,
+  type ExamAcknowledgement,
+} from "@/lib/exam-acknowledgements";
+import type { ExamRecordHistoryEntry } from "@/lib/exam-record-history-format";
 import {
   MASKED_PASSWORD,
+  defaultExamYear,
   examSessionsFor,
+  examYearOptions,
   requiredExamNamesForBoardStream,
   type ExamOption,
   type StudentExamRecord,
@@ -23,7 +34,12 @@ interface ExamRow {
   recordId: number | null;
   examId: number;
   examName: string;
+  examYear: number | null;
+  /** The year as stored: used to tell NULL → year (keeps files) from set → changed (retires files). */
+  savedExamYear: number | null;
   applicationNumber: string;
+  /** The application number as stored: a real change retires acknowledgements. */
+  savedApplicationNumber: string;
   /** A password is stored. The tab never holds it unless the user reveals it. */
   hasStoredPassword: boolean;
   /** A new password being typed; null while the stored one (or none) is kept. */
@@ -31,6 +47,10 @@ interface ExamRow {
   /** The stored password is removed on save. */
   clearPassword: boolean;
   sessionsApplied: number[];
+  /** The sittings as stored: acknowledgement slots follow these, not unsaved ticks. */
+  savedSessions: number[];
+  /** Current exam acknowledgements of the stored registration. */
+  acknowledgements: ExamAcknowledgement[];
 }
 
 function emptyRow(exam: ExamOption): ExamRow {
@@ -38,11 +58,16 @@ function emptyRow(exam: ExamOption): ExamRow {
     recordId: null,
     examId: exam.id,
     examName: exam.name,
+    examYear: defaultExamYear(),
+    savedExamYear: null,
     applicationNumber: "",
+    savedApplicationNumber: "",
     hasStoredPassword: false,
     newPassword: "",
     clearPassword: false,
     sessionsApplied: [],
+    savedSessions: [],
+    acknowledgements: [],
   };
 }
 
@@ -52,16 +77,54 @@ const labelClassName = "block text-sm font-medium text-text-secondary";
 const errorClassName = "mt-1 text-xs text-danger";
 
 function toRow(record: StudentExamRecord): ExamRow {
+  const year = record.exam_year ?? null;
+  const appNum = record.application_number ?? "";
   return {
     recordId: record.id,
     examId: record.exam_id,
     examName: record.exam_name,
-    applicationNumber: record.application_number ?? "",
+    examYear: year,
+    savedExamYear: year,
+    applicationNumber: appNum,
+    savedApplicationNumber: appNum,
     hasStoredPassword: record.has_password,
     newPassword: record.has_password ? null : "",
     clearPassword: false,
     sessionsApplied: record.sessions_applied ?? [],
+    savedSessions: record.sessions_applied ?? [],
+    acknowledgements: record.acknowledgements ?? [],
   };
+}
+
+function retiredLabel(row: ExamRow, ack: ExamAcknowledgement): string {
+  return `${row.examName} ${acknowledgementLabel(ack.exam_session).toLowerCase()}`;
+}
+
+/**
+ * The acknowledgements a save would retire: every one of a registration being
+ * removed, every one of a registration whose set exam year or application
+ * number really changed, and those whose session is being unticked. The DB
+ * Service retires them; this only lets the tab say so before Save.
+ */
+function acknowledgementsRetiredBySave(rows: ExamRow[], removed: ExamRow[]): string[] {
+  const lines = removed.flatMap((row) => row.acknowledgements.map((ack) => retiredLabel(row, ack)));
+  for (const row of rows) {
+    if (row.recordId === null || row.acknowledgements.length === 0) continue;
+    if (
+      willRetireAllAcknowledgements(
+        { examYear: row.savedExamYear, applicationNumber: row.savedApplicationNumber },
+        { examYear: row.examYear, applicationNumber: row.applicationNumber },
+      )
+    ) {
+      for (const ack of row.acknowledgements) lines.push(retiredLabel(row, ack));
+      continue;
+    }
+    const kept = new Set(acknowledgementSlots(row.examName, row.sessionsApplied));
+    for (const ack of row.acknowledgements) {
+      if (!kept.has(ack.exam_session)) lines.push(retiredLabel(row, ack));
+    }
+  }
+  return lines;
 }
 
 /**
@@ -108,6 +171,15 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
   const [exams, setExams] = useState<ExamOption[]>([]);
   const [rows, setRows] = useState<ExamRow[]>([]);
   const [removedRecordIds, setRemovedRecordIds] = useState<number[]>([]);
+  // Stored rows removed in this edit, kept to say which acknowledgements go.
+  const [removedRows, setRemovedRows] = useState<ExamRow[]>([]);
+  const [acknowledgementsAvailable, setAcknowledgementsAvailable] = useState(false);
+  const [historyAvailable, setHistoryAvailable] = useState(false);
+  const [historyEntries, setHistoryEntries] = useState<ExamRecordHistoryEntry[]>([]);
+  const [historyExamNames, setHistoryExamNames] = useState<Record<number, string>>({});
+  const [historyTruncated, setHistoryTruncated] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const historyStaleRef = useRef(false);
   const [canRevealPassword, setCanRevealPassword] = useState(false);
   // `showTyped` is keyed by exam id and toggles a new password's input. The
   // reveal state is keyed by record id: a revealed password belongs to one
@@ -133,6 +205,22 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
   const [rowErrors, setRowErrors] = useState<Record<number, string>>({});
   const [pickerValue, setPickerValue] = useState("");
 
+  const applyHistoryPayload = useCallback(
+    (data: {
+      history?: ExamRecordHistoryEntry[];
+      history_exam_names?: Record<number, string>;
+      history_truncated?: boolean;
+      history_available?: boolean;
+    }) => {
+      setHistoryAvailable(Boolean(data.history_available));
+      setHistoryEntries(data.history ?? []);
+      setHistoryExamNames(data.history_exam_names ?? {});
+      setHistoryTruncated(Boolean(data.history_truncated));
+      historyStaleRef.current = false;
+    },
+    [],
+  );
+
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError("");
@@ -148,11 +236,19 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
         exams: ExamOption[];
         records: StudentExamRecord[];
         can_reveal_password?: boolean;
+        acknowledgements_available?: boolean;
+        history?: ExamRecordHistoryEntry[];
+        history_exam_names?: Record<number, string>;
+        history_truncated?: boolean;
+        history_available?: boolean;
       } = await res.json();
       setExams(data.exams ?? []);
       setRows(initialRows(data.records ?? [], data.exams ?? [], boardStream));
       setCanRevealPassword(Boolean(data.can_reveal_password));
+      setAcknowledgementsAvailable(Boolean(data.acknowledgements_available));
+      applyHistoryPayload(data);
       setRemovedRecordIds([]);
+      setRemovedRows([]);
       forgetPasswords();
       setRowErrors({});
     } catch (err) {
@@ -161,7 +257,7 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
     } finally {
       setLoading(false);
     }
-  }, [studentId, boardStream]);
+  }, [studentId, boardStream, applyHistoryPayload]);
 
   useEffect(() => {
     void load();
@@ -238,7 +334,21 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
   function updateRow(examId: number, change: Partial<ExamRow>) {
     setSaved(false);
     setRows((current) =>
-      current.map((row) => (row.examId === examId ? { ...row, ...change } : row)),
+      current.map((row) => {
+        if (row.examId !== examId) return row;
+        const next = { ...row, ...change };
+        // Editing a legacy NULL-year row auto-fills the latest exam year so
+        // the save is valid; NULL → a year keeps existing acknowledgements.
+        const isEdit =
+          "applicationNumber" in change ||
+          "sessionsApplied" in change ||
+          change.clearPassword === true ||
+          (typeof change.newPassword === "string" && change.newPassword.length > 0);
+        if (next.recordId !== null && next.examYear === null && !("examYear" in change) && isEdit) {
+          next.examYear = defaultExamYear();
+        }
+        return next;
+      }),
     );
   }
 
@@ -260,6 +370,11 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
         setRemovedRecordIds((ids) =>
           ids.includes(row.recordId!) ? ids : [...ids, row.recordId!],
         );
+        setRemovedRows((removed) =>
+          removed.some((candidate) => candidate.recordId === row.recordId)
+            ? removed
+            : [...removed, row],
+        );
       }
       return current.filter((candidate) => candidate.examId !== examId);
     });
@@ -268,6 +383,49 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
       delete next[examId];
       return next;
     });
+  }
+
+  async function refreshHistory() {
+    try {
+      const res = await fetch(`/api/students/${studentId}/exam-records`, {
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      applyHistoryPayload(await res.json());
+    } catch {
+      // Non-blocking: the form stays usable even if the history refresh fails.
+    }
+  }
+
+  /** An upload or removal in one slot; it is already stored, so not an edit. */
+  function setAcknowledgement(
+    recordId: number,
+    session: number | null,
+    acknowledgement: ExamAcknowledgement | null,
+  ) {
+    setRows((current) =>
+      current.map((row) => {
+        if (row.recordId !== recordId) return row;
+        const others = row.acknowledgements.filter((ack) => ack.exam_session !== session);
+        return {
+          ...row,
+          acknowledgements: acknowledgement ? [...others, acknowledgement] : others,
+        };
+      }),
+    );
+    if (historyOpen) {
+      void refreshHistory();
+    } else {
+      historyStaleRef.current = true;
+    }
+  }
+
+  function toggleHistory() {
+    const nextOpen = !historyOpen;
+    setHistoryOpen(nextOpen);
+    if (nextOpen && historyStaleRef.current) {
+      void refreshHistory();
+    }
   }
 
   function toggleSession(row: ExamRow, session: number) {
@@ -312,6 +470,7 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
         body: JSON.stringify({
           exams: filled.map((row) => ({
             exam_id: row.examId,
+            exam_year: row.examYear,
             application_number: row.applicationNumber.trim(),
             ...passwordPayload(row),
             sessions_applied: row.sessionsApplied,
@@ -325,7 +484,12 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
         return;
       }
       setRows(initialRows(data.records ?? [], exams, boardStream));
+      setAcknowledgementsAvailable(Boolean(data.acknowledgements_available));
+      if ("history_available" in data) {
+        applyHistoryPayload(data);
+      }
       setRemovedRecordIds([]);
+      setRemovedRows([]);
       forgetPasswords();
       setWarnings(data.warnings ?? []);
       setSaved(true);
@@ -337,6 +501,8 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
       setSaving(false);
     }
   }
+
+  const retiredBySave = acknowledgementsRetiredBySave(rows, removedRows);
 
   if (loading) {
     return <p className="px-6 py-5 text-sm text-text-muted">Loading exams…</p>;
@@ -406,6 +572,7 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
         ) : (
           rows.map((row) => {
             const sessions = examSessionsFor(row.examName);
+            const yearOptions = examYearOptions();
             return (
               <FormSection key={row.examId}>
                 <div className="mb-4 flex items-center justify-between">
@@ -419,6 +586,30 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
                   </Button>
                 </div>
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div>
+                    <label className={labelClassName} htmlFor={`exam_year_${row.examId}`}>
+                      Exam year
+                    </label>
+                    <select
+                      id={`exam_year_${row.examId}`}
+                      value={row.examYear === null ? "" : String(row.examYear)}
+                      onChange={(event) => {
+                        const raw = event.target.value;
+                        updateRow(row.examId, { examYear: raw ? Number(raw) : null });
+                      }}
+                      className={inputClassName}
+                    >
+                      {row.examYear === null && <option value="">Not set</option>}
+                      {row.savedExamYear !== null && !yearOptions.includes(row.savedExamYear) && (
+                        <option value={row.savedExamYear}>{row.savedExamYear}</option>
+                      )}
+                      {yearOptions.map((year) => (
+                        <option key={year} value={year}>
+                          {year}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                   <div>
                     <label className={labelClassName} htmlFor={`application_number_${row.examId}`}>
                       Application number
@@ -436,7 +627,7 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
                       <p className={errorClassName}>{rowErrors[row.examId]}</p>
                     )}
                   </div>
-                  <div>
+                  <div className="md:col-span-2">
                     <label
                       className={labelClassName}
                       htmlFor={`application_password_${row.examId}`}
@@ -487,18 +678,98 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
                       </div>
                     </fieldset>
                   )}
+                  {acknowledgementsAvailable && (
+                    <AcknowledgementSlots
+                      studentId={studentId}
+                      row={row}
+                      onChange={setAcknowledgement}
+                    />
+                  )}
                 </div>
               </FormSection>
             );
           })
         )}
+
+        {historyAvailable && (
+          <ExamRecordHistorySection
+            entries={historyEntries}
+            examNamesById={historyExamNames}
+            truncated={historyTruncated}
+            open={historyOpen}
+            onToggle={toggleHistory}
+          />
+        )}
       </div>
 
+      {retiredBySave.length > 0 && (
+        <div
+          role="status"
+          className="mx-6 mb-3 rounded-lg border border-warning/30 bg-warning-bg p-3 text-sm text-warning"
+        >
+          Saving will also remove: {retiredBySave.join(", ")}.
+        </div>
+      )}
       <div className="flex justify-end gap-3 border-t border-border px-6 py-4">
         <Button variant="primary" onClick={() => void handleSave()} disabled={saving}>
           {saving ? "Saving…" : "Save Exams"}
         </Button>
       </div>
+    </div>
+  );
+}
+
+interface AcknowledgementSlotsProps {
+  studentId: number;
+  row: ExamRow;
+  onChange: (
+    recordId: number,
+    session: number | null,
+    acknowledgement: ExamAcknowledgement | null,
+  ) => void;
+}
+
+/**
+ * The exam's exam acknowledgement uploads: one per saved session for
+ * JEE Mains, one for any other exam. The registration must be saved first, and
+ * JEE Mains needs a session ticked and saved.
+ */
+function AcknowledgementSlots({ studentId, row, onChange }: AcknowledgementSlotsProps) {
+  const heading = <p className={labelClassName}>Exam acknowledgement</p>;
+  if (row.recordId === null) {
+    return (
+      <div className="md:col-span-2">
+        {heading}
+        <p className="mt-1 text-sm text-text-muted">
+          Save this exam to upload its exam acknowledgement.
+        </p>
+      </div>
+    );
+  }
+  const recordId = row.recordId;
+  const slots = acknowledgementSlots(row.examName, row.savedSessions);
+  return (
+    <div className="md:col-span-2">
+      {heading}
+      {slots.length === 0 ? (
+        <p className="mt-1 text-sm text-text-muted">
+          Tick a session and save to upload its exam acknowledgement.
+        </p>
+      ) : (
+        <div className="mt-1 grid grid-cols-1 gap-3 md:grid-cols-2">
+          {slots.map((session) => (
+            <ExamAcknowledgementSlot
+              key={session ?? "single"}
+              studentId={studentId}
+              recordId={recordId}
+              examName={row.examName}
+              session={session}
+              acknowledgement={row.acknowledgements.find((ack) => ack.exam_session === session)}
+              onChange={(ack) => onChange(recordId, session, ack)}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
