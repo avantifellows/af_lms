@@ -61,14 +61,45 @@ describe("listExamRecordHistory", () => {
     expect(sql).toMatch(/FROM student_exam_record_history h/);
     expect(sql).toMatch(/LEFT JOIN student_exam_record/);
     expect(sql).toMatch(/ORDER BY h\.id DESC/);
-    expect(params).toEqual([7, EXAM_RECORD_HISTORY_LIMIT]);
+    expect(params).toEqual([7, EXAM_RECORD_HISTORY_LIMIT + 1]);
 
+    expect(result.truncated).toBe(false);
     expect(result.examNamesById).toEqual({ 2: "NEET" });
     expect(result.entries.map((e) => [e.id, e.exam_name])).toEqual([
       [20, "NEET"],
       [19, "NEET"],
       [18, "JEE Mains"],
     ]);
+  });
+
+  it("sets truncated only when more than limit rows exist and slices to limit", async () => {
+    const makeRow = (id: number, examId?: number) => ({
+      id: String(id),
+      student_exam_record_id: "10",
+      action: "updated",
+      source: "exams_tab",
+      actor_email: "teacher@avantifellows.org",
+      changes: examId ? { exam_id: [null, examId] } : { exam_year: [2026, 2027] },
+      document_id: null,
+      inserted_at: "2026-12-01T09:00:00.000Z",
+      live_exam_name: "JEE Mains",
+    });
+
+    // Exactly limit rows -> truncated: false
+    mockQuery.mockResolvedValueOnce([makeRow(2), makeRow(1)]);
+    const exact = await listExamRecordHistory(7, 2);
+    expect(mockQuery.mock.calls[0][1]).toEqual([7, 3]);
+    expect(exact.truncated).toBe(false);
+    expect(exact.entries).toHaveLength(2);
+
+    // limit + 1 rows -> truncated: true, extra row discarded before exam-name lookup
+    mockQuery.mockReset();
+    mockQuery.mockResolvedValueOnce([makeRow(3), makeRow(2), makeRow(1, 99)]);
+    const over = await listExamRecordHistory(7, 2);
+    expect(over.truncated).toBe(true);
+    expect(over.entries.map((e) => e.id)).toEqual([3, 2]);
+    expect(mockQuery).toHaveBeenCalledTimes(1);
+    expect(over.examNamesById).toEqual({});
   });
 
   it("skips the exam name lookup query when no exam_id appears in changes", async () => {
@@ -151,6 +182,6 @@ describe("tryListExamRecordHistory", () => {
 
     const result = await tryListExamRecordHistory(7);
 
-    expect(result).toEqual({ entries: [], examNamesById: {}, available: false });
+    expect(result).toEqual({ entries: [], examNamesById: {}, truncated: false, available: false });
   });
 });

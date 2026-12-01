@@ -27,6 +27,8 @@ export interface ExamRecordHistoryResult {
   entries: ExamRecordHistoryEntry[];
   /** Exam id → name map covering every exam referenced in the returned history rows. */
   examNamesById: Record<number, string>;
+  /** True when more than `limit` history rows exist for this Student. */
+  truncated: boolean;
   /**
    * False when `student_exam_record_history` could not be read (e.g. db-service#889
    * migration not deployed yet). The caller still loads registrations and hides history.
@@ -73,8 +75,12 @@ function extractExamIds(changes: Record<string, unknown>): number[] {
 export async function listExamRecordHistory(
   studentId: number,
   limit: number = EXAM_RECORD_HISTORY_LIMIT,
-): Promise<{ entries: ExamRecordHistoryEntry[]; examNamesById: Record<number, string> }> {
-  const rows = await query<HistoryRow>(
+): Promise<{
+  entries: ExamRecordHistoryEntry[];
+  examNamesById: Record<number, string>;
+  truncated: boolean;
+}> {
+  const allRows = await query<HistoryRow>(
     `SELECT h.id,
             h.student_exam_record_id,
             h.action,
@@ -90,8 +96,11 @@ export async function listExamRecordHistory(
      WHERE h.student_id = $1
      ORDER BY h.id DESC
      LIMIT $2`,
-    [studentId, limit],
+    [studentId, limit + 1],
   );
+
+  const truncated = allRows.length > limit;
+  const rows = truncated ? allRows.slice(0, limit) : allRows;
 
   const parsedChanges = rows.map((row) => parseChanges(row.changes));
 
@@ -142,7 +151,7 @@ export async function listExamRecordHistory(
     };
   });
 
-  return { entries, examNamesById };
+  return { entries, examNamesById, truncated };
 }
 
 /**
@@ -155,13 +164,13 @@ export async function tryListExamRecordHistory(
   limit: number = EXAM_RECORD_HISTORY_LIMIT,
 ): Promise<ExamRecordHistoryResult> {
   try {
-    const { entries, examNamesById } = await listExamRecordHistory(studentId, limit);
-    return { entries, examNamesById, available: true };
+    const { entries, examNamesById, truncated } = await listExamRecordHistory(studentId, limit);
+    return { entries, examNamesById, truncated, available: true };
   } catch (error) {
     console.error(
       "Failed to load exam record history:",
       error instanceof Error ? error.message : error,
     );
-    return { entries: [], examNamesById: {}, available: false };
+    return { entries: [], examNamesById: {}, truncated: false, available: false };
   }
 }

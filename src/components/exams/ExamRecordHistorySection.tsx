@@ -10,6 +10,7 @@ import {
 interface ExamRecordHistorySectionProps {
   entries: ExamRecordHistoryEntry[];
   examNamesById: Readonly<Record<number, string>>;
+  truncated?: boolean;
   open: boolean;
   onToggle: () => void;
 }
@@ -22,6 +23,7 @@ interface ExamRecordHistorySectionProps {
 export function ExamRecordHistorySection({
   entries,
   examNamesById,
+  truncated = false,
   open,
   onToggle,
 }: ExamRecordHistorySectionProps) {
@@ -59,7 +61,7 @@ export function ExamRecordHistorySection({
             <p className="text-sm text-text-muted">No changes recorded yet.</p>
           ) : (
             <>
-              {formatted.length >= EXAM_RECORD_HISTORY_LIMIT && (
+              {truncated && (
                 <p className="mb-2 text-xs text-text-muted">
                   Showing the latest {EXAM_RECORD_HISTORY_LIMIT} changes.
                 </p>

@@ -177,6 +177,7 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
   const [historyAvailable, setHistoryAvailable] = useState(false);
   const [historyEntries, setHistoryEntries] = useState<ExamRecordHistoryEntry[]>([]);
   const [historyExamNames, setHistoryExamNames] = useState<Record<number, string>>({});
+  const [historyTruncated, setHistoryTruncated] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyStaleRef = useRef(false);
   const [canRevealPassword, setCanRevealPassword] = useState(false);
@@ -222,6 +223,7 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
         acknowledgements_available?: boolean;
         history?: ExamRecordHistoryEntry[];
         history_exam_names?: Record<number, string>;
+        history_truncated?: boolean;
         history_available?: boolean;
       } = await res.json();
       setExams(data.exams ?? []);
@@ -231,6 +233,7 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
       setHistoryAvailable(Boolean(data.history_available));
       setHistoryEntries(data.history ?? []);
       setHistoryExamNames(data.history_exam_names ?? {});
+      setHistoryTruncated(Boolean(data.history_truncated));
       historyStaleRef.current = false;
       setRemovedRecordIds([]);
       setRemovedRows([]);
@@ -379,11 +382,13 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
       const data: {
         history?: ExamRecordHistoryEntry[];
         history_exam_names?: Record<number, string>;
+        history_truncated?: boolean;
         history_available?: boolean;
       } = await res.json();
       setHistoryAvailable(Boolean(data.history_available));
       setHistoryEntries(data.history ?? []);
       setHistoryExamNames(data.history_exam_names ?? {});
+      setHistoryTruncated(Boolean(data.history_truncated));
       historyStaleRef.current = false;
     } catch {
       // Non-blocking: the form stays usable even if the history refresh fails.
@@ -482,6 +487,7 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
         setHistoryAvailable(Boolean(data.history_available));
         setHistoryEntries(data.history ?? []);
         setHistoryExamNames(data.history_exam_names ?? {});
+        setHistoryTruncated(Boolean(data.history_truncated));
         historyStaleRef.current = false;
       }
       setRemovedRecordIds([]);
@@ -596,8 +602,8 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
                       className={inputClassName}
                     >
                       {row.examYear === null && <option value="">Not set</option>}
-                      {row.examYear !== null && !yearOptions.includes(row.examYear) && (
-                        <option value={row.examYear}>{row.examYear}</option>
+                      {row.savedExamYear !== null && !yearOptions.includes(row.savedExamYear) && (
+                        <option value={row.savedExamYear}>{row.savedExamYear}</option>
                       )}
                       {yearOptions.map((year) => (
                         <option key={year} value={year}>
@@ -691,6 +697,7 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
           <ExamRecordHistorySection
             entries={historyEntries}
             examNamesById={historyExamNames}
+            truncated={historyTruncated}
             open={historyOpen}
             onToggle={toggleHistory}
           />

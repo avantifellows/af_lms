@@ -17,6 +17,12 @@ vi.mock("@/lib/s3", () => ({
 vi.mock("@/lib/db-service-documents", () => ({
   createDocument: vi.fn(),
   softDeleteDocument: vi.fn(),
+  DbServiceConfigError: class DbServiceConfigError extends Error {
+    constructor(message: string) {
+      super(message);
+      this.name = "DbServiceConfigError";
+    }
+  },
   DbServiceError: class DbServiceError extends Error {
     constructor(
       message: string,
@@ -30,7 +36,12 @@ vi.mock("@/lib/db-service-documents", () => ({
 
 import { query } from "@/lib/db";
 import { deleteDocumentObjects, uploadDocumentPages } from "@/lib/s3";
-import { createDocument, DbServiceError, softDeleteDocument } from "@/lib/db-service-documents";
+import {
+  createDocument,
+  DbServiceConfigError,
+  DbServiceError,
+  softDeleteDocument,
+} from "@/lib/db-service-documents";
 import { storeExamAcknowledgement } from "./store-exam-acknowledgement";
 
 const mockQuery = vi.mocked(query);
@@ -91,6 +102,17 @@ describe("storeExamAcknowledgement", () => {
     );
     expect(mockDeleteObjects).not.toHaveBeenCalled();
     expect(mockSoftDelete).not.toHaveBeenCalled();
+  });
+
+  it("deletes S3 bytes immediately on DbServiceConfigError (thrown before any request is sent)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mockCreate.mockRejectedValueOnce(new DbServiceConfigError("DB_SERVICE_URL is not set"));
+
+    const result = await storeExamAcknowledgement(BASE_INPUT);
+
+    expect(result).toEqual({ ok: false, reason: "db_service_failed" });
+    expect(mockDeleteObjects).toHaveBeenCalledWith([UPLOADED[0].s3_key]);
+    expect(mockQuery).not.toHaveBeenCalled();
   });
 
   it("deletes S3 bytes immediately on a definite 4xx refusal from DB Service", async () => {

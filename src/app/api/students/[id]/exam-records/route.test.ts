@@ -75,7 +75,12 @@ beforeEach(() => {
     records: records.map((record) => ({ ...record, acknowledgements: [] })),
     acknowledgementsAvailable: true,
   }));
-  mockHistory.mockResolvedValue({ entries: [], examNamesById: {}, available: true });
+  mockHistory.mockResolvedValue({
+    entries: [],
+    examNamesById: {},
+    truncated: false,
+    available: true,
+  });
   mockEncrypt.mockImplementation(async (plaintext, studentId) => `enc(${plaintext}|${studentId})`);
 });
 
@@ -206,13 +211,19 @@ describe("GET /api/students/[id]/exam-records", () => {
   it("returns history entries and says when history is unavailable", async () => {
     authorize();
     mockQuery.mockResolvedValueOnce([permissionRow()]);
-    mockHistory.mockResolvedValueOnce({ entries: [], examNamesById: {}, available: false });
+    mockHistory.mockResolvedValueOnce({
+      entries: [],
+      examNamesById: {},
+      truncated: false,
+      available: false,
+    });
 
     const res = await GET(new Request("http://test"), routeParams({ id: "7" }));
 
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.history).toEqual([]);
+    expect(body.history_truncated).toBe(false);
     expect(body.history_available).toBe(false);
   });
 });
@@ -390,6 +401,33 @@ describe("PUT /api/students/[id]/exam-records", () => {
         expect.objectContaining({ exam_year: 2025, sessions_applied: [1, 2] }),
         EXAMS_TAB_HISTORY,
       );
+
+      // Editing another field on a kept row whose stored year db-service refuses (1989)
+      // names db-service's real bounds (1990..2027), not the LMS range (2026..2027).
+      authorize();
+      mockListRecords.mockResolvedValue([
+        {
+          id: 10,
+          exam_id: 1,
+          exam_name: "JEE Mains",
+          exam_year: 1989,
+          application_number: "JEE1989",
+          has_password: false,
+          sessions_applied: [1],
+        },
+      ]);
+      mockUpdate.mockClear();
+      const resKeep1989 = await PUT(
+        putRequest({
+          exams: [{ exam_id: 1, exam_year: 1989, application_number: "JEE1989", sessions_applied: [1, 2] }],
+        }),
+        routeParams({ id: "7" }),
+      );
+      expect(resKeep1989.status).toBe(400);
+      expect(await resKeep1989.json()).toEqual({
+        error: "Exam year for JEE Mains must be between 1990 and 2027",
+      });
+      expect(mockUpdate).not.toHaveBeenCalled();
 
       // Creating with 2028 in Dec 2026 is refused (db-service caps at UTC year + 1 = 2027)
       authorize();

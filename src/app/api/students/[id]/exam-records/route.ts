@@ -21,6 +21,7 @@ import {
 } from "@/lib/exam-records-payload";
 import { encryptExamPassword } from "@/lib/exam-password-crypto";
 import {
+  DB_EARLIEST_EXAM_YEAR,
   examYearRange,
   isAllowedExamYear,
   isDbServiceExamYear,
@@ -65,6 +66,7 @@ export async function GET(
       acknowledgements_available: acknowledgementsAvailable,
       history: historyResult.entries,
       history_exam_names: historyResult.examNamesById,
+      history_truncated: historyResult.truncated,
       history_available: historyResult.available,
     });
   } catch (error) {
@@ -279,9 +281,11 @@ export async function PUT(
         ? isDbServiceExamYear(exam.exam_year, now)
         : isAllowedExamYear(exam.exam_year, now);
       if (!yearValid) {
+        const errMin = keptSameStoredYear ? DB_EARLIEST_EXAM_YEAR : minYear;
+        const errMax = keptSameStoredYear ? now.getUTCFullYear() + 1 : maxYear;
         return NextResponse.json(
           {
-            error: `Exam year for ${exam.exam_name} must be between ${minYear} and ${maxYear}`,
+            error: `Exam year for ${exam.exam_name} must be between ${errMin} and ${errMax}`,
           },
           { status: 400 },
         );
@@ -318,6 +322,7 @@ export async function PUT(
       acknowledgements_available: acknowledgementsAvailable,
       history: historyResult.entries,
       history_exam_names: historyResult.examNamesById,
+      history_truncated: historyResult.truncated,
       history_available: historyResult.available,
     };
     return NextResponse.json(

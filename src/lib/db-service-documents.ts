@@ -35,15 +35,23 @@ export class DbServiceError extends Error {
   }
 }
 
+// Thrown before any request is sent when DB_SERVICE_URL or DB_SERVICE_TOKEN is missing.
+export class DbServiceConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DbServiceConfigError";
+  }
+}
+
 function dbServiceUrl(): string {
   const url = process.env.DB_SERVICE_URL;
-  if (!url) throw new Error("DB_SERVICE_URL is not set");
+  if (!url) throw new DbServiceConfigError("DB_SERVICE_URL is not set");
   return url;
 }
 
 function dbServiceToken(): string {
   const token = process.env.DB_SERVICE_TOKEN;
-  if (!token) throw new Error("DB_SERVICE_TOKEN is not set");
+  if (!token) throw new DbServiceConfigError("DB_SERVICE_TOKEN is not set");
   return token;
 }
 

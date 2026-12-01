@@ -20,6 +20,12 @@ vi.mock("@/lib/s3", () => ({
 vi.mock("@/lib/db-service-documents", () => ({
   createDocument: vi.fn(),
   softDeleteDocument: vi.fn(),
+  DbServiceConfigError: class DbServiceConfigError extends Error {
+    constructor(message: string) {
+      super(message);
+      this.name = "DbServiceConfigError";
+    }
+  },
   DbServiceError: class DbServiceError extends Error {
     constructor(
       message: string,

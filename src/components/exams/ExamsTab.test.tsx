@@ -638,7 +638,45 @@ describe("ExamsTab exam acknowledgements", () => {
     ]);
   });
 
-  it("notes when history is capped at the latest 50 changes (N7)", async () => {
+  it("lets a teacher switch a stored out-of-range year (2025) to 2026 and back, clearing the retire warning", async () => {
+    const user = userEvent.setup();
+    await open(
+      [
+        {
+          ...storedJee,
+          exam_year: 2025,
+          has_password: false,
+          acknowledgements: [
+            {
+              id: 501,
+              exam_session: 1,
+              pages: [{ page_number: 1, mime_type: "application/pdf" }],
+              uploaded_by: "teacher@avantifellows.org",
+              uploaded_at: "2026-11-25T10:00:00.000Z",
+            },
+          ],
+        },
+      ],
+      true,
+      "PCM",
+    );
+
+    const yearSelect = screen.getByLabelText("Exam year");
+    expect(yearSelect).toHaveValue("2025");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    await user.selectOptions(yearSelect, "2026");
+    expect(yearSelect).toHaveValue("2026");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /Saving will also remove: JEE Mains session 1 exam acknowledgement/,
+    );
+
+    await user.selectOptions(yearSelect, "2025");
+    expect(yearSelect).toHaveValue("2025");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("shows the cap notice only when history_truncated is true (N7)", async () => {
     const user = userEvent.setup();
     const entries = Array.from({ length: EXAM_RECORD_HISTORY_LIMIT }, (_, index) => ({
       id: index + 1,
@@ -651,6 +689,8 @@ describe("ExamsTab exam acknowledgements", () => {
       inserted_at: "2026-12-01T06:30:00.000Z",
       exam_name: "JEE Mains",
     }));
+
+    // Exactly 50 rows, not truncated -> no notice
     mockFetch.mockResolvedValueOnce(
       jsonResponse({
         exams: EXAMS,
@@ -659,6 +699,29 @@ describe("ExamsTab exam acknowledgements", () => {
         acknowledgements_available: true,
         history_available: true,
         history_exam_names: { 1: "JEE Mains" },
+        history_truncated: false,
+        history: entries,
+      }),
+    );
+    const { unmount } = render(<ExamsTab studentId={7} boardStream="PCM" onSaved={vi.fn()} />);
+    await screen.findByLabelText("Add exam");
+
+    await user.click(screen.getByRole("button", { name: /History/ }));
+    expect(
+      screen.queryByText(`Showing the latest ${EXAM_RECORD_HISTORY_LIMIT} changes.`),
+    ).not.toBeInTheDocument();
+    unmount();
+
+    // 50 rows with history_truncated: true -> notice shown
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        exams: EXAMS,
+        records: [storedJee],
+        can_reveal_password: false,
+        acknowledgements_available: true,
+        history_available: true,
+        history_exam_names: { 1: "JEE Mains" },
+        history_truncated: true,
         history: entries,
       }),
     );

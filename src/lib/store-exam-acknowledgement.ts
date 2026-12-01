@@ -10,6 +10,7 @@ import {
 } from "@/lib/s3";
 import {
   createDocument,
+  DbServiceConfigError,
   DbServiceError,
   type DocumentHistoryContext,
   type LmsStudentDocumentRow,
@@ -116,6 +117,13 @@ export async function storeExamAcknowledgement(
       input.history,
     );
   } catch (err) {
+    if (err instanceof DbServiceConfigError) {
+      // Misconfiguration thrown before fetch was called: no request was ever
+      // sent, so clean up the uploaded S3 bytes immediately.
+      console.error("db-service createDocument (acknowledgement) misconfigured:", err.message);
+      await deleteDocumentObjects(uploaded.map((p) => p.s3_key));
+      return { ok: false, reason: "db_service_failed" };
+    }
     if (err instanceof DbServiceError && err.status >= 400 && err.status < 500) {
       // Definite DB Service refusal: no row was created, so clean up S3.
       console.error("db-service createDocument (acknowledgement) refused:", err.status, err.body);
