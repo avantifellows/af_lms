@@ -55,14 +55,24 @@ function googleUserPayload(role: TestUserRole): TokenPayload {
   };
 }
 
+// Coverage is collected only when the monocart reporter is on to build the
+// report from it. Under another reporter (`--reporter=list`) nothing reads the
+// data or clears it, so it would pile up in monocart-report/coverage/.cache.
+function collectsCoverage(testInfo: TestInfo) {
+  return (
+    testInfo.project.name === "chromium" &&
+    testInfo.config.reporter.some(([name]) => name.includes("monocart-reporter"))
+  );
+}
+
 async function startCoverage(page: Page, testInfo: TestInfo) {
-  if (testInfo.project.name === "chromium") {
+  if (collectsCoverage(testInfo)) {
     await page.coverage.startJSCoverage({ resetOnNavigation: false });
   }
 }
 
 async function stopCoverage(page: Page, testInfo: TestInfo) {
-  if (testInfo.project.name === "chromium") {
+  if (collectsCoverage(testInfo)) {
     const coverage = await page.coverage.stopJSCoverage();
     if (coverage.length > 0) {
       await addCoverageReport(coverage, testInfo);
