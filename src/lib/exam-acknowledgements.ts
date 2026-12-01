@@ -17,6 +17,21 @@ import { examSessionsFor } from "@/lib/competitive-exams";
  */
 export const EXAM_ACK_DOCUMENT_TYPE = "exam_acknowledgement";
 
+/**
+ * Legacy Blended Learning JEE confirmation page type, still kept in
+ * `document-types.ts` until PR 4 switches Blended Learning to
+ * `exam_acknowledgement` and the cleanup PR drops it.
+ */
+export const LEGACY_JEE_CONFIRMATION_DOCUMENT_TYPE = "jee_main_confirmation";
+
+/** Document types tied to competitive exams: hidden from Documents tab and refused for NVS-only Students. */
+export function isExamDocumentType(documentType: string): boolean {
+  return (
+    documentType === EXAM_ACK_DOCUMENT_TYPE ||
+    documentType === LEGACY_JEE_CONFIRMATION_DOCUMENT_TYPE
+  );
+}
+
 /** One page of a stored acknowledgement, without its S3 key. */
 export interface ExamAcknowledgementPage {
   page_number: number;
@@ -82,4 +97,21 @@ export function parseAcknowledgementSession(
     };
   }
   return { ok: true, session };
+}
+
+/**
+ * Mirrors the DB Service retirement rule for edits to a stored registration:
+ * - changing a set `exam_year` to another year or null retires all acknowledgements
+ *   (filling in a year from null keeps them);
+ * - a real `application_number` change (ignoring outer whitespace and case) retires all.
+ */
+export function willRetireAllAcknowledgements(
+  saved: { examYear: number | null; applicationNumber: string },
+  next: { examYear: number | null; applicationNumber: string },
+): boolean {
+  if (saved.examYear !== null && next.examYear !== saved.examYear) return true;
+  return (
+    saved.applicationNumber.trim().toLowerCase() !==
+    next.applicationNumber.trim().toLowerCase()
+  );
 }

@@ -7,11 +7,13 @@ import {
   listExamOptions,
   listStudentExamRecords,
 } from "@/lib/student-exam-records";
+import { tryListExamRecordHistory } from "@/lib/exam-record-history";
 import {
   createExamRecord,
   deleteExamRecord,
   updateExamRecord,
   type ExamRecordWrite,
+  type HistoryContext,
 } from "@/lib/db-service-exam-records";
 import {
   canonicalizeExamRecordsPayload,
@@ -41,10 +43,11 @@ export async function GET(
   if (!gated.ok) return gated.response;
 
   try {
-    const [exams, stored, viewer] = await Promise.all([
+    const [exams, stored, viewer, historyResult] = await Promise.all([
       listExamOptions(),
       listStudentExamRecords(gated.studentId),
       examPasswordViewer(session as Session),
+      tryListExamRecordHistory(gated.studentId),
     ]);
     const { records, acknowledgementsAvailable } = await attachAcknowledgements(
       gated.studentId,
@@ -55,6 +58,9 @@ export async function GET(
       records,
       can_reveal_password: viewer?.canReveal ?? false,
       acknowledgements_available: acknowledgementsAvailable,
+      history: historyResult.entries,
+      history_exam_names: historyResult.examNamesById,
+      history_available: historyResult.available,
     });
   } catch (error) {
     console.error("Error loading student exam records:", error);
@@ -71,10 +77,12 @@ function unchanged(existing: StudentExamSummary, exam: CanonicalExamRecordInput)
   const samePassword =
     exam.password.action === "keep" ||
     (exam.password.action === "clear" && !existing.has_password);
+  const sameYear = (existing.exam_year ?? null) === exam.exam_year;
   return (
     (existing.application_number ?? "") === exam.application_number &&
     samePassword &&
-    sameSessions
+    sameSessions &&
+    sameYear
   );
 }
 
@@ -88,6 +96,7 @@ async function toWrite(
     exam_id: exam.exam_id,
     application_number: exam.application_number,
     sessions_applied: exam.sessions_applied,
+    exam_year: exam.exam_year,
   };
   if (exam.password.action === "set") {
     write.application_password = null;
@@ -135,12 +144,13 @@ async function applyRemovals(
   recordIds: number[],
   existingById: Map<number, StudentExamSummary>,
   existingByExam: Map<number, StudentExamSummary>,
+  history: HistoryContext,
   outcome: WriteOutcome,
 ): Promise<void> {
   for (const recordId of recordIds) {
     outcome.attempted += 1;
     try {
-      await deleteExamRecord(recordId);
+      await deleteExamRecord(recordId, history);
       const record = existingById.get(recordId);
       if (record) existingByExam.delete(record.exam_id);
     } catch (error) {
@@ -182,6 +192,7 @@ async function applyUpserts(
   studentId: number,
   exams: CanonicalExamRecordInput[],
   existingByExam: Map<number, StudentExamSummary>,
+  history: HistoryContext,
   outcome: WriteOutcome,
 ): Promise<void> {
   for (const exam of exams) {
@@ -192,8 +203,8 @@ async function applyUpserts(
       // Inside the try: a KMS failure fails this registration, as a DB Service
       // failure does, and never sends the password unencrypted.
       const write = await toWrite(studentId, exam);
-      if (current) await updateExamRecord(current.id, write);
-      else await createExamRecord(write);
+      if (current) await updateExamRecord(current.id, write, history);
+      else await createExamRecord(write, history);
     } catch (error) {
       outcome.failed += 1;
       outcome.warnings.push(`Could not save ${exam.exam_name}: ${errorText(error)}`);
@@ -206,9 +217,14 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
-  const gated = await gateExamRecords(await getServerSession(authOptions), id);
+  const session = await getServerSession(authOptions);
+  const gated = await gateExamRecords(session, id);
   if (!gated.ok) return gated.response;
   const studentId = gated.studentId;
+  const history: HistoryContext = {
+    source: "exams_tab",
+    actorEmail: session?.user?.email || undefined,
+  };
 
   let body: unknown;
   try {
@@ -227,32 +243,57 @@ export async function PUT(
     const existing = await listStudentExamRecords(studentId);
     const existingById = new Map(existing.map((record) => [record.id, record]));
     const existingByExam = new Map(existing.map((record) => [record.exam_id, record]));
+    const removedIds = parsed.payload.removed_record_ids.filter((recordId) =>
+      existingById.has(recordId),
+    );
+    const removedSet = new Set(removedIds);
+
+    // Exam year is required on create and whenever an existing row changes.
+    // An untouched legacy NULL-year row passes through unchanged and is skipped.
+    for (const exam of parsed.payload.exams) {
+      const current = existingByExam.get(exam.exam_id);
+      const keptCurrent = current && !removedSet.has(current.id) ? current : undefined;
+      if (keptCurrent && unchanged(keptCurrent, exam)) continue;
+      if (exam.exam_year === null) {
+        return NextResponse.json(
+          { error: `Exam year is required for ${exam.exam_name}` },
+          { status: 400 },
+        );
+      }
+    }
+
     const outcome: WriteOutcome = { attempted: 0, failed: 0, warnings: [] };
 
-    await applyRemovals(
-      parsed.payload.removed_record_ids.filter((recordId) => existingById.has(recordId)),
-      existingById,
-      existingByExam,
-      outcome,
-    );
+    await applyRemovals(removedIds, existingById, existingByExam, history, outcome);
 
     const clash = clashingApplicationNumber(parsed.payload.exams, existingByExam.values());
     if (clash) return NextResponse.json({ error: clash }, { status: 400 });
 
-    await applyUpserts(studentId, parsed.payload.exams, existingByExam, outcome);
+    await applyUpserts(studentId, parsed.payload.exams, existingByExam, history, outcome);
 
     // Every call failing is a failed save, not a partial one.
     if (outcome.attempted > 0 && outcome.failed === outcome.attempted) {
       return NextResponse.json({ error: outcome.warnings.join("; ") }, { status: 502 });
     }
 
-    // Unticking a session or removing an exam retires its acknowledgements in
-    // the DB Service, so they are read back after the writes.
+    // Unticking a session, changing a set year/number, or removing an exam
+    // retires its acknowledgements in the DB Service, so they and the history
+    // are read back after the writes.
+    const [freshRecords, historyResult] = await Promise.all([
+      listStudentExamRecords(studentId),
+      tryListExamRecordHistory(studentId),
+    ]);
     const { records, acknowledgementsAvailable } = await attachAcknowledgements(
       studentId,
-      await listStudentExamRecords(studentId),
+      freshRecords,
     );
-    const saved = { records, acknowledgements_available: acknowledgementsAvailable };
+    const saved = {
+      records,
+      acknowledgements_available: acknowledgementsAvailable,
+      history: historyResult.entries,
+      history_exam_names: historyResult.examNamesById,
+      history_available: historyResult.available,
+    };
     return NextResponse.json(
       outcome.warnings.length ? { ...saved, warnings: outcome.warnings } : saved,
     );

@@ -4,7 +4,10 @@
 import {
   APPLICATION_NUMBER_MAX_LENGTH,
   APPLICATION_PASSWORD_MAX_LENGTH,
+  EXAM_YEAR_MAX,
+  EXAM_YEAR_MIN,
   examSessionsFor,
+  isAllowedExamYear,
   type ExamOption,
 } from "@/lib/competitive-exams";
 
@@ -24,6 +27,7 @@ export interface CanonicalExamRecordInput {
   application_number: string;
   password: PasswordChange;
   sessions_applied: number[] | null;
+  exam_year: number | null;
 }
 
 interface CanonicalExamRecordsPayload {
@@ -100,6 +104,25 @@ function canonicalizePassword(
   return { ok: true, change: { action: "set", value } };
 }
 
+/**
+ * Absent or null stays null so an untouched legacy NULL-year row can pass
+ * through to the route's unchanged check; any provided value must be an integer
+ * in the allowed range.
+ */
+function canonicalizeExamYear(
+  raw: unknown,
+  examName: string,
+): { ok: true; examYear: number | null } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true, examYear: null };
+  if (!isAllowedExamYear(raw)) {
+    return {
+      ok: false,
+      error: `Exam year for ${examName} must be between ${EXAM_YEAR_MIN} and ${EXAM_YEAR_MAX}`,
+    };
+  }
+  return { ok: true, examYear: raw };
+}
+
 type ExamResult =
   | { ok: true; exam: CanonicalExamRecordInput }
   | { ok: false; error: string };
@@ -122,6 +145,9 @@ function canonicalizeExam(raw: unknown, exam: ExamOption): ExamResult {
   const sessions = canonicalizeSessions(entry.sessions_applied, exam.name);
   if (!sessions.ok) return { ok: false, error: sessions.error };
 
+  const examYear = canonicalizeExamYear(entry.exam_year, exam.name);
+  if (!examYear.ok) return { ok: false, error: examYear.error };
+
   return {
     ok: true,
     exam: {
@@ -130,6 +156,7 @@ function canonicalizeExam(raw: unknown, exam: ExamOption): ExamResult {
       application_number: applicationNumber,
       password: password.change,
       sessions_applied: sessions.sessions,
+      exam_year: examYear.examYear,
     },
   };
 }

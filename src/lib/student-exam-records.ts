@@ -35,6 +35,7 @@ interface StudentExamRecordRow {
   application_number: string | null;
   has_password: boolean;
   sessions_applied: number[] | null;
+  exam_year: string | number | null;
 }
 
 // Shared by both list reads so the card and the tab agree on "stored".
@@ -68,6 +69,7 @@ function toRecord(row: StudentExamRecordRow): StudentExamSummary {
     application_number: row.application_number,
     has_password: Boolean(row.has_password),
     sessions_applied: row.sessions_applied,
+    exam_year: row.exam_year == null ? null : toNumber(row.exam_year),
   };
 }
 
@@ -82,7 +84,8 @@ export async function listStudentExamRecords(
             e.name AS exam_name,
             ser.application_number,
             ${HAS_PASSWORD_SQL},
-            ser.sessions_applied
+            ser.sessions_applied,
+            ser.exam_year
      FROM student_exam_record ser
      JOIN exam e ON e.id = ser.exam_id
      WHERE ser.student_id = $1
@@ -248,7 +251,8 @@ export async function listExamSummariesForStudents(
               e.name AS exam_name,
               ser.application_number,
               ${HAS_PASSWORD_SQL},
-              ser.sessions_applied
+              ser.sessions_applied,
+              ser.exam_year
        FROM student_exam_record ser
        JOIN exam e ON e.id = ser.exam_id
        WHERE ser.student_id = ANY($1::bigint[])

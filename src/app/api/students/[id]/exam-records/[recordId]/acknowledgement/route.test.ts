@@ -137,15 +137,18 @@ describe("POST /api/students/[id]/exam-records/[recordId]/acknowledgement", () =
     expect(mockUpload).toHaveBeenCalledWith(
       expect.objectContaining({ studentId: 7, documentType: "exam_acknowledgement" }),
     );
-    expect(mockCreate).toHaveBeenCalledWith({
-      student_id: 7,
-      document_type: "exam_acknowledgement",
-      pages: UPLOADED,
-      metadata: {},
-      student_exam_record_id: 10,
-      exam_session: 2,
-      uploaded_by: "admin@avantifellows.org",
-    });
+    expect(mockCreate).toHaveBeenCalledWith(
+      {
+        student_id: 7,
+        document_type: "exam_acknowledgement",
+        pages: UPLOADED,
+        metadata: {},
+        student_exam_record_id: 10,
+        exam_session: 2,
+        uploaded_by: "admin@avantifellows.org",
+      },
+      { source: "exams_tab", actorEmail: "admin@avantifellows.org" },
+    );
     expect(await res.json()).toEqual({
       id: 501,
       exam_session: 2,
@@ -161,6 +164,7 @@ describe("POST /api/students/[id]/exam-records/[recordId]/acknowledgement", () =
     expect(res.status).toBe(201);
     expect(mockCreate).toHaveBeenCalledWith(
       expect.objectContaining({ student_exam_record_id: 11, exam_session: null }),
+      { source: "exams_tab", actorEmail: "admin@avantifellows.org" },
     );
   });
 
@@ -223,7 +227,8 @@ describe("POST /api/students/[id]/exam-records/[recordId]/acknowledgement", () =
     expect(mockDeleteObjects).toHaveBeenCalledWith(["k/page-1.pdf"]);
   });
 
-  it("undoes an upload a DB Service without the exam link stored unlinked", async () => {
+  it("answers 502 without soft-deleting or deleting S3 when the link did not come back", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
     authorize();
     mockCreate.mockImplementation(async (input) => ({
       id: 502,
@@ -240,13 +245,57 @@ describe("POST /api/students/[id]/exam-records/[recordId]/acknowledgement", () =
     const res = await POST(uploadRequest({ exam_session: "1" }), params());
 
     expect(res.status).toBe(502);
-    expect(mockSoftDelete).toHaveBeenCalledWith(502);
-    expect(mockDeleteObjects).toHaveBeenCalledWith(["k/page-1.pdf"]);
+    expect(mockSoftDelete).not.toHaveBeenCalled();
+    expect(mockDeleteObjects).not.toHaveBeenCalled();
   });
 
-  it("answers 502 when the DB Service fails", async () => {
+  it("does not delete S3 when create commits and response parsing throws", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    authorize();
+    mockCreate.mockRejectedValue(
+      new DbServiceError("createDocument returned non-JSON body", 201, "Unexpected token"),
+    );
+    // Postgres lookup confirms the row exists
+    mockQuery.mockResolvedValueOnce([{ id: 505 }]);
+
+    const res = await POST(uploadRequest({ exam_session: "1" }), params());
+
+    expect(res.status).toBe(502);
+    expect(mockDeleteObjects).not.toHaveBeenCalled();
+    expect(mockSoftDelete).not.toHaveBeenCalled();
+  });
+
+  it("makes no soft-delete call if a later step throws after create succeeds", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    authorize();
+    mockCreate.mockResolvedValue({
+      id: 506,
+      student_id: 7,
+      document_type: "exam_acknowledgement",
+      // Malformed pages triggers a throw inside toAcknowledgement after create succeeded
+      pages: null as unknown as typeof UPLOADED,
+      metadata: {},
+      student_exam_record_id: 10,
+      exam_session: 1,
+      uploaded_by: "admin@avantifellows.org",
+      deleted_at: null,
+      inserted_at: "t",
+      updated_at: "t",
+    });
+
+    const res = await POST(uploadRequest({ exam_session: "1" }), params());
+
+    expect(res.status).toBe(500);
+    expect(mockSoftDelete).not.toHaveBeenCalled();
+    expect(mockDeleteObjects).not.toHaveBeenCalled();
+  });
+
+  it("answers 502 and deletes S3 on 5xx only after Postgres confirms no row exists", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
     authorize();
     mockCreate.mockRejectedValue(new DbServiceError("down", 503, ""));
+    mockQuery.mockResolvedValueOnce([]);
+
     const res = await POST(uploadRequest({ exam_session: "1" }), params());
     expect(res.status).toBe(502);
     expect(mockDeleteObjects).toHaveBeenCalledWith(["k/page-1.pdf"]);
@@ -268,7 +317,7 @@ describe("DELETE /api/students/[id]/exam-records/[recordId]/acknowledgement", ()
     expect(mockSoftDelete).not.toHaveBeenCalled();
   });
 
-  it("soft-deletes the registration's acknowledgement", async () => {
+  it("soft-deletes the registration's acknowledgement with history context", async () => {
     authorize();
     mockGetAck.mockResolvedValue({
       id: 501,
@@ -280,7 +329,10 @@ describe("DELETE /api/students/[id]/exam-records/[recordId]/acknowledgement", ()
     const res = await DELETE(deleteRequest("501"), params());
     expect(res.status).toBe(204);
     expect(mockGetAck).toHaveBeenCalledWith(7, 10, 501);
-    expect(mockSoftDelete).toHaveBeenCalledWith(501);
+    expect(mockSoftDelete).toHaveBeenCalledWith(501, {
+      source: "exams_tab",
+      actorEmail: "admin@avantifellows.org",
+    });
   });
 
   it("refuses a document that isn't this registration's acknowledgement", async () => {

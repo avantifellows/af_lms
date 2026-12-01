@@ -188,6 +188,18 @@ describe("DELETE /api/students/[id]/documents/[docId]", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("refuses deleting a legacy jee_main_confirmation from the Documents tab", async () => {
+    authorizedAdmin();
+    const fetchMock = mockListThenDelete({
+      listDocs: [{ id: 77, student_id: 1, document_type: "jee_main_confirmation" }],
+    });
+
+    const { DELETE } = await import("./route");
+    const res = await DELETE(deleteRequest(), routeParams({ id: "1", docId: "77" }));
+    expect(res.status).toBe(400);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("returns 502 when db-service returns 5xx on delete", async () => {
     authorizedAdmin();
     mockListThenDelete({

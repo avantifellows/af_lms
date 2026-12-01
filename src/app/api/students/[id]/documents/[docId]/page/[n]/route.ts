@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { canAccessStudent } from "@/lib/permissions";
+import { canAccessStudent, isPmuOnlyStudent } from "@/lib/permissions";
+import { isExamDocumentType } from "@/lib/exam-acknowledgements";
 import { presignDocumentPage } from "@/lib/s3";
 import { listDocuments, DbServiceError } from "@/lib/db-service-documents";
 
@@ -59,8 +60,14 @@ export async function GET(
   }
 
   const doc = docs.find((d) => d.id === documentId);
-  if (!doc || doc.deleted_at) {
+  if (!doc || doc.deleted_at || doc.student_id !== studentId) {
     return NextResponse.json({ error: "Document not found" }, { status: 404 });
+  }
+  if (isExamDocumentType(doc.document_type) && (await isPmuOnlyStudent(studentId))) {
+    return NextResponse.json(
+      { error: "Exam documents are not available for JNV NVS Students" },
+      { status: 403 },
+    );
   }
   const page = doc.pages?.find((p) => p.page_number === pageNumber);
   if (!page) {

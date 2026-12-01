@@ -25,6 +25,12 @@ interface CollectedFile {
   size: number;
 }
 
+const PDF_MAGIC = Buffer.from("%PDF-", "ascii");
+
+function hasPdfMagicBytes(buffer: Buffer): boolean {
+  return buffer.length >= PDF_MAGIC.length && buffer.subarray(0, PDF_MAGIC.length).equals(PDF_MAGIC);
+}
+
 // Walk `page_1`, `page_2`, ... in order; stop at the first missing index.
 // Anything beyond a gap is ignored — clients should send contiguous page
 // numbers starting at 1.
@@ -43,9 +49,15 @@ async function collectPageFiles(form: FormData): Promise<CollectedFile[]> {
     }
     const blob = value as Blob;
     const arrayBuf = await blob.arrayBuffer();
+    const buffer = Buffer.from(arrayBuf);
+    const rawType = blob.type.trim();
+    // Some mobile browsers send an empty MIME type for PDFs; accept and store
+    // as application/pdf only when the bytes begin with `%PDF-`.
+    const mimeType =
+      rawType || (hasPdfMagicBytes(buffer) ? "application/pdf" : "application/octet-stream");
     out.push({
-      buffer: Buffer.from(arrayBuf),
-      mimeType: blob.type || "application/octet-stream",
+      buffer,
+      mimeType,
       pageNumber: i,
       size: blob.size,
     });

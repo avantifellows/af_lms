@@ -5,7 +5,7 @@ import { authOptions } from "@/lib/auth";
 import { canAccessStudent } from "@/lib/permissions";
 import { isValidDocumentType } from "@/lib/document-types";
 import { readDocumentPages } from "@/lib/document-upload";
-import { EXAM_ACK_DOCUMENT_TYPE } from "@/lib/exam-acknowledgements";
+import { isExamDocumentType } from "@/lib/exam-acknowledgements";
 import { uploadDocumentPages, deleteDocumentObjects, S3UploadError } from "@/lib/s3";
 import {
   listDocuments,
@@ -63,11 +63,12 @@ export async function GET(
   if (!gate.ok) return gate.response;
 
   try {
-    // Exam acknowledgements belong to the Exams tab, where each
-    // sits under its exam and session; listed here they would lose both.
+    // Exam acknowledgements and legacy JEE Main confirmations belong to their
+    // exam screens, where each sits under its exam and session; listed here
+    // they would lose both.
     const docs = await listDocuments(gate.studentId);
     return NextResponse.json(
-      docs.filter((doc) => doc.document_type !== EXAM_ACK_DOCUMENT_TYPE),
+      docs.filter((doc) => !isExamDocumentType(doc.document_type)),
     );
   } catch (err) {
     if (err instanceof DbServiceError) {

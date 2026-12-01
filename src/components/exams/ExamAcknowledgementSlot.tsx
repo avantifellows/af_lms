@@ -50,7 +50,8 @@ function formatMb(bytes: number): string {
 async function pickFile(
   file: File,
 ): Promise<{ ok: true; picked: Picked } | { ok: false; error: string }> {
-  if (file.type === PDF_MIME) {
+  const isPdf = file.type === PDF_MIME || (file.type === "" && /\.pdf$/i.test(file.name));
+  if (isPdf) {
     if (file.size > MAX_PDF_BYTES) {
       return { ok: false, error: `PDF too large. Max ${formatMb(MAX_PDF_BYTES)}.` };
     }

@@ -26,6 +26,7 @@ describe("canonicalizeExamRecordsPayload", () => {
             application_number: "JEE123",
             password: { action: "clear" },
             sessions_applied: null,
+            exam_year: null,
           },
         ],
         removed_record_ids: [],
@@ -180,6 +181,37 @@ describe("canonicalizeExamRecordsPayload", () => {
     expect(canonicalize({ exams: "none" })).toEqual({
       ok: false,
       error: "exams must be a list",
+    });
+  });
+
+  it("accepts exam_year in the allowed range (2026–2028) and rejects out-of-range or non-integer values", () => {
+    expect(canonicalize({ exams: [{ exam_id: 1, application_number: "A1", exam_year: 2027 }] })).toEqual({
+      ok: true,
+      payload: {
+        exams: [
+          {
+            exam_id: 1,
+            exam_name: "JEE Mains",
+            application_number: "A1",
+            password: { action: "keep" },
+            sessions_applied: null,
+            exam_year: 2027,
+          },
+        ],
+        removed_record_ids: [],
+      },
+    });
+    expect(canonicalize({ exams: [{ exam_id: 1, application_number: "A1", exam_year: 2025 }] })).toEqual({
+      ok: false,
+      error: "Exam year for JEE Mains must be between 2026 and 2028",
+    });
+    expect(canonicalize({ exams: [{ exam_id: 1, application_number: "A1", exam_year: 2029 }] })).toEqual({
+      ok: false,
+      error: "Exam year for JEE Mains must be between 2026 and 2028",
+    });
+    expect(canonicalize({ exams: [{ exam_id: 1, application_number: "A1", exam_year: "2027" }] })).toEqual({
+      ok: false,
+      error: "Exam year for JEE Mains must be between 2026 and 2028",
     });
   });
 });

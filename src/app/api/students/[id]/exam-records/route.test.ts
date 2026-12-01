@@ -17,6 +17,9 @@ vi.mock("@/lib/student-exam-records", () => ({
   listStudentExamRecords: vi.fn(),
   attachAcknowledgements: vi.fn(),
 }));
+vi.mock("@/lib/exam-record-history", () => ({
+  tryListExamRecordHistory: vi.fn(),
+}));
 vi.mock("@/lib/db-service-exam-records", () => ({
   createExamRecord: vi.fn(),
   updateExamRecord: vi.fn(),
@@ -31,6 +34,7 @@ import {
   listExamOptions,
   listStudentExamRecords,
 } from "@/lib/student-exam-records";
+import { tryListExamRecordHistory } from "@/lib/exam-record-history";
 import {
   createExamRecord,
   deleteExamRecord,
@@ -44,6 +48,7 @@ const mockQuery = vi.mocked(query);
 const mockListExams = vi.mocked(listExamOptions);
 const mockListRecords = vi.mocked(listStudentExamRecords);
 const mockAttach = vi.mocked(attachAcknowledgements);
+const mockHistory = vi.mocked(tryListExamRecordHistory);
 const mockCreate = vi.mocked(createExamRecord);
 const mockUpdate = vi.mocked(updateExamRecord);
 const mockDelete = vi.mocked(deleteExamRecord);
@@ -51,6 +56,7 @@ const mockEncrypt = vi.mocked(encryptExamPassword);
 
 const JEE = { id: 1, name: "JEE Mains" };
 const NEET = { id: 2, name: "NEET" };
+const EXAMS_TAB_HISTORY = { source: "exams_tab", actorEmail: "admin@avantifellows.org" };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -69,6 +75,7 @@ beforeEach(() => {
     records: records.map((record) => ({ ...record, acknowledgements: [] })),
     acknowledgementsAvailable: true,
   }));
+  mockHistory.mockResolvedValue({ entries: [], examNamesById: {}, available: true });
   mockEncrypt.mockImplementation(async (plaintext, studentId) => `enc(${plaintext}|${studentId})`);
 });
 
@@ -195,12 +202,25 @@ describe("GET /api/students/[id]/exam-records", () => {
     expect(res.status).toBe(200);
     expect((await res.json()).can_reveal_password).toBe(false);
   });
+
+  it("returns history entries and says when history is unavailable", async () => {
+    authorize();
+    mockQuery.mockResolvedValueOnce([permissionRow()]);
+    mockHistory.mockResolvedValueOnce({ entries: [], examNamesById: {}, available: false });
+
+    const res = await GET(new Request("http://test"), routeParams({ id: "7" }));
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.history).toEqual([]);
+    expect(body.history_available).toBe(false);
+  });
 });
 
 /** PUT one registration and expect a 403 that never reached the DB Service. */
 async function expectRefusedBeforeWriting() {
   const res = await PUT(
-    putRequest({ exams: [{ exam_id: 1, application_number: "JEE123" }] }),
+    putRequest({ exams: [{ exam_id: 1, exam_year: 2027, application_number: "JEE123" }] }),
     routeParams({ id: "7" }),
   );
   expect(res.status).toBe(403);
@@ -230,6 +250,7 @@ describe("PUT /api/students/[id]/exam-records", () => {
         exams: [
           {
             exam_id: 1,
+            exam_year: 2027,
             application_number: " JEE123 ",
             application_password: "secret",
             sessions_applied: [2, 1, 2],
@@ -241,22 +262,78 @@ describe("PUT /api/students/[id]/exam-records", () => {
 
     expect(res.status).toBe(200);
     expect(mockEncrypt).toHaveBeenCalledWith("secret", 7);
-    expect(mockCreate).toHaveBeenCalledWith({
-      student_id: 7,
-      exam_id: 1,
-      application_number: "JEE123",
-      sessions_applied: [1, 2],
-      application_password: null,
-      application_password_ciphertext: "enc(secret|7)",
-    });
+    expect(mockCreate).toHaveBeenCalledWith(
+      {
+        student_id: 7,
+        exam_id: 1,
+        exam_year: 2027,
+        application_number: "JEE123",
+        sessions_applied: [1, 2],
+        application_password: null,
+        application_password_ciphertext: "enc(secret|7)",
+      },
+      EXAMS_TAB_HISTORY,
+    );
     expect(mockUpdate).not.toHaveBeenCalled();
+  });
+
+  it("requires exam_year on create and when modifying a legacy NULL-year row, but skips untouched NULL-year rows", async () => {
+    authorize();
+    const resCreate = await PUT(
+      putRequest({ exams: [{ exam_id: 1, application_number: "JEE123" }] }),
+      routeParams({ id: "7" }),
+    );
+    expect(resCreate.status).toBe(400);
+    expect(await resCreate.json()).toEqual({ error: "Exam year is required for JEE Mains" });
+    expect(mockCreate).not.toHaveBeenCalled();
+
+    authorize();
+    mockListRecords.mockResolvedValue([
+      {
+        id: 10,
+        exam_id: 1,
+        exam_name: "JEE Mains",
+        exam_year: null,
+        application_number: "JEE123",
+        has_password: false,
+        sessions_applied: [1],
+      },
+    ]);
+    // Untouched NULL-year JEE row + new NEET row with year succeeds and skips JEE
+    const resKeepNull = await PUT(
+      putRequest({
+        exams: [
+          { exam_id: 1, exam_year: null, application_number: "JEE123", sessions_applied: [1] },
+          { exam_id: 2, exam_year: 2027, application_number: "NEET9" },
+        ],
+      }),
+      routeParams({ id: "7" }),
+    );
+    expect(resKeepNull.status).toBe(200);
+    expect(mockUpdate).not.toHaveBeenCalled();
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+
+    // Editing the NULL-year row without providing a year is refused
+    authorize();
+    const resEditNull = await PUT(
+      putRequest({
+        exams: [
+          { exam_id: 1, exam_year: null, application_number: "JEE999", sessions_applied: [1] },
+        ],
+      }),
+      routeParams({ id: "7" }),
+    );
+    expect(resEditNull.status).toBe(400);
+    expect(await resEditNull.json()).toEqual({ error: "Exam year is required for JEE Mains" });
   });
 
   it("never sends a plaintext password to the DB Service", async () => {
     authorize();
 
     await PUT(
-      putRequest({ exams: [{ exam_id: 1, application_number: "JEE123", application_password: "secret" }] }),
+      putRequest({
+        exams: [{ exam_id: 1, exam_year: 2027, application_number: "JEE123", application_password: "secret" }],
+      }),
       routeParams({ id: "7" }),
     );
 
@@ -272,8 +349,8 @@ describe("PUT /api/students/[id]/exam-records", () => {
     const res = await PUT(
       putRequest({
         exams: [
-          { exam_id: 1, application_number: "JEE123", application_password: "secret" },
-          { exam_id: 2, application_number: "NEET9" },
+          { exam_id: 1, exam_year: 2027, application_number: "JEE123", application_password: "secret" },
+          { exam_id: 2, exam_year: 2027, application_number: "NEET9" },
         ],
       }),
       routeParams({ id: "7" }),
@@ -285,7 +362,7 @@ describe("PUT /api/students/[id]/exam-records", () => {
     ]);
     expect(JSON.stringify(mockCreate.mock.calls)).not.toContain("arn:aws");
     expect(mockCreate).toHaveBeenCalledTimes(1);
-    expect(mockCreate.mock.calls[0][0]).toMatchObject({ exam_id: 2 });
+    expect(mockCreate.mock.calls[0][0]).toMatchObject({ exam_id: 2, exam_year: 2027 });
   });
 
   it("updates a changed registration and leaves an unchanged one alone", async () => {
@@ -295,6 +372,7 @@ describe("PUT /api/students/[id]/exam-records", () => {
         id: 10,
         exam_id: 1,
         exam_name: "JEE Mains",
+        exam_year: 2027,
         application_number: "JEE123",
         has_password: true,
         sessions_applied: [1],
@@ -303,6 +381,7 @@ describe("PUT /api/students/[id]/exam-records", () => {
         id: 11,
         exam_id: 2,
         exam_name: "NEET",
+        exam_year: 2027,
         application_number: "NEET9",
         has_password: false,
         sessions_applied: null,
@@ -314,8 +393,8 @@ describe("PUT /api/students/[id]/exam-records", () => {
     const res = await PUT(
       putRequest({
         exams: [
-          { exam_id: 1, application_number: "JEE123", sessions_applied: [1] },
-          { exam_id: 2, application_number: "NEET9", application_password: "np" },
+          { exam_id: 1, exam_year: 2027, application_number: "JEE123", sessions_applied: [1] },
+          { exam_id: 2, exam_year: 2027, application_number: "NEET9", application_password: "np" },
         ],
       }),
       routeParams({ id: "7" }),
@@ -323,14 +402,19 @@ describe("PUT /api/students/[id]/exam-records", () => {
 
     expect(res.status).toBe(200);
     expect(mockUpdate).toHaveBeenCalledTimes(1);
-    expect(mockUpdate).toHaveBeenCalledWith(11, {
-      student_id: 7,
-      exam_id: 2,
-      application_number: "NEET9",
-      sessions_applied: null,
-      application_password: null,
-      application_password_ciphertext: "enc(np|7)",
-    });
+    expect(mockUpdate).toHaveBeenCalledWith(
+      11,
+      {
+        student_id: 7,
+        exam_id: 2,
+        exam_year: 2027,
+        application_number: "NEET9",
+        sessions_applied: null,
+        application_password: null,
+        application_password_ciphertext: "enc(np|7)",
+      },
+      EXAMS_TAB_HISTORY,
+    );
     expect(mockCreate).not.toHaveBeenCalled();
   });
 
@@ -341,6 +425,7 @@ describe("PUT /api/students/[id]/exam-records", () => {
         id: 10,
         exam_id: 1,
         exam_name: "JEE Mains",
+        exam_year: 2027,
         application_number: "JEE123",
         has_password: true,
         sessions_applied: [1],
@@ -348,17 +433,24 @@ describe("PUT /api/students/[id]/exam-records", () => {
     ]);
 
     await PUT(
-      putRequest({ exams: [{ exam_id: 1, application_number: "JEE123", sessions_applied: [1, 2] }] }),
+      putRequest({
+        exams: [{ exam_id: 1, exam_year: 2027, application_number: "JEE123", sessions_applied: [1, 2] }],
+      }),
       routeParams({ id: "7" }),
     );
 
     expect(mockEncrypt).not.toHaveBeenCalled();
-    expect(mockUpdate).toHaveBeenCalledWith(10, {
-      student_id: 7,
-      exam_id: 1,
-      application_number: "JEE123",
-      sessions_applied: [1, 2],
-    });
+    expect(mockUpdate).toHaveBeenCalledWith(
+      10,
+      {
+        student_id: 7,
+        exam_id: 1,
+        exam_year: 2027,
+        application_number: "JEE123",
+        sessions_applied: [1, 2],
+      },
+      EXAMS_TAB_HISTORY,
+    );
   });
 
   it("clears a stored password, and skips clearing one that is not stored", async () => {
@@ -368,6 +460,7 @@ describe("PUT /api/students/[id]/exam-records", () => {
         id: 10,
         exam_id: 1,
         exam_name: "JEE Mains",
+        exam_year: 2027,
         application_number: "JEE123",
         has_password: true,
         sessions_applied: null,
@@ -376,6 +469,7 @@ describe("PUT /api/students/[id]/exam-records", () => {
         id: 11,
         exam_id: 2,
         exam_name: "NEET",
+        exam_year: 2027,
         application_number: "NEET9",
         has_password: false,
         sessions_applied: null,
@@ -385,22 +479,27 @@ describe("PUT /api/students/[id]/exam-records", () => {
     await PUT(
       putRequest({
         exams: [
-          { exam_id: 1, application_number: "JEE123", application_password: null },
-          { exam_id: 2, application_number: "NEET9", application_password: "" },
+          { exam_id: 1, exam_year: 2027, application_number: "JEE123", application_password: null },
+          { exam_id: 2, exam_year: 2027, application_number: "NEET9", application_password: "" },
         ],
       }),
       routeParams({ id: "7" }),
     );
 
     expect(mockUpdate).toHaveBeenCalledTimes(1);
-    expect(mockUpdate).toHaveBeenCalledWith(10, {
-      student_id: 7,
-      exam_id: 1,
-      application_number: "JEE123",
-      sessions_applied: null,
-      application_password: null,
-      application_password_ciphertext: null,
-    });
+    expect(mockUpdate).toHaveBeenCalledWith(
+      10,
+      {
+        student_id: 7,
+        exam_id: 1,
+        exam_year: 2027,
+        application_number: "JEE123",
+        sessions_applied: null,
+        application_password: null,
+        application_password_ciphertext: null,
+      },
+      EXAMS_TAB_HISTORY,
+    );
   });
 
   it("deletes a removed registration before writing the rest", async () => {
@@ -410,6 +509,7 @@ describe("PUT /api/students/[id]/exam-records", () => {
         id: 10,
         exam_id: 1,
         exam_name: "JEE Mains",
+        exam_year: 2027,
         application_number: "SHARED1",
         has_password: false,
         sessions_applied: null,
@@ -427,7 +527,7 @@ describe("PUT /api/students/[id]/exam-records", () => {
     // the old row goes first.
     const res = await PUT(
       putRequest({
-        exams: [{ exam_id: 2, application_number: "SHARED1" }],
+        exams: [{ exam_id: 2, exam_year: 2027, application_number: "SHARED1" }],
         removed_record_ids: [10],
       }),
       routeParams({ id: "7" }),
@@ -435,7 +535,7 @@ describe("PUT /api/students/[id]/exam-records", () => {
 
     expect(res.status).toBe(200);
     expect(order).toEqual(["delete", "create"]);
-    expect(mockDelete).toHaveBeenCalledWith(10);
+    expect(mockDelete).toHaveBeenCalledWith(10, EXAMS_TAB_HISTORY);
   });
 
   it("ignores a removal for a record the Student does not have", async () => {
@@ -457,6 +557,7 @@ describe("PUT /api/students/[id]/exam-records", () => {
         id: 10,
         exam_id: 1,
         exam_name: "JEE Mains",
+        exam_year: 2027,
         application_number: "SHARED1",
         has_password: false,
         sessions_applied: null,
@@ -466,8 +567,8 @@ describe("PUT /api/students/[id]/exam-records", () => {
     const res = await PUT(
       putRequest({
         exams: [
-          { exam_id: 1, application_number: "SHARED1" },
-          { exam_id: 2, application_number: "shared1" },
+          { exam_id: 1, exam_year: 2027, application_number: "SHARED1" },
+          { exam_id: 2, exam_year: 2027, application_number: "shared1" },
         ],
       }),
       routeParams({ id: "7" }),
@@ -484,7 +585,7 @@ describe("PUT /api/students/[id]/exam-records", () => {
     authorize();
 
     const res = await PUT(
-      putRequest({ exams: [{ exam_id: 23, application_number: "X1" }] }),
+      putRequest({ exams: [{ exam_id: 23, exam_year: 2027, application_number: "X1" }] }),
       routeParams({ id: "7" }),
     );
 
@@ -501,8 +602,8 @@ describe("PUT /api/students/[id]/exam-records", () => {
     const res = await PUT(
       putRequest({
         exams: [
-          { exam_id: 1, application_number: "JEE123" },
-          { exam_id: 2, application_number: "NEET9" },
+          { exam_id: 1, exam_year: 2027, application_number: "JEE123" },
+          { exam_id: 2, exam_year: 2027, application_number: "NEET9" },
         ],
       }),
       routeParams({ id: "7" }),
@@ -518,7 +619,7 @@ describe("PUT /api/students/[id]/exam-records", () => {
     mockCreate.mockRejectedValue(new Error("upstream exploded"));
 
     const res = await PUT(
-      putRequest({ exams: [{ exam_id: 1, application_number: "JEE123" }] }),
+      putRequest({ exams: [{ exam_id: 1, exam_year: 2027, application_number: "JEE123" }] }),
       routeParams({ id: "7" }),
     );
 

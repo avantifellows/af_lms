@@ -92,6 +92,26 @@ export async function listDocuments(
   return rows.filter((d) => d.student_id === studentId);
 }
 
+export interface DocumentHistoryContext {
+  source?: string;
+  actorEmail?: string;
+}
+
+function historyBodyFields(history?: DocumentHistoryContext): Record<string, string> {
+  const fields: Record<string, string> = {};
+  if (history?.source) fields.history_source = history.source;
+  if (history?.actorEmail) fields.history_actor_email = history.actorEmail;
+  return fields;
+}
+
+function withHistoryQuery(url: string, history?: DocumentHistoryContext): string {
+  const params = new URLSearchParams();
+  if (history?.source) params.set("history_source", history.source);
+  if (history?.actorEmail) params.set("history_actor_email", history.actorEmail);
+  const qs = params.toString();
+  return qs ? `${url}?${qs}` : url;
+}
+
 export type CreateDocumentInput = Omit<
   LmsStudentDocumentRow,
   "id" | "deleted_at" | "inserted_at" | "updated_at"
@@ -99,12 +119,13 @@ export type CreateDocumentInput = Omit<
 
 export async function createDocument(
   input: CreateDocumentInput,
+  history?: DocumentHistoryContext,
 ): Promise<LmsStudentDocumentRow> {
   const url = `${dbServiceUrl()}/lms-student-document`;
   const res = await fetch(url, {
     method: "POST",
     headers: authHeaders(),
-    body: JSON.stringify(input),
+    body: JSON.stringify({ ...input, ...historyBodyFields(history) }),
   });
   if (!res.ok) {
     const body = await res.text();
@@ -130,8 +151,11 @@ export async function createDocument(
   return row;
 }
 
-export async function softDeleteDocument(id: number): Promise<void> {
-  const url = `${dbServiceUrl()}/lms-student-document/${id}`;
+export async function softDeleteDocument(
+  id: number,
+  history?: DocumentHistoryContext,
+): Promise<void> {
+  const url = withHistoryQuery(`${dbServiceUrl()}/lms-student-document/${id}`, history);
   const res = await fetch(url, {
     method: "DELETE",
     headers: authHeaders(),

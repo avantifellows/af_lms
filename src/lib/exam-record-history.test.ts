@@ -1,0 +1,106 @@
+import { describe, it, expect, beforeEach, vi } from "vitest";
+
+vi.mock("@/lib/db", () => ({ query: vi.fn() }));
+
+import { query } from "@/lib/db";
+import {
+  EXAM_RECORD_HISTORY_LIMIT,
+  listExamRecordHistory,
+  tryListExamRecordHistory,
+} from "./exam-record-history";
+
+const mockQuery = vi.mocked(query);
+
+beforeEach(() => {
+  mockQuery.mockReset();
+});
+
+describe("listExamRecordHistory", () => {
+  it("queries history newest first with cap and resolves exam names including deleted records", async () => {
+    mockQuery
+      .mockResolvedValueOnce([
+        {
+          id: "20",
+          student_exam_record_id: "11",
+          action: "deleted",
+          source: "exams_tab",
+          actor_email: "teacher@avantifellows.org",
+          changes: { exam_id: [2, null], application_number: ["NEET9", null] },
+          document_id: null,
+          inserted_at: new Date("2026-12-01T10:05:00Z"),
+          live_exam_name: null,
+        },
+        {
+          id: "19",
+          student_exam_record_id: "11",
+          action: "document_retired",
+          source: "exams_tab",
+          actor_email: "teacher@avantifellows.org",
+          changes: { document_id: 501, exam_session: null, reason: "registration_deleted" },
+          document_id: "501",
+          inserted_at: new Date("2026-12-01T10:05:00Z"),
+          live_exam_name: null,
+        },
+        {
+          id: "18",
+          student_exam_record_id: "10",
+          action: "updated",
+          source: "exams_tab",
+          actor_email: "teacher@avantifellows.org",
+          changes: { exam_year: [2026, 2027] },
+          document_id: null,
+          inserted_at: new Date("2026-12-01T09:00:00Z"),
+          live_exam_name: "JEE Mains",
+        },
+      ])
+      .mockResolvedValueOnce([{ id: "2", name: "NEET" }]);
+
+    const result = await listExamRecordHistory(7);
+
+    const [sql, params] = mockQuery.mock.calls[0];
+    expect(sql).toMatch(/FROM student_exam_record_history h/);
+    expect(sql).toMatch(/LEFT JOIN student_exam_record/);
+    expect(sql).toMatch(/ORDER BY h\.id DESC/);
+    expect(params).toEqual([7, EXAM_RECORD_HISTORY_LIMIT]);
+
+    expect(result.examNamesById).toEqual({ 2: "NEET" });
+    expect(result.entries.map((e) => [e.id, e.exam_name])).toEqual([
+      [20, "NEET"],
+      [19, "NEET"],
+      [18, "JEE Mains"],
+    ]);
+  });
+
+  it("skips the exam name lookup query when no exam_id appears in changes", async () => {
+    mockQuery.mockResolvedValueOnce([
+      {
+        id: "5",
+        student_exam_record_id: "10",
+        action: "updated",
+        source: "exams_tab",
+        actor_email: "a@b.org",
+        changes: { exam_year: [2026, 2027] },
+        document_id: null,
+        inserted_at: "2026-12-01T09:00:00.000Z",
+        live_exam_name: "JEE Mains",
+      },
+    ]);
+
+    const result = await listExamRecordHistory(7);
+    expect(mockQuery).toHaveBeenCalledTimes(1);
+    expect(result.examNamesById).toEqual({});
+  });
+});
+
+describe("tryListExamRecordHistory", () => {
+  it("fails soft with available: false when the history table is missing", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mockQuery.mockRejectedValueOnce(
+      new Error('relation "student_exam_record_history" does not exist'),
+    );
+
+    const result = await tryListExamRecordHistory(7);
+
+    expect(result).toEqual({ entries: [], examNamesById: {}, available: false });
+  });
+});

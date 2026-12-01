@@ -2,7 +2,9 @@ import { describe, it, expect } from "vitest";
 import {
   acknowledgementLabel,
   acknowledgementSlots,
+  isExamDocumentType,
   parseAcknowledgementSession,
+  willRetireAllAcknowledgements,
 } from "./exam-acknowledgements";
 
 describe("acknowledgementSlots", () => {
@@ -65,5 +67,51 @@ describe("parseAcknowledgementSession", () => {
       ok: false,
       error: "exam_session is not valid",
     });
+  });
+});
+
+describe("isExamDocumentType", () => {
+  it("matches both exam_acknowledgement and legacy jee_main_confirmation", () => {
+    expect(isExamDocumentType("exam_acknowledgement")).toBe(true);
+    expect(isExamDocumentType("jee_main_confirmation")).toBe(true);
+    expect(isExamDocumentType("income_certificate")).toBe(false);
+  });
+});
+
+describe("willRetireAllAcknowledgements", () => {
+  it("retires when a set exam_year changes or is cleared, but keeps when NULL → a year", () => {
+    expect(
+      willRetireAllAcknowledgements(
+        { examYear: 2026, applicationNumber: "JEE123" },
+        { examYear: 2027, applicationNumber: "JEE123" },
+      ),
+    ).toBe(true);
+    expect(
+      willRetireAllAcknowledgements(
+        { examYear: 2026, applicationNumber: "JEE123" },
+        { examYear: null, applicationNumber: "JEE123" },
+      ),
+    ).toBe(true);
+    expect(
+      willRetireAllAcknowledgements(
+        { examYear: null, applicationNumber: "JEE123" },
+        { examYear: 2027, applicationNumber: "JEE123" },
+      ),
+    ).toBe(false);
+  });
+
+  it("retires on a real application_number change, not whitespace or case only", () => {
+    expect(
+      willRetireAllAcknowledgements(
+        { examYear: 2027, applicationNumber: "JEE123" },
+        { examYear: 2027, applicationNumber: "  jee123  " },
+      ),
+    ).toBe(false);
+    expect(
+      willRetireAllAcknowledgements(
+        { examYear: 2027, applicationNumber: "JEE123" },
+        { examYear: 2027, applicationNumber: "JEE999" },
+      ),
+    ).toBe(true);
   });
 });

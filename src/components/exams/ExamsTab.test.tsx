@@ -55,6 +55,7 @@ const storedJee: StudentExamRecord = {
   id: 10,
   exam_id: 1,
   exam_name: "JEE Mains",
+  exam_year: 2027,
   application_number: "JEE123",
   has_password: true,
   sessions_applied: [1],
@@ -183,6 +184,7 @@ describe("ExamsTab", () => {
 
     expect(await saveFirstExam(user, [storedJee])).toEqual({
       exam_id: 1,
+      exam_year: 2027,
       application_number: "JEE123",
       sessions_applied: [1, 2],
     });
@@ -249,6 +251,7 @@ describe("ExamsTab", () => {
       exams: [
         {
           exam_id: 3,
+          exam_year: 2027,
           application_number: "CU-9",
           sessions_applied: [],
         },
@@ -505,5 +508,111 @@ describe("ExamsTab exam acknowledgements", () => {
       "/api/students/7/exam-records/10/acknowledgement?document_id=501",
     );
     expect(mockFetch.mock.calls[1][1].method).toBe("DELETE");
+  });
+
+  it("warns when a set exam year changes, and does not warn when NULL year is filled in", async () => {
+    const user = userEvent.setup();
+    await open([{ ...jeeBoth, exam_year: 2026 }]);
+
+    await user.selectOptions(screen.getByLabelText("Exam year"), "2027");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Saving will also remove: JEE Mains session 2 exam acknowledgement.",
+    );
+  });
+
+  it("keeps acknowledgements without warning when filling a legacy NULL-year row", async () => {
+    const user = userEvent.setup();
+    await open([{ ...jeeBoth, exam_year: null }]);
+
+    expect(screen.getByLabelText("Exam year")).toHaveValue("");
+    await user.selectOptions(screen.getByLabelText("Exam year"), "2027");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("auto-fills the latest year when editing a legacy NULL-year row, while untouched NULL-year rows stay NULL", async () => {
+    const user = userEvent.setup();
+    await open([
+      { ...storedJee, id: 10, exam_id: 1, exam_name: "JEE Mains", exam_year: null, has_password: false },
+      { ...storedJee, id: 11, exam_id: 2, exam_name: "NEET", exam_year: null, application_number: "N1", has_password: false, sessions_applied: null },
+    ], true, "PCMB");
+
+    const yearSelects = screen.getAllByLabelText("Exam year");
+    expect(yearSelects[0]).toHaveValue("");
+    expect(yearSelects[1]).toHaveValue("");
+
+    // Edit only NEET's application number — JEE stays untouched (null), NEET auto-fills 2027
+    const appInputs = screen.getAllByLabelText("Application number");
+    await user.type(appInputs[1], "2");
+    expect(yearSelects[0]).toHaveValue("");
+    expect(yearSelects[1]).toHaveValue("2027");
+
+    mockFetch.mockResolvedValueOnce(jsonResponse({ records: [] }));
+    await user.click(screen.getByRole("button", { name: "Save Exams" }));
+    await waitFor(() => expect(mockFetch.mock.calls.some((c) => c[1]?.method === "PUT")).toBe(true));
+    expect(savedBody().exams).toEqual([
+      { exam_id: 1, exam_year: null, application_number: "JEE123", sessions_applied: [1] },
+      { exam_id: 2, exam_year: 2027, application_number: "N12", sessions_applied: [] },
+    ]);
+  });
+
+  it("warns on a real application-number change, not whitespace or case only", async () => {
+    const user = userEvent.setup();
+    await open([jeeBoth]);
+
+    const appInput = screen.getByLabelText("Application number");
+    await user.clear(appInput);
+    await user.type(appInput, "  jee123  ");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    await user.clear(appInput);
+    await user.type(appInput, "JEE999");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Saving will also remove: JEE Mains session 2 exam acknowledgement.",
+    );
+  });
+
+  it("shows a collapsed History section that expands to display formatted entries, and hides it when unavailable", async () => {
+    const user = userEvent.setup();
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        exams: EXAMS,
+        records: [storedJee],
+        can_reveal_password: false,
+        acknowledgements_available: true,
+        history_available: true,
+        history_exam_names: { 1: "JEE Mains" },
+        history: [
+          {
+            id: 42,
+            student_exam_record_id: 10,
+            action: "created",
+            source: "exams_tab",
+            actor_email: "teacher@avantifellows.org",
+            changes: { exam_id: [null, 1], exam_year: [null, 2027], application_number: [null, "JEE123"] },
+            document_id: null,
+            inserted_at: "2026-12-01T06:30:00.000Z",
+            exam_name: "JEE Mains",
+          },
+        ],
+      }),
+    );
+    render(<ExamsTab studentId={7} boardStream="PCM" onSaved={vi.fn()} />);
+    await screen.findByLabelText("Add exam");
+
+    const toggle = screen.getByRole("button", { name: /History/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("exam-history-list")).not.toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const list = screen.getByTestId("exam-history-list");
+    expect(within(list).getByText(/Added JEE Mains registration/)).toBeInTheDocument();
+    expect(within(list).getByText("teacher@avantifellows.org")).toBeInTheDocument();
+    expect(within(list).getByText("Exams tab")).toBeInTheDocument();
+  });
+
+  it("hides the History section when history_available is false", async () => {
+    await open([storedJee]);
+    expect(screen.queryByTestId("exam-history-section")).not.toBeInTheDocument();
   });
 });

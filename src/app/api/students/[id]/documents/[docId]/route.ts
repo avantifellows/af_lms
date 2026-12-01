@@ -7,7 +7,7 @@ import {
   softDeleteDocument,
   DbServiceError,
 } from "@/lib/db-service-documents";
-import { EXAM_ACK_DOCUMENT_TYPE } from "@/lib/exam-acknowledgements";
+import { isExamDocumentType } from "@/lib/exam-acknowledgements";
 
 export async function DELETE(
   _request: Request,
@@ -54,9 +54,10 @@ export async function DELETE(
   if (!target || target.deleted_at) {
     return NextResponse.json({ error: "Document not found" }, { status: 404 });
   }
-  // An exam acknowledgement is removed from the Exams tab, behind
-  // its gate (which also refuses JNV NVS Students), never from here.
-  if (target.document_type === EXAM_ACK_DOCUMENT_TYPE) {
+  // Exam acknowledgements (and legacy JEE Main confirmation pages) are managed
+  // on their exam screens, behind the exam gate (which also refuses JNV NVS
+  // Students), never from here.
+  if (isExamDocumentType(target.document_type)) {
     return NextResponse.json(
       { error: "Remove an exam acknowledgement from the Exams tab" },
       { status: 400 },

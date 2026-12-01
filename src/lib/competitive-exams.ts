@@ -104,6 +104,29 @@ export function examSessionsFor(examName: string): readonly number[] {
   return EXAM_SESSIONS[examName] ?? [];
 }
 
+/**
+ * The latest exam year currently being registered for. Shared by the Exams tab
+ * (default year for new/edited registrations) and the Blended Learning JEE form
+ * (`JEE_FORM_EXAM.examYear`) so the two can never drift.
+ */
+export const LATEST_EXAM_YEAR = 2027 as const;
+export const EXAM_YEAR_MIN = LATEST_EXAM_YEAR - 1;
+export const EXAM_YEAR_MAX = LATEST_EXAM_YEAR + 1;
+export const EXAM_YEAR_OPTIONS: readonly number[] = [
+  LATEST_EXAM_YEAR - 1,
+  LATEST_EXAM_YEAR,
+  LATEST_EXAM_YEAR + 1,
+];
+
+export function isAllowedExamYear(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= EXAM_YEAR_MIN &&
+    value <= EXAM_YEAR_MAX
+  );
+}
+
 /** An exam a teacher can pick, as the `exam` table stores it. */
 export interface ExamOption {
   id: number;
@@ -124,6 +147,8 @@ export interface StudentExamSummary {
   application_number: string | null;
   has_password: boolean;
   sessions_applied: number[] | null;
+  /** `student_exam_record.exam_year`, or null for legacy rows created before year was captured. */
+  exam_year?: number | null;
 }
 
 /**

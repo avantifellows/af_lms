@@ -169,4 +169,48 @@ describe("GET /api/students/[id]/documents/[docId]/page/[n]", () => {
     const res = await GET(viewerRequest(), routeParams({ id: "1", docId: "99", n: "1" }));
     expect(res.status).toBe(502);
   });
+
+  it("refuses exam_acknowledgement for an NVS-only Student with 403", async () => {
+    authorizedAdmin();
+    mockQuery.mockResolvedValueOnce([{ nvs: true, other: false }]);
+    stubListDocs([{ ...sampleDoc, document_type: "exam_acknowledgement" }]);
+
+    const { GET } = await import("./route");
+    const res = await GET(viewerRequest(), routeParams({ id: "1", docId: "99", n: "1" }));
+    expect(res.status).toBe(403);
+    expect(mockPresign).not.toHaveBeenCalled();
+  });
+
+  it("refuses jee_main_confirmation for an NVS-only Student with 403", async () => {
+    authorizedAdmin();
+    mockQuery.mockResolvedValueOnce([{ nvs: true, other: false }]);
+    stubListDocs([{ ...sampleDoc, document_type: "jee_main_confirmation" }]);
+
+    const { GET } = await import("./route");
+    const res = await GET(viewerRequest(), routeParams({ id: "1", docId: "99", n: "1" }));
+    expect(res.status).toBe(403);
+    expect(mockPresign).not.toHaveBeenCalled();
+  });
+
+  it("allows exam_acknowledgement for a physical-centre Student", async () => {
+    authorizedAdmin();
+    mockQuery.mockResolvedValueOnce([{ nvs: false, other: true }]);
+    stubListDocs([{ ...sampleDoc, document_type: "exam_acknowledgement" }]);
+    mockPresign.mockResolvedValue("https://s3.example/ack");
+
+    const { GET } = await import("./route");
+    const res = await GET(viewerRequest(), routeParams({ id: "1", docId: "99", n: "1" }));
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("https://s3.example/ack");
+  });
+
+  it("refuses a document belonging to another Student with 404", async () => {
+    authorizedAdmin();
+    stubListDocs([{ ...sampleDoc, student_id: 2, document_type: "exam_acknowledgement" }]);
+
+    const { GET } = await import("./route");
+    const res = await GET(viewerRequest(), routeParams({ id: "1", docId: "99", n: "1" }));
+    expect(res.status).toBe(404);
+    expect(mockPresign).not.toHaveBeenCalled();
+  });
 });
