@@ -520,6 +520,15 @@ describe("Compare → All JNVs and JNVs in our region (PF-B3)", () => {
       });
     });
 
+    it("pools only the Papers this School's students opened, so both sides cover the same Papers", () => {
+      // Nobody here opened NEET: the comparison is JEE alone, 4.5 / 9 = 50%.
+      const skipped = {
+        ...DATA,
+        papers: DATA.papers.map((paper) => (paper.key === NOV_NEET.key ? { ...paper, status: "no_attempts" as const } : paper)),
+      };
+      expect(comparisonMonthTiles(skipped, "2026-11", "all", "all")?.score).toBeCloseTo(0.5, 10);
+    });
+
     it("is not available when the comparison figures could not be read, or the School has no region", () => {
       expect(comparisonMonthTiles({ ...DATA, comparisons: null }, "2026-11", "all", "all")).toBeNull();
       expect(comparisonMonthTiles({ ...DATA, region: null }, "2026-11", "all", "region")).toBeNull();
@@ -2215,6 +2224,8 @@ describe("Students over the year", () => {
       [[0.1, 0.3, 0.3], "Up and down"],
       // 50%, 20%, 20%: equal neighbours are not strictly down → Up and down.
       [[0.5, 0.2, 0.2], "Up and down"],
+      // Decided on the shown whole percentages: 39.6% and 50.4% show as 40% and 50% → Flat.
+      [[0.396, 0.504, 0.45], "Flat"],
       // Negative scores count as they are: −5%, 10%, 30% → Improving.
       [[-0.05, 0.1, 0.3], "Improving"],
       // Fewer than 3 attempted sittings.

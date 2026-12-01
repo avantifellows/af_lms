@@ -378,6 +378,8 @@ export type NvsGradeFilter = "all" | 11 | 12;
 
 /** A Paper has results once any of its sessions has a result row anywhere. */
 const hasResults = (paper: Pick<NvsPerformancePaper, "status">) => paper.status !== "awaiting_results";
+/** A Paper this School's students opened: what the School's own figures cover, so what a comparison pools over. */
+const openedHere = (paper: Pick<NvsPerformancePaper, "status">) => paper.status === "results";
 
 /** The months on the period strip, newest first: a month appears once any of its Papers has results. */
 export function monthsWithResults(papers: Pick<NvsPerformancePaper, "month" | "status">[]): string[] {
@@ -524,7 +526,7 @@ export function yearChartComparison(
     inGrade(paper.grade, grade) && (paperFilter === "all" || paper.seriesKey === paperFilter);
   return yearChartMonths(data, grade, paperFilter).map(({ month, point: school }) => {
     if (school == null) return { month, point: null };
-    const held = data.papers.filter((paper) => paper.month === month && inFilter(paper) && hasResults(paper));
+    const held = data.papers.filter((paper) => paper.month === month && inFilter(paper) && openedHere(paper));
     const pooled = pooledFigures(comparisons, quizIdsOf(held), scope);
     const point = Object.fromEntries(
       CHART_FIGURES.map((figure) => [figure, school[figure] == null ? null : pooled[figure]]),
@@ -774,7 +776,7 @@ export function comparisonMonthTiles(
 ): NvsComparisonTiles | null {
   const comparisons = comparisonsFor(data, scope);
   if (comparisons == null) return null;
-  const papers = data.papers.filter((paper) => paper.month === month && inGrade(paper.grade, grade) && hasResults(paper));
+  const papers = data.papers.filter((paper) => paper.month === month && inGrade(paper.grade, grade) && openedHere(paper));
   const gradeOfRow = grade === "all" ? null : grade;
   const attempted = comparisons.months.find(
     (row) => row.month === month && row.grade === gradeOfRow && row.scope === scope,
