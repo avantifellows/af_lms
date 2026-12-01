@@ -13,7 +13,7 @@ const view = (props: Partial<Parameters<typeof ContactPutBack>[0]> = {}) => {
   const onDone = vi.fn();
   render(
     <ContactPutBack
-      notes="Called · WhatsApp: 9603239393 → 9603239394; Email: (blank) → new@mail.com; Phone: 9000000000 → 9812345678"
+      notes="Updated by student · Contact: WhatsApp 9603239393 → 9603239394; Email (blank) → new@mail.com; Phone 9000000000 → 9812345678"
       alumniId="8340"
       alumni={{ current_status: "Studying" }}
       version="v1"
@@ -45,7 +45,11 @@ describe("ContactPutBack", () => {
     fireEvent.click(screen.getByRole("button", { name: /Put back 9603239393/ }));
     expect(await screen.findByText(/Replace WhatsApp/)).toBeInTheDocument();
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
-      values: { current_status: "Studying" }, version: "v1", confirmed: [], contact: { whatsapp_phone: "9603239393" },
+      values: { current_status: "Studying" },
+      version: "v1",
+      confirmed: [],
+      contact: { whatsapp_phone: "9603239393" },
+      contactBefore: { phone: "9812345678", whatsapp_phone: "9603239394", email: "new@mail.com" },
     });
 
     answer(200, { ok: true });
@@ -60,6 +64,21 @@ describe("ContactPutBack", () => {
     answer(400, { error: "Some fields need fixing.", fieldErrors: { contact_phone: "This number is the student's login, so it can't be changed here." } });
     fireEvent.click(screen.getByRole("button", { name: /Put back 9000000000/ }));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/login/)));
+  });
+
+  it("warns first when the form has unsaved changes", async () => {
+    view({ unsaved: true });
+    fireEvent.click(screen.getByRole("button", { name: /Put back 9603239393/ }));
+    expect(screen.getByText(/unsaved changes in the form will be lost/)).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
+    answer(200, { ok: true });
+    fireEvent.click(screen.getByRole("button", { name: /Yes, put back/ }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  });
+
+  it("the same number written another way counts as already back", () => {
+    view({ profile: { ...PROFILE, user_whatsapp_phone: "+91 96032 39393" } });
+    expect(screen.getByText(/it's 9603239393 now/)).toBeInTheDocument();
   });
 
   it("no button for a locked login phone, view-only access, or a value that's already back", () => {

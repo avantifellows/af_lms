@@ -16,21 +16,29 @@ export type Contact = Partial<Record<ContactKey, string>>;
 /** The form field id (and error key) for a contact field. */
 export const contactFieldId = (key: ContactKey) => `contact_${key}`;
 
+/** The contact on record in a form profile (`user_phone`, …). */
+export const contactFromProfile = (profile: Record<string, string>): Contact =>
+  Object.fromEntries(CONTACT_FIELDS.map((f) => [f.key, profile[f.profile] ?? ""]));
+
 /**
- * A mobile number as stored: 10 digits. Spaces, dashes, brackets and a
- * leading +91 / 91 / 0 are dropped; anything else is returned as typed (and
- * then fails the check).
+ * A mobile number as stored: 10 digits. Spaces, dashes, brackets, dots and a
+ * leading +91 / 91 / 0 are dropped; anything else is kept as typed (and then
+ * fails the check).
  */
 export function normalizePhone(raw: string): string {
-  const digits = raw.trim().replace(/[\s\-().]/g, "").replace(/^\+91(?=\d{10}$)/, "").replace(/^91(?=\d{10}$)/, "").replace(/^0(?=\d{10}$)/, "");
-  return digits;
+  return raw.trim().replace(/[\s\-().]/g, "").replace(/^(\+91|91|0)(?=\d{10}$)/, "");
 }
 
 const MOBILE = /^[6-9]\d{9}$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
+/** How a value is compared and saved: phones as 10 digits, emails trimmed and lowercased. */
 const normalizeContact = (key: ContactKey, raw: string) =>
   key === "email" ? raw.trim().toLowerCase() : normalizePhone(raw);
+
+/** Do two values mean the same (`+91 98123 45678` and `9812345678`)? */
+export const sameContact = (key: ContactKey, a: string | undefined, b: string | undefined) =>
+  normalizeContact(key, a ?? "") === normalizeContact(key, b ?? "");
 
 /** Why this value can't be saved, or null. A blank is never saved (it would erase what's there). */
 export function contactError(key: ContactKey, value: string): string | null {
@@ -40,42 +48,62 @@ export function contactError(key: ContactKey, value: string): string | null {
 }
 
 /**
- * The contact fields the person changed: normalized new values that differ
- * from what was on record (`before`). Blanks are left out when nothing was on
- * record; a cleared field that had a value is kept, so its error shows.
+ * The contact fields the person changed: normalized new values that mean
+ * something else than what they saw on record (`before`). Blanks are left out
+ * when nothing was on record; a cleared field that had a value is kept, so its
+ * error shows.
  */
 export function changedContact(typed: Contact, before: Contact): Contact {
   const changed: Contact = {};
   for (const { key } of CONTACT_FIELDS) {
     if (typed[key] === undefined) continue;
     const value = normalizeContact(key, typed[key]!);
-    const was = (before[key] ?? "").trim();
+    const was = normalizeContact(key, before[key] ?? "");
     if (value === was || (!value && !was)) continue;
     changed[key] = value;
   }
   return changed;
 }
 
-export interface NotedContactChange {
+/** One contact field changed: the value on record before, and the new (normalized) one. */
+export interface ContactChange {
   key: ContactKey;
   label: string;
   before: string;
   after: string;
 }
 
+// The history note for contact changes, after the call's remark (" · "):
+//   "Contact: Phone 9812345678 → 9798765432; Email (blank) → a@b.in"
+// Values have no spaces (old ones are written normalized), so the note reads
+// back; a remark can't contain " · " (remarks.ts), so it can't fake one.
+const NOTE_START = "Contact: ";
+const NOTE_PART = /\b(Phone|WhatsApp|Email) ([^\s;]+) → ([^\s;]+)/g;
+const BLANK = "(blank)";
+
+const noteValue = (key: ContactKey, value: string) => normalizeContact(key, value).replace(/\s+/g, "") || BLANK;
+
+export const contactNote = (changes: ContactChange[]) =>
+  NOTE_START + changes.map((c) => `${c.label} ${noteValue(c.key, c.before)} → ${c.after}`).join("; ");
+
 const LABEL_KEY = new Map(CONTACT_FIELDS.map((f) => [f.label, f.key]));
-const NOTE_PART = /\b(Phone|WhatsApp|Email): ([^\s;]+) → ([^\s;]+)/g;
+
+/** The contact part of a history note, if it has one. */
+function contactPart(notes: string): string {
+  if (notes.startsWith(NOTE_START)) return notes.slice(NOTE_START.length);
+  const at = notes.indexOf(` · ${NOTE_START}`);
+  return at < 0 ? "" : notes.slice(at + 3 + NOTE_START.length);
+}
 
 /**
- * The contact changes written in a history note ("WhatsApp: 96… → 97…"),
- * one per field, leaving out ones that were blank before (putting a blank
- * back would erase the value).
+ * The contact changes written in a history note, one per field, leaving out
+ * ones that were blank before (putting a blank back would erase the value).
  */
-export function contactChangesInNote(notes: string): NotedContactChange[] {
-  const found = new Map<ContactKey, NotedContactChange>();
-  for (const [, label, before, after] of notes.matchAll(NOTE_PART)) {
+export function contactChangesInNote(notes: string): ContactChange[] {
+  const found = new Map<ContactKey, ContactChange>();
+  for (const [, label, before, after] of contactPart(notes).matchAll(NOTE_PART)) {
     const key = LABEL_KEY.get(label)!;
-    if (before !== "(blank)" && !found.has(key)) found.set(key, { key, label, before, after });
+    if (before !== BLANK && !found.has(key)) found.set(key, { key, label, before, after });
   }
   return [...found.values()];
 }

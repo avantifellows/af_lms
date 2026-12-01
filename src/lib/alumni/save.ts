@@ -4,8 +4,8 @@ import { needsConfirm, type Issue } from "./checks";
 import { CODE_COLUMNS, type EntryContext } from "./entry";
 import { ALUMNI_FIELDS, type Values } from "./fields";
 import { lookupCodes, type CodeLookup } from "./reference";
-import { contactNote, prepareContact, writeContact, type ContactChange, type PreparedContact } from "./contact";
-import type { Contact } from "./contact-fields";
+import { prepareContact, writeContact, type ContactEdit, type PreparedContact } from "./contact";
+import { contactNote, type Contact, type ContactChange } from "./contact-fields";
 import { postJourney, type JourneyNote } from "./journey";
 import { checkContext, reviewSave } from "./validation";
 
@@ -43,6 +43,8 @@ export type SaveResult =
       nothing?: true;
       /** With `nothing`: saved values the person blanked, which a save never clears. */
       notCleared?: string[];
+      /** The contact details were saved, but the rest wasn't: the new values (the form takes them as on record). */
+      contactSaved?: Contact;
     };
 
 const FIELD = new Map(ALUMNI_FIELDS.map((f) => [f.column, f]));
@@ -95,16 +97,21 @@ async function sendToDbService(
   const dbService = getDbServiceConfig();
   if (!dbService) return { ok: false, status: 503, error: "DB Service is not configured." };
 
-  const studentId = context.ids.studentId;
-  const [existing] = await query<{ id: string }>(
-    `SELECT id FROM alumni WHERE student_id = $1 ORDER BY id DESC LIMIT 1`,
-    [studentId],
-  );
+  const existing = await existingAlumniId(context);
   // The form was for adding them, but someone added them since (or the other
   // way round): writing now would merge these answers, unchecked, into a
   // record the person never saw.
   if (Boolean(existing) !== (context.kind === "edit")) return CONFLICT;
-  return sendAsCall(context, existing?.id, fields, journey);
+  return sendAsCall(context, existing, fields, journey);
+}
+
+/** The student's alumni row, looked up fresh (it may be new since the form opened). */
+async function existingAlumniId(context: EntryContext): Promise<string | undefined> {
+  const [row] = await query<{ id: string }>(
+    `SELECT id FROM alumni WHERE student_id = $1 ORDER BY id DESC LIMIT 1`,
+    [context.ids.studentId],
+  );
+  return row?.id;
 }
 
 /** The save as a call through the journey endpoint. */
@@ -230,8 +237,9 @@ const withContactNote = (journey: JourneyNote, changes: ContactChange[]): Journe
  * person has accepted; any other warning stops the save and is sent back.
  * `version`: the record's version when the form loaded it (edits must send it).
  * `journey`: who is saving and how, for the history row.
- * `contact`: the phone/WhatsApp/email as typed (contact.ts); changed ones are
- * saved on the user record first, and noted in the history row.
+ * `contact`: the phone/WhatsApp/email as typed and as the person saw them
+ * (contact.ts); changed ones are saved on the user record first, and noted in
+ * the history row.
  */
 export async function saveAlumni(
   context: EntryContext,
@@ -239,7 +247,7 @@ export async function saveAlumni(
   confirmed: string[],
   version: string | undefined,
   journey: JourneyNote,
-  contact: Contact = {},
+  contact: ContactEdit = { typed: {} },
 ): Promise<SaveResult> {
   const prepared = await prepareSave(context, submitted, confirmed, version);
   const checkedContact = await prepareContact(context, contact, confirmed);
@@ -248,18 +256,34 @@ export async function saveAlumni(
   const changes = checkedContact.ok ? checkedContact.changes : [];
   const note = withContactNote(journey, changes);
 
-  if (changes.length) {
-    const written = await writeContact(context.ids.enrollmentUserId, changes);
-    if (!written.ok) return written;
-  }
+  const written = await saveContactFirst(context, changes);
+  if (!written.ok) return written;
   const saved = prepared.ok
     ? await saveAnswers(context, prepared, note)
     : await saveCallOnly(context, note, prepared, changes.length > 0);
-  if (!saved.ok && changes.length) {
-    return { ...saved, error: `${saved.error} The contact details were saved (${contactNote(changes)}).` };
-  }
-  if (saved.ok && changes.length) saved.changed = [...saved.changed, ...changes.map((c) => c.label)];
-  return saved;
+  return withContactOutcome(saved, changes);
+}
+
+/**
+ * The contact changes, saved before the answers. A pass-out someone added
+ * meanwhile is a conflict before anything is written (the answers would be
+ * refused after the contact was already saved).
+ */
+async function saveContactFirst(context: EntryContext, changes: ContactChange[]): Promise<{ ok: true } | Failure> {
+  if (!changes.length) return { ok: true };
+  if (context.kind === "new" && (await existingAlumniId(context))) return CONFLICT;
+  return writeContact(context.ids.enrollmentUserId, changes);
+}
+
+/** The save's result, saying what happened to the contact details too. */
+function withContactOutcome(saved: SaveResult, changes: ContactChange[]): SaveResult {
+  if (!changes.length) return saved;
+  if (saved.ok) return { ...saved, changed: [...saved.changed, ...changes.map((c) => c.label)] };
+  return {
+    ...saved,
+    error: `${saved.error} The contact details were saved (${contactNote(changes)}).`,
+    contactSaved: Object.fromEntries(changes.map((c) => [c.key, c.after])),
+  };
 }
 
 /** The changed answers, as a call through the DB Service. */
@@ -298,7 +322,7 @@ async function saveCallOnly(context: EntryContext, journey: JourneyNote, nothing
 async function saveRemarkOnly(context: EntryContext, journey: JourneyNote, notCleared: string[]): Promise<SaveResult> {
   const alumniId = context.ids.alumniId;
   const written = await postJourney(alumniId, {}, { ...journey, contactStatus: context.alumni.contact_status });
-  if (!written.ok) return { ...written, error: "Couldn't save the remark. Try again." };
+  if (!written.ok) return { ...written, error: "Couldn't save this call to the history. Try again." };
   return {
     ok: true,
     alumniId,

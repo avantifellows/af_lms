@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import type { ContactEdit } from "./contact";
 import { CONTACT_FIELDS, type Contact } from "./contact-fields";
 import type { EntryContext } from "./entry";
 import { remarkNote, type Remark } from "./remarks";
@@ -13,13 +14,13 @@ export interface SaveBody {
   version?: string;
   /** This call's remark (saved with the history row). */
   remark: Remark;
-  /** Phone / WhatsApp / email as typed (only the ones the form sent). */
-  contact: Contact;
+  /** Phone / WhatsApp / email as typed (only the ones the form sent), and as the form showed them. */
+  contact: ContactEdit;
 }
 
 /** The form's answers, the warnings the person confirmed and the version they edited, or a 400. */
 export async function readSaveBody(request: Request): Promise<SaveBody | NextResponse> {
-  let body: { values?: unknown; confirmed?: unknown; version?: unknown; remark?: unknown; contact?: unknown };
+  let body: { values?: unknown; confirmed?: unknown; version?: unknown; remark?: unknown; contact?: unknown; contactBefore?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -41,7 +42,9 @@ export async function readSaveBody(request: Request): Promise<SaveBody | NextRes
     option: typeof r.option === "string" ? r.option : "",
     details: typeof r.details === "string" ? r.details.slice(0, 1000) : "",
   };
-  return { values, confirmed, version, remark, contact: readContact(body.contact) };
+  const contact: ContactEdit = { typed: readContact(body.contact) };
+  if (body.contactBefore && typeof body.contactBefore === "object") contact.before = readContact(body.contactBefore);
+  return { values, confirmed, version, remark, contact };
 }
 
 function readContact(raw: unknown): Contact {
@@ -76,7 +79,7 @@ export async function respondWithSave(context: EntryContext, body: SaveBody, act
     const result = await saveAlumni(context, body.values, body.confirmed, body.version, journey, body.contact);
     if (!result.ok) {
       return NextResponse.json(
-        { error: result.error, fieldErrors: result.fieldErrors, warnings: result.warnings },
+        { error: result.error, fieldErrors: result.fieldErrors, warnings: result.warnings, contactSaved: result.contactSaved },
         { status: result.status },
       );
     }

@@ -276,6 +276,60 @@ describe("AlumniForm", () => {
     expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
   });
 
+  it("contact: sends what it showed, closes the confirm when the save fails, and doesn't resend a contact that was saved", async () => {
+    const edit = context({
+      kind: "edit",
+      ids: { enrollmentUserId: "86655", studentId: "86544", alumniId: "8340" },
+      version: "v2",
+      profile: { ...context().profile as object, user_phone: "9812345678", user_whatsapp_phone: "9603239393", user_email: "" },
+      alumni: { ug_status: "Studying", current_status: "Studying" },
+    });
+    const replace = { id: "contact-replace-whatsapp_phone", level: "warning", field: "contact_whatsapp_phone", fields: [], message: "Replace WhatsApp 9603239393 with 9798765432?" };
+    server(edit, [
+      json({ error: "confirm", warnings: [replace] }, 409),
+      json({ error: "Couldn't save this call to the history. Try again. The contact details were saved.", contactSaved: { whatsapp_phone: "9798765432" } }, 502),
+      json({ error: "Nothing changed from the alumni record." }, 400),
+    ]);
+    render(<AlumniForm entry={ALUMNUS} />);
+    await screen.findByRole("heading", { name: "Ampoli Ram Charan" });
+
+    fireEvent.change(screen.getByLabelText("WhatsApp"), { target: { value: "9798765432" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Yes, it's correct/ }));
+
+    expect(await screen.findByText(/The contact details were saved/)).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(postedBody(0)).toMatchObject({
+      contact: { whatsapp_phone: "9798765432" },
+      contactBefore: { phone: "9812345678", whatsapp_phone: "9603239393", email: "" },
+    });
+    // The saved number now counts as on record: no "changed" mark, and a retry doesn't send it again.
+    expect(screen.getByLabelText("WhatsApp")).toHaveValue("9798765432");
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(posts()).toHaveLength(3));
+    expect(postedBody(2)).not.toHaveProperty("contact");
+  });
+
+  it("history: the newest version opens when it changed contact details, to put them back", async () => {
+    const edit = context({
+      kind: "edit",
+      ids: { enrollmentUserId: "86655", studentId: "86544", alumniId: "8340" },
+      version: "v2",
+      profile: { ...context().profile as object, user_whatsapp_phone: "9603239394" },
+      alumni: { current_status: "Studying" },
+    });
+    const entries = [{
+      id: "26", reportedOn: "2026-12-01", recordedAt: "2026-12-01T11:00:00Z", source: "call", recordedBy: "a@x",
+      notes: "Contact: WhatsApp 9603239393 → 9603239394", changes: [], matchesCurrent: true,
+      values: { current_status: "Studying" }, names: {},
+    }];
+    fetchMock.mockImplementation(async (url: string) => (url.endsWith("/journey") ? json({ enabled: true, entries }) : json(edit)));
+    render(<AlumniForm entry={ALUMNUS} />);
+    fireEvent.click(await screen.findByRole("button", { name: /History/ }));
+    fireEvent.click(screen.getByText("“Contact: WhatsApp 9603239393 → 9603239394”").closest("button")!);
+    expect(await screen.findByRole("button", { name: /Put back 9603239393/ })).toBeInTheDocument();
+  });
+
   it("sends the reloaded version after a save, not its own (someone may have saved since)", async () => {
     const edit = (version: string) =>
       context({ kind: "edit", ids: { enrollmentUserId: "86655", studentId: "86544", alumniId: "8340" }, version });

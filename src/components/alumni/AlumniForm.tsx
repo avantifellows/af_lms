@@ -16,7 +16,7 @@ import {
   type FieldDef, type SectionDef, type Values,
 } from "@/lib/alumni/fields";
 import { needsConfirm, type Issue } from "@/lib/alumni/checks";
-import { CONTACT_FIELDS, contactFieldId, type Contact, type ContactKey } from "@/lib/alumni/contact-fields";
+import { CONTACT_FIELDS, contactFieldId, contactFromProfile, type Contact, type ContactKey } from "@/lib/alumni/contact-fields";
 import { MAX_REMARK_DETAILS, REMARK_OPTIONS, remarkNote, type Remark } from "@/lib/alumni/remarks";
 import { allowedDegrees, isDegreeCompatible } from "@/lib/alumni/compat";
 import {
@@ -131,23 +131,32 @@ function useReview(values: Values, context: EntryContext | null) {
 type SaveOutcome =
   | { kind: "saved"; entry: SavedEntry }
   | { kind: "confirm"; warnings: Issue[] }
-  | { kind: "failed"; error: string; fieldErrors: Record<string, string> };
+  | { kind: "failed"; error: string; fieldErrors: Record<string, string>; contactSaved?: Contact };
 
 /** Sends the answers; the server re-checks everything and saves through the DB Service. */
-async function postSave(url: string, values: Values, confirmed: string[], version: string, remark: Remark, contact: Contact): Promise<SaveOutcome> {
+async function postSave(
+  url: string,
+  values: Values,
+  confirmed: string[],
+  version: string,
+  remark: Remark,
+  contact: { typed: Contact; before: Contact },
+): Promise<SaveOutcome> {
   try {
     const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         values, confirmed, version,
-        ...(Object.keys(contact).length ? { contact } : {}),
+        ...(Object.keys(contact.typed).length ? { contact: contact.typed, contactBefore: contact.before } : {}),
         ...(remark.option ? { remark } : {}),
       }),
     });
     const body = await res.json();
     if (res.status === 409 && body?.warnings) return { kind: "confirm", warnings: body.warnings };
-    if (!res.ok) return { kind: "failed", error: body?.error || "Couldn't save. Try again.", fieldErrors: body?.fieldErrors ?? {} };
+    if (!res.ok) {
+      return { kind: "failed", error: body?.error || "Couldn't save. Try again.", fieldErrors: body?.fieldErrors ?? {}, contactSaved: body?.contactSaved };
+    }
     return { kind: "saved", entry: body as SavedEntry };
   } catch {
     return { kind: "failed", error: "Couldn't save. Check your connection and try again.", fieldErrors: {} };
@@ -254,6 +263,8 @@ function useSaveFlow() {
         return null;
       }
       if (outcome.kind === "failed") {
+        // Close the confirm dialog, or it hides the error.
+        setConfirming(null);
         setErrors(outcome.fieldErrors);
         setFormError(outcome.error);
         return null;
@@ -305,7 +316,9 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
 
   const submit = async (ids: string[]) => {
     flow.start(ids);
-    const saved = flow.finish(await postSave(url, values, ids, flow.versionFor(context), remark, contact.typed), context);
+    const outcome = await postSave(url, values, ids, flow.versionFor(context), remark, contact.sending(context.profile));
+    contact.after(outcome);
+    const saved = flow.finish(outcome, context);
     if (!saved) return;
     setRemark(NO_REMARK);
     contact.clear();
@@ -318,7 +331,7 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
 
   const save = () => {
     // Same review the server runs — catch problems without a round trip.
-    const fieldErrors = withContactErrors(withRemarkError(review.errors, remark), contact.typed, context.profile);
+    const fieldErrors = withContactErrors(withRemarkError(review.errors, remark), contact.typed, contact.onRecord(context.profile));
     flow.reviewed(fieldErrors);
     runStep(nextStep({ ...review, errors: fieldErrors }), { fix: scrollToField, confirm: flow.setConfirming, send: () => submit([]) });
   };
@@ -347,7 +360,7 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
       <EditNote kind={context.kind} />
 
       <ContactFields
-        profile={context.profile}
+        onRecord={contact.onRecord(context.profile)}
         typed={contact.typed}
         errors={errors}
         canEdit={canEdit}
@@ -538,16 +551,35 @@ const withContactErrors = (errors: Record<string, string>, typed: Contact, profi
   ...errors, ...contactErrors(typed, profile),
 });
 
-/** Phone / WhatsApp / email as typed this call (untouched ones aren't in `typed`). */
+/**
+ * Phone / WhatsApp / email as typed this call (untouched ones aren't in
+ * `typed`). `saved`: values a failed save still wrote (the contact went
+ * through, the rest didn't) — on record now, though the form hasn't reloaded.
+ */
 function useContactEdit(edited: (field: string) => void) {
   const [typed, setTyped] = useState<Contact>({});
+  const [saved, setSaved] = useState<Contact>({});
+  const onRecord = (profile: Values): Contact => ({ ...contactFromProfile(profile), ...saved });
   return {
     typed,
+    onRecord,
     set(key: ContactKey, value: string) {
       setTyped((prev) => ({ ...prev, [key]: value }));
       edited(contactFieldId(key));
     },
-    clear: () => setTyped({}),
+    /** What a save sends: the typed values, and the ones the person saw (the server checks nobody changed them). */
+    sending: (profile: Values) => ({ typed, before: onRecord(profile) }),
+    /** A failed save that still wrote the contact: take it as on record, so a retry doesn't send it again. */
+    after(outcome: SaveOutcome) {
+      const written = outcome.kind === "failed" ? outcome.contactSaved : undefined;
+      if (!written) return;
+      setSaved((prev) => ({ ...prev, ...written }));
+      setTyped((prev) => Object.fromEntries(Object.entries(prev).filter(([key]) => !(key in written))));
+    },
+    clear() {
+      setTyped({});
+      setSaved({});
+    },
   };
 }
 
@@ -589,6 +621,7 @@ function VersionView({ context, history, preview, canEdit, unsaved, onRestored }
             profile={context.profile}
             phoneLocked={context.phoneLocked}
             canEdit={canEdit}
+            unsaved={unsaved}
             onDone={onRestored}
           />
         }
