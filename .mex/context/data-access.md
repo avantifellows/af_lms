@@ -1138,9 +1138,10 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   `DB_SERVICE_URL` at it, so no spec reaches a real DB Service; it writes `student_exam_record` /
   `lms_student_documents` as the DB Service does and lists requests at `/__requests`.
   `blended-learning-jee-form.spec.ts` (the tab, the status line and the reminder rule) uses Mentor
-  C's `JEE_FORM_MENTEES` (K1–K3, seeded last, with
-  the reminder pushed to them and K2's yearless JEE Mains record, which the phone test takes over
-  with a new number). `blended-learning-jee-reminder.spec.ts`
+  C's `JEE_FORM_MENTEES` (K1–K5, seeded last, with
+  the reminder pushed to them, K2's yearless JEE Mains record taken over with a new number and
+  password, K4 saved Filled without a password, and K5's 2026 record with ciphertext taken over
+  without a password to clear it). `blended-learning-jee-reminder.spec.ts`
   (a push and Push again to a Filled / Not filled / not-recorded mix; a reminder left open for a
   Filled Student ticked by a re-save; a renamed reminder still ticked while an un-keyed twin with
   its text isn't; a removed reminder created again gets the key) uses `JEE_REMINDER_MENTEES` (L1–L7,

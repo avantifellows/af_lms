@@ -7,6 +7,7 @@ import {
   BLENDED_MENTOR_C,
   JEE_EXISTING_RECORD,
   JEE_FORM_MENTEES,
+  JEE_OLDER_CIPHERTEXT_RECORD,
   JEE_REMINDER_TEXT,
   fullName,
 } from "../helpers/blended-learning-fixtures";
@@ -900,6 +901,119 @@ test.describe("Blended Learning JEE Form tab — Blended Learning Admin", () => 
     expect((await res.json()).error).toContain("only by recording the JEE form as Filled in the JEE Form tab");
     expect(await conversationCount(studentId)).toBe(conversations);
     expect(await reminder(studentId)).toEqual([expect.objectContaining({ status: "open", ticked_by_jee_form: false })]);
+  });
+});
+
+test.describe("Blended Learning JEE Form tab — saving without a password", () => {
+  test.describe.configure({ mode: "serial" });
+
+  test("saves Filled without a password when no record exists: POST omits password keys and record has no ciphertext", async ({ page }) => {
+    await fetch(`${STUB}/__requests`, { method: "DELETE" });
+    const mentee = JEE_FORM_MENTEES.noPassword;
+    const studentId = studentIds[mentee.key];
+    expect(await jeeRecords(studentId)).toEqual([]);
+
+    await signInAs(page, BLENDED_MENTOR_C);
+    await page.goto(tabFor(mentee));
+    const open = row(page, mentee);
+    await page.waitForLoadState("networkidle");
+    await open.getByRole("radio", { name: "Filled", exact: true }).check();
+    await open.getByLabel("Application number").fill("E2E-JEE-0104");
+    await open.getByRole("group", { name: SESSIONS }).getByRole("checkbox", { name: "Session 1" }).check();
+    const response = page.waitForResponse((res) => res.url().endsWith(jeeFormUrl(mentee)));
+    await open.getByRole("button", { name: "Save" }).click();
+    const saved = await response;
+
+    expect(saved.status()).toBe(201);
+    expect((await saved.json()).form.passwordSaved).toBe(false);
+    await expect(open.getByRole("status")).toHaveText("Saved");
+    await expect(rowToggle(page, mentee)).toContainText("Filled");
+    await expect(rowToggle(page, mentee)).toContainText("E2E-JEE-0104");
+    await expect(open.getByText("Not saved")).toBeVisible();
+
+    const requests = await stubRequests();
+    expect(requests).toEqual([
+      {
+        method: "POST",
+        path: "/api/student-exam-record",
+        body: {
+          student_id: studentId,
+          exam_id: expect.any(Number),
+          exam_year: 2027,
+          application_number: "E2E-JEE-0104",
+          sessions_applied: [1],
+        },
+      },
+    ]);
+    expect("application_password" in (requests[0].body ?? {})).toBe(false);
+    expect("application_password_ciphertext" in (requests[0].body ?? {})).toBe(false);
+    expect(await kmsCalls()).toEqual([]);
+    expect(await jeeRecords(studentId)).toEqual([
+      {
+        id: expect.any(String),
+        exam_year: 2027,
+        application_number: "E2E-JEE-0104",
+        sessions_applied: [1],
+        legacy_cleared: true,
+        ciphertext_saved: false,
+      },
+    ]);
+  });
+
+  test("taking over an older-year JEE Mains record without a password clears its saved ciphertext", async ({ page }) => {
+    await fetch(`${STUB}/__requests`, { method: "DELETE" });
+    const mentee = JEE_FORM_MENTEES.takeoverClear;
+    const studentId = studentIds[mentee.key];
+    const [existing] = await jeeRecords(studentId);
+    expect(existing).toMatchObject({
+      exam_year: JEE_OLDER_CIPHERTEXT_RECORD.examYear,
+      application_number: JEE_OLDER_CIPHERTEXT_RECORD.applicationNumber,
+      legacy_cleared: true,
+      ciphertext_saved: true,
+    });
+
+    await signInAs(page, BLENDED_MENTOR_C);
+    await page.goto(tabFor(mentee));
+    const open = row(page, mentee);
+    await page.waitForLoadState("networkidle");
+    await open.getByRole("radio", { name: "Filled", exact: true }).check();
+    await open.getByLabel("Application number").fill("E2E-JEE-0105");
+    await open.getByRole("group", { name: SESSIONS }).getByRole("checkbox", { name: "Session 2" }).check();
+    const response = page.waitForResponse((res) => res.url().endsWith(jeeFormUrl(mentee)));
+    await open.getByRole("button", { name: "Save" }).click();
+    const saved = await response;
+
+    expect(saved.status()).toBe(201);
+    expect((await saved.json()).form.passwordSaved).toBe(false);
+    await expect(open.getByRole("status")).toHaveText("Saved");
+    await expect(rowToggle(page, mentee)).toContainText("Filled");
+    await expect(rowToggle(page, mentee)).toContainText("E2E-JEE-0105");
+    await expect(open.getByText("Not saved")).toBeVisible();
+
+    expect(await stubRequests()).toEqual([
+      {
+        method: "PATCH",
+        path: `/api/student-exam-record/${existing.id}`,
+        body: {
+          application_number: "E2E-JEE-0105",
+          exam_year: 2027,
+          sessions_applied: [2],
+          application_password: null,
+          application_password_ciphertext: null,
+        },
+      },
+    ]);
+    expect(await kmsCalls()).toEqual([]);
+    expect(await jeeRecords(studentId)).toEqual([
+      {
+        id: existing.id,
+        exam_year: 2027,
+        application_number: "E2E-JEE-0105",
+        sessions_applied: [2],
+        legacy_cleared: true,
+        ciphertext_saved: false,
+      },
+    ]);
   });
 });
 
