@@ -78,6 +78,8 @@ async function cleanupIfDefinitelyNotStored(
   }
 }
 
+const UNCERTAIN_GATEWAY_STATUSES = new Set([502, 503, 504]);
+
 export async function storeExamAcknowledgement(
   input: StoreExamAcknowledgementInput,
 ): Promise<StoreExamAcknowledgementResult> {
@@ -120,21 +122,34 @@ export async function storeExamAcknowledgement(
       await deleteDocumentObjects(uploaded.map((p) => p.s3_key));
       return { ok: false, reason: "db_service_rejected", status: err.status };
     }
-    // Uncertain outcome (network error, 5xx, or 2xx with an unparseable body):
-    // look up the row by S3 key first and only delete S3 if no row exists.
-    if (err instanceof DbServiceError) {
-      console.error("db-service createDocument (acknowledgement) failed:", err.status, err.body);
-    } else {
+    if (!(err instanceof DbServiceError) || UNCERTAIN_GATEWAY_STATUSES.has(err.status)) {
+      // On 502/503/504 or a network/timeout error, db-service may still be
+      // waiting on its row lock and commit after a lookup misses it. Keep the
+      // S3 bytes (an orphan costs less than a lost file) and log.
+      const detail =
+        err instanceof DbServiceError
+          ? `status ${err.status}`
+          : err instanceof Error
+            ? err.message
+            : String(err);
       console.error(
-        "db-service createDocument (acknowledgement) error:",
-        err instanceof Error ? err.message : err,
+        `db-service createDocument (acknowledgement) uncertain outcome (${detail}); keeping S3 bytes:`,
+        uploaded.map((p) => p.s3_key),
       );
+      return {
+        ok: false,
+        reason: "db_service_failed",
+        status: err instanceof DbServiceError ? err.status : undefined,
+      };
     }
+    // Unparseable 2xx body or another 5xx (e.g. 500): look up the row by S3
+    // key first and only delete S3 if no row exists.
+    console.error("db-service createDocument (acknowledgement) failed:", err.status, err.body);
     await cleanupIfDefinitelyNotStored(input.studentId, uploaded);
     return {
       ok: false,
       reason: "db_service_failed",
-      status: err instanceof DbServiceError ? err.status : undefined,
+      status: err.status,
     };
   }
 

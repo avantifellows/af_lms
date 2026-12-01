@@ -184,7 +184,7 @@ describe("canonicalizeExamRecordsPayload", () => {
     });
   });
 
-  it("accepts exam_year in the allowed range (2026–2028) and rejects out-of-range or non-integer values", () => {
+  it("accepts positive integer exam_year values (including older years for unchanged rows) and refuses non-integers", () => {
     expect(canonicalize({ exams: [{ exam_id: 1, application_number: "A1", exam_year: 2027 }] })).toEqual({
       ok: true,
       payload: {
@@ -201,17 +201,34 @@ describe("canonicalizeExamRecordsPayload", () => {
         removed_record_ids: [],
       },
     });
+    // Older stored years pass payload type parsing so the route's unchanged() check can skip them
     expect(canonicalize({ exams: [{ exam_id: 1, application_number: "A1", exam_year: 2025 }] })).toEqual({
-      ok: false,
-      error: "Exam year for JEE Mains must be between 2026 and 2028",
-    });
-    expect(canonicalize({ exams: [{ exam_id: 1, application_number: "A1", exam_year: 2029 }] })).toEqual({
-      ok: false,
-      error: "Exam year for JEE Mains must be between 2026 and 2028",
+      ok: true,
+      payload: {
+        exams: [
+          {
+            exam_id: 1,
+            exam_name: "JEE Mains",
+            application_number: "A1",
+            password: { action: "keep" },
+            sessions_applied: null,
+            exam_year: 2025,
+          },
+        ],
+        removed_record_ids: [],
+      },
     });
     expect(canonicalize({ exams: [{ exam_id: 1, application_number: "A1", exam_year: "2027" }] })).toEqual({
       ok: false,
-      error: "Exam year for JEE Mains must be between 2026 and 2028",
+      error: "Exam year for JEE Mains must be a valid integer",
+    });
+    expect(canonicalize({ exams: [{ exam_id: 1, application_number: "A1", exam_year: 2027.5 }] })).toEqual({
+      ok: false,
+      error: "Exam year for JEE Mains must be a valid integer",
+    });
+    expect(canonicalize({ exams: [{ exam_id: 1, application_number: "A1", exam_year: 0 }] })).toEqual({
+      ok: false,
+      error: "Exam year for JEE Mains must be a valid integer",
     });
   });
 });

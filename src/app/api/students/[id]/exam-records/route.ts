@@ -20,7 +20,12 @@ import {
   type CanonicalExamRecordInput,
 } from "@/lib/exam-records-payload";
 import { encryptExamPassword } from "@/lib/exam-password-crypto";
-import type { StudentExamSummary } from "@/lib/competitive-exams";
+import {
+  examYearRange,
+  isAllowedExamYear,
+  isDbServiceExamYear,
+  type StudentExamSummary,
+} from "@/lib/competitive-exams";
 
 // The Exams tab of Edit Student. Both verbs are gated by `gateExamRecords`
 // (edit rights on the Student, not a JNV NVS Student).
@@ -79,7 +84,7 @@ function unchanged(existing: StudentExamSummary, exam: CanonicalExamRecordInput)
     (exam.password.action === "clear" && !existing.has_password);
   const sameYear = (existing.exam_year ?? null) === exam.exam_year;
   return (
-    (existing.application_number ?? "") === exam.application_number &&
+    (existing.application_number ?? "").trim() === exam.application_number.trim() &&
     samePassword &&
     sameSessions &&
     sameYear
@@ -248,8 +253,14 @@ export async function PUT(
     );
     const removedSet = new Set(removedIds);
 
-    // Exam year is required on create and whenever an existing row changes.
-    // An untouched legacy NULL-year row passes through unchanged and is skipped.
+    // Range-check `exam_year` only for rows that will actually be written
+    // (creates and changed rows). Untouched rows keep whatever stored year
+    // they have (including NULL or a prior year like 2025) and are skipped.
+    // An existing row edited without changing its stored year stays allowed as
+    // long as db-service accepts that year (1990 .. UTC year + 1), so fixing a
+    // password or session on an older year does not force retiring its files.
+    const now = new Date();
+    const { min: minYear, max: maxYear } = examYearRange(now);
     for (const exam of parsed.payload.exams) {
       const current = existingByExam.get(exam.exam_id);
       const keptCurrent = current && !removedSet.has(current.id) ? current : undefined;
@@ -257,6 +268,21 @@ export async function PUT(
       if (exam.exam_year === null) {
         return NextResponse.json(
           { error: `Exam year is required for ${exam.exam_name}` },
+          { status: 400 },
+        );
+      }
+      const keptSameStoredYear =
+        keptCurrent !== undefined &&
+        keptCurrent.exam_year != null &&
+        keptCurrent.exam_year === exam.exam_year;
+      const yearValid = keptSameStoredYear
+        ? isDbServiceExamYear(exam.exam_year, now)
+        : isAllowedExamYear(exam.exam_year, now);
+      if (!yearValid) {
+        return NextResponse.json(
+          {
+            error: `Exam year for ${exam.exam_name} must be between ${minYear} and ${maxYear}`,
+          },
           { status: 400 },
         );
       }

@@ -4,10 +4,7 @@
 import {
   APPLICATION_NUMBER_MAX_LENGTH,
   APPLICATION_PASSWORD_MAX_LENGTH,
-  EXAM_YEAR_MAX,
-  EXAM_YEAR_MIN,
   examSessionsFor,
-  isAllowedExamYear,
   type ExamOption,
 } from "@/lib/competitive-exams";
 
@@ -105,19 +102,19 @@ function canonicalizePassword(
 }
 
 /**
- * Absent or null stays null so an untouched legacy NULL-year row can pass
- * through to the route's unchanged check; any provided value must be an integer
- * in the allowed range.
+ * Type-checks `exam_year` only (null/absent or positive integer). Range checks
+ * happen in the route after `unchanged()` so an untouched row with an older
+ * stored year (e.g. 2025) never blocks saving sibling exams.
  */
 function canonicalizeExamYear(
   raw: unknown,
   examName: string,
 ): { ok: true; examYear: number | null } | { ok: false; error: string } {
   if (raw === undefined || raw === null) return { ok: true, examYear: null };
-  if (!isAllowedExamYear(raw)) {
+  if (!isPositiveInteger(raw)) {
     return {
       ok: false,
-      error: `Exam year for ${examName} must be between ${EXAM_YEAR_MIN} and ${EXAM_YEAR_MAX}`,
+      error: `Exam year for ${examName} must be a valid integer`,
     };
   }
   return { ok: true, examYear: raw };

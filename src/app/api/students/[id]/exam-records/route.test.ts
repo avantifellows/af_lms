@@ -327,6 +327,120 @@ describe("PUT /api/students/[id]/exam-records", () => {
     expect(await resEditNull.json()).toEqual({ error: "Exam year is required for JEE Mains" });
   });
 
+  it("skips an untouched out-of-range (2025) sibling when adding another exam (B1)", async () => {
+    authorize();
+    mockListRecords.mockResolvedValue([
+      {
+        id: 10,
+        exam_id: 1,
+        exam_name: "JEE Mains",
+        exam_year: 2025,
+        application_number: "JEE2025",
+        has_password: false,
+        sessions_applied: [1],
+      },
+    ]);
+
+    const res = await PUT(
+      putRequest({
+        exams: [
+          { exam_id: 1, exam_year: 2025, application_number: "JEE2025", sessions_applied: [1] },
+          { exam_id: 2, exam_year: 2027, application_number: "NEET27" },
+        ],
+      }),
+      routeParams({ id: "7" }),
+    );
+
+    expect(res.status).toBe(200);
+    expect(mockUpdate).not.toHaveBeenCalled();
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+    expect(mockCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ exam_id: 2, exam_year: 2027, application_number: "NEET27" }),
+      EXAMS_TAB_HISTORY,
+    );
+  });
+
+  it("allows editing another field on a 2025 row without changing its year, but refuses out-of-range new/changed years", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-01T00:00:00Z"));
+    try {
+      authorize();
+      mockListRecords.mockResolvedValue([
+        {
+          id: 10,
+          exam_id: 1,
+          exam_name: "JEE Mains",
+          exam_year: 2025,
+          application_number: "JEE2025",
+          has_password: false,
+          sessions_applied: [1],
+        },
+      ]);
+
+      // Keeping stored 2025 while adding Session 2 is allowed (db-service accepts 2025)
+      const resKeep2025 = await PUT(
+        putRequest({
+          exams: [{ exam_id: 1, exam_year: 2025, application_number: "JEE2025", sessions_applied: [1, 2] }],
+        }),
+        routeParams({ id: "7" }),
+      );
+      expect(resKeep2025.status).toBe(200);
+      expect(mockUpdate).toHaveBeenCalledWith(
+        10,
+        expect.objectContaining({ exam_year: 2025, sessions_applied: [1, 2] }),
+        EXAMS_TAB_HISTORY,
+      );
+
+      // Creating with 2028 in Dec 2026 is refused (db-service caps at UTC year + 1 = 2027)
+      authorize();
+      const res2028 = await PUT(
+        putRequest({
+          exams: [{ exam_id: 2, exam_year: 2028, application_number: "NEET28" }],
+        }),
+        routeParams({ id: "7" }),
+      );
+      expect(res2028.status).toBe(400);
+      expect(await res2028.json()).toEqual({
+        error: "Exam year for NEET must be between 2026 and 2027",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("treats an untouched NULL-year row with outer whitespace in stored application_number as unchanged (S3)", async () => {
+    authorize();
+    mockListRecords.mockResolvedValue([
+      {
+        id: 10,
+        exam_id: 1,
+        exam_name: "JEE Mains",
+        exam_year: null,
+        application_number: " J1 ",
+        has_password: false,
+        sessions_applied: [1],
+      },
+    ]);
+
+    const res = await PUT(
+      putRequest({
+        exams: [
+          { exam_id: 1, exam_year: null, application_number: "J1", sessions_applied: [1] },
+          { exam_id: 2, exam_year: 2027, application_number: "NEET27" },
+        ],
+      }),
+      routeParams({ id: "7" }),
+    );
+
+    expect(res.status).toBe(200);
+    expect(mockUpdate).not.toHaveBeenCalled();
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+    expect(mockCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ exam_id: 2, exam_year: 2027 }),
+      EXAMS_TAB_HISTORY,
+    );
+  });
+
   it("never sends a plaintext password to the DB Service", async () => {
     authorize();
 

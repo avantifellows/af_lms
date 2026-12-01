@@ -124,25 +124,44 @@ describe("storeExamAcknowledgement", () => {
     expect(mockSoftDelete).not.toHaveBeenCalled();
   });
 
-  it("deletes S3 on 5xx / network error only after Postgres confirms no row exists", async () => {
+  it("deletes S3 on 500 only after Postgres confirms no row exists", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    mockCreate.mockRejectedValue(new Error("fetch failed"));
+    mockCreate.mockRejectedValue(new DbServiceError("500", 500, "boom"));
     mockQuery.mockResolvedValueOnce([]);
 
     const result = await storeExamAcknowledgement(BASE_INPUT);
 
-    expect(result).toEqual({ ok: false, reason: "db_service_failed", status: undefined });
+    expect(result).toEqual({ ok: false, reason: "db_service_failed", status: 500 });
     expect(mockDeleteObjects).toHaveBeenCalledWith([UPLOADED[0].s3_key]);
   });
 
-  it("keeps S3 if the Postgres existence check itself throws", async () => {
+  it("keeps S3 without deleting on 502/503/504 or network/timeout errors", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    mockCreate.mockRejectedValue(new DbServiceError("503", 503, ""));
+
+    for (const err of [
+      new DbServiceError("502", 502, ""),
+      new DbServiceError("503", 503, ""),
+      new DbServiceError("504", 504, ""),
+      new Error("fetch failed"),
+    ]) {
+      mockCreate.mockRejectedValueOnce(err);
+      const result = await storeExamAcknowledgement(BASE_INPUT);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.reason).toBe("db_service_failed");
+    }
+
+    expect(mockQuery).not.toHaveBeenCalled();
+    expect(mockDeleteObjects).not.toHaveBeenCalled();
+  });
+
+  it("keeps S3 if the Postgres existence check itself throws on 500", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mockCreate.mockRejectedValue(new DbServiceError("500", 500, ""));
     mockQuery.mockRejectedValueOnce(new Error("pg connection lost"));
 
     const result = await storeExamAcknowledgement(BASE_INPUT);
 
-    expect(result).toEqual({ ok: false, reason: "db_service_failed", status: 503 });
+    expect(result).toEqual({ ok: false, reason: "db_service_failed", status: 500 });
     expect(mockDeleteObjects).not.toHaveBeenCalled();
   });
 

@@ -90,6 +90,56 @@ describe("listExamRecordHistory", () => {
     expect(mockQuery).toHaveBeenCalledTimes(1);
     expect(result.examNamesById).toEqual({});
   });
+
+  it("strips unknown and ciphertext keys on the server and reduces application_password to changed", async () => {
+    mockQuery.mockResolvedValueOnce([
+      {
+        id: "7",
+        student_exam_record_id: "10",
+        action: "updated",
+        source: "exams_tab",
+        actor_email: "teacher@avantifellows.org",
+        changes: {
+          exam_year: [2026, 2027],
+          application_password: "leaked-raw-value",
+          application_password_ciphertext: "AQICAHhFakeCipher==",
+          student_id: [7, 7],
+          unknown_secret_key: ["a", "b"],
+        },
+        document_id: null,
+        inserted_at: "2026-12-01T09:00:00.000Z",
+        live_exam_name: "JEE Mains",
+      },
+      {
+        id: "8",
+        student_exam_record_id: "10",
+        action: "document_replaced",
+        source: "exams_tab",
+        actor_email: "teacher@avantifellows.org",
+        changes: {
+          document_id: 502,
+          replaced_document_id: 501,
+          exam_session: 1,
+          extra_key: "drop-me",
+        },
+        document_id: "502",
+        inserted_at: "2026-12-01T09:05:00.000Z",
+        live_exam_name: "JEE Mains",
+      },
+    ]);
+
+    const result = await listExamRecordHistory(7);
+
+    expect(result.entries[0].changes).toEqual({
+      exam_year: [2026, 2027],
+      application_password: "changed",
+    });
+    expect(result.entries[1].changes).toEqual({
+      document_id: 502,
+      replaced_document_id: 501,
+      exam_session: 1,
+    });
+  });
 });
 
 describe("tryListExamRecordHistory", () => {

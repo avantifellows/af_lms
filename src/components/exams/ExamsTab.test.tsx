@@ -1,7 +1,9 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ExamsTab } from "./ExamsTab";
 import type { StudentExamRecord } from "@/lib/competitive-exams";
+import { EXAM_RECORD_HISTORY_LIMIT } from "@/lib/exam-record-history-format";
 
 const EXAMS = [
   { id: 1, name: "JEE Mains" },
@@ -614,5 +616,58 @@ describe("ExamsTab exam acknowledgements", () => {
   it("hides the History section when history_available is false", async () => {
     await open([storedJee]);
     expect(screen.queryByTestId("exam-history-section")).not.toBeInTheDocument();
+  });
+
+  it("keeps an untouched 2025 sibling selectable and saves a newly added exam alongside it (B1)", async () => {
+    const user = userEvent.setup();
+    await open([{ ...storedJee, exam_year: 2025, has_password: false }], true, "PCM");
+
+    expect(screen.getByLabelText("Exam year")).toHaveValue("2025");
+
+    await user.selectOptions(screen.getByLabelText("Add exam"), "2");
+    const appInputs = screen.getAllByLabelText("Application number");
+    await user.type(appInputs[1], "NEET27");
+
+    mockFetch.mockResolvedValueOnce(jsonResponse({ records: [] }));
+    await user.click(screen.getByRole("button", { name: "Save Exams" }));
+    await waitFor(() => expect(mockFetch.mock.calls.some((c) => c[1]?.method === "PUT")).toBe(true));
+
+    expect(savedBody().exams).toEqual([
+      { exam_id: 1, exam_year: 2025, application_number: "JEE123", sessions_applied: [1] },
+      { exam_id: 2, exam_year: 2027, application_number: "NEET27", sessions_applied: [] },
+    ]);
+  });
+
+  it("notes when history is capped at the latest 50 changes (N7)", async () => {
+    const user = userEvent.setup();
+    const entries = Array.from({ length: EXAM_RECORD_HISTORY_LIMIT }, (_, index) => ({
+      id: index + 1,
+      student_exam_record_id: 10,
+      action: "updated",
+      source: "exams_tab",
+      actor_email: "teacher@avantifellows.org",
+      changes: { exam_year: [2026, 2027] },
+      document_id: null,
+      inserted_at: "2026-12-01T06:30:00.000Z",
+      exam_name: "JEE Mains",
+    }));
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        exams: EXAMS,
+        records: [storedJee],
+        can_reveal_password: false,
+        acknowledgements_available: true,
+        history_available: true,
+        history_exam_names: { 1: "JEE Mains" },
+        history: entries,
+      }),
+    );
+    render(<ExamsTab studentId={7} boardStream="PCM" onSaved={vi.fn()} />);
+    await screen.findByLabelText("Add exam");
+
+    await user.click(screen.getByRole("button", { name: /History/ }));
+    expect(
+      screen.getByText(`Showing the latest ${EXAM_RECORD_HISTORY_LIMIT} changes.`),
+    ).toBeInTheDocument();
   });
 });

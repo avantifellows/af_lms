@@ -290,15 +290,25 @@ describe("POST /api/students/[id]/exam-records/[recordId]/acknowledgement", () =
     expect(mockDeleteObjects).not.toHaveBeenCalled();
   });
 
-  it("answers 502 and deletes S3 on 5xx only after Postgres confirms no row exists", async () => {
+  it("answers 502 and deletes S3 on 500 only after Postgres confirms no row exists", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     authorize();
-    mockCreate.mockRejectedValue(new DbServiceError("down", 503, ""));
+    mockCreate.mockRejectedValue(new DbServiceError("boom", 500, ""));
     mockQuery.mockResolvedValueOnce([]);
 
     const res = await POST(uploadRequest({ exam_session: "1" }), params());
     expect(res.status).toBe(502);
     expect(mockDeleteObjects).toHaveBeenCalledWith(["k/page-1.pdf"]);
+  });
+
+  it("answers 502 and keeps S3 on 503 gateway error without deleting", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    authorize();
+    mockCreate.mockRejectedValue(new DbServiceError("down", 503, ""));
+
+    const res = await POST(uploadRequest({ exam_session: "1" }), params());
+    expect(res.status).toBe(502);
+    expect(mockDeleteObjects).not.toHaveBeenCalled();
   });
 });
 

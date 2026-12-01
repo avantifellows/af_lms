@@ -12,10 +12,10 @@ import {
 } from "@/lib/exam-acknowledgements";
 import type { ExamRecordHistoryEntry } from "@/lib/exam-record-history-format";
 import {
-  EXAM_YEAR_OPTIONS,
-  LATEST_EXAM_YEAR,
   MASKED_PASSWORD,
+  defaultExamYear,
   examSessionsFor,
+  examYearOptions,
   requiredExamNamesForBoardStream,
   type ExamOption,
   type StudentExamRecord,
@@ -58,7 +58,7 @@ function emptyRow(exam: ExamOption): ExamRow {
     recordId: null,
     examId: exam.id,
     examName: exam.name,
-    examYear: LATEST_EXAM_YEAR,
+    examYear: defaultExamYear(),
     savedExamYear: null,
     applicationNumber: "",
     savedApplicationNumber: "",
@@ -330,7 +330,7 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
           change.clearPassword === true ||
           (typeof change.newPassword === "string" && change.newPassword.length > 0);
         if (next.recordId !== null && next.examYear === null && !("examYear" in change) && isEdit) {
-          next.examYear = LATEST_EXAM_YEAR;
+          next.examYear = defaultExamYear();
         }
         return next;
       }),
@@ -568,6 +568,7 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
         ) : (
           rows.map((row) => {
             const sessions = examSessionsFor(row.examName);
+            const yearOptions = examYearOptions();
             return (
               <FormSection key={row.examId}>
                 <div className="mb-4 flex items-center justify-between">
@@ -595,11 +596,10 @@ export function ExamsTab({ studentId, boardStream, onSaved }: ExamsTabProps) {
                       className={inputClassName}
                     >
                       {row.examYear === null && <option value="">Not set</option>}
-                      {row.examYear !== null &&
-                        !EXAM_YEAR_OPTIONS.includes(row.examYear) && (
-                          <option value={row.examYear}>{row.examYear}</option>
-                        )}
-                      {EXAM_YEAR_OPTIONS.map((year) => (
+                      {row.examYear !== null && !yearOptions.includes(row.examYear) && (
+                        <option value={row.examYear}>{row.examYear}</option>
+                      )}
+                      {yearOptions.map((year) => (
                         <option key={year} value={year}>
                           {year}
                         </option>

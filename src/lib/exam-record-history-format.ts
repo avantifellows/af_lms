@@ -8,6 +8,13 @@
 
 import { formatSessionsApplied } from "@/lib/competitive-exams";
 
+/**
+ * Cap per Student. A Student typically has 1–5 competitive exam registrations
+ * with a handful of edits/uploads each; 50 rows covers the full practical
+ * lifecycle while bounding query cost and response payload size.
+ */
+export const EXAM_RECORD_HISTORY_LIMIT = 50;
+
 export type ExamRecordHistoryAction =
   | "created"
   | "updated"
@@ -52,8 +59,8 @@ const RETIREMENT_REASON_LABELS: Readonly<Record<string, string>> = {
 };
 
 // Explicit allowlist of non-secret tracked fields, in display order.
-// Anything outside this list (including `application_password_ciphertext` or
-// any future unknown key) is silently ignored.
+// Shared between the server-side history reader (`sanitizeExamHistoryChanges`)
+// and the client formatter so unknown or secret keys never leave the server.
 const KNOWN_FIELD_LABELS: ReadonlyArray<readonly [string, string]> = [
   ["exam_id", "Exam"],
   ["exam_year", "Exam year"],
@@ -68,6 +75,38 @@ const KNOWN_FIELD_LABELS: ReadonlyArray<readonly [string, string]> = [
   ["all_india_rank", "All India rank"],
   ["category_rank", "Category rank"],
 ];
+
+// Document event metadata written by db-service `StudentExamRecordHistory`.
+const DOCUMENT_CHANGE_KEYS: readonly string[] = [
+  "document_id",
+  "exam_session",
+  "reason",
+  "replaced_document_id",
+];
+
+const ALLOWED_CHANGE_KEYS: ReadonlySet<string> = new Set([
+  ...KNOWN_FIELD_LABELS.map(([key]) => key),
+  ...DOCUMENT_CHANGE_KEYS,
+]);
+
+/**
+ * Filter a raw `student_exam_record_history.changes` object down to the shared
+ * allowlist before sending it to the browser. `application_password` is reduced
+ * to the fixed string `"changed"`; every unknown or secret key is dropped.
+ */
+export function sanitizeExamHistoryChanges(
+  raw: Record<string, unknown>,
+): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
+  for (const key of Object.keys(raw)) {
+    if (key === "application_password") {
+      clean.application_password = "changed";
+    } else if (ALLOWED_CHANGE_KEYS.has(key)) {
+      clean[key] = raw[key];
+    }
+  }
+  return clean;
+}
 
 /** Format a UTC ISO timestamp in IST, matching AlumniHistory / InterventionFlagModal. */
 export function formatExamHistoryTime(iso: string): string {

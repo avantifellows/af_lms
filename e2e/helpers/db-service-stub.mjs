@@ -102,8 +102,8 @@ function sameJsonValue(a, b) {
 async function writeHistory(entry) {
   await pool.query(
     `INSERT INTO student_exam_record_history
-       (student_exam_record_id, student_id, action, source, actor_email, changes, document_id)
-     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)`,
+       (student_exam_record_id, student_id, action, source, actor_email, changes, document_id, inserted_at)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, now() AT TIME ZONE 'UTC')`,
     [
       entry.student_exam_record_id,
       entry.student_id,

@@ -110,20 +110,57 @@ export function examSessionsFor(examName: string): readonly number[] {
  * (`JEE_FORM_EXAM.examYear`) so the two can never drift.
  */
 export const LATEST_EXAM_YEAR = 2027 as const;
-export const EXAM_YEAR_MIN = LATEST_EXAM_YEAR - 1;
-export const EXAM_YEAR_MAX = LATEST_EXAM_YEAR + 1;
-export const EXAM_YEAR_OPTIONS: readonly number[] = [
-  LATEST_EXAM_YEAR - 1,
-  LATEST_EXAM_YEAR,
-  LATEST_EXAM_YEAR + 1,
-];
 
-export function isAllowedExamYear(value: unknown): value is number {
+/** Matches db-service `StudentExamRecord.@earliest_exam_year`. */
+export const DB_EARLIEST_EXAM_YEAR = 1990;
+
+/**
+ * Allowed exam year range for new or changed registrations.
+ * The maximum is capped at `min(LATEST_EXAM_YEAR + 1, current UTC year + 1)`
+ * so the LMS never offers or accepts a year that db-service (`Date.utc_today().year + 1`)
+ * would reject with 422.
+ */
+export function examYearRange(now: Date = new Date()): { min: number; max: number } {
+  const max = Math.min(LATEST_EXAM_YEAR + 1, now.getUTCFullYear() + 1);
+  const min = Math.max(DB_EARLIEST_EXAM_YEAR, Math.min(LATEST_EXAM_YEAR - 1, max));
+  return { min, max };
+}
+
+/** Ordered list of exam years offered in the Exams tab dropdown. */
+export function examYearOptions(now: Date = new Date()): number[] {
+  const { min, max } = examYearRange(now);
+  const years: number[] = [];
+  for (let year = min; year <= max; year += 1) years.push(year);
+  return years;
+}
+
+/** Default year for new rows or legacy NULL-year rows being edited. */
+export function defaultExamYear(now: Date = new Date()): number {
+  return Math.min(LATEST_EXAM_YEAR, examYearRange(now).max);
+}
+
+/** True if `value` is an integer within the LMS selectable exam year range. */
+export function isAllowedExamYear(value: unknown, now: Date = new Date()): value is number {
+  const { min, max } = examYearRange(now);
   return (
     typeof value === "number" &&
     Number.isInteger(value) &&
-    value >= EXAM_YEAR_MIN &&
-    value <= EXAM_YEAR_MAX
+    value >= min &&
+    value <= max
+  );
+}
+
+/**
+ * True if `value` is within db-service's accepted bounds (`1990 .. UTC year + 1`).
+ * Used when updating another field on an existing row whose stored year was not changed.
+ */
+export function isDbServiceExamYear(value: unknown, now: Date = new Date()): value is number {
+  const dbMax = now.getUTCFullYear() + 1;
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= DB_EARLIEST_EXAM_YEAR &&
+    value <= dbMax
   );
 }
 

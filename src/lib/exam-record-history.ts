@@ -1,16 +1,15 @@
 import { query } from "@/lib/db";
-import type { ExamRecordHistoryEntry } from "@/lib/exam-record-history-format";
+import {
+  EXAM_RECORD_HISTORY_LIMIT,
+  sanitizeExamHistoryChanges,
+  type ExamRecordHistoryEntry,
+} from "@/lib/exam-record-history-format";
+
+export { EXAM_RECORD_HISTORY_LIMIT };
 
 // Server-only reader for `student_exam_record_history` (owned and written by
 // the DB Service in the same transaction as every registration/acknowledgement
 // change). Shared by the Exams tab and the Blended Learning JEE form (PR 4).
-
-/**
- * Cap per Student. A Student typically has 1–5 competitive exam registrations
- * with a handful of edits/uploads each; 50 rows covers the full practical
- * lifecycle while bounding query cost and response payload size.
- */
-export const EXAM_RECORD_HISTORY_LIMIT = 50;
 
 interface HistoryRow {
   id: string | number;
@@ -135,7 +134,7 @@ export async function listExamRecordHistory(
       action: row.action,
       source: row.source,
       actor_email: row.actor_email,
-      changes: parsedChanges[index],
+      changes: sanitizeExamHistoryChanges(parsedChanges[index]),
       document_id: row.document_id == null ? null : toNumber(row.document_id),
       inserted_at:
         row.inserted_at instanceof Date ? row.inserted_at.toISOString() : String(row.inserted_at),
