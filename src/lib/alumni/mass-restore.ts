@@ -76,7 +76,13 @@ async function loadCandidates(scope: RestoreScope, step: RestoreStep, alumniIds?
      SELECT a.*, a.id::text AS id, a.updated_at::text AS row_version,
             NULLIF(trim(concat_ws(' ', u.first_name, u.last_name)), '') AS person,
             sch.name AS school_name,
-            EXISTS (SELECT 1 FROM alumni_journey l WHERE l.alumni_id = a.id AND l.id > st.last_id) AS changed_later,
+            -- Changed again later: a later row that changed answers. A remark or a
+            -- contact detail alone (no changed_fields) doesn't count — undoing
+            -- can't overwrite it.
+            EXISTS (
+              SELECT 1 FROM alumni_journey l
+              WHERE l.alumni_id = a.id AND l.id > st.last_id AND cardinality(l.changed_fields) > 0
+            ) AS changed_later,
             t.reported_on::text AS target_on, t.data AS target_data
      FROM step st
      JOIN alumni a ON a.id = st.alumni_id

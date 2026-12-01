@@ -68,6 +68,7 @@ describe("planRestore (undo one step)", () => {
     expect(sql).toContain("j.actor_email IS NOT DISTINCT FROM $4::text AND j.actor_role IS NOT DISTINCT FROM $5::text");
     expect(sql).toContain("j.id < st.first_id"); // the version from just before their part of the step
     expect(sql).toContain("l.id > st.last_id"); // changed again after it
+    expect(sql).toContain("cardinality(l.changed_fields) > 0"); // a later remark or contact detail alone doesn't count
     expect(sql).toContain("WHERE sch.code = $6");
     expect(params).toEqual(["40", "45", "bulk_upload", "ravi@avantifellows.org", "alumni_manager", "59525"]);
   });
