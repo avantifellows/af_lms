@@ -116,4 +116,16 @@ describe("PaperPage", () => {
     expect(screen.queryByText("Loading chapters and questions…")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Download for teachers" })).toBeInTheDocument();
   });
+
+  it("gives the breakdown and the Students list their own keys (no duplicate-key warning)", () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      renderPage({ detail: DETAIL, detailStatus: "loaded" });
+
+      const keyWarnings = consoleError.mock.calls.filter((call) => String(call[0]).includes("same key"));
+      expect(keyWarnings).toEqual([]);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
 });

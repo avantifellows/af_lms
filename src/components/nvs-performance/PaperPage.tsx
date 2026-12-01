@@ -117,7 +117,7 @@ export default function PaperPage({
         ))}
       {detail ? (
         <PaperBreakdown
-          key={paperKey}
+          key={`breakdown-${paperKey}`}
           breakdown={paperBreakdown(data, detail, paperKey)}
           onDownload={(sheets) => downloadNvsWorkbook(sheets, schoolCode, paperKey)}
         />
@@ -132,7 +132,7 @@ export default function PaperPage({
         <p className="py-4 text-center text-sm text-text-muted">Loading chapters and questions…</p>
       )}
       <StudentsList
-        key={paperKey}
+        key={`students-${paperKey}`}
         rows={paperStudentRows(data, paperKey)}
         placement="paper"
         data={data}
