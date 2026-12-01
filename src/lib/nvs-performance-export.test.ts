@@ -41,6 +41,32 @@ describe("nvsWorkbook (every NVS download)", () => {
     }
   });
 
+  it("writes figure cells as numbers with a percent, count or time number format, text as text (#553 browser check 6)", async () => {
+    const buffer = await nvsWorkbook([
+      {
+        name: "Students",
+        header: ["Student", "Score", "Correct", "Time spent", "Accuracy"],
+        rows: [
+          ["Asha", { number: 0.14, format: "percent" }, { number: 3, format: "integer" }, { number: 90 / 1440, format: "duration" }, "—"],
+          ["Bala", { number: -0.01, format: "percent" }, { number: 0, format: "integer" }, { number: 45 / 1440, format: "duration" }, "—"],
+        ],
+      },
+    ]);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(buffer);
+    const sheet = workbook.worksheets[0];
+    const cell = (row: number, column: number) => sheet.getRow(row).getCell(column);
+
+    expect([cell(2, 2).value, cell(2, 2).numFmt]).toEqual([0.14, "0%"]);
+    expect([cell(3, 2).value, cell(3, 2).numFmt]).toEqual([-0.01, "0%"]);
+    expect([cell(2, 3).value, cell(2, 3).numFmt]).toEqual([3, "0"]);
+    // A time cell holds the day fraction 90 / 1440 = 0.0625; ExcelJS reads a number with a time format back as that time of 30 Dec 1899.
+    expect(cell(2, 4).value).toEqual(new Date("1899-12-30T01:30:00.000Z"));
+    expect(cell(2, 4).numFmt).toBe('[<0.04166][m]"m";[h]"h "m"m"');
+    expect(cell(2, 5).value).toBe("—");
+    expect(cell(1, 2).value).toBe("Score");
+  });
+
   it("keeps numbers as numbers", async () => {
     const [sheet] = await readBack(await nvsWorkbook([{ name: "Questions", header: ["Question", "Correct"], rows: [["Q1", 2]] }]));
 

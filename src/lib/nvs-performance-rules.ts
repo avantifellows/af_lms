@@ -1345,8 +1345,39 @@ export function studentSubjectRows(
 export interface NvsSheet {
   name: string;
   header: string[];
-  rows: (string | number)[][];
+  rows: NvsCell[][];
 }
+
+/**
+ * A figure in an NVS download, written as a number with an Excel number
+ * format so it sorts and adds up as a number (#553 browser check 6): a share
+ * as a percentage ("14%"), a count, or a time (a day fraction shown "1h 30m" /
+ * "45m"). The number is the figure as shown on screen (whole percentage
+ * points, whole minutes), so the file and the screen agree.
+ */
+export interface NvsNumberCell {
+  number: number;
+  format: "percent" | "integer" | "duration";
+}
+
+/** One cell of an NVS download: text, or a figure as a number. */
+export type NvsCell = string | number | NvsNumberCell;
+
+/** A share as a percentage cell, on the whole percentage shown ("—" when none). */
+function percentCell(share: number | null): NvsCell {
+  if (share == null || !Number.isFinite(share)) return "—";
+  const whole = Math.round(share * 100);
+  return { number: (whole === 0 ? 0 : whole) / 100, format: "percent" };
+}
+
+/** Seconds as a time cell, on the whole minutes shown ("—" when none). */
+function durationCell(seconds: number | null): NvsCell {
+  if (seconds == null || !Number.isFinite(seconds)) return "—";
+  return { number: Math.round(seconds / 60) / (24 * 60), format: "duration" };
+}
+
+/** A count as a count cell. */
+const countCell = (count: number): NvsCell => ({ number: count, format: "integer" });
 
 const FIGURE_HEADER = ["Avg score", "Accuracy", "Attempt rate"];
 
@@ -1360,7 +1391,7 @@ const FIGURE_HEADER = ["Avg score", "Accuracy", "Attempt rate"];
  */
 export function teacherSheets(breakdown: NvsPaperBreakdown): NvsSheet[] {
   const { chapterLevel, priorityFor } = breakdown;
-  const figures = (row: NvsAverages) => [percentText(row.score), percentText(row.accuracy), percentText(row.attemptRate)];
+  const figures = (row: NvsAverages) => [percentCell(row.score), percentCell(row.accuracy), percentCell(row.attemptRate)];
   const blankFigures = ["", "", ""];
   // Under 20% (and the JEE / NEET priority) on chapter rows; blank on other rows.
   const tagHeader = ["Under 20%", ...(priorityFor ? [`Priority (${priorityFor})`] : [])];
@@ -1368,7 +1399,7 @@ export function teacherSheets(breakdown: NvsPaperBreakdown): NvsSheet[] {
     chapter == null ? tagHeader.map(() => "") : [chapter.toFocusOn ? "Yes" : "No", ...(priorityFor ? [chapter.priority ?? ""] : [])];
   const countHeader = ["Took the test", "Correct", "Incorrect", "Did not attempt"];
   const noCounts = countHeader.map(() => "");
-  const counts = (q: NvsBreakdownQuestion) => [q.tookTest, q.correct, q.incorrect, q.notAttempted];
+  const counts = (q: NvsBreakdownQuestion) => [q.tookTest, q.correct, q.incorrect, q.notAttempted].map(countCell);
   const questionText = (q: NvsBreakdownQuestion) => (q.questionNumber == null ? "—" : `Q${q.questionNumber}`);
 
   const subjects: NvsSheet = {
@@ -1470,11 +1501,11 @@ export function studentSheets(
   const figuresHeader = ["Marks", "Score", "Class avg", "Accuracy", "Attempt rate", "Time spent", "Notes"];
   const figures = (part: Omit<NvsStudentPartRow, "name" | "belowClassAverage">, notes: string) => [
     marksText(part.marks, part.maxMarks),
-    percentText(part.score),
-    percentText(part.classAverage),
-    percentText(part.accuracy),
-    percentText(part.attemptRate),
-    durationText(part.timeSpent),
+    percentCell(part.score),
+    percentCell(part.classAverage),
+    percentCell(part.accuracy),
+    percentCell(part.attemptRate),
+    durationCell(part.timeSpent),
     notes,
   ];
   const opened = rows.map((row) => ({ row, subjects: studentSubjectRows(data, detail, row) }));
@@ -1755,7 +1786,7 @@ export function weakSubjectSheet(months: string[], rows: NvsWeakSubjectRow[]): N
     rows: rows.map((row) => [
       row.seriesLabel,
       subjectLabel(row.subject),
-      ...row.cells.map((cell) => percentText(cell.score)),
+      ...row.cells.map((cell) => percentCell(cell.score)),
       weakSubjectVerdict(row),
       row.weak ? "Yes" : "No",
     ]),
@@ -2031,7 +2062,9 @@ export function yearStudentSheets(
   const whoHeader = ["Student", "Student ID", "Grade · Exam", "Paper"];
   const who = (row: NvsYearStudentRow) => [row.name, row.studentId ?? "—", studentGradeExamText(row), row.seriesLabel];
   const monthHeader = months.map(shortMonthName);
-  const cells = (list: Pick<NvsYearStudentCell, "state" | "score">[]) => list.map(yearCellText);
+  // As on screen, with an attempted sitting's score a percentage cell.
+  const cells = (list: Pick<NvsYearStudentCell, "state" | "score">[]) =>
+    list.map((cell): NvsCell => (cell.state === "score" ? percentCell(cell.score) : yearCellText(cell)));
   return [
     {
       name: students,

@@ -134,20 +134,42 @@ function downloadTeacherSheets(page: Page) {
   return downloadSheets(page, "Download for teachers");
 }
 
-/** Clicks a download button and reads every sheet of the saved file back as text. */
+/**
+ * A cell as a spreadsheet shows it. Figures are numbers with a number format
+ * (#553 browser check 6): a percentage ("0%") reads as "26%" ("−1%"), a time
+ * (read back by ExcelJS as a time of 30 Dec 1899) as "1h 30m" / "45m".
+ */
+function shownCell(cell: ExcelJS.Cell): string {
+  const { value, numFmt } = cell;
+  if (typeof value === "number" && numFmt === "0%") {
+    const whole = Math.round(value * 100);
+    return whole < 0 ? `−${-whole}%` : `${whole}%`;
+  }
+  if (value instanceof Date) {
+    const minutes = Math.round((value.getTime() - Date.UTC(1899, 11, 30)) / 60000);
+    return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`;
+  }
+  return String(value ?? "");
+}
+
+/** Clicks a download button and reads every sheet of the saved file back as text, and each cell's number format. */
 async function downloadSheets(page: Page, button: string) {
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: button }).click()]);
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.readFile(await download.path());
   const sheets = workbook.worksheets.map((sheet) => {
     const rows: string[][] = [];
+    const formats: (string | undefined)[][] = [];
     sheet.eachRow((row) => {
-      rows.push(Array.from({ length: sheet.columnCount }, (_, i) => String(row.getCell(i + 1).value ?? "")));
+      const cells = Array.from({ length: sheet.columnCount }, (_, i) => row.getCell(i + 1));
+      rows.push(cells.map(shownCell));
+      formats.push(cells.map((cell) => (typeof cell.value === "string" ? undefined : cell.numFmt)));
     });
     return {
       name: sheet.name,
       header: rows[0],
       rows: rows.slice(1),
+      formats: formats.slice(1),
       boldHeader: sheet.getRow(1).font?.bold === true,
       frozen: sheet.views[0]?.state === "frozen",
     };
@@ -809,6 +831,8 @@ test.describe("NVS Performance tab", () => {
     expect(file.sheets.map((sheet) => sheet.name)).toEqual(["Subjects", "Subjects + chapters", "Subjects + chapters + questions"]);
     for (const sheet of file.sheets) expect([sheet.name, sheet.boldHeader, sheet.frozen]).toEqual([sheet.name, true, true]);
     const [subjects, chapters, questions] = file.sheets;
+    // Figures are stored as numbers with a percentage format, so they sort as numbers.
+    expect(subjects.formats.map((row) => row[1])).toEqual(subjects.rows.map((row) => (row[1] === "—" ? undefined : "0%")));
 
     // Subjects + chapters = the table as it opens (subjects open, chapters closed).
     // Screen: name, Avg score, Accuracy, Attempt rate, Priority; the file adds Subject and Under 20%.

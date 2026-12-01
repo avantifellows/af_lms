@@ -10,7 +10,7 @@ import type {
   MonthListFilter,
   TestAttendanceResponse,
 } from "@/types/test-attendance";
-import type { Workbook } from "exceljs";
+import type { Workbook, Worksheet } from "exceljs";
 
 import { saveBlob } from "@/lib/file-download";
 import {
@@ -150,7 +150,7 @@ export function addWorksheet(
   name: string,
   sheet: { header: string[]; rows: (string | number)[][] },
   wide: (index: number) => boolean,
-): void {
+): Worksheet {
   const worksheet = workbook.addWorksheet(name, { views: [{ state: "frozen", ySplit: 1 }] });
   worksheet.addRow(sheet.header);
   sheet.rows.forEach((values) => worksheet.addRow(values));
@@ -158,6 +158,7 @@ export function addWorksheet(
   worksheet.columns.forEach((column, index) => {
     column.width = wide(index) ? 28 : 16;
   });
+  return worksheet;
 }
 
 /**

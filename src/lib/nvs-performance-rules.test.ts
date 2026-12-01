@@ -67,6 +67,8 @@ import {
   type NvsStudentFilters,
   type NvsWeakSubjectRow,
   type NvsStudentRow,
+  type NvsCell,
+  type NvsSheet,
 } from "@/lib/nvs-performance-rules";
 import type {
   NvsChapterResult,
@@ -152,6 +154,16 @@ const NOVEMBER = response({
     result("A", OCT_JEE.key, { marks: 300, maxMarks: 300, correct: 75, attempted: 75, questions: 75, timeSpent: 100 }),
   ],
 });
+
+/** A download sheet as the screen shows it: figure cells back to their text (counts stay numbers). */
+const cellShown = (cell: NvsCell) => {
+  if (typeof cell !== "object") return cell;
+  if (cell.format === "percent") return percentText(cell.number);
+  if (cell.format === "duration") return durationText(cell.number * 24 * 60 * 60);
+  return cell.number;
+};
+const shownRows = (sheet: NvsSheet) => sheet.rows.map((row) => row.map(cellShown));
+const sheetShown = (sheet: NvsSheet) => ({ ...sheet, rows: shownRows(sheet) });
 
 describe("percentText", () => {
   it("shows marks −3 of 300 as −1%", () => {
@@ -957,12 +969,20 @@ describe("paperBreakdown (a Paper's subjects → chapters → questions)", () =>
       expect(sheets().map((sheet) => sheet.name)).toEqual(["Subjects", "Subjects + chapters", "Subjects + chapters + questions"]);
     });
 
+    it("writes figures as numbers that sort: percentages and counts (#553 browser check 6)", () => {
+      const [subjects, , questions] = sheets();
+
+      expect(subjects.rows[0]).toEqual(["Physics", { number: 0.2, format: "percent" }, { number: 0.5, format: "percent" }, { number: 0.2, format: "percent" }]);
+      expect(subjects.rows[1][2]).toBe("—");
+      expect(questions.rows.find((row) => row[2] === "Q1")?.slice(-4)).toEqual([2, 0, 1, 1].map((number) => ({ number, format: "integer" })));
+    });
+
     it("lists the subjects, weakest first, as on screen", () => {
       const [subjects] = sheets();
 
       // Physics 20%, accuracy 50%, attempt rate 20%; Chemistry 50% with no accuracy or attempt rate.
       expect(subjects.header).toEqual(["Subject", "Avg score", "Accuracy", "Attempt rate"]);
-      expect(subjects.rows).toEqual([
+      expect(shownRows(subjects)).toEqual([
         ["Physics", "20%", "50%", "20%"],
         ["Chemistry", "50%", "—", "—"],
       ]);
@@ -974,7 +994,7 @@ describe("paperBreakdown (a Paper's subjects → chapters → questions)", () =>
       // Optics 19% (under 20% on the rounded value), accuracy 50%, attempt rate 25%, JEE High;
       // Waves 20% (not under); Heat 50%; Atoms 0% (under). Subject rows leave Chapter blank.
       expect(chapters.header).toEqual(["Subject", "Chapter", "Avg score", "Accuracy", "Attempt rate", "Under 20%", "Priority (JEE)"]);
-      expect(chapters.rows).toEqual([
+      expect(shownRows(chapters)).toEqual([
         ["Physics", "", "20%", "50%", "20%", "", ""],
         ["Physics", "Optics", "19%", "50%", "25%", "Yes", "High"],
         ["Physics", "Waves", "20%", "—", "—", "No", ""],
@@ -1003,7 +1023,7 @@ describe("paperBreakdown (a Paper's subjects → chapters → questions)", () =>
         "Incorrect",
         "Did not attempt",
       ]);
-      expect(questions.rows).toEqual([
+      expect(shownRows(questions)).toEqual([
         ["Physics", "", "", "20%", "50%", "20%", "", "", "", "", "", ""],
         ["Physics", "Optics", "", "19%", "50%", "25%", "Yes", "High", "", "", "", ""],
         ["Physics", "Optics", "Q2", "", "", "", "", "", 2, 0, 2, 0],
@@ -1040,7 +1060,7 @@ describe("paperBreakdown (a Paper's subjects → chapters → questions)", () =>
       const clatSheets = teacherSheets(paperBreakdown(clat, clatDetail, NOV_CLAT.key));
 
       expect(clatSheets.map((sheet) => sheet.name)).toEqual(["Subjects", "Subjects + questions"]);
-      expect(clatSheets[0].rows).toEqual([
+      expect(shownRows(clatSheets[0])).toEqual([
         ["Legal Reasoning", "10%", "—", "—"],
         ["English", "30%", "—", "—"],
       ]);
@@ -1055,7 +1075,7 @@ describe("paperBreakdown (a Paper's subjects → chapters → questions)", () =>
         "Incorrect",
         "Did not attempt",
       ]);
-      expect(clatSheets[1].rows).toEqual([
+      expect(shownRows(clatSheets[1])).toEqual([
         ["Legal Reasoning", "", "10%", "—", "—", "", "", "", ""],
         ["Legal Reasoning", "Q3", "", "", "", 1, 0, 0, 1],
         ["English", "", "30%", "—", "—", "", "", "", ""],
@@ -1473,7 +1493,7 @@ describe("a student's subjects and chapters (PF-E3)", () => {
     it("gives Students, Students + subjects and Students + chapters, each one level deeper, rows as on screen", () => {
       const [students, subjects, chapters] = studentSheets(ON_SCREEN, DATA, DETAIL, "school");
 
-      expect(students).toEqual({
+      expect(sheetShown(students)).toEqual({
         name: "Students",
         header: ["Student", "Student ID", "Grade · Exam", "Paper", ...FIGURES],
         rows: [
@@ -1482,7 +1502,7 @@ describe("a student's subjects and chapters (PF-E3)", () => {
           [...GOPAL, ...ABSENT],
         ],
       });
-      expect(subjects).toEqual({
+      expect(sheetShown(subjects)).toEqual({
         name: "Students + subjects",
         header: ["Student", "Student ID", "Grade · Exam", "Paper", "Subject", ...FIGURES],
         rows: [
@@ -1497,7 +1517,7 @@ describe("a student's subjects and chapters (PF-E3)", () => {
         ],
       });
       // NDA has no chapter level: Bala's subjects have no chapter rows.
-      expect(chapters).toEqual({
+      expect(sheetShown(chapters)).toEqual({
         name: "Students + chapters",
         header: ["Student", "Student ID", "Grade · Exam", "Paper", "Subject", "Chapter", ...FIGURES],
         rows: [
@@ -1515,11 +1535,29 @@ describe("a student's subjects and chapters (PF-E3)", () => {
       });
     });
 
+    it("writes scores as percentages and times as whole minutes of a day, marks and notes as text (#553 browser check 6)", () => {
+      const [, subjects] = studentSheets(ON_SCREEN, DATA, DETAIL, "school");
+      const physics = subjects.rows.find((row) => row[4] === "Physics")!;
+
+      // Physics: 30 / 100, 30%, class 40%, accuracy 60%, attempt rate 40%, 30 minutes.
+      expect(physics.slice(5)).toEqual([
+        "30 / 100",
+        { number: 0.3, format: "percent" },
+        { number: 0.4, format: "percent" },
+        { number: 0.6, format: "percent" },
+        { number: 0.4, format: "percent" },
+        { number: 30 / 1440, format: "duration" },
+        "",
+      ]);
+      const maths = subjects.rows.find((row) => row[4] === "Maths")!;
+      expect(maths[6]).toEqual({ number: -0.05, format: "percent" });
+    });
+
     it("on a Paper's page names the Exam in place of Grade · Exam and Paper", () => {
       const [students] = studentSheets([rowOf("asha", JEE.key)], DATA, DETAIL, "paper");
 
       expect(students.header).toEqual(["Student", "Student ID", "Exam", ...FIGURES]);
-      expect(students.rows).toEqual([["Asha Bose", "ID-asha", "Engineering", ...OVERALL]]);
+      expect(shownRows(students)).toEqual([["Asha Bose", "ID-asha", "Engineering", ...OVERALL]]);
     });
 
     it("has no chapter sheet when none of the listed Papers has a chapter level", () => {
@@ -2090,7 +2128,7 @@ describe("Subjects weak again and again (PF-G1–PF-G3, PF-G5)", () => {
 
       expect(sheet.name).toBe("Subjects weak again and again");
       expect(sheet.header).toEqual(["Grade · Paper", "Subject", "Jul", "Aug", "Sep", "Oct", "Nov", "Last 3 sittings", "Weak again and again"]);
-      expect(sheet.rows).toEqual([
+      expect(shownRows(sheet)).toEqual([
         ["Grade 12 · G12 NEET", "Physics", "10%", "—", "15%", "—", "60%", "Under 20% in Jul, Sep", "Yes"],
         ["Grade 12 · G12 JEE", "Physics", "—", "10%", "50%", "18%", "19%", "Under 20% in Oct, Nov", "Yes"],
         ["Grade 11 · G11 JEE", "Physics", "—", "—", "—", "5%", "5%", "Not enough sittings", "No"],
@@ -2363,12 +2401,12 @@ describe("Students over the year: subjects sitting by sitting and the download",
 
       expect(sheets.map((sheet) => sheet.name)).toEqual(["Students", "Students + subjects"]);
       expect(sheets[0].header).toEqual(["Student", "Student ID", "Grade · Exam", "Paper", "Direction", "Oct", "Sep", "Aug", "Jul", "Follow-up"]);
-      expect(sheets[0].rows).toEqual([
+      expect(shownRows(sheets[0])).toEqual([
         [...chen, "Not enough tests", "—", "0%", "", "", "Struggled in Sep"],
         [...asha, "Flat", "100%", "100%", "—", "100%", ""],
       ]);
       expect(sheets[1].header).toEqual(["Student", "Student ID", "Grade · Exam", "Paper", "Subject", "Direction", "Oct", "Sep", "Aug", "Jul", "Follow-up"]);
-      expect(sheets[1].rows).toEqual([
+      expect(shownRows(sheets[1])).toEqual([
         [...chen, "", "Not enough tests", "—", "0%", "", "", "Struggled in Sep"],
         [...chen, "Physics", "", "—", "0%", "", "", ""],
         [...asha, "", "Flat", "100%", "100%", "—", "100%", ""],
