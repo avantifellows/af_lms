@@ -16,16 +16,20 @@ describe("which fields the form shows", () => {
     expect(fields).not.toContain("current_org_name");
   });
 
-  it("opens UG while studying, adds graduation year and the PG question once graduated", () => {
-    expect(shown({ ug_status: "Studying" })).toContain("college_id_ug");
-    expect(shown({ ug_status: "Studying" })).not.toContain("year_of_graduation_ug");
-    expect(shown({ ug_status: "Graduated" })).toEqual(expect.arrayContaining(["year_of_graduation_ug", "pg_status"]));
+  it("opens UG with its graduation year for every UG status in college, and the PG question once graduated", () => {
+    for (const ug_status of ["Studying", "Graduated", "Discontinued Studies"]) {
+      expect(shown({ ug_status })).toEqual(expect.arrayContaining(["college_id_ug", "year_of_graduation_ug"]));
+    }
+    expect(shown({ ug_status: "Studying" })).not.toContain("pg_status");
+    expect(shown({ ug_status: "Graduated" })).toContain("pg_status");
   });
 
   it("opens PG details only while studying / graduated in PG", () => {
     expect(shown({ ug_status: "Graduated", pg_status: "Not Applying" })).not.toContain("college_id_pg");
     expect(shown({ ug_status: "Graduated", pg_status: "Studying" })).toContain("college_id_pg");
     expect(shown({ ug_status: "Graduated", pg_status: "Graduated" })).toContain("year_of_graduation_pg");
+    expect(shown({ ug_status: "Graduated", pg_status: "Studying" })).toContain("year_of_graduation_pg");
+    expect(shown({ ug_status: "Graduated", pg_status: "Applying" })).not.toContain("year_of_graduation_pg");
   });
 
   it("opens Work only when employed, with starting CTC only after UG", () => {

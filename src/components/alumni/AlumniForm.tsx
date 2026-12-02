@@ -950,7 +950,7 @@ export function FormSectionBlock({ step, section, values, previous, names, error
             name={names[field.column] ?? ""}
             error={errors[field.column] ?? degree?.mismatch}
             warnings={warnings[field.column]}
-            hint={degree?.hint}
+            hint={degree?.hint ?? field.hint}
             options={degree?.options}
             stale={isFieldStale(section, field, values)}
             highlighted={highlight?.includes(field.column)}
