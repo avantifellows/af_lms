@@ -10,6 +10,7 @@ import type {
 } from "@/types/quiz";
 import { CURRENT_ACADEMIC_YEAR, isNvsProgram } from "@/lib/constants";
 import { alRank } from "@/lib/academic-level";
+import { keptProgram, programFilterSql, type ProgramFilter } from "@/lib/program-filter";
 
 let bigQueryClient: BigQuery | null = null;
 
@@ -146,9 +147,9 @@ export async function getAvailablePrograms(udise: string): Promise<string[]> {
 /**
  * Get distinct grades that have quiz data for a school + program.
  */
-export async function getAvailableGrades(udise: string, program?: string): Promise<number[]> {
+export async function getAvailableGrades(udise: string, program?: ProgramFilter): Promise<number[]> {
   const client = getBigQueryClient();
-  const programFilter = program ? `AND student_program = @program` : "";
+  const { sql: programFilter, params: programParams } = programFilterSql(program);
   const query = `
     SELECT DISTINCT student_grade
     FROM ${FACT_TABLE}
@@ -160,7 +161,7 @@ export async function getAvailableGrades(udise: string, program?: string): Promi
     ORDER BY student_grade
   `;
   const params: Record<string, string | number> = { udise };
-  if (program) params.program = program;
+  Object.assign(params, programParams);
   const [rows] = await client.query({ query, params });
   return rows.map((r: { student_grade: number }) => r.student_grade);
 }
@@ -210,19 +211,19 @@ function summariseEnrolment(
 export async function getBatchOverviewData(
   udise: string,
   grade: number,
-  program?: string,
+  program?: ProgramFilter,
   stream?: string
 ): Promise<BatchOverviewRaw> {
   const client = getBigQueryClient();
-  const programFilter = program ? `AND student_program = @program` : "";
+  const { sql: programFilter, params: programParams } = programFilterSql(program);
   const streamFilter = stream ? `AND LOWER(student_stream) = @stream` : "";
   // NVS schools only track System-wide Mandated Tests on this overview. A static
   // literal, so it needs no param; enrollment counts are unaffected.
-  const purposeFilter = isNvsProgram(program)
+  const purposeFilter = isNvsProgram(keptProgram(program))
     ? `AND test_purpose = 'system_wide_mandated'`
     : "";
   const params: Record<string, string | number> = { udise, grade };
-  if (program) params.program = program;
+  Object.assign(params, programParams);
   if (stream) params.stream = stream;
 
   // Count students by enrollment_user_id, not fk_student_id / pk_student_id.
@@ -571,6 +572,31 @@ export async function getCumulativeALData(
 }
 
 /**
+ * The filters both per-question reads of one session share, as a WHERE body
+ * and its params: the School, grade, session and current academic year, rows
+ * with a question, then the program filter (ProgramFilter) and the stream.
+ */
+function sessionQuestionFilters(
+  udise: string,
+  grade: number,
+  sessionId: string,
+  program?: ProgramFilter,
+  stream?: string
+): { where: string; params: Record<string, string | number> } {
+  const { sql: programFilter, params: programParams } = programFilterSql(program);
+  const params: Record<string, string | number> = { udise, grade, sessionId, ...programParams };
+  if (stream) params.stream = stream;
+  const where = `student_school_udise_code = @udise
+      AND student_grade = @grade
+      AND session_id = @sessionId
+      AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
+      AND question_id IS NOT NULL
+      ${programFilter}
+      ${stream ? "AND LOWER(student_stream) = @stream" : ""}`;
+  return { where, params };
+}
+
+/**
  * Per-question class-wide aggregates for a single test.
  * Groups question-level fact rows by (chapter, question_id, position_index) and
  * computes attempt rate, accuracy, and correct/wrong/skipped counts across the
@@ -580,16 +606,11 @@ export async function getTestQuestionLevelData(
   udise: string,
   grade: number,
   sessionId: string,
-  program?: string,
+  program?: ProgramFilter,
   stream?: string
 ): Promise<TestQuestionLevelRow[]> {
   const client = getBigQueryClient();
-  const programFilter = program ? `AND student_program = @program` : "";
-  const streamFilter = stream ? `AND LOWER(student_stream) = @stream` : "";
-
-  const params: Record<string, string | number> = { udise, grade, sessionId };
-  if (program) params.program = program;
-  if (stream) params.stream = stream;
+  const { where, params } = sessionQuestionFilters(udise, grade, sessionId, program, stream);
 
   const sql = `
     SELECT
@@ -604,14 +625,8 @@ export async function getTestQuestionLevelData(
       COUNTIF(is_answered = TRUE AND is_correct = 0) AS wrong,
       COUNTIF(is_answered = FALSE) AS skipped
     FROM ${FACT_QUESTION_LEVEL_TABLE}
-    WHERE student_school_udise_code = @udise
-      AND student_grade = @grade
-      AND session_id = @sessionId
-      AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
-      AND question_id IS NOT NULL
+    WHERE ${where}
       ${SUBMITTED_ONLY}
-      ${programFilter}
-      ${streamFilter}
     GROUP BY section, chapter_name, chapter_id, question_id
     ORDER BY section, chapter_name, position_index
   `;
@@ -671,16 +686,11 @@ export async function getStudentQuestionLevelData(
   udise: string,
   grade: number,
   sessionId: string,
-  program?: string,
+  program?: ProgramFilter,
   stream?: string
 ): Promise<StudentQuestionRow[]> {
   const client = getBigQueryClient();
-  const programFilter = program ? `AND student_program = @program` : "";
-  const streamFilter = stream ? `AND LOWER(student_stream) = @stream` : "";
-
-  const params: Record<string, string | number> = { udise, grade, sessionId };
-  if (program) params.program = program;
-  if (stream) params.stream = stream;
+  const { where, params } = sessionQuestionFilters(udise, grade, sessionId, program, stream);
 
   const sql = `
     SELECT
@@ -694,14 +704,8 @@ export async function getStudentQuestionLevelData(
       MAX(is_correct) AS is_correct,
       MAX(CAST(is_partially_correct AS INT64)) AS is_partially_correct
     FROM ${FACT_QUESTION_LEVEL_TABLE}
-    WHERE student_school_udise_code = @udise
-      AND student_grade = @grade
-      AND session_id = @sessionId
-      AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
-      AND question_id IS NOT NULL
+    WHERE ${where}
       AND enrollment_user_id IS NOT NULL
-      ${programFilter}
-      ${streamFilter}
     GROUP BY enrollment_user_id, section, chapter_name, chapter_id, question_id
     ORDER BY enrollment_user_id, section, chapter_name, position_index
   `;

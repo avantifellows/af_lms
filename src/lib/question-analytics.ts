@@ -9,6 +9,7 @@ import {
   getBigQueryClient,
 } from "@/lib/bigquery";
 import { combineCohorts } from "@/lib/question-aggregates";
+import { keptProgram, programFilterSql, type ProgramFilter } from "@/lib/program-filter";
 import type {
   ChapterTestMeta,
   ChapterTestReportData,
@@ -38,7 +39,8 @@ export interface SessionScope {
   udise: string;
   grade: number;
   sessionId: string;
-  program?: string;
+  /** A program, or a program left out (#607); see ProgramFilter. */
+  program?: ProgramFilter;
   stream?: string;
 }
 
@@ -48,7 +50,8 @@ function scopeFilters(scope: SessionScope) {
     grade: scope.grade,
     sessionId: scope.sessionId,
   };
-  if (scope.program) params.program = scope.program;
+  const program = programFilterSql(scope.program);
+  Object.assign(params, program.params);
   if (scope.stream) params.stream = scope.stream;
   const sql = `
       student_school_udise_code = @udise
@@ -57,7 +60,7 @@ function scopeFilters(scope: SessionScope) {
       AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
       ${SUBMITTED_ONLY}
       ${IN_TEST_STREAM}
-      ${scope.program ? "AND student_program = @program" : ""}
+      ${program.sql}
       ${scope.stream ? "AND LOWER(student_stream) = @stream" : ""}`;
   return { sql, params };
 }
@@ -209,7 +212,7 @@ async function getSessionSummary(scope: SessionScope): Promise<SessionSummary | 
   return {
     meta: summaryMeta(first, scope.sessionId),
     testStream,
-    program: scope.program ?? onlyProgram(list),
+    program: keptProgram(scope.program) ?? onlyProgram(list),
     gender: list.map((r) => ({
       gender: String(r.gender),
       students: toNum(r.students),
@@ -233,7 +236,8 @@ async function getEnrolledInStream(
     grade: scope.grade,
     testStream: testStream.toLowerCase(),
   };
-  if (scope.program) params.program = scope.program;
+  const program = programFilterSql(scope.program);
+  Object.assign(params, program.params);
   const query = `
     SELECT COUNT(DISTINCT enrollment_user_id) AS total
     FROM ${DIM_STUDENT_TABLE}
@@ -241,7 +245,7 @@ async function getEnrolledInStream(
       AND student_grade = @grade
       AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
       AND LOWER(student_stream) = @testStream
-      ${scope.program ? "AND student_program = @program" : ""}
+      ${program.sql}
   `;
   const [rows] = await getBigQueryClient().query({ query, params });
   return toNum((rows as Record<string, unknown>[])[0]?.total);

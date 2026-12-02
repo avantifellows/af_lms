@@ -8,21 +8,68 @@ import ProgramTabs from "./performance/ProgramTabs";
 import { performanceLoadState, RetainedHeightFrame } from "./performance/PerformanceStates";
 import { usePerformanceFilters } from "./performance/usePerformanceFilters";
 import type { TestCategory, FullTestView } from "@/lib/performance-url-params";
+import { PMU_PROGRAM_ID, PROGRAM_ID_TO_LABEL } from "@/lib/constants";
+import type { ReactNode } from "react";
 
 interface Props {
   schoolUdise: string;
   // When set (centre pages), locks the program filter to this program name and
   // hides the program selector — the tab shows only this program's performance.
   lockedProgram?: string;
+  // NVS Performance (#553), Admin at a JNV School with listed NVS students:
+  // the "JNV NVS" program tab renders this view (offered even before the
+  // School has NVS results); with no other program it is the whole tab.
+  nvsView?: ReactNode;
+}
+
+const NVS_PROGRAM = PROGRAM_ID_TO_LABEL[PMU_PROGRAM_ID];
+
+/**
+ * With the NVS view given: the program tabs (JNV NVS always offered), and the
+ * NVS view itself when it is the whole tab (no other program) or JNV NVS is
+ * the selected program. Without it, nothing changes.
+ */
+function nvsProgramView({
+  nvsView,
+  programs,
+  selectedProgram,
+  onProgramChange,
+}: {
+  nvsView: ReactNode | undefined;
+  programs: string[] | null;
+  selectedProgram: string | null;
+  onProgramChange: (program: string) => void;
+}): { programs: string[] | null; element: ReactNode | null } {
+  if (!nvsView || !programs) return { programs, element: null };
+  const shown = programs.includes(NVS_PROGRAM) ? programs : [...programs, NVS_PROGRAM];
+  if (shown.length === 1) return { programs: shown, element: nvsView };
+  if (selectedProgram !== NVS_PROGRAM) return { programs: shown, element: null };
+  return {
+    programs: shown,
+    element: (
+      <RetainedHeightFrame loading={false} className="space-y-6">
+        <ProgramTabs programs={shown} selected={NVS_PROGRAM} onChange={onProgramChange} />
+        {nvsView}
+      </RetainedHeightFrame>
+    ),
+  };
 }
 
 export type { TestCategory, FullTestView };
 
-export default function PerformanceTab({ schoolUdise, lockedProgram }: Props) {
+export default function PerformanceTab({ schoolUdise, lockedProgram, nvsView }: Props) {
   // Held as one object rather than destructured: the tab reads two dozen of
   // these, and re-listing them here was literally a copy of the hook's return
   // shape — enough for the duplication check to flag the two as clones.
   const f = usePerformanceFilters({ schoolUdise, lockedProgram });
+
+  const nvs = nvsProgramView({
+    nvsView,
+    programs: f.programs,
+    selectedProgram: f.selectedProgram,
+    onProgramChange: f.handleProgramChange,
+  });
+  if (nvs.element) return nvs.element;
 
   // Failed / still loading / loaded-but-empty are genuine early exits; the
   // three of them live together in performanceLoadState, which hands back the
@@ -40,7 +87,8 @@ export default function PerformanceTab({ schoolUdise, lockedProgram }: Props) {
       </RetainedHeightFrame>
     );
   }
-  const { programs, grades } = loadState;
+  const { grades } = loadState;
+  const programs = nvs.programs ?? loadState.programs;
 
   const showProgramTabs = !lockedProgram && programs.length > 1;
 

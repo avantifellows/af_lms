@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { authorizeSchoolAccess } from "@/lib/api-auth";
-import { refuseOutsidePmuSession } from "@/lib/performance-session-pin";
+import { hidesNvs } from "@/lib/performance-program";
+import {
+  refuseNvsMonthlyTestSession,
+  refuseOutsidePmuSession,
+} from "@/lib/performance-session-pin";
 import {
   getCombinedReportJob,
   retryCombinedReportJob,
@@ -32,6 +36,14 @@ export async function POST(
       404,
     );
     if (outside) return outside;
+    // A caller who hides JNV NVS (#607) gets no job for an NVS Monthly Test:
+    // it 404s like an out-of-scope job, so its link never leaves the server.
+    const nvsSession = await refuseNvsMonthlyTestSession(
+      hidesNvs(auth.permission, auth.school),
+      existing.session_id,
+      404,
+    );
+    if (nvsSession) return nvsSession;
     const job = await retryCombinedReportJob(jobId);
     return NextResponse.json(job);
   } catch (error) {

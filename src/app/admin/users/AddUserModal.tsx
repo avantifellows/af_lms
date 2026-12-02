@@ -84,13 +84,13 @@ interface School {
 
 const labelClassName = "block text-sm font-medium text-gray-700";
 const ROLE_DESCRIPTIONS: Record<string, string> = {
-  program_manager: "Program Managers can conduct school visits, view all visits and the Visit Summary for centres where they hold a PM/SPM/PH seat, view assigned schools, and monitor scoped Holistic Mentorship progress",
-  program_admin: "Program Admins can oversee scoped schools, manage their own school visits, and monitor scoped Holistic Mentorship progress",
-  teacher: "Teachers can view and manage students in their assigned schools",
+  program_manager: "Program Managers can conduct school visits, view all visits and the Visit Summary for centres where they hold a PM/SPM/PH seat, view assigned schools and their Performance for physical-centre programs (not JNV NVS), and monitor scoped Holistic Mentorship progress",
+  program_admin: "Program Admins can oversee scoped schools and their Performance for physical-centre programs (not JNV NVS), manage their own school visits, and monitor scoped Holistic Mentorship progress",
+  teacher: "Teachers can view and manage students, and view Performance for physical-centre programs (not JNV NVS), in their assigned schools",
   holistic_mentorship_admin: `Holistic Mentorship Admins can manage ${HOLISTIC_PROGRAM_LABELS_TEXT} mentorship`,
   admin: "Admins have access to all features, all schools, and all programs, including authoring Curriculum Plans — full edit unless marked read-only",
-  pmu_manager: "PMU Managers can view and manage JNV NVS students, view performance and view Test Attendance in their assigned JNV Schools",
-  pmu_govt_school_user: "PMU Govt School Users can view and manage JNV NVS students, view performance and view Test Attendance in their one JNV School",
+  pmu_manager: "PMU Managers can view and manage JNV NVS students, view the NVS Performance tab and view Test Attendance in their assigned JNV Schools",
+  pmu_govt_school_user: "PMU Govt School Users can view and manage JNV NVS students, view the NVS Performance tab and view Test Attendance in their one JNV School",
   blended_mentor: "Blended Learning Mentors can see and log Conversations with only their own Mentees. They have no other LMS access",
   blended_admin: "Blended Learning Admins can see every Mentor's Mentees and Mentor Flags, play Call Recordings and read their transcripts, and manage Resources and Common Action Items. Only Mentors log. They have no other LMS access",
   alumni_manager: "Alumni Managers can view and update alumni of their assigned schools only — no access to students or any other feature",

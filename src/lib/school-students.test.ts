@@ -292,6 +292,16 @@ describe("filterActiveRosterStudents", () => {
     expect(result.map((s) => s.user_id)).toEqual(["u-1"]);
   });
 
+  it("leaves out one program, keeping Students with no program (#607)", () => {
+    const students = [
+      makeStudent({ user_id: "u-1", program_name: "CoE" }),
+      makeStudent({ user_id: "u-2", program_name: "JNV NVS" }),
+      makeStudent({ user_id: "u-3", program_name: null }),
+    ];
+    const result = filterActiveRosterStudents(students, { program: { exclude: "JNV NVS" } });
+    expect(result.map((s) => s.user_id)).toEqual(["u-1", "u-3"]);
+  });
+
   it("filters by stream case-insensitively and excludes null streams", () => {
     const students = [
       makeStudent({ user_id: "u-1", stream: "PCM" }),

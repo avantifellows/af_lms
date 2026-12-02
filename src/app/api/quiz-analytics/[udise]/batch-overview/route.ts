@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
-import { authorizeSchoolAccess } from "@/lib/api-auth";
-import { resolvePerformanceProgram } from "@/lib/performance-program";
+import { withPerformanceRead } from "@/lib/performance-program";
 import { getBatchOverviewData } from "@/lib/bigquery";
 import { getCmsTestChapters, priorityForStream } from "@/lib/question-analytics";
 import { isNvsProgram } from "@/lib/constants";
+import { nvsMonthlyTestSessionKeys } from "@/lib/test-set-list";
 import type { BatchSummary, BatchOverviewData, TestTrendPoint } from "@/types/quiz";
 
 const CHAPTER_FORMATS = ["chapter_test", "combined_chapter_test", "homework"];
@@ -40,21 +40,15 @@ async function withChapters(tests: TestTrendPoint[]): Promise<TestTrendPoint[]> 
   }
 }
 
-export async function GET(
-  request: Request,
-  { params }: { params: Promise<{ udise: string }> }
-) {
-  const { udise } = await params;
-  const auth = await authorizeSchoolAccess(udise, { feature: "performance" });
-  if (!auth.authorized) return auth.response;
+// For a caller who hides JNV NVS (#607), the overview lists no NVS Monthly
+// Test Paper, even one a non-NVS Student at the School sat.
+async function withoutNvsPapers(tests: TestTrendPoint[], hideNvs: boolean): Promise<TestTrendPoint[]> {
+  if (!hideNvs) return tests;
+  const nvs = await nvsMonthlyTestSessionKeys(tests.map((t) => t.session_id));
+  return tests.filter((t) => !nvs.has(t.session_id));
+}
 
-  const url = new URL(request.url);
-  const pinned = resolvePerformanceProgram(
-    auth.permission,
-    url.searchParams.get("program") || undefined
-  );
-  if (!pinned.ok) return pinned.response;
-  const program = pinned.program;
+export const GET = withPerformanceRead(async ({ url, program, programFilter, hidesNvs }, udise) => {
   const gradeParam = url.searchParams.get("grade");
   if (!gradeParam) {
     return NextResponse.json({ error: "grade is required" }, { status: 400 });
@@ -66,9 +60,10 @@ export async function GET(
 
   try {
     const stream = url.searchParams.get("stream")?.toLowerCase() || undefined;
-    const raw = await getBatchOverviewData(udise, grade, program, stream);
+    const raw = await getBatchOverviewData(udise, grade, programFilter, stream);
+    const listed = await withoutNvsPapers(raw.tests, hidesNvs);
 
-    const tests = isNvsProgram(program) ? raw.tests : await withChapters(raw.tests);
+    const tests = isNvsProgram(program) ? listed : await withChapters(listed);
     const testsCount = tests.length;
     const avgParticipation =
       testsCount > 0
@@ -96,4 +91,4 @@ export async function GET(
       { status: 500 }
     );
   }
-}
+});
