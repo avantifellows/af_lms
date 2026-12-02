@@ -71,10 +71,14 @@ function checkFutureYears(s: StudyLevel, ctx: CheckContext, add: Add) {
   }
 }
 
-/** Course length (graduation year − start year) against the degree. */
+/**
+ * Course length (graduation year − start year) against the degree: the real
+ * one once graduated, the expected one while studying. Not for someone who
+ * discontinued (they left before the end).
+ */
 function checkDuration(s: StudyLevel, add: Add) {
   const r = s.rule;
-  if (!r || !s.start || !s.end || s.end < s.start) return;
+  if (!r || !s.start || !s.end || s.end < s.start || s.status === "Discontinued Studies") return;
   const years = s.end - s.start;
   const fields = [s.startCol, s.endCol, `degree_${s.level}`];
   if (years < r.min || years > r.max) {
@@ -84,6 +88,13 @@ function checkDuration(s: StudyLevel, add: Add) {
     add("warning", `${s.level}-duration`, s.endCol, fields,
       `${s.degree} usually takes ${describeTypical(r)}; this is ${plural(years)} (${s.start} → ${s.end}).${r.note ? ` ${r.note}` : ""}`);
   }
+}
+
+/** Still studying, but the expected graduation year has passed. */
+function checkExpectedPassed(s: StudyLevel, ctx: CheckContext, add: Add) {
+  if (s.status !== "Studying" || !s.end || s.end >= ctx.currentYear) return;
+  add("warning", `${s.level}-expected-passed`, s.endCol, [s.endCol, `${s.level}_status`],
+    `Still studying, but expected to graduate in ${s.end} — that's passed. Update the year, or set ${s.L} status to Graduated.`);
 }
 
 /** Still studying long after the course should have ended. */
@@ -106,6 +117,7 @@ const checkStudyLevels: Check = (v, ctx, add) => {
     const s = studyLevel(v, level);
     checkFutureYears(s, ctx, add);
     checkDuration(s, add);
+    checkExpectedPassed(s, ctx, add);
     checkStudyingTooLong(s, ctx, add);
   }
 };
