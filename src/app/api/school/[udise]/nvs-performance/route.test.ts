@@ -313,6 +313,8 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
 
   it("returns the Paper catalogue with each Paper's status", async () => {
     yearRows = [resultRow("10", "oct-g11-jee", "overall"), resultRow("10", "nov-g11-jee-a", "overall")];
+    // The day after November's NEET closed: its results are still on their way.
+    vi.setSystemTime(new Date("2026-11-22T08:30:00.000Z"));
 
     const body = await (await get()).json();
 
@@ -339,6 +341,14 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
       }),
       expect.objectContaining({ key: "2026-11/G12 NEET", status: "awaiting_results" }),
     ]);
+  });
+
+  it("counts a Paper with no results two days after it closed as attempted by nobody", async () => {
+    yearRows = [resultRow("10", "oct-g11-jee", "overall")];
+
+    const body = await (await get()).json();
+
+    expect(body.papers).toContainEqual(expect.objectContaining({ key: "2026-11/G12 NEET", status: "no_attempts" }));
   });
 
   it("returns each student's overall and per-subject result on a Paper, counting a merged Paper once", async () => {

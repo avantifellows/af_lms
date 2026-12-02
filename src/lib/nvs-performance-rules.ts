@@ -279,22 +279,30 @@ export function monthDetailFrom(
   };
 }
 
+/** How long after a Paper closes its results may still be on their way to the warehouse. */
+const RESULTS_WAIT_MS = 2 * 24 * 60 * 60 * 1000;
+
 /**
  * Each Paper's status: `results` when a student at this School has a result
- * on it; else `no_attempts` when any of its sessions has results anywhere;
- * else `awaiting_results`.
+ * on it; else `no_attempts` when any of its sessions has results anywhere, or
+ * the Paper closed more than two days ago (results land some hours after a
+ * Paper closes, so by then nobody anywhere opened it); else
+ * `awaiting_results`.
  */
 export function papersWithStatus(
   papers: Paper[],
   quizIdsWithResults: Iterable<string>,
   results: Pick<NvsPaperResult, "paperKey">[],
+  now: Date = new Date(),
 ): NvsPerformancePaper[] {
   const available = new Set(quizIdsWithResults);
   const attempted = new Set(results.map((result) => result.paperKey));
+  const longClosed = (paper: Paper) =>
+    paper.closesAt != null && now.getTime() - new Date(paper.closesAt).getTime() > RESULTS_WAIT_MS;
   return papers.map((paper) => {
     const status: NvsPaperStatus = attempted.has(paper.key)
       ? "results"
-      : paper.sessions.some((session) => available.has(session.quizId))
+      : paper.sessions.some((session) => available.has(session.quizId)) || longClosed(paper)
         ? "no_attempts"
         : "awaiting_results";
     return { ...paper, status };
@@ -1064,6 +1072,8 @@ export interface NvsStudentRow {
   paperLabel: string | null;
   /** Enrolled that month and attempted no Paper of it (whole school only). */
   absent: boolean;
+  /** On an Absent row: a Paper of the student's grade is still waiting for results this month, so shown as "Results awaited". */
+  resultsAwaited?: boolean;
   submitted: boolean;
   marks: number | null;
   maxMarks: number | null;
@@ -1145,9 +1155,12 @@ export function monthStudentRows(
     if (group.month !== month || !inGrade(group.grade, grade)) continue;
     for (const userId of group.userIds) if (!attempted.has(userId)) absent.add(userId);
   }
+  // Grades with a Paper still waiting for results this month: a student of that grade without a result may yet get one.
+  const awaitedGrades = new Set(papers.filter((paper) => paper.status === "awaiting_results").map((paper) => paper.grade));
   const absentRows = [...absent].map((userId): NvsStudentRow => {
     const student = studentOf.get(userId);
     return {
+      resultsAwaited: student?.grade != null && awaitedGrades.has(student.grade),
       key: `${userId}|absent`,
       userId,
       name: student?.name ?? "",
@@ -1459,9 +1472,9 @@ export function studentGradeExamText(row: Pick<NvsStudentRow, "grade" | "examPre
   return row.grade == null ? studentExamText(row) : `Grade ${row.grade} · ${studentExamText(row)}`;
 }
 
-/** A row's notes (PF-E2): Absent; else Struggled, Under 90 min and Not submitted, as they apply. */
+/** A row's notes (PF-E2): Absent (Results awaited while a Paper of the student's grade waits for results); else Struggled, Under 90 min and Not submitted, as they apply. */
 export function studentNotes(row: NvsStudentRow): string[] {
-  if (row.absent) return ["Absent"];
+  if (row.absent) return [row.resultsAwaited ? "Results awaited" : "Absent"];
   return [row.struggled && "Struggled", row.under90 && "Under 90 min", !row.submitted && "Not submitted"].filter(
     (note): note is string => Boolean(note),
   );

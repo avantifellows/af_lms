@@ -66,7 +66,7 @@ const TABS: { value: NvsStudentTab; label: string }[] = [
   { value: "all", label: "All students" },
 ];
 
-const NOTE_VARIANT = { Struggled: "danger", "Under 90 min": "warning", "Not submitted": "default", Absent: "default" } as const;
+const NOTE_VARIANT = { Struggled: "danger", "Under 90 min": "warning", "Not submitted": "default", Absent: "default", "Results awaited": "default" } as const;
 
 function Notes({ row }: { row: NvsStudentRow }) {
   const notes = studentNotes(row);
@@ -317,7 +317,7 @@ function StudentsTable({
             <p><strong>Time spent</strong>: time on the paper; amber when under 90 minutes.</p>
             <p>
               <strong>Notes</strong>: Struggled (scored 0 or less), Under 90 min, Not submitted (opened the paper but didn&apos;t submit it; see Test Attendance)
-              {placement === "school" && ", Absent (enrolled this month but attempted no paper; always at the bottom)"}.
+              {placement === "school" && ", Absent (enrolled this month but attempted no paper; always at the bottom; shown as Results awaited while a paper of the student's grade is waiting for results)"}.
             </p>
             <p>Click a student to see their subjects, and a subject to see its chapters, in the order of the paper. Papers without chapters have no chapter rows.</p>
             <SortHelp />

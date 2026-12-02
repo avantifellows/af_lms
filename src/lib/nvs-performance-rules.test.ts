@@ -11,6 +11,8 @@ import {
   hasStudentFilters,
   marksText,
   monthStudentRows,
+  papersWithStatus,
+  studentNotes,
   NO_STUDENT_FILTERS,
   monthTiles,
   monthsWithResults,
@@ -2641,5 +2643,41 @@ describe("Student report", () => {
   it("is null for a student with no row on the Paper Series", () => {
     expect(studentReport(DATA, "C", "G12 NEET")).toBeNull();
     expect(studentReport(DATA, "nobody", "G12 JEE")).toBeNull();
+  });
+});
+
+describe("a Paper with no results yet", () => {
+  // The helper's Papers close on the 15th of their month.
+  const NDA = paper("2026-11", "G11 NDA", 11, "awaiting_results");
+  const status = (now: string) => papersWithStatus([NDA], [], [], new Date(now))[0].status;
+
+  it("waits for results for two days after it closes, then counts as attempted by nobody", () => {
+    expect(status("2026-11-14T00:00:00.000Z")).toBe("awaiting_results");
+    expect(status("2026-11-17T00:00:00.000Z")).toBe("awaiting_results");
+    expect(status("2026-11-17T00:00:00.001Z")).toBe("no_attempts");
+  });
+
+  it("keeps waiting when its closing time is unknown", () => {
+    expect(papersWithStatus([{ ...NDA, closesAt: null }], [], [], new Date("2027-01-01T00:00:00.000Z"))[0].status).toBe(
+      "awaiting_results",
+    );
+  });
+
+  it("shows a student without a result as Results awaited, not Absent, while a Paper of their grade waits", () => {
+    const student = (userId: string, grade: number) => ({ userId, name: userId, studentId: null, grade, examPreparingFor: null });
+    const data = {
+      papers: [NDA],
+      results: [],
+      students: [student("g11", 11), student("g12", 12)],
+      enrolled: [
+        { month: "2026-11", grade: 11, userIds: ["g11"] },
+        { month: "2026-11", grade: 12, userIds: ["g12"] },
+      ],
+    } as unknown as Parameters<typeof monthStudentRows>[0];
+    const notes = Object.fromEntries(monthStudentRows(data, "2026-11", "all").map((row) => [row.userId, studentNotes(row)]));
+    expect(notes).toEqual({ g11: ["Results awaited"], g12: ["Absent"] });
+
+    const closed = { ...data, papers: [{ ...NDA, status: "no_attempts" as const }] };
+    expect(monthStudentRows(closed, "2026-11", "all").map(studentNotes)).toEqual([["Absent"], ["Absent"]]);
   });
 });

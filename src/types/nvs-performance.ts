@@ -78,7 +78,8 @@ export interface PaperCatalogue {
 
 /**
  * Whether a Paper's results can be read: `results` (students at this School
- * opened it), `no_attempts` (results exist elsewhere, nobody here opened it),
+ * opened it), `no_attempts` (results exist elsewhere and nobody here opened
+ * it, or it closed more than two days ago with no result anywhere),
  * `awaiting_results` (no result row in the warehouse yet; results land some
  * hours after a Paper closes).
  */
