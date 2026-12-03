@@ -29,15 +29,25 @@ export function canReadNvsPerformance(permission: UserPermission | null | undefi
   return getFeatureAccess(permission ?? null, "nvs_performance").canView;
 }
 
+const badProgram = (): PerformanceProgram => ({
+  ok: false,
+  response: NextResponse.json({ error: "program must be a string" }, { status: 400 }),
+});
+
 // PMU roles are pinned to JNV NVS on every Performance (quiz-analytics) API
 // (ADR 0007): a missing program becomes "JNV NVS" and any other program is
 // refused, so editing the URL can't read another Program's results. A caller
 // without `nvs_performance` view who asks for JNV NVS is refused (#553). Every
-// other caller gets the requested program back unchanged.
+// other caller gets the requested program back unchanged. A `program` that is
+// present but not a string (a JSON body can send `{"exclude": "x"}`, which
+// would pass as a ProgramFilter and undo the JNV NVS exclusion, #607) is a 400
+// for everyone, before anything else; "" is no program.
 export function resolvePerformanceProgram(
   permission: UserPermission | null | undefined,
-  requested: string | undefined,
+  rawRequested: unknown,
 ): PerformanceProgram {
+  if (rawRequested !== undefined && typeof rawRequested !== "string") return badProgram();
+  const requested = rawRequested || undefined;
   if (!permission || !isPmuRole(permission.role)) {
     if (requested === NVS_PROGRAM && !canReadNvsPerformance(permission)) return accessDenied();
     return { ok: true, program: requested };

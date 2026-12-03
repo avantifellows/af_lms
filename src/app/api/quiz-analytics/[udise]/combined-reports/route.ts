@@ -109,6 +109,27 @@ async function cohortStudents(schoolId: string, filters: RosterFilters) {
   }));
 }
 
+interface GenerateBody {
+  session_id?: string;
+  test_name?: string;
+  grade?: number;
+  /** Checked to be a string (else 400) by resolvePerformanceProgram. */
+  program?: unknown;
+  stream?: string;
+  regenerate?: boolean;
+}
+
+/** The POST's JSON body, or a 400 when it isn't JSON or isn't an object. */
+async function readGenerateBody(request: Request): Promise<GenerateBody | NextResponse> {
+  const invalid = () => NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  try {
+    const body: unknown = await request.json();
+    return typeof body === "object" && body !== null && !Array.isArray(body) ? (body as GenerateBody) : invalid();
+  } catch {
+    return invalid();
+  }
+}
+
 // POST /api/quiz-analytics/[udise]/combined-reports
 // Body: { session_id, test_name?, grade?, program?, stream? }
 // Builds the school roster (optionally narrowed to the test's grade/program/
@@ -123,23 +144,9 @@ export async function POST(
   const auth = await authorizeSchoolAccess(udise, { requireEdit: true, feature: "performance" });
   if (!auth.authorized) return auth.response;
 
-  let body: {
-    session_id?: string;
-    test_name?: string;
-    grade?: number;
-    program?: string;
-    stream?: string;
-    regenerate?: boolean;
-  };
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
-  const pinned = resolvePerformanceProgram(
-    auth.permission,
-    body.program || undefined,
-  );
+  const body = await readGenerateBody(request);
+  if (body instanceof NextResponse) return body;
+  const pinned = resolvePerformanceProgram(auth.permission, body.program);
   if (!pinned.ok) return pinned.response;
   if (!body.session_id) {
     return NextResponse.json({ error: "session_id is required" }, { status: 400 });

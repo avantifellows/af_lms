@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hidesNvs, performancePrograms, programFilterFor } from "./performance-program";
+import { hidesNvs, performancePrograms, programFilterFor, resolvePerformanceProgram } from "./performance-program";
 
 describe("performancePrograms", () => {
   it("gives admins (read-only too) and a caller with no row every program", () => {
@@ -52,5 +52,27 @@ describe("programFilterFor (#607)", () => {
     expect(programFilterFor("JNV CoE", false)).toBe("JNV CoE");
     expect(programFilterFor(undefined, true)).toEqual({ exclude: "JNV NVS" });
     expect(programFilterFor(undefined, false)).toBeUndefined();
+  });
+});
+
+describe("resolvePerformanceProgram: a program that isn't a string (#610 review 3)", () => {
+  const roles = ["teacher", "program_manager", "program_admin", "admin", "pmu_manager", "pmu_govt_school_user"];
+
+  it.each([{ exclude: "x" }, { exclude: "JNV NVS" }, ["JNV CoE"], 7, 0, false, true, null])("refuses %j with 400 for every role", async (program) => {
+    for (const role of [...roles, null]) {
+      const permission = role == null ? null : ({ role, program_ids: [1] } as never);
+      const pinned = resolvePerformanceProgram(permission, program);
+      expect(pinned.ok).toBe(false);
+      if (pinned.ok) continue;
+      expect(pinned.response.status).toBe(400);
+      expect(await pinned.response.json()).toEqual({ error: "program must be a string" });
+    }
+  });
+
+  it("still reads a missing or empty program as none, and passes a named one", () => {
+    const teacher = { role: "teacher", program_ids: [1] } as never;
+    expect(resolvePerformanceProgram(teacher, undefined)).toEqual({ ok: true, program: undefined });
+    expect(resolvePerformanceProgram(teacher, "")).toEqual({ ok: true, program: undefined });
+    expect(resolvePerformanceProgram(teacher, "JNV CoE")).toEqual({ ok: true, program: "JNV CoE" });
   });
 });
