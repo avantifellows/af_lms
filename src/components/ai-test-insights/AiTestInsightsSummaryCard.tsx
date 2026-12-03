@@ -36,7 +36,8 @@
 // shown and the next tick tries again. A Teacher's poll may also re-deliver a
 // request the generator missed; the route decides that, not the card.
 //
-// A `completed` request (#564) shows its AI Summary: the text, read once from
+// A `completed` request (#564) shows its AI Summary (the shared
+// `TestInsightSummary`, which History uses too, #577): the text, read once from
 // the summary route and rendered as formatted Markdown, the tests it was made
 // from (named from the picker list; an id the list does not hold reads "an
 // earlier test"), who asked for it and when. A failed text read shows an
@@ -58,26 +59,26 @@
 // shows that request with the note "An AI Summary for these tests already
 // exists", and the ticked tests now match it, so "Generate again" is offered.
 // Viewers never see Generate or "Generate again".
-import { useEffect, useState, useSyncExternalStore, type MouseEvent } from "react";
+//
+// The card reports the request it shows to its parent (`onRequestChange`,
+// #575), on load and each time it changes, so Session Notes knows which Test
+// Insight is open. Reporting changes nothing the card shows.
+import { AlertCircle, AlertTriangle, Loader2 } from "lucide-react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
-import TestInsightText from "@/components/ai-test-insights/TestInsightText";
+import TestInsightSummary from "@/components/ai-test-insights/TestInsightSummary";
 import { Button, Card, Modal } from "@/components/ui";
 import { RetryAlert } from "@/components/ui/RetryAlert";
-import { useFetchWithRetry } from "@/hooks/use-fetch-with-retry";
 import {
   AI_TEST_INSIGHTS_TEST_FORMAT_LABELS,
-  aiTestInsightsRequestPdfUrl,
   aiTestInsightsRequestStatusUrl,
-  aiTestInsightsRequestSummaryUrl,
-  formatInsightRequestTime,
   formatInsightSessionDate,
   isInsightRequestInProgress,
   NO_LINKED_USER_CODE,
+  NO_LINKED_USER_MESSAGE,
   NOT_CONFIGURED_CODE,
   type AiTestInsightsCreateRequestResponse,
-  type AiTestInsightsPdfResponse,
   type AiTestInsightsRequestStatusResponse,
-  type AiTestInsightsSummaryResponse,
   type AiTestInsightsTest,
   type AiTestInsightsTestsState,
   type InsightRequestView,
@@ -91,7 +92,6 @@ const IN_PROGRESS_MESSAGES = {
   running: "Writing the AI Summary. This usually takes about 4 minutes.",
 } as const;
 
-const NO_LINKED_USER_MESSAGE = "Your login is not linked to a user record. Contact your program admin.";
 const NOT_CONFIGURED_MESSAGE = "AI Summary generation is not set up in this environment.";
 const REQUEST_FAILED_MESSAGE = "The AI Summary could not be requested. Try again.";
 const EXISTING_NOTE = "An AI Summary for these tests already exists";
@@ -128,12 +128,17 @@ function useNow(): number | null {
 function InProgress({ request }: { request: InsightRequestView & { state: "queued" | "running" } }) {
   const now = useNow();
   return (
-    <div role="status" className="mb-4 rounded-lg border border-border bg-bg p-4">
-      <p className="text-sm font-medium text-text-primary">{IN_PROGRESS_MESSAGES[request.state]}</p>
-      {now !== null && (
-        <p className="mt-1 text-sm text-text-secondary">{formatElapsed(now - Date.parse(request.requestedAt))} elapsed</p>
-      )}
-      <p className="mt-1 text-xs text-text-muted">You can leave this page and come back.</p>
+    <div role="status" className="mb-4 flex items-start gap-3 rounded-lg border border-brand-blue/60 bg-info-bg p-4">
+      <Loader2 aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-accent" />
+      <div className="min-w-0">
+        <p className="text-sm font-medium text-text-primary">{IN_PROGRESS_MESSAGES[request.state]}</p>
+        {now !== null && (
+          <p className="mt-1 font-mono text-sm tabular-nums text-text-secondary">
+            {formatElapsed(now - Date.parse(request.requestedAt))} elapsed
+          </p>
+        )}
+        <p className="mt-1 text-xs text-text-muted">You can leave this page and come back.</p>
+      </div>
     </div>
   );
 }
@@ -153,142 +158,31 @@ function NoSummary({
   submitting: boolean;
   onTryAgain: () => void;
 }) {
+  const isFailed = request.state === "failed";
   return (
-    <div role="status" className="mb-4 flex flex-col items-start gap-3 rounded-lg border border-border bg-bg p-4">
-      <div>
-        {request.state === "no_data" && (
-          <p className="text-sm font-medium text-text-primary">No AI Summary could be made</p>
+    <div
+      role="status"
+      className={`mb-4 flex items-start gap-3 rounded-lg border p-4 ${
+        isFailed ? "border-danger/30 bg-danger-bg" : "border-warning-border/40 bg-warning-bg"
+      }`}
+    >
+      {isFailed ? (
+        <AlertCircle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
+      ) : (
+        <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
+      )}
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-3">
+        <div>
+          {!isFailed && <p className="text-sm font-semibold text-warning-text">No AI Summary could be made</p>}
+          <p className={`text-sm ${isFailed ? "font-medium text-danger" : "text-text-secondary"}`}>
+            {outcomeMessage(request.outcomeCode)}
+          </p>
+        </div>
+        {canEdit && (
+          <Button variant="secondary" onClick={onTryAgain} disabled={submitting}>
+            Try again
+          </Button>
         )}
-        <p className="text-sm text-text-secondary">{outcomeMessage(request.outcomeCode)}</p>
-      </div>
-      {canEdit && (
-        <Button variant="secondary" onClick={onTryAgain} disabled={submitting}>
-          Try again
-        </Button>
-      )}
-    </div>
-  );
-}
-
-type SummaryTextState = { status: "loading" } | { status: "failed" } | { status: "loaded"; markdown: string };
-
-/** The AI Summary text is read fresh each time, never from the browser's cache. */
-const SUMMARY_TEXT_FETCH: RequestInit = { cache: "no-store" };
-
-async function readSummaryText(response: Response): Promise<SummaryTextState> {
-  const body = (await response.json().catch(() => null)) as Partial<AiTestInsightsSummaryResponse> | null;
-  return response.ok && typeof body?.markdown === "string"
-    ? { status: "loaded", markdown: body.markdown }
-    : { status: "failed" };
-}
-
-/** The tests an AI Summary was made from, by name from the picker; an id the picker does not hold is "an earlier test". */
-function madeFrom(selectedTestIds: string[], tests: AiTestInsightsTestsState): string {
-  if (tests.status !== "loaded") {
-    return selectedTestIds.length === 1 ? "1 test" : `${selectedTestIds.length} tests`;
-  }
-  const names = new Map(tests.tests.map((test) => [test.id, test.name]));
-  return selectedTestIds.map((id) => names.get(id) ?? "an earlier test").join(", ");
-}
-
-const PDF_NOT_CONFIGURED_MESSAGE =
-  "The PDF can't be downloaded here: AI Summary reading is not set up in this environment.";
-const PDF_NOT_FOUND_MESSAGE = "The PDF of this AI Summary could not be found.";
-const PDF_FAILED_MESSAGE = "The PDF could not be downloaded. Please try again.";
-
-/**
- * Asks the PDF route for JSON: on success it answers the 60-second presigned
- * URL of the file. Otherwise the message to show: the route answers 404 (no
- * PDF), 503 (reading not set up) and 502 (unreadable).
- */
-async function askForPdf(url: string): Promise<{ ok: true; fileUrl: string } | { ok: false; message: string }> {
-  try {
-    const response = await fetch(url, { headers: { Accept: "application/json" }, cache: "no-store" });
-    const body = (await response.json().catch(() => null)) as
-      | (Partial<AiTestInsightsPdfResponse> & { code?: string })
-      | null;
-    if (response.ok && typeof body?.url === "string") return { ok: true, fileUrl: body.url };
-    if (response.status === 503 && body?.code === NOT_CONFIGURED_CODE) return { ok: false, message: PDF_NOT_CONFIGURED_MESSAGE };
-    if (response.status === 404) return { ok: false, message: PDF_NOT_FOUND_MESSAGE };
-  } catch {
-    // A network failure reads as any other failure.
-  }
-  return { ok: false, message: PDF_FAILED_MESSAGE };
-}
-
-/**
- * "Download PDF" (#565). A plain click asks the route for the file's
- * presigned URL and sends the browser there; the store answers it as a
- * download (named `ai-summary-<student.id>-<date>.pdf`), so the page stays.
- * Any other answer keeps the Student page and shows a message with Retry
- * (PR #573 review: the bare link replaced the page with the JSON). One call
- * to the route per click; nothing is written. A click that opens a new tab or
- * window is left to the browser, and the route answers it with its 302.
- */
-function DownloadPdf({ url }: { url: string }) {
-  const [asking, setAsking] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function download() {
-    if (asking) return;
-    setAsking(true);
-    setError(null);
-    const result = await askForPdf(url);
-    setAsking(false);
-    if (result.ok) window.location.assign(result.fileUrl);
-    else setError(result.message);
-  }
-
-  function onClick(event: MouseEvent<HTMLAnchorElement>) {
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    void download();
-  }
-
-  return (
-    <>
-      <a
-        href={url}
-        onClick={onClick}
-        aria-busy={asking || undefined}
-        className="inline-flex text-sm font-medium text-accent underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-      >
-        Download PDF
-      </a>
-      {error && <RetryAlert onRetry={() => void download()}>{error}</RetryAlert>}
-    </>
-  );
-}
-
-/** A `completed` request: its AI Summary text, its PDF, the tests it was made from, who asked for it and when. */
-function CompletedSummary({
-  request,
-  tests,
-  requestsUrl,
-}: {
-  request: InsightRequestView;
-  tests: AiTestInsightsTestsState;
-  requestsUrl: string;
-}) {
-  // Read once, and again on each Retry; an unmount or a newer read drops an older answer.
-  const { state, retry } = useFetchWithRetry(
-    aiTestInsightsRequestSummaryUrl(requestsUrl, request.requestKey),
-    readSummaryText,
-    SUMMARY_TEXT_FETCH,
-  );
-  return (
-    <div className="mb-6 space-y-4 border-b border-border pb-6">
-      {state.status === "loading" && (
-        <p className="py-6 text-center text-sm text-text-muted">Loading the AI Summary…</p>
-      )}
-      {state.status === "failed" && <RetryAlert onRetry={retry}>The AI Summary could not be loaded</RetryAlert>}
-      {state.status === "loaded" && <TestInsightText markdown={state.markdown} />}
-      <DownloadPdf url={aiTestInsightsRequestPdfUrl(requestsUrl, request.requestKey)} />
-      <div className="space-y-1 text-xs text-text-muted">
-        <p>Made from: {madeFrom(request.selectedTestIds, tests)}</p>
-        <p>
-          Asked for by {request.requestedByName} on {formatInsightRequestTime(request.requestedAt)}
-        </p>
       </div>
     </div>
   );
@@ -310,17 +204,17 @@ function TestPicker({
 }) {
   const showLastTickHint = canEdit && !locked && ticked.size === 1;
   return (
-    <fieldset>
-      <legend className="mb-2 text-sm font-medium text-text-primary">
+    <fieldset className="max-w-2xl">
+      <legend className="mb-2 text-xs font-bold uppercase tracking-wide text-text-muted">
         {canEdit ? "Tests this AI Summary covers" : "Tests"}
       </legend>
-      <ul className="divide-y divide-border rounded-lg border border-border">
+      <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border">
         {tests.map((test) => {
           const isTicked = ticked.has(test.id);
           const isLastTick = isTicked && ticked.size === 1;
           return (
             <li key={test.id}>
-              <label className="flex min-h-11 cursor-pointer items-center gap-3 px-3 py-2 has-[:disabled]:cursor-default">
+              <label className="flex min-h-11 cursor-pointer items-center gap-3 px-3 py-2 transition-colors hover:bg-hover-bg has-[:checked]:bg-bg has-[:disabled]:cursor-default has-[:disabled]:hover:bg-transparent">
                 <input
                   type="checkbox"
                   value={test.id}
@@ -333,7 +227,8 @@ function TestPicker({
                 <span className="min-w-0">
                   <span className="block break-words text-sm font-medium text-text-primary">{test.name}</span>
                   <span className="block text-xs text-text-muted">
-                    {formatInsightSessionDate(test.date)} · {AI_TEST_INSIGHTS_TEST_FORMAT_LABELS[test.format]}
+                    <span className="font-mono tabular-nums">{formatInsightSessionDate(test.date)}</span> ·{" "}
+                    {AI_TEST_INSIGHTS_TEST_FORMAT_LABELS[test.format]}
                   </span>
                 </span>
               </label>
@@ -408,9 +303,9 @@ function PickerAndGenerate({
         open={confirming}
         onClose={() => setConfirming(false)}
         aria-labelledby={GENERATE_AGAIN_TITLE_ID}
-        className="p-6"
+        className="max-w-md p-6"
       >
-        <h3 id={GENERATE_AGAIN_TITLE_ID} className="text-lg font-bold text-text-primary">
+        <h3 id={GENERATE_AGAIN_TITLE_ID} className="text-lg font-bold uppercase tracking-wide text-text-primary">
           Generate again?
         </h3>
         <p className="mt-2 text-sm text-text-secondary">{GENERATE_AGAIN_TEXT}</p>
@@ -584,6 +479,7 @@ export default function AiTestInsightsSummaryCard({
   onRetry,
   requestsUrl,
   initialRequest = null,
+  onRequestChange,
 }: {
   /** The page's read of the test picker route. */
   tests: AiTestInsightsTestsState;
@@ -595,6 +491,8 @@ export default function AiTestInsightsSummaryCard({
   requestsUrl: string;
   /** The Student's latest request, read by the page on the server. */
   initialRequest?: InsightRequestView | null;
+  /** Told the request the card shows, on load and on each change. */
+  onRequestChange?: (request: InsightRequestView | null) => void;
 }) {
   const [request, setRequest] = useState<InsightRequestView | null>(initialRequest);
   const [submitting, setSubmitting] = useState(false);
@@ -602,6 +500,9 @@ export default function AiTestInsightsSummaryCard({
   /** The shown request is the `existing` answer to the last Generate. */
   const [existing, setExisting] = useState(false);
   useRequestPolling(requestsUrl, request, setRequest);
+  useEffect(() => {
+    onRequestChange?.(request);
+  }, [request, onRequestChange]);
 
   async function generate(selectedTestIds: string[], generateAgain = false) {
     setSubmitting(true);
@@ -619,7 +520,9 @@ export default function AiTestInsightsSummaryCard({
   return (
     <section aria-label="AI Summary">
       <Card elevation="sm" className="p-4 sm:p-6">
-        <h2 className="mb-4 text-lg font-bold text-text-primary">AI Summary</h2>
+        <h2 className="mb-4 border-b border-border pb-3 text-sm font-bold uppercase tracking-wide text-text-primary">
+          AI Summary
+        </h2>
         {request && (request.state === "queued" || request.state === "running") && (
           <InProgress request={{ ...request, state: request.state }} />
         )}
@@ -629,7 +532,9 @@ export default function AiTestInsightsSummaryCard({
           </p>
         )}
         {request?.state === "completed" && (
-          <CompletedSummary key={request.requestKey} request={request} tests={tests} requestsUrl={requestsUrl} />
+          <div className="mb-6 border-b border-border pb-6">
+            <TestInsightSummary key={request.requestKey} request={request} tests={tests} requestsUrl={requestsUrl} />
+          </div>
         )}
         {request && (request.state === "no_data" || request.state === "failed") && (
           <NoSummary

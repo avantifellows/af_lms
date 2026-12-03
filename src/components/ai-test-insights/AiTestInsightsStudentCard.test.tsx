@@ -52,7 +52,7 @@ describe("AiTestInsightsStudentCard", () => {
       ["Batch", "JNV CoE 11 A, JNV CoE 11 Physics"],
       ["Gender", "Female"],
       ["Category", "OBC"],
-      ["Stream", "engineering"],
+      ["Stream", "Engineering"],
       ["Insight Sessions completed", "3"],
       ["Last Insight Session", "14 Nov 2026"],
       ["Newest test", "—"],

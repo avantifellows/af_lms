@@ -918,6 +918,7 @@ describe("AiTestInsightsSummaryCard AI Summary", () => {
     const SUMMARY_OK = { ok: true, status: 200, json: () => Promise.resolve({ markdown: MARKDOWN }) };
     const SIGNED = { ok: true, status: 200, json: () => Promise.resolve({ url: SIGNED_URL }) };
     const failure = (status: number, body: unknown = {}) => ({ ok: false, status, json: () => Promise.resolve(body) });
+    const downloadFrames = () => Array.from(document.querySelectorAll("iframe"));
 
     /** The summary read answers the text; each PDF ask answers the next of these (`null`: a network error). */
     function answerPdf(...answers: Array<unknown>) {
@@ -937,19 +938,32 @@ describe("AiTestInsightsSummaryCard AI Summary", () => {
       assign.mockReset();
     });
 
-    it("asks the PDF route once for JSON, then goes straight to the signed file", async () => {
-      const user = userEvent.setup();
+    afterEach(() => {
+      for (const frame of downloadFrames()) frame.remove();
+    });
+
+    it("asks the PDF route once for JSON, downloads in a hidden iframe without navigating, and removes the iframe later", async () => {
       const fetchMock = answerPdf(SIGNED);
       renderWith(completed());
       await summaryText();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 
-      await user.click(pdfLink());
+      await act(async () => {
+        pdfLink().click();
+        await vi.advanceTimersByTimeAsync(0);
+      });
 
-      await waitFor(() => expect(assign).toHaveBeenCalledWith(SIGNED_URL));
-      expect(assign).toHaveBeenCalledTimes(1);
+      const frames = downloadFrames();
+      expect(frames.map((frame) => frame.src)).toEqual([SIGNED_URL]);
+      expect(frames[0].style.display).toBe("none");
+      expect(frames[0]).toHaveAttribute("aria-hidden", "true");
+      expect(assign).not.toHaveBeenCalled();
       expect(pdfAsks(fetchMock)).toHaveLength(1);
       expect(new Headers(pdfAsks(fetchMock)[0][1]?.headers).get("Accept")).toBe("application/json");
       expect(within(card()).queryByRole("alert")).not.toBeInTheDocument();
+
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(downloadFrames()).toHaveLength(0);
     });
 
     it.each([
@@ -969,13 +983,14 @@ describe("AiTestInsightsSummaryCard AI Summary", () => {
       const alert = await within(card()).findByRole("alert");
       expect(alert).toHaveTextContent(message);
       expect(within(alert).getByRole("button", { name: "Retry" })).toBeEnabled();
+      expect(downloadFrames()).toHaveLength(0);
       expect(assign).not.toHaveBeenCalled();
       // The text and the link are still there.
       expect(await summaryText()).toHaveTextContent("Where Asha stands");
       expect(pdfLink()).toHaveAttribute("href", PDF_URL);
     });
 
-    it("Retry asks again and downloads once the route signs", async () => {
+    it("Retry asks again and downloads in a hidden iframe once the route signs", async () => {
       const user = userEvent.setup();
       const fetchMock = answerPdf(failure(502), SIGNED);
       renderWith(completed());
@@ -985,7 +1000,8 @@ describe("AiTestInsightsSummaryCard AI Summary", () => {
       const alert = await within(card()).findByRole("alert");
       await user.click(within(alert).getByRole("button", { name: "Retry" }));
 
-      await waitFor(() => expect(assign).toHaveBeenCalledWith(SIGNED_URL));
+      await waitFor(() => expect(downloadFrames().map((frame) => frame.src)).toEqual([SIGNED_URL]));
+      expect(assign).not.toHaveBeenCalled();
       expect(pdfAsks(fetchMock)).toHaveLength(2);
       expect(within(card()).queryByRole("alert")).not.toBeInTheDocument();
     });
@@ -1000,6 +1016,7 @@ describe("AiTestInsightsSummaryCard AI Summary", () => {
 
       expect(event.defaultPrevented).toBe(false);
       expect(pdfAsks(fetchMock)).toHaveLength(0);
+      expect(downloadFrames()).toHaveLength(0);
       expect(assign).not.toHaveBeenCalled();
     });
   });

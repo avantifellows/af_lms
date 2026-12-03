@@ -11,6 +11,7 @@ import { RetryAlert } from "@/components/ui/RetryAlert";
 import { ScoreGraph } from "@/components/performance/student-support/chips";
 import { TestHistory } from "@/components/performance/student-support/StudentReport";
 import { useFetchWithRetry } from "@/hooks/use-fetch-with-retry";
+import { formatInsightSessionDate } from "@/lib/ai-test-insights-shared";
 import type { StudentReportData } from "@/types/student-support";
 
 type LoadState =
@@ -49,7 +50,12 @@ function CardBody({ state, retry }: { state: LoadState; retry: () => void }) {
         <span className="text-xs font-medium uppercase tracking-wide text-text-muted">Score graph</span>
         <ScoreGraph trend={state.report.student.trend} />
       </div>
-      <TestHistory tests={state.report.tests} />
+      <TestHistory
+        tests={state.report.tests.map((test) => ({
+          ...test,
+          date: formatInsightSessionDate(test.date) || test.date,
+        }))}
+      />
     </div>
   );
 }
@@ -82,7 +88,9 @@ export default function AiTestInsightsPerformanceCard({
   return (
     <section aria-label="Performance">
       <Card elevation="sm" className="p-4 sm:p-6">
-        <h2 className="mb-4 text-lg font-bold text-text-primary">Performance</h2>
+        <h2 className="mb-4 border-b border-border pb-3 text-sm font-bold uppercase tracking-wide text-text-primary">
+          Performance
+        </h2>
         <CardBody state={url ? state : NO_RESULTS} retry={retry} />
       </Card>
     </section>
