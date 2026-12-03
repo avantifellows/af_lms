@@ -9,6 +9,7 @@
 // page's `centre`. A failed text read shows an error with Retry here; a failed
 // download keeps the page and shows a message with Retry. Nothing here polls,
 // wakes or enqueues. Viewers read and download too.
+import { Download } from "lucide-react";
 import { useState, type MouseEvent } from "react";
 
 import TestInsightMadeBy from "@/components/ai-test-insights/TestInsightMadeBy";
@@ -121,8 +122,9 @@ function DownloadPdf({ url }: { url: string }) {
         {...{ [NO_LEAVE_GUARD_ATTR]: "" }}
         onClick={onClick}
         aria-busy={asking || undefined}
-        className="inline-flex text-sm font-medium text-accent underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-border bg-bg-card px-3.5 py-2 text-sm font-bold text-accent shadow-sm transition-colors hover:bg-hover-bg hover:text-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
+        <Download aria-hidden="true" className="h-4 w-4 shrink-0" />
         Download PDF
       </a>
       {error && <RetryAlert onRetry={() => void download()}>{error}</RetryAlert>}

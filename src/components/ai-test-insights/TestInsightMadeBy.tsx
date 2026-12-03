@@ -19,7 +19,7 @@ export default function TestInsightMadeBy({
   return (
     <div className="space-y-1 text-xs text-text-muted">
       <p>Made from: {insightTestNames(request.selectedTestIds, tests)}</p>
-      <p>
+      <p className="tabular-nums">
         Asked for by {request.requestedByName} on {formatInsightRequestTime(request.requestedAt)}
       </p>
     </div>
