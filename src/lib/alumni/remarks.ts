@@ -48,7 +48,8 @@ export function remarkNote(remark: Remark): { note: string | null } | { error: s
   if (!remark.option) return { note: null };
   const option = BY_LABEL.get(remark.option);
   if (!option) return { error: "Pick a remark from the list." };
-  const details = option.details ? remark.details.trim().replace(/\s+/g, " ") : "";
+  // "·" separates the remark from the contact changes in a history note (contact-fields.ts).
+  const details = option.details ? remark.details.replace(/·/g, "-").trim().replace(/\s+/g, " ") : "";
   if (option.details?.required && !details) return { error: "Write the remark." };
   if (details.length > MAX_REMARK_DETAILS) return { error: `Keep it under ${MAX_REMARK_DETAILS} characters.` };
   return { note: details ? `${option.label}: ${details}` : option.label };

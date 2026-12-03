@@ -21,7 +21,7 @@ edges:
     condition: when adding a write that must proxy to the DB Service
   - target: patterns/add-api-route.md
     condition: when adding a route that reads or writes
-last_updated: 2026-12-02
+last_updated: 2026-12-03
 ---
 
 # Data Access
@@ -66,7 +66,7 @@ page opens fine, which is what left `% Docs` on "—" for them (#338). Both Scho
 routes share it.
 
 ## 2. DB Service (Elixir/Phoenix) — proxied writes
-External HTTP API. **Student, batch, quiz-session, document and alumni writes go here**, never direct to Postgres. Alumni history (`alumni_journey`) is written only through `POST /alumni/:id/journey` and read from Postgres.
+External HTTP API. **Student, batch, quiz-session, document and alumni writes go here**, never direct to Postgres. Alumni history (`alumni_journey`) is written only through `POST /alumni/:id/journey` and read from Postgres. The alumni form's contact edit goes through `PATCH /user/:id` (only `phone`, `whatsapp_phone`, `email`).
 ```ts
 const res = await fetch(`${process.env.DB_SERVICE_URL}/student/${id}`, {
   method: "PATCH",
@@ -1169,7 +1169,7 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
 ## AI Test Insights tables (#550; e2e mirror #554, 2026-11-27)
 
 - **Ownership (ADR 0015):** db-service owns the DDL (PR #884, migration
-  `20261202064306_create_ai_test_insight_tables`) and exposes no API for these tables. The LMS
+  `create_ai_test_insight_tables`) and exposes no API for these tables. The LMS
   reads and writes `ai_test_insight_requests`, `ai_test_insight_sessions` and
   `ai_test_insight_session_note_audits` through its own Postgres boundary (`query()` /
   `withTransaction()`, `$n` placeholders), never through a DB Service HTTP call. AI Mentorship Guide
@@ -1185,7 +1185,7 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   mirrors, idempotently and pg_dump-identically, db-service `20260616100000_create_academic_mentorship_tables`
   (all 15 `acad_mentorship_*` tables plus its seeded `global` runtime-settings row),
   `20260616173000_allow_scoring_status_in_eval_run_benchmarks` and
-  `20261202064306_create_ai_test_insight_tables`, read from `origin/feat/issue-880-ai-test-insights-tables`.
+  `create_ai_test_insight_tables`, read from `origin/feat/issue-880-ai-test-insights-tables`.
   It seeds no Insight Request or Session rows. Re-diff with `patterns/mirror-db-service-schema-in-e2e.md`
   whenever db-service PR #884 changes.
 - **Listed Students (#555):** the one rule for "which Students AI Test Insights is for" is
