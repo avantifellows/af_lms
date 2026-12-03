@@ -53,6 +53,7 @@ const UG_IN_COLLEGE = ["Studying", "Graduated", "Discontinued Studies"];
 const PG_IN_COLLEGE = ["Studying", "Graduated"];
 export const isEmployed = (v: Values) => (v.employment_status || "").startsWith("Employed");
 const ugGraduated = (v: Values) => v.ug_status === "Graduated";
+const GRAD_YEAR_HINT = "Still studying? The year they're expected to graduate.";
 
 /**
  * The alumni form, in order. Sections and fields appear as answers make them
@@ -88,7 +89,8 @@ export const ALUMNI_SECTIONS: SectionDef[] = [
       { column: "branch_id_ug", label: "Branch", type: "branch" },
       { column: "degree_ug", label: "Degree", type: "enum" },
       { column: "start_year_ug", label: "Start year", type: "year" },
-      { column: "year_of_graduation_ug", label: "Graduation year", type: "year", showWhen: ugGraduated, dependsOn: ["ug_status"] },
+      // Every UG status here, not only Graduated: while studying it's the year they're expected to graduate.
+      { column: "year_of_graduation_ug", label: "Graduation year", type: "year", hint: GRAD_YEAR_HINT },
     ],
   },
   {
@@ -103,7 +105,7 @@ export const ALUMNI_SECTIONS: SectionDef[] = [
       { column: "branch_id_pg", label: "Branch", type: "branch", showWhen: (v) => PG_IN_COLLEGE.includes(v.pg_status), dependsOn: ["pg_status"] },
       { column: "degree_pg", label: "Degree", type: "enum", showWhen: (v) => PG_IN_COLLEGE.includes(v.pg_status), dependsOn: ["pg_status"] },
       { column: "start_year_pg", label: "Start year", type: "year", showWhen: (v) => PG_IN_COLLEGE.includes(v.pg_status), dependsOn: ["pg_status"] },
-      { column: "year_of_graduation_pg", label: "Graduation year", type: "year", showWhen: (v) => v.pg_status === "Graduated", dependsOn: ["pg_status"] },
+      { column: "year_of_graduation_pg", label: "Graduation year", type: "year", hint: GRAD_YEAR_HINT, showWhen: (v) => PG_IN_COLLEGE.includes(v.pg_status), dependsOn: ["pg_status"] },
     ],
   },
   {
