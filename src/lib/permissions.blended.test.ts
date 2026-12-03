@@ -31,7 +31,6 @@ const EXISTING_FEATURES: Feature[] = [
   "students",
   "visits",
   "curriculum",
-  "academic_mentorship",
   "holistic_mentorship",
   "performance",
   "summary_stats",

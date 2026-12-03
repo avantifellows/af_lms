@@ -63,7 +63,7 @@ describe("alumni_manager role (ADR 0008)", () => {
 
   describe("feature matrix", () => {
     const OTHER_FEATURES: Feature[] = [
-      "students", "visits", "curriculum", "academic_mentorship", "holistic_mentorship",
+      "students", "visits", "curriculum", "holistic_mentorship",
       "performance", "summary_stats", "pm_dashboard", "quiz_sessions", "teacher_feedback",
     ];
 

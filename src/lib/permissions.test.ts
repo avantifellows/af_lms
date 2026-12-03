@@ -240,21 +240,6 @@ describe("getFeatureAccess", () => {
       expect(result.canEdit).toBe(false);
     });
 
-    it.each([
-      "teacher",
-      "program_manager",
-      "program_admin",
-      "holistic_mentorship_admin",
-      "admin",
-    ] as const)("disables academic mentorship for %s", (role) => {
-      const permission = makePermission({ role, program_ids: [PROGRAM_IDS.NVS] });
-      expect(getFeatureAccess(permission, "academic_mentorship")).toEqual({
-        access: "none",
-        canView: false,
-        canEdit: false,
-      });
-    });
-
     it("gives admin edit on visits", () => {
       const perm = makePermission({ role: "admin" });
       const result = getFeatureAccess(perm, "visits");
@@ -288,7 +273,6 @@ describe("getFeatureAccess", () => {
       });
       expect(getFeatureAccess(permission, "holistic_mentorship").access).toBe("edit");
       expect(getFeatureAccess(permission, "students").access).toBe("none");
-      expect(getFeatureAccess(permission, "academic_mentorship").access).toBe("none");
     });
   });
 
@@ -1386,7 +1370,6 @@ describe("PMU roles (JNV NVS pinned)", () => {
       students: "edit",
       visits: "none",
       curriculum: "none",
-      academic_mentorship: "none",
       holistic_mentorship: "none",
       performance: "view",
       summary_stats: "none",

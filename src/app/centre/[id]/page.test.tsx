@@ -17,9 +17,6 @@ const {
   mockGetSchoolRoster,
   mockRouterRefresh,
   mockRouterPush,
-  mockGetAcademicMentorshipActorUserId,
-  mockListAcademicMentorshipMappings,
-  mockListAcademicMentorshipTeacherMentees,
   mockListHolisticAssignmentRoster,
   mockRequireHolisticMentorshipAccess,
   searchParamsState,
@@ -40,9 +37,6 @@ const {
   mockGetCentreWithSchool: vi.fn(),
   mockGetCentreStudents: vi.fn(),
   mockGetSchoolRoster: vi.fn(),
-  mockGetAcademicMentorshipActorUserId: vi.fn(),
-  mockListAcademicMentorshipMappings: vi.fn(),
-  mockListAcademicMentorshipTeacherMentees: vi.fn(),
   mockListHolisticAssignmentRoster: vi.fn(),
   mockRequireHolisticMentorshipAccess: vi.fn(),
   // The page's query string as useSearchParams reports it (not a vi.fn, so
@@ -78,11 +72,6 @@ vi.mock("@/lib/dashboard-groupings", async (importOriginal) => {
 vi.mock("@/lib/school-students", () => ({
   getCentreStudents: mockGetCentreStudents,
   getSchoolRoster: mockGetSchoolRoster,
-}));
-vi.mock("@/lib/academic-mentorship", () => ({
-  getAcademicMentorshipActorUserId: mockGetAcademicMentorshipActorUserId,
-  listAcademicMentorshipMappings: mockListAcademicMentorshipMappings,
-  listAcademicMentorshipTeacherMentees: mockListAcademicMentorshipTeacherMentees,
 }));
 vi.mock("@/lib/holistic-mentorship", () => ({
   requireHolisticMentorshipAccess: mockRequireHolisticMentorshipAccess,
@@ -267,10 +256,7 @@ describe("CentrePage → RosterPage (centre scope)", () => {
     mockNotFound.mockImplementation(() => {
       throw new Error("NOT_FOUND");
     });
-    mockListAcademicMentorshipMappings.mockResolvedValue([]);
-    mockListAcademicMentorshipTeacherMentees.mockResolvedValue([]);
     mockListHolisticAssignmentRoster.mockResolvedValue([]);
-    mockGetAcademicMentorshipActorUserId.mockResolvedValue(101);
     mockRequireHolisticMentorshipAccess.mockResolvedValue({
       ok: true,
       email: "teacher@avantifellows.org",
@@ -385,8 +371,6 @@ describe("CentrePage → RosterPage (centre scope)", () => {
     expect(screen.queryByTestId("quiz-sessions-tab")).not.toBeInTheDocument();
     // The school-keyed tabs are unaffected — a visit covers the whole school.
     expect(screen.getByTestId("tab-content-visits")).toHaveTextContent("VisitsTab");
-    // And the mentorship overview stays empty rather than showing the school's.
-    expect(mockListAcademicMentorshipMappings).not.toHaveBeenCalled();
   });
 
   // /dashboard immediately shortcuts a single-seat user back to this page, so a
@@ -450,14 +434,31 @@ describe("CentrePage → RosterPage (centre scope)", () => {
     expect(screen.queryByText("No Program is assigned to this Centre.")).not.toBeInTheDocument();
   });
 
-  it("labels the academic mentorship tab 'Academic Mentorship'", async () => {
-    setupCentre();
+  // The tab ids each role sees on a CoE Centre, in display order, with the real
+  // matrix. Expected lists are written out literally (captured from main before
+  // #552 removed a retired tab). Holistic Mentorship access is
+  // granted by this suite's default. PMU roles get Access Denied here and the
+  // Holistic Mentorship Admin is sent to their console (tests above and below).
+  it.each([
+    ["teacher", ["enrollment", "curriculum", "performance", "quiz_sessions", "holistic_mentorship"]],
+    ["program_manager", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "holistic_mentorship", "visits"]],
+    ["program_admin", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "holistic_mentorship", "visits"]],
+    ["admin", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "holistic_mentorship", "visits"]],
+  ] as const)("shows a %s the expected Centre tabs", async (role, expected) => {
+    const actual = await vi.importActual<typeof import("@/lib/permissions")>(
+      "@/lib/permissions",
+    );
+    setupCentre({}, { role });
+    mockGetFeatureAccess.mockImplementation(actual.getFeatureAccess);
 
     await renderCentre();
 
-    expect(screen.getByTestId("tab-mentorship")).toHaveTextContent(
-      "Academic Mentorship",
-    );
+    const tabIds = screen
+      .getAllByTestId(/^tab-/)
+      .map((element) => element.dataset.testid!)
+      .filter((id) => !id.startsWith("tab-content-"))
+      .map((id) => id.slice("tab-".length));
+    expect(tabIds).toEqual(expected);
   });
 
   it.each(["pmu_manager", "pmu_govt_school_user"] as const)(
@@ -598,10 +599,7 @@ describe("CentrePage → Centre switcher", () => {
     mockNotFound.mockImplementation(() => {
       throw new Error("NOT_FOUND");
     });
-    mockListAcademicMentorshipMappings.mockResolvedValue([]);
-    mockListAcademicMentorshipTeacherMentees.mockResolvedValue([]);
     mockListHolisticAssignmentRoster.mockResolvedValue([]);
-    mockGetAcademicMentorshipActorUserId.mockResolvedValue(101);
     mockRequireHolisticMentorshipAccess.mockResolvedValue({ ok: false, status: 403, error: "Forbidden" });
     searchParamsState.current = new URLSearchParams();
   });
@@ -1246,10 +1244,7 @@ describe("CentrePage → Centre switcher → where a switch lands", () => {
     mockNotFound.mockImplementation(() => {
       throw new Error("NOT_FOUND");
     });
-    mockListAcademicMentorshipMappings.mockResolvedValue([]);
-    mockListAcademicMentorshipTeacherMentees.mockResolvedValue([]);
     mockListHolisticAssignmentRoster.mockResolvedValue([]);
-    mockGetAcademicMentorshipActorUserId.mockResolvedValue(101);
     // Holistic Mentorship is hidden unless a test grants it.
     mockRequireHolisticMentorshipAccess.mockResolvedValue({ ok: false, status: 403, error: "Forbidden" });
     searchParamsState.current = new URLSearchParams();
@@ -1280,8 +1275,9 @@ describe("CentrePage → Centre switcher → where a switch lands", () => {
     expect(mockRouterPush).toHaveBeenCalledWith("/centre/30");
   });
 
-  // Holistic Mentorship is hidden here, so both URLs display Enrollment.
-  it.each(["?tab=nonsense&grade=11", "?tab=holistic_mentorship"])(
+  // Holistic Mentorship is hidden here and mentorship names no tab, so these
+  // URLs display Enrollment.
+  it.each(["?tab=nonsense&grade=11", "?tab=holistic_mentorship", "?tab=mentorship"])(
     "does not carry a tab the source isn't showing (%s)",
     async (search) => {
       await switchFrom(search);
@@ -1295,7 +1291,6 @@ describe("CentrePage → Centre switcher → where a switch lands", () => {
     ["curriculum", "/centre/30?tab=curriculum"],
     ["quiz_sessions", "/centre/30?tab=quiz_sessions"],
     ["teacher_feedback", "/centre/30?tab=teacher_feedback"],
-    ["mentorship", "/centre/30?tab=mentorship"],
     ["visits", "/centre/30?tab=visits"],
   ])("carries the %s tab", async (tab, expected) => {
     await switchFrom(`?tab=${tab}`);
