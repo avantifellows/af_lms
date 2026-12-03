@@ -256,9 +256,9 @@ const FAKE_SESSION_MARKER = JSON.stringify({ fake_ai_mentorship_guide: true });
 const ROW = {
   asha: ["Asha Atiq", "E2E-ATI-ASHA", "11", "3", "2", "14 Nov 2026"],
   chirag: ["Chirag Chand", "E2E-ATI-CHIRAG", "11", "1", "0", "1 Oct 2026"],
-  esha: ["Esha Ekka", "E2E-ATI-ESHA", "11", "0", "0", ""],
-  bhavya: ["Bhavya Bose", "E2E-ATI-BHAVYA", "12", "0", "0", ""],
-  divya: ["Divya Dutt", "E2E-ATI-DIVYA", "12", "0", "0", ""],
+  esha: ["Esha Ekka", "E2E-ATI-ESHA", "11", "0", "0", "—"],
+  bhavya: ["Bhavya Bose", "E2E-ATI-BHAVYA", "12", "0", "0", "—"],
+  divya: ["Divya Dutt", "E2E-ATI-DIVYA", "12", "0", "0", "—"],
 };
 export const AI_TEST_INSIGHTS_ROWS = ROW;
 export const AI_TEST_INSIGHTS_SCHOOL_LIST = [ROW.asha, ROW.chirag, ROW.esha, ROW.bhavya, ROW.divya];

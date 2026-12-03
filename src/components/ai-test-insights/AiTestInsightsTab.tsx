@@ -49,7 +49,9 @@ function StudentTable({ students, centreId }: { students: AiTestInsightsStudent[
               <td className="py-2 pr-3 text-text-secondary">{student.grade}</td>
               <td className="py-2 pr-3 text-text-secondary">{student.insightSessionsCompleted}</td>
               <td className="py-2 pr-3 text-text-secondary">{student.testInsightsGenerated}</td>
-              <td className="py-2 pr-3 text-text-secondary">{formatInsightSessionDate(student.lastInsightSessionDate)}</td>
+              <td className="py-2 pr-3 text-text-secondary">
+                {formatInsightSessionDate(student.lastInsightSessionDate) || "—"}
+              </td>
               <td className="py-2">
                 <Link
                   href={aiTestInsightsStudentPageUrl(student.studentId, centreId)}

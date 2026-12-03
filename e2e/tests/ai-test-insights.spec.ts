@@ -222,8 +222,8 @@ test.describe("AI Test Insights tab", () => {
     // (failed, no-data and running ignored), newest submitted on 14 Nov 2026.
     expect(rows).toContainEqual(["Asha Atiq", "E2E-ATI-ASHA", "11", "3", "2", "14 Nov 2026"]);
     // Divya has only a draft and a failed request; Bhavya has nothing.
-    expect(rows).toContainEqual(["Divya Dutt", "E2E-ATI-DIVYA", "12", "0", "0", ""]);
-    expect(rows).toContainEqual(["Bhavya Bose", "E2E-ATI-BHAVYA", "12", "0", "0", ""]);
+    expect(rows).toContainEqual(["Divya Dutt", "E2E-ATI-DIVYA", "12", "0", "0", "—"]);
+    expect(rows).toContainEqual(["Bhavya Bose", "E2E-ATI-BHAVYA", "12", "0", "0", "—"]);
   });
 
   test("narrows the list by name, Student ID and Grade in the browser, and says when nothing matches", async ({

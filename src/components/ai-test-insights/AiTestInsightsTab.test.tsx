@@ -96,10 +96,10 @@ describe("AiTestInsightsTab", () => {
       "Last Insight Session",
       "Open",
     ]);
-    // Bilal has had no attention yet: 0, 0 and an empty date.
+    // Bilal has had no attention yet: 0, 0 and an em-dash for the missing date.
     expect(shownRows(table)).toEqual([
       ["Asha KumarSTU1001", "11", "3", "2", "14 Nov 2026", "Open"],
-      ["Bilal Khan—", "12", "0", "0", "", "Open"],
+      ["Bilal Khan—", "12", "0", "0", "—", "Open"],
     ]);
   });
 
