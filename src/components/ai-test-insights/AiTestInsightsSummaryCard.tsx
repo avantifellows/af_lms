@@ -500,7 +500,9 @@ export default function AiTestInsightsSummaryCard({
   return (
     <section aria-label="AI Summary">
       <Card elevation="sm" className="p-4 sm:p-6">
-        <h2 className="mb-4 text-lg font-bold text-text-primary">AI Summary</h2>
+        <h2 className="mb-4 border-b border-border pb-3 text-sm font-bold uppercase tracking-wide text-text-primary">
+          AI Summary
+        </h2>
         {request && (request.state === "queued" || request.state === "running") && (
           <InProgress request={{ ...request, state: request.state }} />
         )}
