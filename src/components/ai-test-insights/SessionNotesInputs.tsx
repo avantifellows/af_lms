@@ -90,7 +90,7 @@ function TextField({
   const id = useId();
   return (
     <div>
-      <label htmlFor={id} className="block text-sm font-medium text-text-primary">
+      <label htmlFor={id} className="block text-sm font-semibold text-text-primary">
         {SESSION_NOTES_LABELS[field]}
       </label>
       <textarea
@@ -104,10 +104,13 @@ function TextField({
         className={`mt-1 w-full ${baseInputClasses} ${error ? "border-danger" : ""}`}
       />
       <div className="mt-1 flex justify-between gap-3 text-xs">
-        <span id={`${id}-error`} className="text-danger">
+        <span id={`${id}-error`} className="min-w-0 text-danger">
           {error}
         </span>
-        <span id={`${id}-count`} className={error ? "font-bold text-danger" : "text-text-muted"}>
+        <span
+          id={`${id}-count`}
+          className={`shrink-0 whitespace-nowrap font-mono tabular-nums ${error ? "font-bold text-danger" : "text-text-muted"}`}
+        >
           {formatCount(sessionNotesLength(value))} / {formatCount(SESSION_NOTES_MAX_LENGTH)}
         </span>
       </div>
@@ -129,7 +132,7 @@ function DateField({
   const id = useId();
   return (
     <div>
-      <label htmlFor={id} className="block text-sm font-medium text-text-primary">
+      <label htmlFor={id} className="block text-sm font-semibold text-text-primary">
         {SESSION_NOTES_LABELS.sessionDate}
       </label>
       <input
@@ -139,7 +142,7 @@ function DateField({
         disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
         aria-invalid={error ? true : undefined}
-        className={`mt-1 min-h-[44px] ${baseInputClasses}`}
+        className={`mt-1 min-h-[44px] font-mono ${baseInputClasses} ${error ? "border-danger" : ""}`}
       />
       {error && <p className="mt-1 text-xs text-danger">{error}</p>}
     </div>
