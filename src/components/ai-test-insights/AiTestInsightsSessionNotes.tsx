@@ -187,6 +187,22 @@ function saveStatusText(status: SaveStatus, changed: boolean): string {
   return status === "saved" && !changed ? "Saved" : "";
 }
 
+function SaveStatusLine({ text }: { text: string }) {
+  return (
+    <p
+      role="status"
+      className={
+        text === "Saved"
+          ? "inline-flex items-center gap-1 text-xs font-semibold text-success"
+          : "text-xs text-text-secondary"
+      }
+    >
+      {text === "Saved" && <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />}
+      {text}
+    </p>
+  );
+}
+
 function SessionNotesForm({
   draft,
   draftUrl,
@@ -258,7 +274,6 @@ function SessionNotesForm({
     setSubmitting(false);
   }
 
-  const statusText = saveStatusText(status, changed);
   let saveAlert = null;
   if (stale) {
     saveAlert = (
@@ -287,19 +302,7 @@ function SessionNotesForm({
         <Button onClick={() => void submit()} disabled={!canSubmit}>
           Submit
         </Button>
-        {!saveAlert && (
-          <p
-            role="status"
-            className={
-              statusText === "Saved"
-                ? "inline-flex items-center gap-1 text-xs font-semibold text-success"
-                : "text-xs text-text-secondary"
-            }
-          >
-            {statusText === "Saved" && <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />}
-            {statusText}
-          </p>
-        )}
+        {!saveAlert && <SaveStatusLine text={saveStatusText(status, changed)} />}
       </div>
     </div>
   );
