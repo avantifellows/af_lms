@@ -64,8 +64,8 @@ function TestInsightLine({ request, tests, requestsUrl }: TestInsightProps) {
   const [open, setOpen] = useState(false);
   const panelId = useId();
   return (
-    <div className="space-y-2">
-      <p className="text-sm font-medium text-text-primary">{aiSummaryTitle(request)}</p>
+    <div className="space-y-2.5 rounded-lg border border-border bg-bg p-3 sm:p-4">
+      <p className="text-sm font-semibold text-text-primary">{aiSummaryTitle(request)}</p>
       {open ? (
         <div id={panelId}>
           <TestInsightSummary request={request} tests={tests} requestsUrl={requestsUrl} />
@@ -111,10 +111,10 @@ function SessionEntry({
     <div className="space-y-3">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h3 className="text-sm font-bold text-text-primary">{formatInsightSessionDate(entry.sessionDate)}</h3>
-          <p className="text-xs text-text-secondary">Notes by {entry.authorName}</p>
+          <h3 className="text-base font-bold text-text-primary">{formatInsightSessionDate(entry.sessionDate)}</h3>
+          <p className="mt-0.5 text-xs text-text-secondary">Notes by {entry.authorName}</p>
           {entry.lastEditedAt && (
-            <p className="text-xs text-text-muted">
+            <p className="mt-0.5 text-xs text-text-muted">
               Edited on {formatInsightSessionDate(insightRequestDateInIndia(entry.lastEditedAt))}
             </p>
           )}
@@ -142,14 +142,16 @@ function SessionEntry({
           onUnsavedChange={onUnsavedChange}
         />
       ) : (
-        <dl className="space-y-2">
+        <dl className="space-y-3">
           {SESSION_NOTES_TEXT_FIELDS.map((field) => {
             const text = entry[field];
             if (text === null) return null;
             return (
               <div key={field}>
-                <dt className="text-xs font-medium text-text-secondary">{sessionNotesFieldName(field)}</dt>
-                <dd className="whitespace-pre-line break-words text-sm text-text-primary">{text}</dd>
+                <dt className="text-xs font-bold uppercase tracking-wide text-text-muted">{sessionNotesFieldName(field)}</dt>
+                <dd className="mt-1 max-w-prose whitespace-pre-line break-words text-sm leading-relaxed text-text-primary">
+                  {text}
+                </dd>
               </div>
             );
           })}
@@ -216,7 +218,7 @@ export default function AiTestInsightsHistory({
         {timeline.map((entry) => (
           <li
             key={entry.kind === "session" ? `session-${entry.sessionId}` : `insight-${entry.testInsight.requestKey}`}
-            className="py-4 first:pt-0 last:pb-0"
+            className="py-5 first:pt-0 last:pb-0"
           >
             {entry.kind === "session" ? (
               <SessionEntry entry={entry} tests={tests} requestsUrl={requestsUrl} edit={edit} />
