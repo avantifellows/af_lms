@@ -5,7 +5,7 @@
 // the centre id; the tab loads its own list when shown. A failed load shows an
 // error with Retry, never an empty list.
 import Link from "next/link";
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import { Card, Input, Select } from "@/components/ui";
 import { RetryAlert } from "@/components/ui/RetryAlert";
@@ -27,36 +27,53 @@ async function readList(response: Response): Promise<LoadState> {
 
 function StudentTable({ students, centreId }: { students: AiTestInsightsStudent[]; centreId?: number }) {
   return (
-    <div className="overflow-x-auto">
+    <div className="overflow-x-auto rounded-lg border border-border">
       <table aria-label="AI Test Insights students" className="min-w-full text-sm">
-        <thead>
-          <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-text-muted">
-            <th scope="col" className="py-2 pr-3 font-medium">Student</th>
-            <th scope="col" className="py-2 pr-3 font-medium">Grade</th>
-            <th scope="col" className="py-2 pr-3 font-medium">Insight Sessions completed</th>
-            <th scope="col" className="py-2 pr-3 font-medium">Test Insights generated</th>
-            <th scope="col" className="py-2 pr-3 font-medium">Last Insight Session</th>
-            <th scope="col" className="py-2 font-medium">Open</th>
+        <thead className="border-b-2 border-border-accent bg-bg-card-alt">
+          <tr>
+            <th scope="col" className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-text-muted">
+              Student
+            </th>
+            <th scope="col" className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-text-muted">
+              Grade
+            </th>
+            <th scope="col" className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-text-muted">
+              Insight Sessions completed
+            </th>
+            <th scope="col" className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-text-muted">
+              Test Insights generated
+            </th>
+            <th scope="col" className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-text-muted">
+              Last Insight Session
+            </th>
+            <th scope="col" className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-text-muted">
+              Open
+            </th>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="bg-bg-card">
           {students.map((student) => (
-            <tr key={student.studentId} className="border-b border-border last:border-0">
-              <td className="py-2 pr-3">
+            <tr
+              key={student.studentId}
+              className="border-b border-border/40 transition-colors last:border-0 hover:bg-hover-bg"
+            >
+              <td className="px-4 py-3">
                 <div className="font-medium text-text-primary">{student.name}</div>
                 <div className="font-mono text-xs text-text-secondary">{student.studentCode ?? "—"}</div>
               </td>
-              <td className="py-2 pr-3 text-text-secondary">{student.grade}</td>
-              <td className="py-2 pr-3 text-text-secondary">{student.insightSessionsCompleted}</td>
-              <td className="py-2 pr-3 text-text-secondary">{student.testInsightsGenerated}</td>
-              <td className="py-2 pr-3 text-text-secondary">
+              <td className="px-4 py-3 font-mono tabular-nums text-text-secondary">{student.grade}</td>
+              <td className="px-4 py-3 font-mono tabular-nums text-text-secondary">
+                {student.insightSessionsCompleted}
+              </td>
+              <td className="px-4 py-3 font-mono tabular-nums text-text-secondary">{student.testInsightsGenerated}</td>
+              <td className="whitespace-nowrap px-4 py-3 font-mono tabular-nums text-text-secondary">
                 {formatInsightSessionDate(student.lastInsightSessionDate) || "—"}
               </td>
-              <td className="py-2">
+              <td className="px-4 py-1.5">
                 <Link
                   href={aiTestInsightsStudentPageUrl(student.studentId, centreId)}
                   aria-label={`Open ${student.name}`}
-                  className="font-medium text-accent hover:text-accent-hover hover:underline"
+                  className="inline-flex min-h-[44px] items-center font-bold text-accent hover:text-accent-hover hover:underline"
                 >
                   Open
                 </Link>
@@ -75,6 +92,7 @@ type GradeFilter = "all" | "11" | "12";
 function StudentList({ students, centreId }: { students: AiTestInsightsStudent[]; centreId?: number }) {
   const [search, setSearch] = useState("");
   const [grade, setGrade] = useState<GradeFilter>("all");
+  const gradeId = useId();
 
   if (students.length === 0) {
     return (
@@ -95,7 +113,7 @@ function StudentList({ students, centreId }: { students: AiTestInsightsStudent[]
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-3 sm:flex-row">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
         <Input
           type="search"
           aria-label="Search by name or Student ID"
@@ -104,16 +122,24 @@ function StudentList({ students, centreId }: { students: AiTestInsightsStudent[]
           onChange={(event) => setSearch(event.target.value)}
           className="sm:max-w-xs"
         />
-        <Select
-          aria-label="Grade"
-          value={grade}
-          onChange={(event) => setGrade(event.target.value as GradeFilter)}
-          className="sm:w-32"
-        >
-          <option value="all">All</option>
-          <option value="11">11</option>
-          <option value="12">12</option>
-        </Select>
+        <div className="flex items-center gap-2">
+          <label
+            htmlFor={gradeId}
+            className="whitespace-nowrap text-xs font-bold uppercase tracking-wide text-text-muted"
+          >
+            Grade
+          </label>
+          <Select
+            id={gradeId}
+            value={grade}
+            onChange={(event) => setGrade(event.target.value as GradeFilter)}
+            className="min-w-0 flex-1 sm:w-32 sm:flex-none"
+          >
+            <option value="all">All</option>
+            <option value="11">11</option>
+            <option value="12">12</option>
+          </Select>
+        </div>
       </div>
       {shown.length === 0 ? (
         <p className="py-8 text-center text-sm text-text-muted">No Students match your search.</p>
