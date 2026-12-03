@@ -87,9 +87,9 @@ describe("AiTestInsightsPerformanceCard", () => {
     expect(await within(card).findByRole("img", { name: "Score trend: Improving over the last 3 tests" })).toBeInTheDocument();
     const rows = within(within(card).getByRole("table")).getAllByRole("row").slice(1);
     expect(rows.map((row) => row.textContent)).toEqual([
-      expect.stringContaining("2026-10-12 · Major Test 2"),
-      expect.stringContaining("2026-09-20 · Part Test 3AB"),
-      expect.stringContaining("2026-08-10 · Major Test 1"),
+      expect.stringContaining("12 Oct 2026 · Major Test 2"),
+      expect.stringContaining("20 Sep 2026 · Part Test 3AB"),
+      expect.stringContaining("10 Aug 2026 · Major Test 1"),
     ]);
     expect(within(card).getByText("2 of 3 tests sat · average 41.5%")).toBeInTheDocument();
   });

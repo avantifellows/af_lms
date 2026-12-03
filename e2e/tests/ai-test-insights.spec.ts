@@ -417,9 +417,9 @@ test.describe("AI Test Insights tab", () => {
       const table = performance.getByRole("table");
       await expect(table.locator("tbody tr")).toHaveCount(3);
       expect(await table.locator("tbody tr td:first-child").allTextContents()).toEqual([
-        "▸2026-10-12 · Major Test 2",
-        "2026-09-20 · Part Test 3",
-        "▸2026-08-10 · Major Test 1",
+        "▸12 Oct 2026 · Major Test 2",
+        "20 Sep 2026 · Part Test 3",
+        "▸10 Aug 2026 · Major Test 1",
       ]);
       await expect(performance.getByRole("img", { name: "Score trend: Improving over the last 2 tests" })).toBeVisible();
       await expect(performance.getByText("Predicted")).toHaveCount(0);
