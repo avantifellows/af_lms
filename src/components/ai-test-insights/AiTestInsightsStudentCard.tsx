@@ -7,6 +7,7 @@ import {
   type AiTestInsightsStudentCardData,
   type AiTestInsightsTestsState,
 } from "@/lib/ai-test-insights-shared";
+import { formatExamPreparingFor } from "@/lib/stream-rules";
 
 const DASH = "—";
 
@@ -32,7 +33,7 @@ export default function AiTestInsightsStudentCard({
     ["Batch", student.batches.length > 0 ? student.batches.join(", ") : DASH],
     ["Gender", student.gender || DASH],
     ["Category", student.category || DASH],
-    ["Stream", student.stream || DASH],
+    ["Stream", formatExamPreparingFor(student.stream).trim() || DASH],
     ["Insight Sessions completed", String(student.insightSessionsCompleted)],
     ["Last Insight Session", formatInsightSessionDate(student.lastInsightSessionDate) || DASH],
     ["Newest test", newestTest(tests)],

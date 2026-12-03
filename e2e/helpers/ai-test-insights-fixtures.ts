@@ -288,8 +288,8 @@ const CARD_FIELDS = (fields: string[]) =>
   ].map((label, index) => [label, [...fields, "unavailable"][index]]);
 export const AI_TEST_INSIGHTS_CARDS = {
   asha: { name: "Asha Atiq", fields: CARD_FIELDS(["E2E-ATI-ASHA", "11", "E2E-ATI-COE", "Female", "OBC", "Engineering", "3", "14 Nov 2026"]) },
-  eshaFromCoe: { name: "Esha Ekka", fields: CARD_FIELDS(["E2E-ATI-ESHA", "11", "E2E-ATI-COE", "—", "—", "engineering", "0", "—"]) },
-  eshaFromNodal: { name: "Esha Ekka", fields: CARD_FIELDS(["E2E-ATI-ESHA", "11", "E2E-ATI-NODAL", "—", "—", "engineering", "0", "—"]) },
+  eshaFromCoe: { name: "Esha Ekka", fields: CARD_FIELDS(["E2E-ATI-ESHA", "11", "E2E-ATI-COE", "—", "—", "Engineering", "0", "—"]) },
+  eshaFromNodal: { name: "Esha Ekka", fields: CARD_FIELDS(["E2E-ATI-ESHA", "11", "E2E-ATI-NODAL", "—", "—", "Engineering", "0", "—"]) },
   chirag: { name: "Chirag Chand", fields: CARD_FIELDS(["E2E-ATI-CHIRAG", "11", "E2E-ATI-COE", "—", "—", "engg", "1", "1 Oct 2026"]) },
 };
 
