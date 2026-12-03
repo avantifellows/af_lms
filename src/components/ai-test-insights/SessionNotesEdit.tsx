@@ -91,7 +91,7 @@ export default function SessionNotesEdit({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 rounded-lg border border-border bg-bg/60 p-3 sm:p-4">
       <SessionNotesInputs
         values={values}
         onChange={(field: SessionNotesField, value: string) => setValues((current) => ({ ...current, [field]: value }))}
@@ -108,7 +108,7 @@ export default function SessionNotesEdit({
           {SESSION_NOTES_EDIT_FAILED_MESSAGE}
         </p>
       )}
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2 border-t border-border pt-3">
         <Button onClick={() => void save()} disabled={!canSave}>
           Save changes
         </Button>
