@@ -86,7 +86,7 @@ export async function loadNvsPerformance(
   }
 
   return {
-    papers: papersWithStatus(papers, available, results),
+    papers: papersWithStatus(papers, available, results, now),
     enrolled: enrolledByMonth(papers, listed, joinedOn, now),
     students,
     results,

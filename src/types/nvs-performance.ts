@@ -79,11 +79,12 @@ export interface PaperCatalogue {
 /**
  * Whether a Paper's results can be read: `results` (students at this School
  * opened it), `no_attempts` (results exist elsewhere and nobody here opened
- * it, or it closed more than two days ago with no result anywhere),
+ * it), `closed_no_results` (it closed more than two days ago with no result
+ * anywhere: shown in By paper like `no_attempts`, but never counted as held),
  * `awaiting_results` (no result row in the warehouse yet; results land some
  * hours after a Paper closes).
  */
-export type NvsPaperStatus = "results" | "awaiting_results" | "no_attempts";
+export type NvsPaperStatus = "results" | "awaiting_results" | "no_attempts" | "closed_no_results";
 
 /** A Paper of the year with its status at this School. */
 export interface NvsPerformancePaper extends Paper {

@@ -343,12 +343,23 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
     ]);
   });
 
-  it("counts a Paper with no results two days after it closed as attempted by nobody", async () => {
+  it("counts a Paper with no results anywhere two days after it closed as closed with no results, not held", async () => {
     yearRows = [resultRow("10", "oct-g11-jee", "overall")];
 
     const body = await (await get()).json();
 
-    expect(body.papers).toContainEqual(expect.objectContaining({ key: "2026-11/G12 NEET", status: "no_attempts" }));
+    expect(body.papers).toContainEqual(expect.objectContaining({ key: "2026-11/G12 NEET", status: "closed_no_results" }));
+  });
+
+  it("decides every Paper's status on the loader's own clock", async () => {
+    yearRows = [resultRow("10", "oct-g11-jee", "overall")];
+    const { loadNvsPerformance } = await import("@/lib/nvs-performance");
+
+    // The system clock says 30 Nov; the loader is told it is 22 Nov, the day after November's NEET closed.
+    const data = await loadNvsPerformance({ schoolId: "9", udise: "JNV001", region: "South" }, new Date("2026-11-22T08:30:00.000Z"));
+
+    expect(data.serverTime).toBe("2026-11-22T08:30:00.000Z");
+    expect(data.papers).toContainEqual(expect.objectContaining({ key: "2026-11/G12 NEET", status: "awaiting_results" }));
   });
 
   it("returns each student's overall and per-subject result on a Paper, counting a merged Paper once", async () => {

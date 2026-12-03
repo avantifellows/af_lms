@@ -13,6 +13,7 @@ export type MonthDetailStatus = "loading" | "failed" | "loaded";
 const STATUS_MESSAGE: Record<NvsByPaperRow["status"], string | null> = {
   results: null,
   no_attempts: "No students attempted",
+  closed_no_results: "No students attempted",
   awaiting_results: "Results arrive after the test closes",
 };
 

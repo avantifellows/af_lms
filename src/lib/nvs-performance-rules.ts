@@ -283,17 +283,18 @@ export function monthDetailFrom(
 const RESULTS_WAIT_MS = 2 * 24 * 60 * 60 * 1000;
 
 /**
- * Each Paper's status: `results` when a student at this School has a result
- * on it; else `no_attempts` when any of its sessions has results anywhere, or
- * the Paper closed more than two days ago (results land some hours after a
- * Paper closes, so by then nobody anywhere opened it); else
+ * Each Paper's status at `now` (the loader's clock): `results` when a student
+ * at this School has a result on it; else `no_attempts` when any of its
+ * sessions has results anywhere; else `closed_no_results` when the Paper
+ * closed more than two days ago (results land some hours after a Paper
+ * closes, so by then nobody anywhere sat it: it was not held); else
  * `awaiting_results`.
  */
 export function papersWithStatus(
   papers: Paper[],
   quizIdsWithResults: Iterable<string>,
   results: Pick<NvsPaperResult, "paperKey">[],
-  now: Date = new Date(),
+  now: Date,
 ): NvsPerformancePaper[] {
   const available = new Set(quizIdsWithResults);
   const attempted = new Set(results.map((result) => result.paperKey));
@@ -302,9 +303,11 @@ export function papersWithStatus(
   return papers.map((paper) => {
     const status: NvsPaperStatus = attempted.has(paper.key)
       ? "results"
-      : paper.sessions.some((session) => available.has(session.quizId)) || longClosed(paper)
+      : paper.sessions.some((session) => available.has(session.quizId))
         ? "no_attempts"
-        : "awaiting_results";
+        : longClosed(paper)
+          ? "closed_no_results"
+          : "awaiting_results";
     return { ...paper, status };
   });
 }
@@ -384,8 +387,12 @@ export function shortMonthName(month: string): string {
 /** The Grade filter: every grade, or one. */
 export type NvsGradeFilter = "all" | 11 | 12;
 
-/** A Paper has results once any of its sessions has a result row anywhere. */
-const hasResults = (paper: Pick<NvsPerformancePaper, "status">) => paper.status !== "awaiting_results";
+/**
+ * A Paper has results (was held) once any of its sessions has a result row
+ * anywhere. Neither a Paper still waiting for results nor one that closed
+ * with no result anywhere (`closed_no_results`) counts.
+ */
+const hasResults = (paper: Pick<NvsPerformancePaper, "status">) => paper.status === "results" || paper.status === "no_attempts";
 /** A Paper this School's students opened: what the School's own figures cover, so what a comparison pools over. */
 const openedHere = (paper: Pick<NvsPerformancePaper, "status">) => paper.status === "results";
 
@@ -401,11 +408,15 @@ export function defaultMonth(papers: Pick<NvsPerformancePaper, "month" | "status
 
 const inGrade = (grade: number, filter: NvsGradeFilter) => filter === "all" || grade === filter;
 
-/** "November · 12 papers · whole school", counting only Papers with results; says so when some are waiting. */
+/**
+ * "November · 12 papers · whole school", counting only Papers with results;
+ * says so when some are waiting (a Paper that closed with no result anywhere
+ * is neither counted nor waiting).
+ */
 export function scopeLine(papers: NvsPerformancePaper[], month: string, grade: NvsGradeFilter): string {
   const inScope = papers.filter((paper) => paper.month === month && inGrade(paper.grade, grade));
   const withResults = inScope.filter(hasResults).length;
-  const waiting = inScope.length - withResults;
+  const waiting = inScope.filter((paper) => paper.status === "awaiting_results").length;
   const plural = (n: number) => `${n} ${n === 1 ? "paper" : "papers"}`;
   const parts = [monthName(month), plural(withResults), grade === "all" ? "whole school" : `Grade ${grade}`];
   if (waiting > 0) parts.push(`${waiting} more ${waiting === 1 ? "paper" : "papers"} waiting for results`);
@@ -913,7 +924,9 @@ function chapterCount(detail: NvsMonthResponse, paperKey: string): NvsByPaperRow
 /**
  * The By paper table: one row per Paper held for the grade that month (merged
  * sessions are one Paper), in catalogue order, including Papers nobody here
- * opened and Papers still waiting for results. Figures as in the tiles, for
+ * opened, Papers that closed with no result anywhere (`closed_no_results`,
+ * shown as "No students attempted") and Papers still waiting for results.
+ * Figures as in the tiles, for
  * the Paper alone. Chapter counts need the month's detail.
  */
 export function byPaperRows(
@@ -1156,6 +1169,7 @@ export function monthStudentRows(
     for (const userId of group.userIds) if (!attempted.has(userId)) absent.add(userId);
   }
   // Grades with a Paper still waiting for results this month: a student of that grade without a result may yet get one.
+  // A Paper that closed with no result anywhere (`closed_no_results`) is not waiting: its students stay Absent.
   const awaitedGrades = new Set(papers.filter((paper) => paper.status === "awaiting_results").map((paper) => paper.grade));
   const absentRows = [...absent].map((userId): NvsStudentRow => {
     const student = studentOf.get(userId);

@@ -2651,10 +2651,16 @@ describe("a Paper with no results yet", () => {
   const NDA = paper("2026-11", "G11 NDA", 11, "awaiting_results");
   const status = (now: string) => papersWithStatus([NDA], [], [], new Date(now))[0].status;
 
-  it("waits for results for two days after it closes, then counts as attempted by nobody", () => {
+  it("waits for results for two days after it closes, then counts as closed with no results", () => {
     expect(status("2026-11-14T00:00:00.000Z")).toBe("awaiting_results");
     expect(status("2026-11-17T00:00:00.000Z")).toBe("awaiting_results");
-    expect(status("2026-11-17T00:00:00.001Z")).toBe("no_attempts");
+    expect(status("2026-11-17T00:00:00.001Z")).toBe("closed_no_results");
+  });
+
+  it("is attempted by nobody here, however long ago it closed, once results exist anywhere", () => {
+    const later = new Date("2027-01-01T00:00:00.000Z");
+    expect(papersWithStatus([NDA], [NDA.sessions[0].quizId], [], later)[0].status).toBe("no_attempts");
+    expect(papersWithStatus([NDA], [NDA.sessions[0].quizId], [{ paperKey: NDA.key }], later)[0].status).toBe("results");
   });
 
   it("keeps waiting when its closing time is unknown", () => {
@@ -2677,7 +2683,95 @@ describe("a Paper with no results yet", () => {
     const notes = Object.fromEntries(monthStudentRows(data, "2026-11", "all").map((row) => [row.userId, studentNotes(row)]));
     expect(notes).toEqual({ g11: ["Results awaited"], g12: ["Absent"] });
 
-    const closed = { ...data, papers: [{ ...NDA, status: "no_attempts" as const }] };
+    const closed = { ...data, papers: [{ ...NDA, status: "closed_no_results" as const }] };
     expect(monthStudentRows(closed, "2026-11", "all").map(studentNotes)).toEqual([["Absent"], ["Absent"]]);
+  });
+});
+
+describe("a Paper that closed with no result anywhere (closed_no_results)", () => {
+  // Grade 11 JEE sat in August, September, October and December; November's
+  // sitting closed long ago with no result anywhere, as did October's Grade 11
+  // NDA. Neither was held: they show in By paper but count nowhere else.
+  // A: August 150/300; September 0/300 (Struggled); October 150/300;
+  // December −3/300 (Struggled). B sat October only. D is enrolled and sat nothing.
+  const AUG = paper("2026-08", "G11 JEE", 11, "results");
+  const SEP = paper("2026-09", "G11 JEE", 11, "results");
+  const OCT = paper("2026-10", "G11 JEE", 11, "results");
+  const OCT_NDA = paper("2026-10", "G11 NDA", 11, "closed_no_results");
+  const NOV = paper("2026-11", "G11 JEE", 11, "closed_no_results");
+  const DEC = paper("2026-12", "G11 JEE", 11, "results");
+  const pupil = (userId: string): NvsPerformanceStudent => ({ userId, name: userId, studentId: null, grade: 11, examPreparingFor: null });
+  const DATA = response({
+    papers: [AUG, SEP, OCT, OCT_NDA, NOV, DEC],
+    enrolled: ["2026-08", "2026-09", "2026-10", "2026-11", "2026-12"].map((month) => ({ month, grade: 11, userIds: ["A", "D"] })),
+    students: [pupil("A"), pupil("B"), pupil("D")],
+    results: [
+      result("A", AUG.key, { marks: 150, maxMarks: 300 }),
+      result("A", SEP.key, { marks: 0, maxMarks: 300 }),
+      result("A", OCT.key, { marks: 150, maxMarks: 300 }),
+      result("B", OCT.key, { marks: 60, maxMarks: 300 }),
+      result("A", DEC.key, { marks: -3, maxMarks: 300 }),
+    ],
+  });
+  // What fe0834af did: the same Papers counted as held by nobody here.
+  const ASHELD = {
+    ...DATA,
+    papers: DATA.papers.map((candidate) => (candidate.status === "closed_no_results" ? { ...candidate, status: "no_attempts" as const } : candidate)),
+  };
+
+  it("never puts a month on the period strip, nor opens the tab on it", () => {
+    const only = response({ papers: [OCT, NOV] });
+    expect(monthsWithResults(only.papers)).toEqual(["2026-10"]);
+    expect(defaultMonth(only.papers)).toBe("2026-10");
+    expect(defaultMonth([NOV])).toBeNull();
+    expect(monthsWithResults(DATA.papers)).toEqual(["2026-12", "2026-10", "2026-09", "2026-08"]);
+    expect(monthsWithResults(ASHELD.papers)).toContain("2026-11");
+  });
+
+  it("is neither counted nor waiting on the month's scope line, and is not a Paper filter choice", () => {
+    expect(scopeLine(DATA.papers, "2026-10", 11)).toBe("October · 1 paper · Grade 11");
+    expect(yearPaperOptions(DATA.papers, 11)).toEqual([{ key: "G11 JEE", label: "Grade 11 · G11 JEE" }]);
+    expect(yearScopeLine([OCT, NOV], 11)).toBe("All year · October");
+  });
+
+  it("shows in By paper like a Paper nobody attempted", () => {
+    expect(byPaperRows(DATA, "2026-10", 11, null).map((row) => [row.label, row.status, row.attempted])).toEqual([
+      ["Grade 11 · G11 JEE", "results", 2],
+      ["Grade 11 · G11 NDA", "closed_no_results", 0],
+    ]);
+  });
+
+  it("is skipped by Compare → Previous on the tiles and on a Paper's page", () => {
+    expect(previousMonthTiles(DATA, "2026-12", 11)?.month).toBe("2026-10");
+    expect(previousPaperTiles(DATA, DEC.key)?.paperKey).toBe(OCT.key);
+    expect(previousMonthTiles(ASHELD, "2026-12", 11)?.month).toBe("2026-11");
+  });
+
+  it("is not a month its Paper Series was held, nor a Paper held on the year charts", () => {
+    expect(paperHeader(DATA, DEC.key).monthsHeld).toEqual(["2026-08", "2026-09", "2026-10", "2026-12"]);
+    expect(yearChartMonths(DATA, 11, "all").map(({ month, papersHeld, point }) => [month, papersHeld, point != null])).toEqual([
+      ["2026-08", 1, true],
+      ["2026-09", 1, true],
+      ["2026-10", 1, true],
+      ["2026-11", 0, false],
+      ["2026-12", 1, true],
+    ]);
+  });
+
+  it("takes no place in a student's last 3 sittings, so it never clears Struggling", () => {
+    // Last 3 held: September (Struggled), October, December (Struggled) → 2 of 3 → Struggling.
+    const [row] = yearStudents(DATA, 11).rows.filter((candidate) => candidate.userId === "A");
+    expect(row.struggling).toBe(true);
+    expect(row.struggledMonths).toEqual(["2026-09", "2026-12"]);
+    expect(row.cells.map((cell) => cell.month)).toEqual(["2026-12", "2026-10", "2026-09", "2026-08"]);
+    // Counted as held, November would push September out: October, November, December → 1 of 3.
+    expect(yearStudents(ASHELD, 11).rows.find((candidate) => candidate.userId === "A")?.struggling).toBe(false);
+    expect(studentReport(DATA, "A", "G11 JEE")?.sittings.map((sitting) => sitting.month)).toEqual(["2026-12", "2026-10", "2026-09", "2026-08"]);
+    expect(weakSubjects(DATA, 11).months).toEqual(["2026-08", "2026-09", "2026-10", "2026-12"]);
+  });
+
+  it("leaves a student of its grade Absent, not Results awaited", () => {
+    const rows = monthStudentRows(DATA, "2026-10", 11).filter((row) => row.absent);
+    expect(rows.map((row) => [row.userId, studentNotes(row)])).toEqual([["D", ["Absent"]]]);
   });
 });
