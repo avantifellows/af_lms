@@ -6,7 +6,7 @@
 --   * 20260616173000_allow_scoring_status_in_eval_run_benchmarks (replaces
 --     am_eval_benchmarks_status_check; the only other migration on that branch
 --     that touches an acad_mentorship_* table)
---   * 20261202064306_create_ai_test_insight_tables
+--   * create_ai_test_insight_tables
 -- Keep it identical to the db-service DDL: re-diff a pg_dump of this file
 -- against a pg_dump of the Ecto migrations whenever those migrations change
 -- (.mex/patterns/mirror-db-service-schema-in-e2e.md). Idempotent: a refreshed
@@ -469,7 +469,7 @@ BEGIN
   END IF;
 END $$;
 
--- 20261202064306_create_ai_test_insight_tables -------------------------------
+-- create_ai_test_insight_tables -------------------------------
 -- Timestamps are timestamp(0) holding UTC; writers set them with
 -- now() AT TIME ZONE 'UTC'. There is no updated_at trigger.
 
