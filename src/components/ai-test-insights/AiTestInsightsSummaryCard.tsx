@@ -204,17 +204,17 @@ function TestPicker({
 }) {
   const showLastTickHint = canEdit && !locked && ticked.size === 1;
   return (
-    <fieldset>
-      <legend className="mb-2 text-sm font-medium text-text-primary">
+    <fieldset className="max-w-2xl">
+      <legend className="mb-2 text-xs font-bold uppercase tracking-wide text-text-muted">
         {canEdit ? "Tests this AI Summary covers" : "Tests"}
       </legend>
-      <ul className="divide-y divide-border rounded-lg border border-border">
+      <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border">
         {tests.map((test) => {
           const isTicked = ticked.has(test.id);
           const isLastTick = isTicked && ticked.size === 1;
           return (
             <li key={test.id}>
-              <label className="flex min-h-11 cursor-pointer items-center gap-3 px-3 py-2 has-[:disabled]:cursor-default">
+              <label className="flex min-h-11 cursor-pointer items-center gap-3 px-3 py-2 transition-colors hover:bg-hover-bg has-[:checked]:bg-bg has-[:disabled]:cursor-default has-[:disabled]:hover:bg-transparent">
                 <input
                   type="checkbox"
                   value={test.id}
@@ -227,7 +227,8 @@ function TestPicker({
                 <span className="min-w-0">
                   <span className="block break-words text-sm font-medium text-text-primary">{test.name}</span>
                   <span className="block text-xs text-text-muted">
-                    {formatInsightSessionDate(test.date)} · {AI_TEST_INSIGHTS_TEST_FORMAT_LABELS[test.format]}
+                    <span className="font-mono tabular-nums">{formatInsightSessionDate(test.date)}</span> ·{" "}
+                    {AI_TEST_INSIGHTS_TEST_FORMAT_LABELS[test.format]}
                   </span>
                 </span>
               </label>
@@ -302,9 +303,9 @@ function PickerAndGenerate({
         open={confirming}
         onClose={() => setConfirming(false)}
         aria-labelledby={GENERATE_AGAIN_TITLE_ID}
-        className="p-6"
+        className="max-w-md p-6"
       >
-        <h3 id={GENERATE_AGAIN_TITLE_ID} className="text-lg font-bold text-text-primary">
+        <h3 id={GENERATE_AGAIN_TITLE_ID} className="text-lg font-bold uppercase tracking-wide text-text-primary">
           Generate again?
         </h3>
         <p className="mt-2 text-sm text-text-secondary">{GENERATE_AGAIN_TEXT}</p>
