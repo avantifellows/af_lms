@@ -63,6 +63,7 @@
 // The card reports the request it shows to its parent (`onRequestChange`,
 // #575), on load and each time it changes, so Session Notes knows which Test
 // Insight is open. Reporting changes nothing the card shows.
+import { AlertCircle, AlertTriangle, Loader2 } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import TestInsightSummary from "@/components/ai-test-insights/TestInsightSummary";
@@ -127,12 +128,17 @@ function useNow(): number | null {
 function InProgress({ request }: { request: InsightRequestView & { state: "queued" | "running" } }) {
   const now = useNow();
   return (
-    <div role="status" className="mb-4 rounded-lg border border-border bg-bg p-4">
-      <p className="text-sm font-medium text-text-primary">{IN_PROGRESS_MESSAGES[request.state]}</p>
-      {now !== null && (
-        <p className="mt-1 text-sm text-text-secondary">{formatElapsed(now - Date.parse(request.requestedAt))} elapsed</p>
-      )}
-      <p className="mt-1 text-xs text-text-muted">You can leave this page and come back.</p>
+    <div role="status" className="mb-4 flex items-start gap-3 rounded-lg border border-brand-blue/60 bg-info-bg p-4">
+      <Loader2 aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-accent" />
+      <div className="min-w-0">
+        <p className="text-sm font-medium text-text-primary">{IN_PROGRESS_MESSAGES[request.state]}</p>
+        {now !== null && (
+          <p className="mt-1 font-mono text-sm tabular-nums text-text-secondary">
+            {formatElapsed(now - Date.parse(request.requestedAt))} elapsed
+          </p>
+        )}
+        <p className="mt-1 text-xs text-text-muted">You can leave this page and come back.</p>
+      </div>
     </div>
   );
 }
@@ -152,19 +158,32 @@ function NoSummary({
   submitting: boolean;
   onTryAgain: () => void;
 }) {
+  const isFailed = request.state === "failed";
   return (
-    <div role="status" className="mb-4 flex flex-col items-start gap-3 rounded-lg border border-border bg-bg p-4">
-      <div>
-        {request.state === "no_data" && (
-          <p className="text-sm font-medium text-text-primary">No AI Summary could be made</p>
-        )}
-        <p className="text-sm text-text-secondary">{outcomeMessage(request.outcomeCode)}</p>
-      </div>
-      {canEdit && (
-        <Button variant="secondary" onClick={onTryAgain} disabled={submitting}>
-          Try again
-        </Button>
+    <div
+      role="status"
+      className={`mb-4 flex items-start gap-3 rounded-lg border p-4 ${
+        isFailed ? "border-danger/30 bg-danger-bg" : "border-warning-border/40 bg-warning-bg"
+      }`}
+    >
+      {isFailed ? (
+        <AlertCircle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
+      ) : (
+        <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
       )}
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-3">
+        <div>
+          {!isFailed && <p className="text-sm font-semibold text-warning-text">No AI Summary could be made</p>}
+          <p className={`text-sm ${isFailed ? "font-medium text-danger" : "text-text-secondary"}`}>
+            {outcomeMessage(request.outcomeCode)}
+          </p>
+        </div>
+        {canEdit && (
+          <Button variant="secondary" onClick={onTryAgain} disabled={submitting}>
+            Try again
+          </Button>
+        )}
+      </div>
     </div>
   );
 }
