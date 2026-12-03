@@ -211,11 +211,12 @@ function studentTabs(page: Page) {
 // Asha: −3 of 300 = −1%; 12/40 = 30%; 40/75 = 53%; 3600 s = 1h 0m → Struggled, Under 90 min.
 // Bala: 159 of 300 = 53%; 30/50 = 60%; 50/75 = 67%; 2h 0m; opened, not submitted.
 // Chitra: NEET maximum 0 → no score, no class average; 20/20 = 100%; 20/80 = 25%;
-// exactly 90:00 → not Under 90 min. Dev and Esha are enrolled and sat nothing: Absent.
+// exactly 90:00 → not Under 90 min. Dev and Esha are enrolled and sat nothing: Esha is Absent;
+// Dev is Results awaited, because November's Grade 11 NDA is still waiting for results.
 const ASHA = "Asha Bose E2E-NP-1 Grade 11 · Engineering Grade 11 · JEE −3 / 300 −1% 26% 30% 53% 1h 0m Struggled Under 90 min";
 const BALA = "Bala Nair E2E-NP-2 Grade 11 · Engineering Grade 11 · JEE 159 / 300 53% 26% 60% 67% 2h 0m Not submitted";
 const CHITRA = "Chitra Rao E2E-NP-3 Grade 12 · Medical Grade 12 · NEET 90 — — 100% 25% 1h 30m";
-const DEV = "Dev Shah E2E-NP-4 Grade 11 · NDA — — — — — — — Absent";
+const DEV = "Dev Shah E2E-NP-4 Grade 11 · NDA — — — — — — — Results awaited";
 const ESHA = "Esha Iyer E2E-NP-5 Grade 12 · Medical — — — — — — — Absent";
 
 /** Each All year chart's readable points, chart by chart: "Oct 100%". */
@@ -905,8 +906,11 @@ test.describe("NVS Performance tab", () => {
     // All students: lowest score first, no score after; absent students at the bottom, not clickable.
     await tabs.getByRole("button", { name: "All students (5)" }).click();
     await expect.poll(() => studentRows(page)).toEqual([ASHA, BALA, CHITRA, DEV, ESHA]);
-    const absent = table.locator("tbody tr").filter({ hasText: "Absent" });
+    // Dev's grade still has a Paper waiting for results; Esha's has none.
+    const absent = table.locator("tbody tr").filter({ hasText: /Absent|Results awaited/ });
     await expect(absent).toHaveCount(2);
+    await expect(absent.filter({ hasText: "Results awaited" })).toHaveText([/^Dev Shah/]);
+    await expect(absent.filter({ hasText: "Absent" })).toHaveText([/^Esha Iyer/]);
     await expect(absent.getByRole("button")).toHaveCount(0);
     await expect(absent.getByRole("link")).toHaveCount(0);
   });

@@ -31,7 +31,12 @@ const paper = (month: string, label: string, grade: number, status: NvsPaperStat
 const OCT_JEE = paper("2026-10", "JEE", 11, "results");
 const NOV_JEE = paper("2026-11", "JEE", 11, "results");
 const NOV_NEET = paper("2026-11", "NEET", 12, "results");
-const NOV_NDA = paper("2026-11", "NDA", 11, "awaiting_results");
+// Closed on 29 Nov, the day before the fixture's serverTime: its results may still be on their way (2-day rule).
+const NOV_NDA: NvsPerformancePaper = {
+  ...paper("2026-11", "NDA", 11, "awaiting_results"),
+  opensAt: "2026-11-24T23:30:00.000Z",
+  closesAt: "2026-11-29T18:25:00.000Z",
+};
 
 const result = (userId: string, paperKey: string, overall: NvsMeasures, submitted = true, subjects: NvsSubjectResult[] = []) => ({
   userId,
