@@ -36,6 +36,7 @@
 // again (dated today) and the page is told (`onSubmitted`), so the Student
 // card's counts move. A stale submit shows the same other-tab message as a
 // stale save.
+import { Check } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useRef, useState } from "react";
 
@@ -257,26 +258,23 @@ function SessionNotesForm({
     setSubmitting(false);
   }
 
-  let saveState = (
-    <p role="status" className="min-h-5 text-sm text-text-secondary">
-      {saveStatusText(status, changed)}
-    </p>
-  );
+  const statusText = saveStatusText(status, changed);
+  let saveAlert = null;
   if (stale) {
-    saveState = (
+    saveAlert = (
       <RetryAlert onRetry={onReload} retryLabel="Reload notes">
         {SESSION_NOTES_STALE_MESSAGE}
       </RetryAlert>
     );
   } else if (status === "failed") {
-    saveState = <RetryAlert onRetry={() => void retry()}>These notes could not be saved.</RetryAlert>;
+    saveAlert = <RetryAlert onRetry={() => void retry()}>These notes could not be saved.</RetryAlert>;
   }
 
   return (
     <div className="space-y-4">
       <SessionNotesInputs values={values} onChange={update} today={today} disabled={submitting} />
-      {saveState}
-      <div className="space-y-1 text-sm text-text-secondary">
+      {saveAlert}
+      <div className="space-y-1 border-t border-border pt-4 text-xs text-text-muted">
         <p>{sessionNotesLinkText(openRequest)}</p>
         <p>{SESSION_NOTES_VISIBILITY_TEXT}</p>
       </div>
@@ -285,9 +283,24 @@ function SessionNotesForm({
           {SUBMIT_FAILED_MESSAGE}
         </p>
       )}
-      <Button onClick={() => void submit()} disabled={!canSubmit}>
-        Submit
-      </Button>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button onClick={() => void submit()} disabled={!canSubmit}>
+          Submit
+        </Button>
+        {!saveAlert && (
+          <p
+            role="status"
+            className={
+              statusText === "Saved"
+                ? "inline-flex items-center gap-1 text-xs font-semibold text-success"
+                : "text-xs text-text-secondary"
+            }
+          >
+            {statusText === "Saved" && <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />}
+            {statusText}
+          </p>
+        )}
+      </div>
     </div>
   );
 }
