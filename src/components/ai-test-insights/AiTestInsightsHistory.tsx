@@ -232,7 +232,9 @@ export default function AiTestInsightsHistory({
   return (
     <section aria-label="History">
       <Card elevation="sm" className="p-4 sm:p-6">
-        <h2 className="mb-4 text-lg font-bold text-text-primary">History</h2>
+        <h2 className="mb-4 border-b border-border pb-3 text-sm font-bold uppercase tracking-wide text-text-primary">
+          History
+        </h2>
         {timeline !== null && failed && <div className="mb-4">{failed}</div>}
         {body}
       </Card>

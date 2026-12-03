@@ -328,7 +328,9 @@ export default function AiTestInsightsSessionNotes({
   return (
     <section aria-label="Session Notes">
       <Card elevation="sm" className="p-4 sm:p-6">
-        <h2 className="mb-4 text-lg font-bold text-text-primary">Session Notes</h2>
+        <h2 className="mb-4 border-b border-border pb-3 text-sm font-bold uppercase tracking-wide text-text-primary">
+          Session Notes
+        </h2>
         {!shown && state.status === "loading" && <p className="text-sm text-text-secondary">Loading Session Notes…</p>}
         {!shown && state.status === "failed" && (
           <RetryAlert onRetry={reload}>Session Notes could not be loaded.</RetryAlert>

@@ -100,7 +100,7 @@ export default function AiTestInsightsStudentSections({
   );
 
   return (
-    <>
+    <div className="space-y-6">
       <AiTestInsightsStudentCard student={student} tests={state} />
       {children}
       <AiTestInsightsSummaryCard
@@ -132,6 +132,6 @@ export default function AiTestInsightsStudentSections({
         onEdited={() => router.refresh()}
         onUnsavedEditChange={setUnsavedEdit}
       />
-    </>
+    </div>
   );
 }
