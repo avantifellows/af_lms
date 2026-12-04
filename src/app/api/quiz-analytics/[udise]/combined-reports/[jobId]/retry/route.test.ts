@@ -41,7 +41,7 @@ const mockGet = vi.mocked(getCombinedReportJob);
 const mockRetry = vi.mocked(retryCombinedReportJob);
 const mockSessionPin = vi.mocked(isSessionOnlyForProgram);
 
-const SCHOOL = { id: "1", code: "34054", name: "JNV Palghar", region: "West" };
+const SCHOOL = { id: "1", code: "34054", udise_code: "27361106702", name: "JNV Palghar", region: "West" };
 const URL =
   "http://localhost/api/quiz-analytics/27361106702/combined-reports/job-1/retry";
 const PARAMS = routeParams({ udise: "27361106702", jobId: "job-1" });
@@ -167,6 +167,59 @@ describe("POST combined-reports/[jobId]/retry as another role", () => {
 
     expect(res.status).toBe(404);
     expect(hasNvsStudentsInSession).toHaveBeenCalledWith("27361106702", "EnableStudents_summer_opt");
+    expect(mockRetry).not.toHaveBeenCalled();
+  });
+
+  it("uses canonical auth.school.udise_code when addressed by school.code and 404s", async () => {
+    mockAuth.mockResolvedValue({
+      authorized: true,
+      school: { ...SCHOOL, code: "34054", udise_code: "27360205901", af_school_category: "JNV" },
+      readOnly: false,
+      permission: {
+        email: "pm@avantifellows.org",
+        level: 3,
+        role: "program_manager",
+        school_codes: null,
+        regions: null,
+        program_ids: [1],
+        read_only: false,
+      },
+    });
+    mockGet.mockResolvedValue({ school_code: "34054", session_id: "EnableStudents_summer_opt" } as never);
+    vi.mocked(nvsMonthlyTestSessionKeys).mockResolvedValue(new Set());
+    vi.mocked(hasNvsStudentsInSession).mockResolvedValue(true);
+
+    const res = await POST(
+      jsonRequest("http://localhost/api/quiz-analytics/34054/combined-reports/job-1/retry", { method: "POST" }),
+      routeParams({ udise: "34054", jobId: "job-1" }),
+    );
+
+    expect(res.status).toBe(404);
+    expect(hasNvsStudentsInSession).toHaveBeenCalledWith("27360205901", "EnableStudents_summer_opt");
+    expect(mockRetry).not.toHaveBeenCalled();
+  });
+
+  it.each([null, "", "   "])("fails closed (404) without calling BigQuery when auth.school.udise_code is %j", async (missingUdise) => {
+    mockAuth.mockResolvedValue({
+      authorized: true,
+      school: { ...SCHOOL, udise_code: missingUdise, af_school_category: "JNV" },
+      readOnly: false,
+      permission: {
+        email: "pm@avantifellows.org",
+        level: 3,
+        role: "program_manager",
+        school_codes: null,
+        regions: null,
+        program_ids: [1],
+        read_only: false,
+      },
+    });
+    mockGet.mockResolvedValue({ school_code: SCHOOL.code, session_id: "coe-session" } as never);
+
+    const res = await POST(jsonRequest(URL, { method: "POST" }), PARAMS);
+
+    expect(res.status).toBe(404);
+    expect(hasNvsStudentsInSession).not.toHaveBeenCalled();
     expect(mockRetry).not.toHaveBeenCalled();
   });
 });

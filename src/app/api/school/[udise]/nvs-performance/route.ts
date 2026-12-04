@@ -15,7 +15,12 @@ export async function GET(
   if (!auth.authorized) return auth.response;
 
   try {
-    const data = await loadNvsPerformance({ schoolId: auth.school.id, udise, region: auth.school.region ?? null });
+    const canonicalUdise = auth.school.udise_code?.trim() || udise;
+    const data = await loadNvsPerformance({
+      schoolId: auth.school.id,
+      udise: canonicalUdise,
+      region: auth.school.region ?? null,
+    });
     return NextResponse.json(data);
   } catch (error) {
     // Error message only — never student names or ids.

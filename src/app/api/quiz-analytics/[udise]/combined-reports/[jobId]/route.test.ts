@@ -35,7 +35,7 @@ const mockAuth = vi.mocked(authorizeSchoolAccess);
 const mockGet = vi.mocked(getCombinedReportJob);
 const mockSessionPin = vi.mocked(isSessionOnlyForProgram);
 
-const SCHOOL = { id: "1", code: "34054", name: "JNV Palghar", region: "West" };
+const SCHOOL = { id: "1", code: "34054", udise_code: "27361106702", name: "JNV Palghar", region: "West" };
 const URL = "http://localhost/api/quiz-analytics/27361106702/combined-reports/job-1";
 const PARAMS = routeParams({ udise: "27361106702", jobId: "job-1" });
 
@@ -180,5 +180,41 @@ describe("GET combined-reports/[jobId] hides non-monthly NVS jobs at a JNV Schoo
 
     expect(res.status).toBe(200);
     await expect(res.json()).resolves.toMatchObject({ job_id: "job-1" });
+  });
+
+  it("uses canonical auth.school.udise_code when addressed by school.code and 404s", async () => {
+    mockAuth.mockResolvedValue({
+      authorized: true,
+      school: { ...JNV, code: "34054", udise_code: "27360205901" },
+      readOnly: false,
+      permission: PM_PERMISSION,
+    });
+    mockGet.mockResolvedValue(job("EnableStudents_summer_opt"));
+    vi.mocked(hasNvsStudentsInSession).mockResolvedValue(true);
+
+    const res = await GET(
+      new Request("http://localhost/api/quiz-analytics/34054/combined-reports/job-1"),
+      routeParams({ udise: "34054", jobId: "job-1" }),
+    );
+
+    expect(res.status).toBe(404);
+    expect(hasNvsStudentsInSession).toHaveBeenCalledWith("27360205901", "EnableStudents_summer_opt");
+    expect(await res.json()).not.toHaveProperty("download_url");
+  });
+
+  it.each([null, "", "   "])("fails closed (404) without calling BigQuery when auth.school.udise_code is %j", async (missingUdise) => {
+    mockAuth.mockResolvedValue({
+      authorized: true,
+      school: { ...JNV, udise_code: missingUdise },
+      readOnly: false,
+      permission: PM_PERMISSION,
+    });
+    mockGet.mockResolvedValue(job("coe-session"));
+
+    const res = await GET(new Request(URL), PARAMS);
+
+    expect(res.status).toBe(404);
+    expect(hasNvsStudentsInSession).not.toHaveBeenCalled();
+    expect(await res.json()).not.toHaveProperty("download_url");
   });
 });

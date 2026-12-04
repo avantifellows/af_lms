@@ -1,3 +1,5 @@
+"use client";
+
 // The whole-school month's By paper table (#553, PF-C1): one row per Paper
 // held for the grade that month. Every figure comes from the rules module;
 // this component only formats. Chapter counts need the month's detail, which
@@ -39,7 +41,7 @@ function OpenButton({ row, onOpen }: { row: NvsByPaperRow; onOpen: (paperKey: st
     <button
       type="button"
       onClick={() => onOpen(row.paperKey)}
-      className="font-sans text-sm font-medium text-accent underline hover:opacity-80"
+      className="inline-flex min-h-[44px] items-center font-sans text-sm font-medium text-accent underline hover:opacity-80"
     >
       Open
     </button>

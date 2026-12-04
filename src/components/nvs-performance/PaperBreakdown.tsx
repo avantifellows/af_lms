@@ -1,3 +1,5 @@
+"use client";
+
 // Where a Paper's marks were lost (#553, PF-D0, PF-D3–PF-D6): Chapters to
 // focus on (chapters whose School average is under 20%, grouped by subject)
 // and the subjects → chapters → questions table. Every figure and tag comes
@@ -396,7 +398,7 @@ export default function PaperBreakdown({
 
   const questionsRow = (key: string, label: string, questions: NvsBreakdownQuestion[]) => (
     <tr key={`${key}-questions`} className="border-b border-border">
-      <td colSpan={columns.length} className="bg-bg-subtle py-2 pl-8 pr-3">
+      <td colSpan={columns.length} className="bg-bg-card-alt py-2 pl-8 pr-3">
         <QuestionsTable label={label} questions={questions} />
       </td>
     </tr>
@@ -414,7 +416,7 @@ export default function PaperBreakdown({
   const body = shown.subjects.flatMap((subject) => {
     const open = !closedSubjects.has(subject.subject);
     const rows = [
-      <tr key={`subject-${subject.subject}`} className="border-b border-border bg-bg-subtle">
+      <tr key={`subject-${subject.subject}`} className="border-b border-border bg-bg-card-alt">
         <th scope="row" className="py-2 pr-3 text-left font-semibold text-text-primary">
           {toggleButton(subjectLabel(subject.subject), open, () => setClosedSubjects((current) => toggle(current, subject.subject)))}
         </th>

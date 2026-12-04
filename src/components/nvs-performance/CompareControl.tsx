@@ -1,3 +1,5 @@
+"use client";
+
 // The Compare control of the NVS Performance tab (#553): checkboxes, all off
 // by default, in this order: Previous, All JNVs, JNVs in our region. On the
 // tiles (PF-B3) each ticked one adds a line under every tile; the All year

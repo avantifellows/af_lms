@@ -445,6 +445,16 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
     }
   });
 
+  it("queries BigQuery with canonical auth.school.udise_code when addressed by school.code", async () => {
+    school = { ...jnvSchool, code: "JNV001", udise_code: "27360205901" };
+
+    const response = await get("JNV001");
+
+    expect(response.status).toBe(200);
+    const year = mockBigQuery.mock.calls.map(([options]) => options).find((options) => isYearRead(options.query));
+    expect(year.params.udise).toBe("27360205901");
+  });
+
   it("gives a PMU viewer at a mixed School only JNV NVS students", async () => {
     permissionRow = row("pmu_manager");
 

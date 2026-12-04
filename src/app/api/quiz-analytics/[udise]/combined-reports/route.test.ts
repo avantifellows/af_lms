@@ -56,7 +56,7 @@ const mockRoster = vi.mocked(getSchoolRoster);
 const mockFilter = vi.mocked(filterActiveRosterStudents);
 const mockSessionPin = vi.mocked(isSessionOnlyForProgram);
 
-const SCHOOL = { id: "1", code: "34054", name: "JNV Palghar", region: "West" };
+const SCHOOL = { id: "1", code: "34054", udise_code: "27361106702", name: "JNV Palghar", region: "West" };
 const URL_BASE =
   "http://localhost/api/quiz-analytics/27361106702/combined-reports";
 const SESSION = "EnableStudents_abc";
@@ -550,5 +550,56 @@ describe("combined-reports non-monthly NVS session refusal at a JNV School", () 
 
     expect(res.status).toBe(200);
     expect(mockList).toHaveBeenCalledWith("CoE_only", SCHOOL.code);
+  });
+
+  it("uses canonical auth.school.udise_code (not raw school.code param) for GET and POST", async () => {
+    const jnvByCode = { ...JNV, code: "34054", udise_code: "27360205901" };
+    mockAuth.mockResolvedValue({ authorized: true, school: jnvByCode, readOnly: false, permission: TEACHER_PERMISSION });
+    vi.mocked(hasNvsStudentsInSession).mockResolvedValue(true);
+
+    const getRes = await GET(
+      new Request(`http://localhost/api/quiz-analytics/34054/combined-reports?session_id=${NON_MONTHLY_NVS}`),
+      routeParams({ udise: "34054" }),
+    );
+    expect(getRes.status).toBe(403);
+    expect(hasNvsStudentsInSession).toHaveBeenCalledWith("27360205901", NON_MONTHLY_NVS);
+    expect(mockList).not.toHaveBeenCalled();
+
+    vi.mocked(hasNvsStudentsInSession).mockClear();
+    const postRes = await POST(
+      jsonRequest("http://localhost/api/quiz-analytics/34054/combined-reports", {
+        method: "POST",
+        body: { session_id: NON_MONTHLY_NVS, grade: 12 },
+      }),
+      routeParams({ udise: "34054" }),
+    );
+    expect(postRes.status).toBe(403);
+    expect(hasNvsStudentsInSession).toHaveBeenCalledWith("27360205901", NON_MONTHLY_NVS);
+    expect(mockSubmit).not.toHaveBeenCalled();
+  });
+
+  it.each([null, "", "   "])("fails closed (403) without calling BigQuery when auth.school.udise_code is %j", async (missingUdise) => {
+    mockAuth.mockResolvedValue({
+      authorized: true,
+      school: { ...JNV, udise_code: missingUdise },
+      readOnly: false,
+      permission: TEACHER_PERMISSION,
+    });
+
+    const getRes = await GET(
+      new Request(`${URL_BASE}?session_id=CoE_only`),
+      routeParams({ udise: "27361106702" }),
+    );
+    expect(getRes.status).toBe(403);
+
+    const postRes = await POST(
+      jsonRequest(URL_BASE, { method: "POST", body: { session_id: "CoE_only", grade: 12 } }),
+      routeParams({ udise: "27361106702" }),
+    );
+    expect(postRes.status).toBe(403);
+
+    expect(hasNvsStudentsInSession).not.toHaveBeenCalled();
+    expect(mockList).not.toHaveBeenCalled();
+    expect(mockSubmit).not.toHaveBeenCalled();
   });
 });

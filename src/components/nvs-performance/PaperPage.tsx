@@ -1,3 +1,5 @@
+"use client";
+
 // A Paper's page on the NVS Performance tab (#553, PF-C2, PF-D1, PF-D2,
 // PF-B2, PF-B3, PF-D0, PF-D3–PF-D6): reached from By paper's Open. Its header
 // (name, questions, marks, months held), a strip of only its Paper Series'

@@ -209,7 +209,7 @@ function StudentsTable({
     );
 
   const partRow = (key: string, part: NvsStudentPartRow, name: ReactNode, indent: string) => (
-    <tr key={key} className="border-b border-border bg-bg-subtle">
+    <tr key={key} className="border-b border-border bg-bg-card-alt">
       {columns.map((column) =>
         column.rowHeader ? (
           <th key={column.key} scope="row" className={`py-2 pr-3 text-left font-medium text-text-primary ${indent}`}>

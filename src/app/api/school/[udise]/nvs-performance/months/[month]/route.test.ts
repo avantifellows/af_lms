@@ -274,6 +274,20 @@ describe("GET /api/school/[udise]/nvs-performance/months/[month] — the month",
     }
   });
 
+  it("queries BigQuery with canonical auth.school.udise_code when addressed by school.code", async () => {
+    school = { ...jnvSchool, code: "JNV001", udise_code: "27360205901" };
+
+    const response = await get("2026-11", "JNV001");
+
+    expect(response.status).toBe(200);
+    const calls = mockBigQuery.mock.calls.map(([options]) => options);
+    const schoolReads = calls.filter((options) => isChapterRead(options.query) || isQuestionRead(options.query) || isYearRead(options.query));
+    expect(schoolReads).toHaveLength(3);
+    for (const read of schoolReads) {
+      expect(read.params.udise).toBe("27360205901");
+    }
+  });
+
   it("reads the warehouse once for repeated loads of a month within 60 seconds", async () => {
     await get();
     await get();

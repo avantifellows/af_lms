@@ -56,8 +56,8 @@ const email = "viewer@avantifellows.org";
 const EXCLUSION = "AND (student_program IS NULL OR student_program != @excludeProgram)";
 
 const SCHOOLS = {
-  mixed: { id: "2", code: "JNV002", name: "JNV Mixed", region: "South", af_school_category: "JNV" },
-  "non-jnv": { id: "3", code: "PB001", name: "Punjab School", region: "North", af_school_category: "Punjab CoE" },
+  mixed: { id: "2", code: "JNV002", udise_code: "27000000002", name: "JNV Mixed", region: "South", af_school_category: "JNV" },
+  "non-jnv": { id: "3", code: "PB001", udise_code: "03000000001", name: "Punjab School", region: "North", af_school_category: "Punjab CoE" },
 } as const;
 type SchoolKind = keyof typeof SCHOOLS;
 

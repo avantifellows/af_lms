@@ -39,7 +39,7 @@ export async function POST(
     // job, so its link never leaves the server.
     const nvsSession = await refuseNvsCombinedReportSession(
       hidesNvs(auth.permission, auth.school),
-      udise,
+      auth.school.udise_code,
       existing.session_id,
       404,
     );

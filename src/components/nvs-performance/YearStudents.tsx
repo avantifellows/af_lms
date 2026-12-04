@@ -246,7 +246,7 @@ function YearStudentsTable({
   const afterRow = (row: NvsYearStudentRow) =>
     subjectsOf(row).map((subject) => (
       <Fragment key={`${row.key}|${subject.subject}`}>
-        <tr className="border-b border-border bg-bg-subtle">
+        <tr className="border-b border-border bg-bg-card-alt">
           <th scope="row" className="py-2 pl-5 pr-3 text-left font-medium text-text-primary">
             {subjectLabel(subject.subject)}
           </th>

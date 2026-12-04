@@ -1,3 +1,5 @@
+"use client";
+
 // The shared table behaviour of every NVS Performance table (#553, PF-A7,
 // PF-A8): every column header sorts (an action column, such as Open, has no
 // header and doesn't) — the first click high → low, the second

@@ -20,7 +20,8 @@ export async function GET(
   if (!MONTH.test(month)) return NextResponse.json({ error: "Invalid month" }, { status: 400 });
 
   try {
-    const data = await loadNvsMonth({ udise }, month);
+    const canonicalUdise = auth.school.udise_code?.trim() || udise;
+    const data = await loadNvsMonth({ udise: canonicalUdise }, month);
     if (!data) return NextResponse.json({ error: "No Papers in this month" }, { status: 404 });
     return NextResponse.json(data);
   } catch (error) {

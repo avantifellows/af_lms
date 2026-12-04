@@ -42,7 +42,11 @@ export const GET = withPerformanceRead(async ({ auth, url, hidesNvs: hideNvs }, 
     // A caller who hides JNV NVS (#607) gets no reports for an NVS Monthly Test
     // or any non-monthly session JNV NVS students sat at this School: combined
     // reports cover the whole session, so they can't be filtered row by row.
-    const nvsSession = await refuseNvsCombinedReportSession(hideNvs, udise, sessionId);
+    const nvsSession = await refuseNvsCombinedReportSession(
+      hideNvs,
+      auth.school.udise_code,
+      sessionId,
+    );
     if (nvsSession) return nvsSession;
     const jobs = await listCombinedReportJobs(sessionId, auth.school.code);
     // The panel renders its button from this, so it needs the same verdict the
@@ -84,11 +88,12 @@ async function refuseGeneration(
   permission: Parameters<typeof refuseOutsidePmuSession>[0],
   hideNvs: boolean,
   udise: string,
+  schoolUdise: string | null | undefined,
   sessionId: string,
 ): Promise<NextResponse | null> {
   return (
     (await refuseOutsidePmuSession(permission, udise, sessionId)) ??
-    (await refuseNvsCombinedReportSession(hideNvs, udise, sessionId))
+    (await refuseNvsCombinedReportSession(hideNvs, schoolUdise, sessionId))
   );
 }
 
@@ -153,7 +158,13 @@ export async function POST(
 
   try {
     const hideNvs = hidesNvs(auth.permission, auth.school);
-    const refused = await refuseGeneration(auth.permission, hideNvs, udise, body.session_id);
+    const refused = await refuseGeneration(
+      auth.permission,
+      hideNvs,
+      udise,
+      auth.school.udise_code,
+      body.session_id,
+    );
     if (refused) return refused;
     // Gate before doing any work: the session must have closed, and this test
     // must not already have an in-flight report. An existing finished report
