@@ -95,12 +95,20 @@ function columnsFor(months: string[], firstOfGroup: ReadonlySet<string>, groups:
       key: "paper",
       header: "Grade · Paper",
       rowHeader: true,
+      defaultDirection: "ascending",
       sortValue: (row) => row.seriesLabel,
       // Shown once, on the group's first row.
       cell: (row) => (firstOfGroup.has(row.key) ? row.seriesLabel : null),
       className: "whitespace-nowrap",
     },
-    { key: "subject", header: "Subject", rowHeader: true, sortValue: (row) => subjectLabel(row.subject), cell: (row) => subjectLabel(row.subject) },
+    {
+      key: "subject",
+      header: "Subject",
+      rowHeader: true,
+      defaultDirection: "ascending",
+      sortValue: (row) => subjectLabel(row.subject),
+      cell: (row) => subjectLabel(row.subject),
+    },
     ...months.map(
       (month, index): SortableColumn<NvsWeakSubjectRow> => ({
         key: `month-${month}`,

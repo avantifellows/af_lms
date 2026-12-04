@@ -66,7 +66,7 @@ describe("SortableTable", () => {
     expect(header("Score")).toHaveTextContent("↑");
   });
 
-  it("sorts a text column A to Z first, and moves the arrow to the clicked column", async () => {
+  it("sorts a text column A to Z first (ascending ↑) and Z to A second (descending ↓), moving the arrow to the clicked column", async () => {
     const user = userEvent.setup();
     renderTable();
     await user.click(within(header("Score")).getByRole("button"));
@@ -75,7 +75,14 @@ describe("SortableTable", () => {
 
     expect(names()).toEqual(["Asha", "Bina", "Chitra", "Dev"]);
     expect(header("Score")).toHaveAttribute("aria-sort", "none");
+    expect(header("Name")).toHaveAttribute("aria-sort", "ascending");
+    expect(header("Name")).toHaveTextContent("↑");
+
+    await user.click(within(header("Name")).getByRole("button"));
+
+    expect(names()).toEqual(["Dev", "Chitra", "Bina", "Asha"]);
     expect(header("Name")).toHaveAttribute("aria-sort", "descending");
+    expect(header("Name")).toHaveTextContent("↓");
   });
 
   it("sorts inside groups, keeping the groups in their order", async () => {
@@ -115,5 +122,41 @@ describe("SortableTable", () => {
 
     const cards = within(screen.getByRole("list", { name: "People" })).getAllByRole("listitem");
     expect(cards.map((card) => card.textContent)).toEqual(["Chitra card", "Bina card", "Dev card", "Asha card"]);
+  });
+
+  it("lets phones choose a sort column, toggle direction, and reset to default order", async () => {
+    const user = userEvent.setup();
+    renderTable();
+    const cardTexts = () =>
+      within(screen.getByRole("list", { name: "People" }))
+        .getAllByRole("listitem")
+        .map((card) => card.textContent);
+    const sortSelect = screen.getByRole("combobox", { name: "Sort People by" });
+
+    // Choosing a numeric column defaults to High → Low.
+    await user.selectOptions(sortSelect, "score");
+    expect(cardTexts()).toEqual(["Chitra card", "Bina card", "Dev card", "Asha card"]);
+    const toggle = screen.getByRole("button", { name: "Sort Score ascending" });
+    expect(toggle).toHaveTextContent("↓High → Low");
+
+    // Toggling switches to Low → High.
+    await user.click(toggle);
+    expect(cardTexts()).toEqual(["Dev card", "Bina card", "Chitra card", "Asha card"]);
+    expect(screen.getByRole("button", { name: "Sort Score descending" })).toHaveTextContent("↑Low → High");
+
+    // Choosing a text column defaults to A → Z and toggles to Z → A.
+    await user.selectOptions(sortSelect, "name");
+    expect(cardTexts()).toEqual(["Asha card", "Bina card", "Chitra card", "Dev card"]);
+    const textToggle = screen.getByRole("button", { name: "Sort Name descending" });
+    expect(textToggle).toHaveTextContent("↑A → Z");
+
+    await user.click(textToggle);
+    expect(cardTexts()).toEqual(["Dev card", "Chitra card", "Bina card", "Asha card"]);
+    expect(screen.getByRole("button", { name: "Sort Name ascending" })).toHaveTextContent("↓Z → A");
+
+    // Resetting returns to original row order and hides the direction toggle.
+    await user.selectOptions(sortSelect, "");
+    expect(cardTexts()).toEqual(["Bina card", "Asha card", "Chitra card", "Dev card"]);
+    expect(screen.queryByRole("button", { name: /^Sort / })).not.toBeInTheDocument();
   });
 });

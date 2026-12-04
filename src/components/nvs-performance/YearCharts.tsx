@@ -11,6 +11,7 @@
 // from screen readers). Every figure comes from the rules module
 // (`yearChartMonths`, `yearChartComparison`, `yearChartGist`); this component
 // only formats.
+import { Fragment, type ReactElement } from "react";
 import { Line } from "recharts";
 
 import ChartDrawing from "@/components/nvs-performance/ChartDrawing";
@@ -50,13 +51,112 @@ const CHARTS: ChartSpec[] = [
 ];
 
 const LINE = "var(--color-accent)";
-const GROUP_LINE = "var(--color-text-secondary)";
 
-/** How each group is drawn and named: All JNVs dashed, JNVs in our region dotted (PF-F3). */
-const GROUPS: Record<YearChartComparison["key"], { label: string; short: string; style: string; dash: string }> = {
-  allJnvs: { label: "All JNVs", short: "All JNVs", style: "Dashed", dash: "6 4" },
-  region: { label: "JNVs in our region", short: "Region", style: "Dotted", dash: "2 3" },
+/**
+ * How each comparison group is drawn and named (PF-F3):
+ * - All JNVs: charcoal dashed line + filled square marker
+ * - JNVs in our region: green dotted line + hollow diamond marker
+ * Distinct colors AND distinct marker shapes keep single-point series (and
+ * overlapping points) unmistakable from each other and from the School's solid
+ * red circle.
+ */
+const GROUPS: Record<
+  YearChartComparison["key"],
+  { label: string; short: string; style: string; dash: string; color: string; strokeWidth: number }
+> = {
+  allJnvs: {
+    label: "All JNVs",
+    short: "All JNVs",
+    style: "Dashed",
+    dash: "6 4",
+    color: "var(--color-text-primary)",
+    strokeWidth: 1.5,
+  },
+  region: {
+    label: "JNVs in our region",
+    short: "Region",
+    style: "Dotted",
+    dash: "2 3",
+    color: "var(--color-success)",
+    strokeWidth: 1.75,
+  },
 };
+
+interface DotProps {
+  cx?: number;
+  cy?: number;
+  value?: number | null;
+  index?: number;
+}
+
+function hasCoordinates(props: DotProps): props is { cx: number; cy: number; value: number; index?: number } {
+  return props.value != null && Number.isFinite(props.cx) && Number.isFinite(props.cy);
+}
+
+function allJnvsDot(props: DotProps) {
+  const key = `allJnvs-${props.index ?? 0}`;
+  if (!hasCoordinates(props)) return <g key={key} />;
+  const half = 3;
+  return (
+    <rect
+      key={key}
+      data-series="allJnvs"
+      data-marker="square"
+      x={props.cx - half}
+      y={props.cy - half}
+      width={half * 2}
+      height={half * 2}
+      fill={GROUPS.allJnvs.color}
+      stroke={GROUPS.allJnvs.color}
+      strokeWidth={1}
+    />
+  );
+}
+
+function regionDot(props: DotProps) {
+  const key = `region-${props.index ?? 0}`;
+  if (!hasCoordinates(props)) return <g key={key} />;
+  const r = 5;
+  const points = `${props.cx},${props.cy - r} ${props.cx + r},${props.cy} ${props.cx},${props.cy + r} ${props.cx - r},${props.cy}`;
+  return (
+    <polygon
+      key={key}
+      data-series="region"
+      data-marker="diamond"
+      points={points}
+      fill="none"
+      stroke={GROUPS.region.color}
+      strokeWidth={2}
+    />
+  );
+}
+
+const COMPARISON_DOT: Record<YearChartComparison["key"], (props: DotProps) => ReactElement> = {
+  allJnvs: allJnvsDot,
+  region: regionDot,
+};
+
+function LegendSwatch({ series }: { series: "school" | YearChartComparison["key"] }) {
+  if (series === "school") {
+    return (
+      <svg aria-hidden="true" data-legend-swatch="school" width="22" height="12" viewBox="0 0 22 12" className="shrink-0">
+        <line x1="1" y1="6" x2="21" y2="6" stroke={LINE} strokeWidth="2" />
+        <circle cx="11" cy="6" r="3" fill={LINE} />
+      </svg>
+    );
+  }
+  const group = GROUPS[series];
+  return (
+    <svg aria-hidden="true" data-legend-swatch={series} width="22" height="12" viewBox="0 0 22 12" className="shrink-0">
+      <line x1="1" y1="6" x2="21" y2="6" stroke={group.color} strokeWidth={group.strokeWidth} strokeDasharray={group.dash} />
+      {series === "allJnvs" ? (
+        <rect x="8" y="3" width="6" height="6" fill={group.color} />
+      ) : (
+        <polygon points="11,1.5 15.5,6 11,10.5 6.5,6" fill="var(--color-bg-card)" stroke={group.color} strokeWidth="1.75" />
+      )}
+    </svg>
+  );
+}
 
 /** A figure, or null when the month has no point or the figure is unknown. */
 function figureOf(spec: ChartSpec, point: NvsYearChartMonth["point"] | NvsYearChartGroupMonth["point"] | undefined): number | null {
@@ -98,10 +198,10 @@ function YearChart({
               key={comparison.key}
               dataKey={comparison.key}
               className={`nvs-line-${comparison.key}`}
-              stroke={GROUP_LINE}
-              strokeWidth={1.5}
+              stroke={GROUPS[comparison.key].color}
+              strokeWidth={GROUPS[comparison.key].strokeWidth}
               strokeDasharray={GROUPS[comparison.key].dash}
-              dot={{ r: 3, fill: GROUP_LINE, stroke: GROUP_LINE }}
+              dot={COMPARISON_DOT[comparison.key]}
               isAnimationActive={false}
             />
           ))}
@@ -135,9 +235,25 @@ function YearChart({
           })}
         </ol>
         {comparisons.length > 0 && (
-          <div className="space-y-0.5 text-xs text-text-secondary">
+          <div className="space-y-1 text-xs text-text-secondary">
             {available.length > 0 && (
-              <p>{available.map((comparison) => `${GROUPS[comparison.key].style}: ${GROUPS[comparison.key].label}`).join(" · ")}</p>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="inline-flex items-center gap-1">
+                  <LegendSwatch series="school" />
+                  <span>This school</span>
+                </span>
+                <p className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                  {available.map((comparison, index) => (
+                    <Fragment key={comparison.key}>
+                      {index > 0 && <span aria-hidden="true"> · </span>}
+                      <span className="inline-flex items-center gap-1">
+                        <LegendSwatch series={comparison.key} />
+                        <span>{`${GROUPS[comparison.key].style}: ${GROUPS[comparison.key].label}`}</span>
+                      </span>
+                    </Fragment>
+                  ))}
+                </p>
+              </div>
             )}
             {comparisons.map((comparison) => {
               const text =

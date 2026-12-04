@@ -111,14 +111,50 @@ describe("YearCharts with Compare (PF-F3)", () => {
     expect(within(time).getByText("At or above the region average in 1 of 1 month")).toBeVisible();
   });
 
-  it("draws All JNVs dashed and JNVs in our region dotted, and names them", () => {
+  it("draws All JNVs dashed with square markers and JNVs in our region dotted with hollow diamond markers, with matching legend swatches", () => {
     render(<YearCharts months={MONTHS} comparisons={[ALL_JNVS, REGION]} />);
 
     const chart = screen.getByRole("region", { name: "Accuracy" });
     const drawing = chart.querySelector("[data-chart-drawing]")!;
     expect(drawing.querySelector('.nvs-line-allJnvs path[stroke-dasharray="6 4"]')).not.toBeNull();
     expect(drawing.querySelector('.nvs-line-region path[stroke-dasharray="2 3"]')).not.toBeNull();
-    expect(within(chart).getByText("Dashed: All JNVs · Dotted: JNVs in our region")).toBeVisible();
+
+    // Distinct marker shapes even when Region has only a single data point (September).
+    const allJnvSquares = drawing.querySelectorAll('rect[data-series="allJnvs"][data-marker="square"]');
+    const regionDiamonds = drawing.querySelectorAll('polygon[data-series="region"][data-marker="diamond"]');
+    expect(allJnvSquares).toHaveLength(2);
+    expect(regionDiamonds).toHaveLength(1);
+    expect(regionDiamonds[0]).toHaveAttribute("fill", "none");
+    expect(allJnvSquares[0].getAttribute("fill")).not.toBe(regionDiamonds[0].getAttribute("stroke"));
+
+    // Legend shows mini SVG swatches matching each series alongside the labels.
+    expect(within(chart).getByText("This school")).toBeVisible();
+    expect(within(chart).getByText("Dashed: All JNVs")).toBeVisible();
+    expect(within(chart).getByText("Dotted: JNVs in our region")).toBeVisible();
+    expect(chart.querySelector('[data-legend-swatch="school"] circle')).not.toBeNull();
+    expect(chart.querySelector('[data-legend-swatch="allJnvs"] rect')).not.toBeNull();
+    expect(chart.querySelector('[data-legend-swatch="region"] polygon')).not.toBeNull();
+  });
+
+  it("keeps single-point All JNVs and Region comparisons visually distinct even at the same value", () => {
+    const singleMonth: NvsYearChartMonth[] = [
+      { month: "2026-09", point: { score: 0.5, accuracy: 0.5, attemptRate: 0.5, timeSpent: 3600 }, papersHeld: 1 },
+    ];
+    const singlePoint = { score: 0.5, accuracy: 0.5, attemptRate: 0.5, timeSpent: 3600 };
+    render(
+      <YearCharts
+        months={singleMonth}
+        comparisons={[
+          { key: "allJnvs", scope: "all", months: [{ month: "2026-09", point: singlePoint }] },
+          { key: "region", scope: "region", months: [{ month: "2026-09", point: singlePoint }] },
+        ]}
+      />,
+    );
+
+    const chart = screen.getByRole("region", { name: "Average score" });
+    const drawing = chart.querySelector("[data-chart-drawing]")!;
+    expect(drawing.querySelectorAll('rect[data-series="allJnvs"][data-marker="square"]')).toHaveLength(1);
+    expect(drawing.querySelectorAll('polygon[data-series="region"][data-marker="diamond"]')).toHaveLength(1);
   });
 
   it("says Comparison not available yet when the group's figures could not be read", () => {

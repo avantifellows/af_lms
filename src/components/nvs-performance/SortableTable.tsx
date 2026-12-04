@@ -7,41 +7,54 @@
 // above it. Below `sm` the same rows, in the same order, are a list of cards,
 // so the table never scrolls sideways. A table can open a row in place: rows
 // it gives after a row sit under it and never change the order.
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useId, useState, type ReactNode } from "react";
 
-import { Card } from "@/components/ui";
+import { Button, Card, Select } from "@/components/ui";
+
+export type SortDirection = "ascending" | "descending";
 
 export interface SortableColumn<Row> {
   key: string;
   header: string;
   /** What the column sorts on; null sorts last both ways. A column without one (an action) doesn't sort. */
   sortValue?: (row: Row) => number | string | null;
+  /** First-click direction: defaults to "descending" for numbers and "ascending" for text. */
+  defaultDirection?: SortDirection;
   cell: (row: Row) => ReactNode;
   /** The column that names the row (`<th scope="row">`). */
   rowHeader?: boolean;
   className?: string;
 }
 
-type Direction = "descending" | "ascending";
 export interface SortState {
   key: string;
-  direction: Direction;
+  direction: SortDirection;
 }
 
-/** Compares two values for a direction; nulls last either way. */
-function compare(a: number | string | null, b: number | string | null, direction: Direction): number {
+/** Compares two values in ascending (low → high / A → Z) or descending (high → low / Z → A) order; nulls last either way. */
+function compare(a: number | string | null, b: number | string | null, direction: SortDirection): number {
   if (a == null || b == null) return a == null ? (b == null ? 0 : 1) : -1;
-  // Numbers high → low first; text A → Z first.
-  const firstWay =
-    typeof a === "number" && typeof b === "number" ? b - a : String(a).localeCompare(String(b));
-  return direction === "descending" ? firstWay : -firstWay;
+  const asc = typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b));
+  return direction === "ascending" ? asc : -asc;
+}
+
+/** First-click direction for a column: explicit override, else text → ascending (A → Z), numbers → descending (high → low). */
+function defaultDirectionFor<Row>(column: SortableColumn<Row>, rows?: readonly Row[]): SortDirection {
+  if (column.defaultDirection) return column.defaultDirection;
+  if (rows && column.sortValue) {
+    for (const row of rows) {
+      const value = column.sortValue(row);
+      if (value != null) return typeof value === "string" ? "ascending" : "descending";
+    }
+  }
+  return "descending";
 }
 
 /** The rows in the chosen order; a grouped table sorts inside each group (groups keep their order). */
 function sortRows<Row>(
   rows: Row[],
   column: SortableColumn<Row> | undefined,
-  direction: Direction,
+  direction: SortDirection,
   groupOf?: (row: Row) => string,
 ): Row[] {
   const sortValue = column?.sortValue;
@@ -82,15 +95,16 @@ export function HowToRead({ children }: { children: ReactNode }) {
   );
 }
 
-/** A table's sort: none until a header is clicked; the first click high → low, the second low → high. */
+/** A table's sort: none until a header is clicked; numbers high → low first, text A → Z first. */
 export function useTableSort() {
   const [sort, setSort] = useState<SortState | null>(null);
-  const onSort = (key: string) =>
-    setSort((current) =>
-      current?.key === key && current.direction === "descending"
-        ? { key, direction: "ascending" }
-        : { key, direction: "descending" },
-    );
+  const onSort = (key: string, defaultDirection: SortDirection = "descending") =>
+    setSort((current) => {
+      if (!key) return null;
+      return current?.key === key
+        ? { key, direction: current.direction === "descending" ? "ascending" : "descending" }
+        : { key, direction: defaultDirection };
+    });
   return { sort, onSort };
 }
 
@@ -100,8 +114,19 @@ export function sortedBy<Row>(rows: Row[], columns: SortableColumn<Row>[], sort:
 }
 
 /** A column header: a sort button with its arrow, or, for an action column, a hidden name. */
-export function SortHeader<Row>({ column, sort, onSort }: { column: SortableColumn<Row>; sort: SortState | null; onSort: (key: string) => void }) {
+export function SortHeader<Row>({
+  column,
+  sort,
+  onSort,
+  defaultDirection,
+}: {
+  column: SortableColumn<Row>;
+  sort: SortState | null;
+  onSort: (key: string, defaultDirection?: SortDirection) => void;
+  defaultDirection?: SortDirection;
+}) {
   const direction = sort?.key === column.key ? sort.direction : undefined;
+  const initialDirection = defaultDirection ?? column.defaultDirection ?? "descending";
   if (!column.sortValue) {
     return (
       <th scope="col" className="py-2 pr-3 align-bottom font-medium">
@@ -113,7 +138,7 @@ export function SortHeader<Row>({ column, sort, onSort }: { column: SortableColu
     <th scope="col" aria-sort={direction ?? "none"} className="py-2 pr-3 align-bottom font-medium">
       <button
         type="button"
-        onClick={() => onSort(column.key)}
+        onClick={() => onSort(column.key, initialDirection)}
         className="inline-flex items-end gap-1 text-left uppercase tracking-wide hover:text-text-primary"
       >
         {column.header}
@@ -122,6 +147,79 @@ export function SortHeader<Row>({ column, sort, onSort }: { column: SortableColu
         </span>
       </button>
     </th>
+  );
+}
+
+function directionLabel(direction: SortDirection, isText: boolean): string {
+  if (isText) return direction === "ascending" ? "A → Z" : "Z → A";
+  return direction === "descending" ? "High → Low" : "Low → High";
+}
+
+/** Compact mobile sort bar (below `sm`) sharing the table's sort state. */
+export function MobileSortControl<Row>({
+  label,
+  columns,
+  rows,
+  sort,
+  onSort,
+}: {
+  label: string;
+  columns: SortableColumn<Row>[];
+  rows: readonly Row[];
+  sort: SortState | null;
+  onSort: (key: string, defaultDirection?: SortDirection) => void;
+}) {
+  const selectId = useId();
+  const sortable = columns.filter((column) => column.sortValue);
+  if (sortable.length === 0) return null;
+  const activeColumn = sortable.find((column) => column.key === sort?.key);
+  const activeDefault = activeColumn ? defaultDirectionFor(activeColumn, rows) : "descending";
+  const isText = activeDefault === "ascending";
+
+  const handleSelectChange = (key: string) => {
+    if (!key) {
+      onSort("");
+      return;
+    }
+    const column = sortable.find((entry) => entry.key === key);
+    if (!column || sort?.key === key) return;
+    onSort(key, defaultDirectionFor(column, rows));
+  };
+
+  return (
+    <div className="flex items-end gap-2 sm:hidden">
+      <div className="min-w-0 flex-1 space-y-1">
+        <label htmlFor={selectId} className="block text-xs font-medium text-text-secondary">
+          Sort by
+        </label>
+        <Select
+          id={selectId}
+          aria-label={`Sort ${label} by`}
+          value={sort?.key ?? ""}
+          onChange={(event) => handleSelectChange(event.target.value)}
+        >
+          <option value="">Default order</option>
+          {sortable.map((column) => (
+            <option key={column.key} value={column.key}>
+              {column.header}
+            </option>
+          ))}
+        </Select>
+      </div>
+      {sort && activeColumn && (
+        <Button
+          type="button"
+          variant="secondary"
+          size="md"
+          aria-label={`Sort ${activeColumn.header} ${sort.direction === "descending" ? "ascending" : "descending"}`}
+          onClick={() => onSort(sort.key, activeDefault)}
+          className="shrink-0 whitespace-nowrap"
+        >
+          <span aria-hidden="true">{sort.direction === "descending" ? "↓" : "↑"}</span>
+          <span>{directionLabel(sort.direction, isText)}</span>
+        </Button>
+      )}
+    </div>
   );
 }
 
@@ -152,7 +250,7 @@ export default function SortableTable<Row>({
   rowMessage?: (row: Row) => string | null;
   /** The sort, when the caller keeps it (`useTableSort`), such as to save the rows in the order shown. */
   sort?: SortState | null;
-  onSort?: (key: string) => void;
+  onSort?: (key: string, defaultDirection?: SortDirection) => void;
   /** Table rows shown under a row (an opened row's parts); they don't sort. */
   afterRow?: (row: Row) => ReactNode;
   /** Extra classes for a table row, such as a highlight (a card marks it in its own content). */
@@ -180,6 +278,8 @@ export default function SortableTable<Row>({
     <div className="space-y-3">
       <HowToRead>{howToRead}</HowToRead>
 
+      <MobileSortControl label={label} columns={columns} rows={rows} sort={sort} onSort={onSort} />
+
       <ul aria-label={label} className="space-y-2 sm:hidden">
         {sorted.map((row) => (
           <li key={rowKey(row)}>
@@ -195,7 +295,13 @@ export default function SortableTable<Row>({
           <thead>
             <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-text-muted">
               {columns.map((column) => (
-                <SortHeader key={column.key} column={column} sort={sort} onSort={onSort} />
+                <SortHeader
+                  key={column.key}
+                  column={column}
+                  sort={sort}
+                  onSort={onSort}
+                  defaultDirection={defaultDirectionFor(column, rows)}
+                />
               ))}
             </tr>
           </thead>

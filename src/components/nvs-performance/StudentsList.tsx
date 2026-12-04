@@ -16,19 +16,15 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 
 import {
-  examField,
   FilteredLine,
-  FilterRow,
-  paperField,
-  searchField,
   StudentNameCell,
-  stillOffered,
   Toggle,
   toggled,
   ViewButtons,
 } from "@/components/nvs-performance/ListControls";
 import SheetsDownload from "@/components/nvs-performance/SheetsDownload";
 import SortableTable, { AccuracyHelp, SortHelp, sortedBy, useTableSort, type SortableColumn } from "@/components/nvs-performance/SortableTable";
+import StudentFilterBar, { clampStudentFilters } from "@/components/nvs-performance/StudentFilterBar";
 import { Badge, Card } from "@/components/ui";
 import {
   durationText,
@@ -107,12 +103,12 @@ function columnsFor(placement: StudentsListPlacement, studentCell: (row: NvsStud
   const where: SortableColumn<NvsStudentRow>[] =
     placement === "school"
       ? [
-          { key: "gradeExam", header: "Grade · Exam", sortValue: studentGradeExamText, cell: studentGradeExamText, className: "font-sans" },
-          { key: "paper", header: "Paper", sortValue: (row) => row.paperLabel, cell: (row) => row.paperLabel ?? "—", className: "font-sans" },
+          { key: "gradeExam", header: "Grade · Exam", defaultDirection: "ascending", sortValue: studentGradeExamText, cell: studentGradeExamText, className: "font-sans" },
+          { key: "paper", header: "Paper", defaultDirection: "ascending", sortValue: (row) => row.paperLabel, cell: (row) => row.paperLabel ?? "—", className: "font-sans" },
         ]
-      : [{ key: "exam", header: "Exam", sortValue: studentExamText, cell: studentExamText, className: "font-sans" }];
+      : [{ key: "exam", header: "Exam", defaultDirection: "ascending", sortValue: studentExamText, cell: studentExamText, className: "font-sans" }];
   return [
-    { key: "student", header: "Student", rowHeader: true, sortValue: (row) => row.name, cell: studentCell },
+    { key: "student", header: "Student", rowHeader: true, defaultDirection: "ascending", sortValue: (row) => row.name, cell: studentCell },
     ...where,
     { key: "marks", header: "Marks", sortValue: (row) => row.marks, cell: FIGURE_CELLS.marks, className: "whitespace-nowrap" },
     { key: "score", header: "Score", sortValue: (row) => row.score, cell: FIGURE_CELLS.score },
@@ -120,7 +116,7 @@ function columnsFor(placement: StudentsListPlacement, studentCell: (row: NvsStud
     { key: "accuracy", header: "Accuracy", sortValue: (row) => row.accuracy, cell: FIGURE_CELLS.accuracy },
     { key: "attemptRate", header: "Attempt rate", sortValue: (row) => row.attemptRate, cell: FIGURE_CELLS.attemptRate },
     { key: "time", header: "Time spent", sortValue: (row) => row.timeSpent, cell: (row) => <TimeSpent row={row} />, className: "whitespace-nowrap" },
-    { key: "notes", header: "Notes", sortValue: (row) => studentNotes(row).join(", ") || null, cell: (row) => <Notes row={row} /> },
+    { key: "notes", header: "Notes", defaultDirection: "ascending", sortValue: (row) => studentNotes(row).join(", ") || null, cell: (row) => <Notes row={row} /> },
   ];
 }
 
@@ -161,37 +157,6 @@ function StudentCard({ row, columns, opened }: { row: NvsStudentRow; columns: So
       {opened}
     </>
   );
-}
-
-function Filters({
-  rows,
-  filters,
-  onChange,
-}: {
-  rows: NvsStudentRow[];
-  filters: NvsStudentFilters;
-  onChange: (filters: NvsStudentFilters) => void;
-}) {
-  const options = studentFilterOptions(rows);
-  return (
-    <FilterRow
-      fields={[
-        examField(filters.exam, options.exams, (exam) => onChange({ ...filters, exam: exam as NvsStudentFilters["exam"] })),
-        paperField(filters.paperKey, options.papers, (paperKey) => onChange({ ...filters, paperKey })),
-        searchField(filters.search, (search) => onChange({ ...filters, search })),
-      ]}
-    />
-  );
-}
-
-/** A filter whose choice is no longer in the list (after a Grade change) is off. */
-function effectiveFilters(rows: NvsStudentRow[], filters: NvsStudentFilters): NvsStudentFilters {
-  const options = studentFilterOptions(rows);
-  return {
-    exam: stillOffered(filters.exam, options.exams),
-    paperKey: stillOffered(filters.paperKey, options.papers.map((paper) => paper.key)),
-    search: filters.search,
-  };
 }
 
 /**
@@ -346,7 +311,15 @@ export default function StudentsList({
 }) {
   const [tab, setTab] = useState<NvsStudentTab>("struggled");
   const [chosen, setChosen] = useState<NvsStudentFilters>(NO_STUDENT_FILTERS);
-  const filters = placement === "school" ? effectiveFilters(rows, chosen) : NO_STUDENT_FILTERS;
+  const filterOptions = placement === "school" ? studentFilterOptions(rows) : { exams: [], papers: [] };
+  const clamped = clampStudentFilters(
+    { exam: chosen.exam, paper: chosen.paperKey, search: chosen.search },
+    filterOptions,
+  );
+  const filters: NvsStudentFilters =
+    placement === "school"
+      ? { exam: clamped.exam, paperKey: clamped.paper, search: clamped.search }
+      : NO_STUDENT_FILTERS;
   const filtered = hasStudentFilters(filters);
   const counts = studentTabCounts(rows);
   const shown = studentsInTab(filterStudentRows(rows, filters), tab);
@@ -361,7 +334,15 @@ export default function StudentsList({
 
       {placement === "school" && (
         <>
-          <Filters rows={rows} filters={filters} onChange={setChosen} />
+          <StudentFilterBar
+            options={filterOptions}
+            exam={filters.exam}
+            paper={filters.paperKey}
+            search={filters.search}
+            onExamChange={(exam) => setChosen({ ...filters, exam: exam as NvsStudentFilters["exam"] })}
+            onPaperChange={(paperKey) => setChosen({ ...filters, paperKey })}
+            onSearchChange={(search) => setChosen({ ...filters, search })}
+          />
           {filtered && <FilteredLine shown={shown.length} total={counts[tab]} onClear={() => setChosen(NO_STUDENT_FILTERS)} />}
         </>
       )}

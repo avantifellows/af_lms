@@ -248,9 +248,9 @@ function AcademicMentorshipGroupedOverview({
             {group.mappings.map((mapping) => (
               <div
                 key={mapping.id}
-                className="grid gap-2 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
+                className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
               >
-                <div>
+                <div className="min-w-0">
                   <div className="font-medium text-text-primary">{mapping.mentee.name}</div>
                   <div className="mt-1 text-sm text-text-muted">
                     {mapping.mentee.grade === null
@@ -259,7 +259,7 @@ function AcademicMentorshipGroupedOverview({
                   </div>
                 </div>
                 {mapping.mentee.studentId ? (
-                  <span className="font-mono text-xs text-text-muted">
+                  <span className="shrink-0 font-mono text-xs text-text-muted">
                     {mapping.mentee.studentId}
                   </span>
                 ) : null}
@@ -858,13 +858,23 @@ function inNonNvsProgram(s: RosterStudent): boolean {
   return ids.some((id) => id != null && Number(id) !== PMU_PROGRAM_ID);
 }
 
-// NVS Performance view audience: NVS Schools only (#553). The same rule as the
-// Test Attendance tab: a School page (never a Centre page) of a JNV School
-// whose roster has at least one Student on the Test Attendance list, for a
-// viewer with `nvs_performance` view. Decided from the roster already loaded
-// here — no extra query. PMU roles get the NVS view as the whole Performance
-// tab; an Admin gets it as the "JNV NVS" program tab (the whole tab when the
-// School has no other program). A viewer without `nvs_performance` (teachers,
+function shouldShowNvsPerformance(
+  scope: RosterScope,
+  canViewNvs: boolean,
+  isPmu: boolean,
+  roster: RosterStudent[],
+): boolean {
+  if (!canViewNvs || scope.kind !== "school" || scope.school.af_school_category !== "JNV") return false;
+  return isPmu || roster.some(isTestAttendanceStudent);
+}
+
+// NVS Performance view audience: NVS Schools only (#553). On a JNV School
+// page (never a Centre page), PMU roles always get the NVS view as the whole
+// Performance tab (even before any Student is on the Test Attendance list — it
+// handles empty/no-tests states cleanly). An Admin gets it as the "JNV NVS"
+// program tab once the roster has at least one Student on the Test Attendance
+// list (the whole tab without waiting on the old grades route when the roster
+// has only NVS Students). A viewer without `nvs_performance` (teachers,
 // Program Managers, program admins) gets no Performance tab (null) on a School
 // page whose roster has only NVS Students; elsewhere they keep the old tab,
 // whose program list no longer offers JNV NVS to them.
@@ -878,14 +888,18 @@ function performanceContent(
 ): ReactNode {
   const nvsOnlyRoster = roster.some(isNvsStudent) && !roster.some(inNonNvsProgram);
   if (!canViewNvs && scope.kind === "school" && nvsOnlyRoster) return null;
-  const showNvs =
-    canViewNvs &&
-    scope.kind === "school" &&
-    scope.school.af_school_category === "JNV" &&
-    roster.some(isTestAttendanceStudent);
-  const nvsView = showNvs ? <NvsPerformanceTab schoolUdise={schoolUdise} schoolCode={scope.school.code} schoolName={scope.school.name} /> : undefined;
+  const nvsView = shouldShowNvsPerformance(scope, canViewNvs, isPmu, roster) ? (
+    <NvsPerformanceTab schoolUdise={schoolUdise} schoolCode={scope.school.code} schoolName={scope.school.name} />
+  ) : undefined;
   if (nvsView && isPmu) return nvsView;
-  return <PerformanceTab schoolUdise={schoolUdise} lockedProgram={lockedProgram} nvsView={nvsView} />;
+  return (
+    <PerformanceTab
+      schoolUdise={schoolUdise}
+      lockedProgram={lockedProgram}
+      nvsView={nvsView}
+      nvsOnly={nvsOnlyRoster}
+    />
+  );
 }
 
 async function fetchRosterData(scope: RosterScope) {

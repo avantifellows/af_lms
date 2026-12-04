@@ -210,4 +210,61 @@ describe("PaperBreakdown", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't download this list. Please try again.");
   });
+
+  it("sets aria-sort ascending on first click of Subject / chapter (A → Z) and descending on second click (Z → A)", async () => {
+    renderJee();
+    const nameHeader = within(table()).getByRole("columnheader", { name: /Subject \/ chapter/ });
+
+    await userEvent.click(within(nameHeader).getByRole("button"));
+    expect(nameHeader).toHaveAttribute("aria-sort", "ascending");
+    expect(nameHeader).toHaveTextContent("↑");
+
+    await userEvent.click(within(nameHeader).getByRole("button"));
+    expect(nameHeader).toHaveAttribute("aria-sort", "descending");
+    expect(nameHeader).toHaveTextContent("↓");
+  });
+
+  it("renders a stacked mobile card layout with mobile sorting, expandable chapters and inline questions", async () => {
+    renderJee();
+    const list = screen.getByRole("list", { name: "Subjects, chapters and questions" });
+
+    // Mobile cards mark 19% red and 20% not red, and show JEE priority.
+    const opticsButton = within(list).getByRole("button", { name: /Optics/ });
+    const opticsCard = opticsButton.closest("li")!;
+    expect(within(opticsCard).getByText("19%")).toHaveClass("text-danger");
+    expect(within(opticsCard).getByText("High")).toBeInTheDocument();
+
+    const wavesCard = within(list).getByRole("button", { name: /Waves/ }).closest("li")!;
+    expect(within(wavesCard).getByText("20%")).not.toHaveClass("text-danger");
+
+    // Expand Optics in the mobile layout and verify inline questions list (most incorrect first).
+    expect(opticsButton).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(opticsButton);
+    expect(opticsButton).toHaveAttribute("aria-expanded", "true");
+    const mobileQuestions = within(opticsCard).getByRole("list", { name: "Questions · Optics" });
+    expect(within(mobileQuestions).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      expect.stringMatching(/^Q8/),
+      expect.stringMatching(/^Q7/),
+    ]);
+
+    // Mobile sort control reorders subjects & chapters A → Z.
+    const mobileSort = screen.getByRole("combobox", { name: "Sort Subjects, chapters and questions by" });
+    await userEvent.selectOptions(mobileSort, "name");
+    const topSubjects = Array.from(list.children).map((item) => within(item as HTMLElement).getAllByRole("button")[0].textContent);
+    expect(topSubjects).toEqual(["▾Chemistry", "▾Physics"]);
+  });
+
+  it("renders mobile questions directly under subjects on a chapter-free paper with spaced subject names", () => {
+    const detail: NvsMonthResponse = {
+      month: "2026-11",
+      chapters: [],
+      questions: [question(CLAT.key, "QuantitativeAptitude", null, 1, 1)],
+    };
+    render(<PaperBreakdown breakdown={paperBreakdown({ papers: [CLAT], results: [] }, detail, CLAT.key)} onDownload={async () => {}} />);
+
+    const list = screen.getByRole("list", { name: "Subjects, chapters and questions" });
+    expect(within(list).getByRole("button", { name: /Quantitative Aptitude/ })).toHaveAttribute("aria-expanded", "true");
+    const questions = within(list).getByRole("list", { name: "Questions · Quantitative Aptitude" });
+    expect(within(questions).getByText("Q1")).toBeInTheDocument();
+  });
 });

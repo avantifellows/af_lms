@@ -550,13 +550,54 @@ test.describe("NVS Performance tab", () => {
   });
 
   test("an Admin at a School with other programs keeps the program tabs, and JNV NVS shows the NVS view", async ({ adminPage }) => {
-    await answerNvsPerformance(adminPage);
-    await answerPrograms(adminPage, ["JNV CoE"]);
-    await openPerformance(adminPage);
+    // Seed a non-NVS (JNV CoE) student so 14042 is genuinely a mixed-program School
+    // (`nvsOnlyRoster` is false) and the Admin sees the program tabs.
+    const coeEmail = "e2e-nvs-perf-coe@test.local";
+    const schoolRes = await pool.query<{ id: number }>(`SELECT id FROM school WHERE code = $1`, [SCHOOL]);
+    const schoolGroupRes = await pool.query<{ id: number }>(
+      `SELECT id FROM "group" WHERE type = 'school' AND child_id = $1 ORDER BY id LIMIT 1`,
+      [schoolRes.rows[0].id],
+    );
+    const gradeRes = await pool.query<{ id: number }>(`SELECT id FROM grade WHERE number = 11 LIMIT 1`);
+    const batchRes = await pool.query<{ id: number }>(`SELECT id FROM batch WHERE program_id = 1 ORDER BY id LIMIT 1`);
+    const userRes = await pool.query<{ id: number }>(
+      `INSERT INTO "user" (first_name, last_name, email, role, inserted_at, updated_at)
+       VALUES ('Coe', 'Student', $1, 'student', (NOW() AT TIME ZONE 'UTC'), (NOW() AT TIME ZONE 'UTC'))
+       RETURNING id`,
+      [coeEmail],
+    );
+    const coeUserId = Number(userRes.rows[0].id);
+    try {
+      await pool.query(
+        `INSERT INTO student (student_id, user_id, grade_id, status, stream, inserted_at, updated_at)
+         VALUES ('E2E-NVS-COE-1', $1, $2, 'active', 'Engineering', (NOW() AT TIME ZONE 'UTC'), (NOW() AT TIME ZONE 'UTC'))`,
+        [coeUserId, gradeRes.rows[0].id],
+      );
+      await pool.query(
+        `INSERT INTO group_user (group_id, user_id, inserted_at, updated_at)
+         VALUES ($1, $2, (NOW() AT TIME ZONE 'UTC'), (NOW() AT TIME ZONE 'UTC'))`,
+        [schoolGroupRes.rows[0].id, coeUserId],
+      );
+      await pool.query(
+        `INSERT INTO enrollment_record (user_id, group_id, group_type, academic_year, is_current, start_date, inserted_at, updated_at)
+         VALUES ($1, $2, 'grade', '2026-2027', true, DATE '2026-04-01', (NOW() AT TIME ZONE 'UTC'), (NOW() AT TIME ZONE 'UTC')),
+                ($1, $3, 'batch', '2026-2027', true, DATE '2026-04-01', (NOW() AT TIME ZONE 'UTC'), (NOW() AT TIME ZONE 'UTC'))`,
+        [coeUserId, gradeRes.rows[0].id, batchRes.rows[0].id],
+      );
 
-    await expect(adminPage.getByRole("button", { name: "JNV CoE" })).toBeVisible();
-    await adminPage.getByRole("button", { name: "JNV NVS" }).click();
-    await expect(adminPage.getByRole("region", { name: "Attempted" })).toContainText("3 of 5 enrolled");
+      await answerNvsPerformance(adminPage);
+      await answerPrograms(adminPage, ["JNV CoE"]);
+      await openPerformance(adminPage);
+
+      await expect(adminPage.getByRole("button", { name: "JNV CoE" })).toBeVisible();
+      await adminPage.getByRole("button", { name: "JNV NVS" }).click();
+      await expect(adminPage.getByRole("region", { name: "Attempted" })).toContainText("3 of 5 enrolled");
+    } finally {
+      await pool.query(`DELETE FROM enrollment_record WHERE user_id = $1`, [coeUserId]);
+      await pool.query(`DELETE FROM group_user WHERE user_id = $1`, [coeUserId]);
+      await pool.query(`DELETE FROM student WHERE user_id = $1`, [coeUserId]);
+      await pool.query(`DELETE FROM "user" WHERE id = $1`, [coeUserId]);
+    }
   });
 
   test("says No tests yet this year when nothing has results", async ({ page }) => {
@@ -930,8 +971,9 @@ test.describe("NVS Performance tab", () => {
 
     const student = table.getByRole("columnheader", { name: "Student", exact: true });
     await student.getByRole("button").click();
-    await student.getByRole("button").click();
     await expect(student).toHaveAttribute("aria-sort", "ascending");
+    await student.getByRole("button").click();
+    await expect(student).toHaveAttribute("aria-sort", "descending");
     // Z → A, and the absent students stay below, Z → A among themselves.
     expect(await studentRows(page)).toEqual([CHITRA, BALA, ASHA, ESHA, DEV]);
   });

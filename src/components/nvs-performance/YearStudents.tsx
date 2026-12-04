@@ -19,19 +19,15 @@
 import { Fragment, useId, useMemo, useState, type ReactNode } from "react";
 
 import {
-  examField,
   FilteredLine,
-  FilterRow,
-  paperField,
-  searchField,
   ShowAll,
   StudentNameCell,
-  stillOffered,
   toggled,
   ViewButtons,
 } from "@/components/nvs-performance/ListControls";
 import SheetsDownload from "@/components/nvs-performance/SheetsDownload";
 import SortableTable, { SortHelp, sortedBy, useTableSort, type SortableColumn } from "@/components/nvs-performance/SortableTable";
+import StudentFilterBar, { clampStudentFilters } from "@/components/nvs-performance/StudentFilterBar";
 import { Badge, Card } from "@/components/ui";
 import {
   directionText,
@@ -114,12 +110,13 @@ function columnsFor(
   onOpenReport: OpenStudentReport,
 ): SortableColumn<NvsYearStudentRow>[] {
   return [
-    { key: "student", header: "Student", rowHeader: true, sortValue: (row) => row.name, cell: studentCell },
-    { key: "gradeExam", header: "Grade · Exam", sortValue: studentGradeExamText, cell: studentGradeExamText, className: "font-sans" },
-    { key: "paper", header: "Paper", sortValue: (row) => row.seriesLabel, cell: (row) => row.seriesLabel, className: "font-sans" },
+    { key: "student", header: "Student", rowHeader: true, defaultDirection: "ascending", sortValue: (row) => row.name, cell: studentCell },
+    { key: "gradeExam", header: "Grade · Exam", defaultDirection: "ascending", sortValue: studentGradeExamText, cell: studentGradeExamText, className: "font-sans" },
+    { key: "paper", header: "Paper", defaultDirection: "ascending", sortValue: (row) => row.seriesLabel, cell: (row) => row.seriesLabel, className: "font-sans" },
     {
       key: "direction",
       header: "Direction",
+      defaultDirection: "ascending",
       sortValue: (row) => directionText(row.direction),
       cell: (row) => directionText(row.direction),
       className: "font-sans whitespace-nowrap",
@@ -316,37 +313,6 @@ function YearStudentsTable({
   );
 }
 
-function Filters({
-  rows,
-  filters,
-  onChange,
-}: {
-  rows: NvsYearStudentRow[];
-  filters: NvsYearStudentFilters;
-  onChange: (filters: NvsYearStudentFilters) => void;
-}) {
-  const options = yearStudentFilterOptions(rows);
-  return (
-    <FilterRow
-      fields={[
-        examField(filters.exam, options.exams, (exam) => onChange({ ...filters, exam: exam as NvsYearStudentFilters["exam"] })),
-        paperField(filters.seriesKey, options.papers, (seriesKey) => onChange({ ...filters, seriesKey })),
-        searchField(filters.search, (search) => onChange({ ...filters, search })),
-      ]}
-    />
-  );
-}
-
-/** A filter whose choice is no longer offered (after a Grade change) is off. */
-function effectiveFilters(rows: NvsYearStudentRow[], filters: NvsYearStudentFilters): NvsYearStudentFilters {
-  const options = yearStudentFilterOptions(rows);
-  return {
-    exam: stillOffered(filters.exam, options.exams),
-    seriesKey: stillOffered(filters.seriesKey, options.papers.map((option) => option.key)),
-    search: filters.search,
-  };
-}
-
 export default function YearStudents({
   data,
   grade,
@@ -362,7 +328,16 @@ export default function YearStudents({
   const [view, setView] = useState<NvsYearStudentView>("struggling");
   const [chosen, setChosen] = useState<NvsYearStudentFilters>(NO_YEAR_STUDENT_FILTERS);
   const { months, rows } = yearStudents(data, grade);
-  const filters = effectiveFilters(rows, chosen);
+  const filterOptions = yearStudentFilterOptions(rows);
+  const clamped = clampStudentFilters(
+    { exam: chosen.exam, paper: chosen.seriesKey, search: chosen.search },
+    filterOptions,
+  );
+  const filters: NvsYearStudentFilters = {
+    exam: clamped.exam,
+    seriesKey: clamped.paper,
+    search: clamped.search,
+  };
   const filtered = filters.exam !== "all" || filters.seriesKey !== "all" || filters.search.trim() !== "";
   const counts = yearStudentCounts(rows);
   const shown = yearStudentsShown(rows, view, filters);
@@ -379,7 +354,15 @@ export default function YearStudents({
         student&apos;s last 3 scores on the paper went down / up each time (and not all within 10 points of the first).
       </p>
 
-      <Filters rows={rows} filters={filters} onChange={setChosen} />
+      <StudentFilterBar
+        options={filterOptions}
+        exam={filters.exam}
+        paper={filters.seriesKey}
+        search={filters.search}
+        onExamChange={(exam) => setChosen({ ...filters, exam: exam as NvsYearStudentFilters["exam"] })}
+        onPaperChange={(seriesKey) => setChosen({ ...filters, seriesKey })}
+        onSearchChange={(search) => setChosen({ ...filters, search })}
+      />
       {filtered && <FilteredLine shown={shown.length} total={counts[view]} onClear={() => setChosen(NO_YEAR_STUDENT_FILTERS)} />}
 
       {shown.length === 0 ? (

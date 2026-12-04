@@ -20,6 +20,9 @@ interface Props {
   // the "JNV NVS" program tab renders this view (offered even before the
   // School has NVS results); with no other program it is the whole tab.
   nvsView?: ReactNode;
+  // When the School's roster has only NVS students, render `nvsView` directly
+  // without waiting on the legacy `/quiz-analytics/[udise]/grades` route.
+  nvsOnly?: boolean;
 }
 
 const NVS_PROGRAM = PROGRAM_ID_TO_LABEL[PMU_PROGRAM_ID];
@@ -57,7 +60,18 @@ function nvsProgramView({
 
 export type { TestCategory, FullTestView };
 
-export default function PerformanceTab({ schoolUdise, lockedProgram, nvsView }: Props) {
+export default function PerformanceTab({ schoolUdise, lockedProgram, nvsView, nvsOnly }: Props) {
+  if (nvsView && nvsOnly && !lockedProgram) return <>{nvsView}</>;
+  return (
+    <PerformanceTabWithGrades
+      schoolUdise={schoolUdise}
+      lockedProgram={lockedProgram}
+      nvsView={nvsView}
+    />
+  );
+}
+
+function PerformanceTabWithGrades({ schoolUdise, lockedProgram, nvsView }: Props) {
   // Held as one object rather than destructured: the tab reads two dozen of
   // these, and re-listing them here was literally a copy of the hook's return
   // shape — enough for the duplication check to flag the two as clones.

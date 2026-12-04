@@ -1103,15 +1103,13 @@ describe("SchoolPage (server component)", () => {
         expect(screen.queryByRole("button", { name: "Bulk Upload" })).not.toBeInTheDocument();
       });
 
-      it("locks the Performance tab to JNV NVS", async () => {
+      it("renders the NVS Performance tab directly instead of the legacy Performance tab", async () => {
         await setupPmuPage();
 
         await renderPage();
 
-        expect(screen.getByTestId("performance-tab")).toHaveAttribute(
-          "data-locked-program",
-          "JNV NVS",
-        );
+        expect(screen.getByTestId("nvs-performance-tab")).toBeInTheDocument();
+        expect(screen.queryByTestId("performance-tab")).not.toBeInTheDocument();
       });
 
       it("hides the tabs the matrix gives PMU roles no access to", async () => {

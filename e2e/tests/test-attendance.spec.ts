@@ -107,7 +107,8 @@ test.describe("Test Attendance tab", () => {
 
     await teacherPage.goto(`/school/${TEST_ATTENDANCE_SCHOOL_CODE}`);
     const teacherTabs = teacherPage.getByRole("tablist", { name: "School sections" });
-    await expect(teacherTabs.getByRole("tab", { name: "Performance" })).toBeVisible();
+    await expect(teacherTabs.getByRole("tab", { name: "Enrollment" })).toBeVisible();
+    await expect(teacherTabs.getByRole("tab", { name: "Performance" })).toHaveCount(0);
     await expect(teacherTabs.getByRole("tab", { name: "Test Attendance" })).toHaveCount(0);
   });
 

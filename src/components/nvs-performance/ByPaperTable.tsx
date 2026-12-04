@@ -59,7 +59,7 @@ export default function ByPaperTable({
   onOpen: (paperKey: string) => void;
 }) {
   const columns: SortableColumn<NvsByPaperRow>[] = [
-    { key: "paper", header: "Paper", rowHeader: true, sortValue: (row) => row.label, cell: (row) => row.label },
+    { key: "paper", header: "Paper", rowHeader: true, defaultDirection: "ascending", sortValue: (row) => row.label, cell: (row) => row.label },
     { key: "attempted", header: "Attempted", sortValue: (row) => valueOf(row, row.attempted), cell: (row) => row.attempted },
     { key: "score", header: "Avg score", sortValue: (row) => valueOf(row, row.score), cell: (row) => percentText(row.score) },
     { key: "accuracy", header: "Accuracy", sortValue: (row) => valueOf(row, row.accuracy), cell: (row) => percentText(row.accuracy) },
