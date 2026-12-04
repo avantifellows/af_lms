@@ -8,10 +8,8 @@ import {
   resolvePerformanceProgram,
   withPerformanceRead,
 } from "@/lib/performance-program";
-import {
-  refuseNvsMonthlyTestSession,
-  refuseOutsidePmuSession,
-} from "@/lib/performance-session-pin";
+import { refuseOutsidePmuSession } from "@/lib/performance-session-pin";
+import { refuseNvsCombinedReportSession } from "./nvs-session-guard";
 import {
   getSchoolRoster,
   filterActiveRosterStudents,
@@ -41,9 +39,10 @@ export const GET = withPerformanceRead(async ({ auth, url, hidesNvs: hideNvs }, 
     // A PMU caller may only list a JNV NVS test's jobs (and their links).
     const outside = await refuseOutsidePmuSession(auth.permission, udise, sessionId);
     if (outside) return outside;
-    // A caller who hides JNV NVS (#607) gets no NVS Monthly Test's reports:
-    // they cover the whole session, so they can't be filtered row by row.
-    const nvsSession = await refuseNvsMonthlyTestSession(hideNvs, sessionId);
+    // A caller who hides JNV NVS (#607) gets no reports for an NVS Monthly Test
+    // or any non-monthly session JNV NVS students sat at this School: combined
+    // reports cover the whole session, so they can't be filtered row by row.
+    const nvsSession = await refuseNvsCombinedReportSession(hideNvs, udise, sessionId);
     if (nvsSession) return nvsSession;
     const jobs = await listCombinedReportJobs(sessionId, auth.school.code);
     // The panel renders its button from this, so it needs the same verdict the
@@ -79,7 +78,7 @@ export const GET = withPerformanceRead(async ({ auth, url, hidesNvs: hideNvs }, 
 /**
  * Why this caller may not generate a report for this session, or null: a PMU
  * caller only for a JNV NVS test (ADR 0007), and a caller who hides JNV NVS
- * never for an NVS Monthly Test (#607).
+ * never for an NVS Monthly Test or any session with JNV NVS students (#607).
  */
 async function refuseGeneration(
   permission: Parameters<typeof refuseOutsidePmuSession>[0],
@@ -89,7 +88,7 @@ async function refuseGeneration(
 ): Promise<NextResponse | null> {
   return (
     (await refuseOutsidePmuSession(permission, udise, sessionId)) ??
-    (await refuseNvsMonthlyTestSession(hideNvs, sessionId))
+    (await refuseNvsCombinedReportSession(hideNvs, udise, sessionId))
   );
 }
 

@@ -2,6 +2,8 @@
 // the Paper Series rule and (later) the routes and components share.
 // Dependency-free and client-safe.
 
+import type { ExamPreparingFor } from "@/types/test-attendance";
+
 /**
  * One `session` row of an NVS Monthly Test Paper, as the server reader
  * (`readNvsPapers()` in `src/lib/test-set-list.ts`) returns it.
@@ -26,8 +28,6 @@ export interface NvsPaperSession {
   opensAt: string | null;
   /** Closing time (UTC ISO), or null when missing or unreadable. */
   closesAt: string | null;
-  /** The CMS test the session was made from, or null when not recorded. */
-  cmsTestId: string | null;
 }
 
 /** One session inside a Paper. */
@@ -37,7 +37,8 @@ export interface PaperSession {
   /** `session.session_id`: the key the combined student reports routes take; null when not recorded. */
   sessionKey: string | null;
   name: string;
-  cmsTestId: string | null;
+  /** Deprecated: unused at runtime; kept optional for existing test fixtures. */
+  cmsTestId?: string | null;
 }
 
 /**
@@ -60,22 +61,6 @@ export interface Paper {
   closesAt: string | null;
 }
 
-/** The same Paper across Monthly Tests: one grade and one label. */
-export interface PaperSeries {
-  key: string;
-  grade: number;
-  /** The label, such as "JEE"; for a name that is not read, the name itself. */
-  label: string;
-  /** Its Papers, oldest month first. */
-  papers: Paper[];
-}
-
-/** The year's Papers (oldest month first) and Paper Series. */
-export interface PaperCatalogue {
-  papers: Paper[];
-  series: PaperSeries[];
-}
-
 /**
  * Whether a Paper's results can be read: `results` (students at this School
  * opened it), `no_attempts` (results exist elsewhere and nobody here opened
@@ -91,8 +76,8 @@ export interface NvsPerformancePaper extends Paper {
   status: NvsPaperStatus;
 }
 
-/** The five Exam Preparing For values (the Test Attendance normaliser's). */
-export type NvsExamPreparingFor = "Engineering" | "Medical" | "CLAT" | "CA" | "NDA";
+/** The five Exam Preparing For values (re-exported from Test Attendance). */
+export type NvsExamPreparingFor = ExamPreparingFor;
 
 /** A student the tab can show. Nothing else about the student is sent. */
 export interface NvsPerformanceStudent {

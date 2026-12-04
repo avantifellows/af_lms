@@ -21,6 +21,7 @@ vi.mock("@/lib/school-students", () => ({
 }));
 vi.mock("@/lib/bigquery", () => ({ isSessionOnlyForProgram: vi.fn() }));
 vi.mock("@/lib/test-set-list", () => ({ nvsMonthlyTestSessionKeys: vi.fn() }));
+vi.mock("@/lib/nvs-performance-warehouse", () => ({ hasNvsStudentsInSession: vi.fn() }));
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 
@@ -33,6 +34,7 @@ import type { CombinedReportJob } from "@/lib/reporting-service";
 import { getSessionWindow } from "@/lib/combined-report-eligibility";
 import { isSessionOnlyForProgram } from "@/lib/bigquery";
 import { nvsMonthlyTestSessionKeys } from "@/lib/test-set-list";
+import { hasNvsStudentsInSession } from "@/lib/nvs-performance-warehouse";
 import {
   getSchoolRoster,
   filterActiveRosterStudents,
@@ -466,10 +468,87 @@ describe("combined-reports POST with a program that isn't a string", () => {
   it("still leaves JNV NVS out of a teacher's cohort when no program is named", async () => {
     mockAuth.mockResolvedValue({ authorized: true, school: JNV, readOnly: false, permission: TEACHER_PERMISSION });
     vi.mocked(nvsMonthlyTestSessionKeys).mockResolvedValue(new Set());
+    vi.mocked(hasNvsStudentsInSession).mockResolvedValue(false);
 
     const res = await POST(post({ session_id: "CoE_session", grade: 12 }), routeParams({ udise: "27361106702" }));
 
     expect(res.status).toBe(202);
     expect(mockFilter).toHaveBeenCalledWith(expect.anything(), { grade: 12, program: { exclude: "JNV NVS" }, stream: undefined });
+  });
+});
+
+// Item 16: JNV NVS students also sit non-monthly sessions (practice, optional, mock).
+// A caller who hides JNV NVS at a mixed JNV School must not list or generate
+// combined reports for any non-monthly session that has JNV NVS student results.
+describe("combined-reports non-monthly NVS session refusal at a JNV School", () => {
+  const TEACHER_PERMISSION = {
+    email: "teacher@avantifellows.org",
+    level: 1 as const,
+    role: "teacher" as const,
+    school_codes: [SCHOOL.code],
+    regions: null,
+    program_ids: [1],
+    read_only: false,
+  };
+  const JNV = { ...SCHOOL, af_school_category: "JNV" };
+  const NON_MONTHLY_NVS = "EnableStudents_summer_opt";
+
+  beforeEach(() => {
+    mockAuth.mockResolvedValue({ authorized: true, school: JNV, readOnly: false, permission: TEACHER_PERMISSION });
+    mockWindow.mockResolvedValue(ENDED);
+    mockList.mockResolvedValue([job("done")]);
+    mockSubmit.mockResolvedValue({ job_id: "j1", status: "queued" });
+    vi.mocked(nvsMonthlyTestSessionKeys).mockResolvedValue(new Set());
+  });
+
+  it("GET 403s a non-monthly session sat by JNV NVS students without listing saved jobs", async () => {
+    vi.mocked(hasNvsStudentsInSession).mockResolvedValue(true);
+
+    const res = await GET(
+      new Request(`${URL_BASE}?session_id=${NON_MONTHLY_NVS}`),
+      routeParams({ udise: "27361106702" }),
+    );
+
+    expect(res.status).toBe(403);
+    expect(hasNvsStudentsInSession).toHaveBeenCalledWith("27361106702", NON_MONTHLY_NVS);
+    expect(mockList).not.toHaveBeenCalled();
+  });
+
+  it("POST 403s a non-monthly session sat by JNV NVS students without listing or submitting", async () => {
+    vi.mocked(hasNvsStudentsInSession).mockResolvedValue(true);
+
+    const res = await POST(
+      jsonRequest(URL_BASE, { method: "POST", body: { session_id: NON_MONTHLY_NVS, grade: 12 } }),
+      routeParams({ udise: "27361106702" }),
+    );
+
+    expect(res.status).toBe(403);
+    expect(mockList).not.toHaveBeenCalled();
+    expect(mockSubmit).not.toHaveBeenCalled();
+  });
+
+  it("GET 502s (fails closed) when the NVS student session check fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(hasNvsStudentsInSession).mockRejectedValue(new Error("bq down"));
+
+    const res = await GET(
+      new Request(`${URL_BASE}?session_id=${NON_MONTHLY_NVS}`),
+      routeParams({ udise: "27361106702" }),
+    );
+
+    expect(res.status).toBe(502);
+    expect(mockList).not.toHaveBeenCalled();
+  });
+
+  it("GET allows a non-monthly session with no JNV NVS students", async () => {
+    vi.mocked(hasNvsStudentsInSession).mockResolvedValue(false);
+
+    const res = await GET(
+      new Request(`${URL_BASE}?session_id=CoE_only`),
+      routeParams({ udise: "27361106702" }),
+    );
+
+    expect(res.status).toBe(200);
+    expect(mockList).toHaveBeenCalledWith("CoE_only", SCHOOL.code);
   });
 });

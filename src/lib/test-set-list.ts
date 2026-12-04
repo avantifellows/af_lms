@@ -137,8 +137,6 @@ interface PaperSessionRow {
   month: string;
   start_time: string | null;
   end_time: string | null;
-  cms_test_id: string | null;
-  cms_source_id: string | null;
 }
 
 /** `session.start_time`/`end_time` hold IST wall clock; null when missing or unreadable. */
@@ -152,26 +150,11 @@ function istToUtc(value: string | null): string | null {
 }
 
 /**
- * The CMS test a session was made from: a numeric id as stored, or the id in a
- * stored CMS test link (`…/tests/<id>?…`, as the year's NVS Papers hold it).
- */
-function cmsTestIdOf(row: PaperSessionRow): string | null {
-  for (const value of [row.cms_test_id, row.cms_source_id]) {
-    const text = value?.trim() ?? "";
-    if (/^\d+$/.test(text)) return text;
-    const linked = /\/tests\/([A-Za-z0-9]+)(?:[?#/]|$)/.exec(text);
-    if (linked) return linked[1];
-  }
-  return null;
-}
-
-/**
  * Every session of the current academic year's NVS Monthly Test Papers, under
  * the same rule as `getNvsTestSets()`, in start-time order: quiz id, session
- * id and key (`session_id`), name, grade, IST start month, opening and closing
- * time (UTC ISO) and CMS test id. The Paper Series rule
- * (`src/lib/nvs-paper-series.ts`) builds the Paper catalogue from these.
- * Throws when the `session` read fails.
+ * id and key (`session_id`), name, grade, IST start month, and opening and
+ * closing time (UTC ISO). The Paper Series rule (`src/lib/nvs-paper-series.ts`)
+ * builds the Paper catalogue from these. Throws when the `session` read fails.
  */
 export async function readNvsPapers(): Promise<NvsPaperSession[]> {
   const { from, params } = monthlyTestPapersSql();
@@ -183,9 +166,7 @@ export async function readNvsPapers(): Promise<NvsPaperSession[]> {
             meta_data->>'grade' AS grade,
             to_char(start_time, 'YYYY-MM') AS month,
             start_time::text AS start_time,
-            end_time::text AS end_time,
-            meta_data->>'cms_test_id' AS cms_test_id,
-            meta_data->>'cms_source_id' AS cms_source_id
+            end_time::text AS end_time
        ${from}`,
     params,
   );
@@ -198,6 +179,5 @@ export async function readNvsPapers(): Promise<NvsPaperSession[]> {
     month: row.month,
     opensAt: istToUtc(row.start_time),
     closesAt: istToUtc(row.end_time),
-    cmsTestId: cmsTestIdOf(row),
   }));
 }

@@ -1,10 +1,8 @@
 import { NextResponse } from "next/server";
 import { authorizeSchoolAccess } from "@/lib/api-auth";
 import { hidesNvs } from "@/lib/performance-program";
-import {
-  refuseNvsMonthlyTestSession,
-  refuseOutsidePmuSession,
-} from "@/lib/performance-session-pin";
+import { refuseOutsidePmuSession } from "@/lib/performance-session-pin";
+import { refuseNvsCombinedReportSession } from "../nvs-session-guard";
 import {
   getCombinedReportJob,
   ReportingServiceError,
@@ -36,10 +34,12 @@ export async function GET(
       404,
     );
     if (outside) return outside;
-    // A caller who hides JNV NVS (#607) gets no job for an NVS Monthly Test:
-    // it 404s like an out-of-scope job, so its link never leaves the server.
-    const nvsSession = await refuseNvsMonthlyTestSession(
+    // A caller who hides JNV NVS (#607) gets no job for an NVS Monthly Test or
+    // any non-monthly session JNV NVS students sat: it 404s like an out-of-scope
+    // job, so its link never leaves the server.
+    const nvsSession = await refuseNvsCombinedReportSession(
       hidesNvs(auth.permission, auth.school),
+      udise,
       job.session_id,
       404,
     );

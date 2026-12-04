@@ -17,9 +17,14 @@ import { createHash } from "node:crypto";
 
 import { getBigQueryClient } from "@/lib/bigquery";
 import { PMU_PROGRAM_ID, PROGRAM_ID_TO_LABEL } from "@/lib/constants";
+import type {
+  NvsChapterNameInput,
+  NvsChapterRowInput,
+  NvsQuestionRowInput,
+  NvsResultRowInput,
+} from "@/lib/nvs-performance-rules";
 import { ttlCache } from "@/lib/ttl-cache";
 import type {
-  NvsChapterPriority,
   NvsComparisonMonth,
   NvsComparisonPaper,
   NvsComparisons,
@@ -35,15 +40,8 @@ const QUESTION_RESULTS_TABLE = "`avantifellows.production_dbt_final.fact_student
 /** The warehouse `student_program` of JNV NVS students. */
 const NVS_PROGRAM_LABEL = PROGRAM_ID_TO_LABEL[PMU_PROGRAM_ID];
 
-/** One student × quiz × section row of the year read. */
-export interface NvsResultRow {
-  userId: string;
-  quizId: string;
-  /** `overall`, or the subject as the warehouse names it. */
-  section: string;
-  /** `has_quiz_ended`: null when the warehouse does not know. */
-  submitted: boolean | null;
-  measures: NvsMeasures;
+/** One student × quiz × section row of the year read, with warehouse student metadata. */
+export interface NvsResultRow extends NvsResultRowInput {
   /** From the warehouse's student columns, for a student not on the roster list. */
   name: string | null;
   grade: number | null;
@@ -184,40 +182,13 @@ export function readResultsAvailable(quizIds: string[]): Promise<string[]> {
 }
 
 /** One student × quiz × subject × chapter row of the month's chapter read. */
-export interface NvsChapterRow {
-  userId: string;
-  quizId: string;
-  section: string;
-  chapter: string;
-  /** `has_quiz_ended`: null when the warehouse does not know. */
-  submitted: boolean | null;
-  /** `timeSpent` is always null here: the chapter table carries no time; it comes from the questions. */
-  measures: NvsMeasures;
-  priority: NvsChapterPriority;
-}
+export type NvsChapterRow = NvsChapterRowInput;
 
 /** One distinct quiz × section × chapter name, over every JNV NVS student. */
-export interface NvsChapterNameRow {
-  quizId: string;
-  section: string;
-  chapter: string;
-}
+export type NvsChapterNameRow = NvsChapterNameInput;
 
 /** One student × quiz × question row of the month's question read. */
-export interface NvsQuestionRow {
-  userId: string;
-  quizId: string;
-  section: string;
-  chapter: string | null;
-  questionId: string | null;
-  /** 0-based place of the question in the paper; null when unknown. */
-  position: number | null;
-  answered: boolean;
-  correct: boolean;
-  /** Seconds; null when unknown. */
-  timeSpent: number | null;
-  submitted: boolean | null;
-}
+export type NvsQuestionRow = NvsQuestionRowInput;
 
 interface ChapterRow {
   user_id: string;
@@ -279,6 +250,10 @@ async function readChapters(udise: string, quizIds: string[]): Promise<NvsChapte
          AND c.enrollment_user_id IS NOT NULL
          AND c.section IS NOT NULL
          AND c.chapter_name IS NOT NULL
+      QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY c.enrollment_user_id, CAST(c.test_id AS STRING), LOWER(TRIM(c.section)), LOWER(TRIM(c.chapter_name))
+        ORDER BY c.has_quiz_ended DESC NULLS LAST, c.marks_scored DESC NULLS LAST
+      ) = 1
     `,
     params: { udise, program: NVS_PROGRAM_LABEL, quizIds },
     types: { udise: "STRING", program: "STRING", quizIds: ["STRING"] },
@@ -344,6 +319,10 @@ async function readQuestions(udise: string, quizIds: string[]): Promise<NvsQuest
          AND CAST(test_id AS STRING) IN UNNEST(@quizIds)
          AND enrollment_user_id IS NOT NULL
          AND question_id IS NOT NULL
+      QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY enrollment_user_id, CAST(test_id AS STRING), question_id
+        ORDER BY has_quiz_ended DESC NULLS LAST, time_spent DESC NULLS LAST
+      ) = 1
     `,
     params: { udise, program: NVS_PROGRAM_LABEL, quizIds },
     types: { udise: "STRING", program: "STRING", quizIds: ["STRING"] },
@@ -396,7 +375,7 @@ export function readSchoolQuestionResults(udise: string, quizIds: string[]): Pro
 
 const NVS_SUMMARY = {
   papers: {
-    table: "`avantifellows.production_dbt_final.fact_nvs_test_results_summary_overall`",
+    table: "`avantifellows.production_dbt_analytics.fact_nvs_test_results_summary_overall`",
     quizId: "test_id",
     section: "section",
     overallSection: "overall",
@@ -412,7 +391,7 @@ const NVS_SUMMARY = {
     sumTimeSpentSeconds: "sum_time_spent_seconds",
   },
   months: {
-    table: "`avantifellows.production_dbt_final.fact_nvs_test_results_summary_monthly`",
+    table: "`avantifellows.production_dbt_analytics.fact_nvs_test_results_summary_monthly`",
     gradeType: "grade_type",
     grade: "test_grade",
     month: "test_month",
@@ -554,4 +533,26 @@ export async function readComparisons(quizIds: string[], months: string[], regio
     cachedSummaryMonths(`${regionKey}:${digest(monthList)}`, () => readSummaryMonths(monthList, region)),
   ]);
   return { papers, months: monthRows, subjects };
+}
+
+/**
+ * Whether any JNV NVS student has a result row in this session at this School
+ * (including non-monthly sessions such as practice, optional or mock tests).
+ * Used to keep saved combined reports that may contain JNV NVS students away
+ * from callers who hide JNV NVS (#607). Throws when the warehouse can't be read.
+ */
+export async function hasNvsStudentsInSession(udise: string, sessionId: string): Promise<boolean> {
+  const [rows] = await getBigQueryClient().query({
+    query: `
+      SELECT 1 AS has_nvs
+        FROM ${RESULTS_TABLE}
+       WHERE student_school_udise_code = @udise
+         AND session_id = @sessionId
+         AND student_program = @program
+       LIMIT 1
+    `,
+    params: { udise, sessionId, program: NVS_PROGRAM_LABEL },
+    types: { udise: "STRING", sessionId: "STRING", program: "STRING" },
+  });
+  return (rows as unknown[]).length > 0;
 }

@@ -23,7 +23,7 @@ import type {
   NvsQuestionResult,
   Paper,
 } from "@/types/nvs-performance";
-import type { PaperWindow, TestSet } from "@/types/test-attendance";
+import { EXAM_PREPARING_FOR, type PaperWindow, type TestSet } from "@/types/test-attendance";
 
 /** One student × quiz × section row of the warehouse year read. */
 export interface NvsResultRowInput {
@@ -51,12 +51,13 @@ const isOverall = (section: string) => section.trim().toLowerCase() === "overall
  * its overall and per-subject figures. Opened-not-submitted attempts count.
  */
 export function paperResultsFrom(papers: Paper[], rows: NvsResultRowInput[]): NvsPaperResult[] {
-  const paperOfQuiz = new Map(papers.flatMap((paper) => paper.sessions.map((session) => [session.quizId, paper] as const)));
-  // paper key → user id → that user's rows on the Paper (insertion order kept).
+  const paperOfQuiz: PaperOfQuiz = new Map(papers.flatMap((paper) => paper.sessions.map((session) => [session.quizId, paper] as const)));
+  const counted = countedAttempts(papers, paperOfQuiz, rows);
+  // paper key → user id → that user's counted attempt rows on the Paper (insertion order kept).
   const byPaper = new Map<string, Map<string, NvsResultRowInput[]>>();
   for (const row of rows) {
     const paper = paperOfQuiz.get(row.quizId);
-    if (!paper) continue;
+    if (!paper || !counted.has(`${row.userId}|${row.quizId}`)) continue;
     const users = byPaper.get(paper.key) ?? new Map<string, NvsResultRowInput[]>();
     users.set(row.userId, [...(users.get(row.userId) ?? []), row]);
     byPaper.set(paper.key, users);
@@ -64,19 +65,13 @@ export function paperResultsFrom(papers: Paper[], rows: NvsResultRowInput[]): Nv
 
   const results: NvsPaperResult[] = [];
   for (const paper of papers) {
-    for (const [userId, userRows] of byPaper.get(paper.key) ?? []) {
-      const attempts = [...new Set(userRows.map((row) => row.quizId))].map((quizId) => ({
-        quizId,
-        submitted: userRows.some((row) => row.quizId === quizId && row.submitted === true),
-      }));
-      const chosen = countedOnceAttempt(paper, attempts);
-      if (!chosen) continue;
-      const attemptRows = userRows.filter((row) => row.quizId === chosen.quizId);
+    for (const [userId, attemptRows] of byPaper.get(paper.key) ?? []) {
+      const quizId = attemptRows[0].quizId;
       results.push({
         userId,
         paperKey: paper.key,
-        quizId: chosen.quizId,
-        submitted: chosen.submitted,
+        quizId,
+        submitted: attemptRows.some((row) => row.submitted === true),
         overall: attemptRows.find((row) => isOverall(row.section))?.measures ?? NO_MEASURES,
         subjects: attemptRows
           .filter((row) => !isOverall(row.section))
@@ -231,11 +226,18 @@ export function monthDetailFrom(
   chapterRows: NvsChapterRowInput[],
   questionRows: NvsQuestionRowInput[],
   chapterNames: NvsChapterNameInput[],
+  countedResults?: Pick<NvsPaperResult, "userId" | "quizId">[],
 ): NvsMonthResponse {
   const monthPapers = papers.filter((paper) => paper.month === month);
   const paperOfQuiz: PaperOfQuiz = new Map(monthPapers.flatMap((paper) => paper.sessions.map((s) => [s.quizId, paper] as const)));
   const paperIndex = new Map(monthPapers.map((paper, index) => [paper.key, index]));
-  const counted = countedAttempts(monthPapers, paperOfQuiz, [...chapterRows, ...questionRows]);
+  // When the caller passes the year view's counted results (`paperResultsFrom`),
+  // use those exact `user|quiz` pairs so a merged Paper's month detail never
+  // disagrees with the year view; otherwise select with the same helper.
+  const counted =
+    countedResults != null
+      ? new Set(countedResults.map((result) => `${result.userId}|${result.quizId}`))
+      : countedAttempts(monthPapers, paperOfQuiz, [...chapterRows, ...questionRows]);
   const isCounted = (row: Attempt) => paperOfQuiz.has(row.quizId) && counted.has(`${row.userId}|${row.quizId}`);
   const chapterPapers = new Set(
     monthPapers.filter((paper) => hasChapterLevel(paper, chapterNames)).map((paper) => paper.key),
@@ -725,8 +727,7 @@ export function previousPaperTiles(
   if (!paper) return null;
   // Held = has results somewhere (a Paper nobody here opened was still held).
   const sittings = data.papers.filter((candidate) => candidate.seriesKey === paper.seriesKey && hasResults(candidate));
-  const series = { key: paper.seriesKey, grade: paper.grade, label: paper.seriesLabel, papers: sittings };
-  const previous = previousSitting({ papers: sittings, series: [series] }, paper);
+  const previous = previousSitting(sittings, paper);
   return previous == null ? null : { paperKey: previous.key, month: previous.month, tiles: paperTiles(data, previous.key) };
 }
 
@@ -1214,11 +1215,38 @@ export function studentTabCounts(rows: NvsStudentRow[]): Record<NvsStudentTab, n
   };
 }
 
-/** The whole-school Students filters (PF-E4): Exam preparing for (or none recorded), Paper, and a name / ID search. */
-export interface NvsStudentFilters {
-  exam: NvsExamPreparingFor | "not_set" | "all";
-  paperKey: string | "all";
+/** An Exam preparing for filter choice: one of the five exams, or none recorded. */
+export type NvsExamFilterOption = NvsExamPreparingFor | "not_set";
+
+/** The exam + search fields shared by the month and year Students filters. */
+export interface NvsStudentSearchFilters {
+  exam: NvsExamFilterOption | "all";
   search: string;
+}
+
+type SearchableStudent = {
+  examPreparingFor: NvsExamPreparingFor | null;
+  name: string;
+  studentId: string | null;
+};
+
+/** Whether a student row matches the shared exam and name / ID search filters. */
+function matchesStudentSearch(row: SearchableStudent, filters: NvsStudentSearchFilters, search: string): boolean {
+  return (
+    (filters.exam === "all" || (row.examPreparingFor ?? "not_set") === filters.exam) &&
+    (search === "" || row.name.toLowerCase().includes(search) || (row.studentId ?? "").toLowerCase().includes(search))
+  );
+}
+
+/** The distinct exams present in `rows`, in the fixed EXAM_PREPARING_FOR order followed by "not_set". */
+function examFilterOptions(rows: Pick<SearchableStudent, "examPreparingFor">[]): NvsExamFilterOption[] {
+  const present = new Set<NvsExamFilterOption>(rows.map((row) => row.examPreparingFor ?? "not_set"));
+  return [...EXAM_PREPARING_FOR, "not_set" as const].filter((exam) => present.has(exam));
+}
+
+/** The whole-school Students filters (PF-E4): Exam preparing for (or none recorded), Paper, and a name / ID search. */
+export interface NvsStudentFilters extends NvsStudentSearchFilters {
+  paperKey: string | "all";
 }
 
 export const NO_STUDENT_FILTERS: NvsStudentFilters = { exam: "all", paperKey: "all", search: "" };
@@ -1236,25 +1264,19 @@ export function hasStudentFilters(filters: NvsStudentFilters): boolean {
 export function filterStudentRows(rows: NvsStudentRow[], filters: NvsStudentFilters): NvsStudentRow[] {
   const search = filters.search.trim().toLowerCase();
   return rows.filter(
-    (row) =>
-      (filters.exam === "all" || (row.examPreparingFor ?? "not_set") === filters.exam) &&
-      (filters.paperKey === "all" || row.paperKey === filters.paperKey) &&
-      (search === "" || row.name.toLowerCase().includes(search) || (row.studentId ?? "").toLowerCase().includes(search)),
+    (row) => matchesStudentSearch(row, filters, search) && (filters.paperKey === "all" || row.paperKey === filters.paperKey),
   );
 }
 
-const EXAM_ORDER: NvsExamPreparingFor[] = ["Engineering", "Medical", "CLAT", "CA", "NDA"];
-
 /** The filter choices the list has: its exams (fixed order, then "not_set") and its Papers (in list order). */
 export function studentFilterOptions(rows: NvsStudentRow[]): {
-  exams: (NvsExamPreparingFor | "not_set")[];
+  exams: NvsExamFilterOption[];
   papers: { key: string; label: string }[];
 } {
-  const exams = new Set(rows.map((row) => row.examPreparingFor ?? "not_set"));
   const papers = new Map<string, string>();
   for (const row of rows) if (row.paperKey != null && !papers.has(row.paperKey)) papers.set(row.paperKey, row.paperLabel ?? "");
   return {
-    exams: [...EXAM_ORDER, "not_set" as const].filter((exam) => exams.has(exam)),
+    exams: examFilterOptions(rows),
     papers: [...papers].map(([key, label]) => ({ key, label })),
   };
 }
@@ -1673,7 +1695,7 @@ const WEAK_IN = 2;
  */
 export function weakSubjects(data: Pick<NvsPerformanceResponse, "papers" | "results">, grade: NvsGradeFilter): NvsWeakSubjects {
   const months = yearMonthsWithResults(data.papers, grade);
-  const papers = data.papers.filter((paper) => inGrade(paper.grade, grade) && paper.status === "results");
+  const papers = data.papers.filter((paper) => inGrade(paper.grade, grade) && hasResults(paper));
   // paper key → subject → its students' subject scores.
   const subjectScores = new Map<string, Map<string, (number | null)[]>>();
   for (const result of data.results) {
@@ -1839,12 +1861,16 @@ const FLAT_WITHIN = 10;
  * only the last 3 are read): Flat when each is within ±10 percentage points
  * of the first (exactly 10 is Flat); else Improving when strictly up each
  * time; else Declining when strictly down each time; else Up and down (equal
- * neighbours are neither up nor down). Fewer than 3 → Not enough tests.
- * Decided on the shown, whole percentages, like the module's other rules.
+ * neighbours are neither up nor down). Fewer than 3, or any of the last 3
+ * attempted sittings missing a score (null — never reaching back to a 4th
+ * sitting) → Not enough tests. Decided on the shown, whole percentages, like
+ * the module's other rules.
  */
-export function studentDirection(scores: number[]): NvsDirection {
+export function studentDirection(scores: (number | null)[]): NvsDirection {
   if (scores.length < LAST_SITTINGS) return "not_enough";
-  const [first, second, third] = scores.slice(-LAST_SITTINGS).map((score) => Math.round(score * 100));
+  const last = scores.slice(-LAST_SITTINGS);
+  if (last.some((score) => score == null || !Number.isFinite(score))) return "not_enough";
+  const [first, second, third] = last.map((score) => Math.round((score as number) * 100));
   if (Math.abs(second - first) <= FLAT_WITHIN && Math.abs(third - first) <= FLAT_WITHIN) return "flat";
   if (first < second && second < third) return "improving";
   if (first > second && second > third) return "declining";
@@ -1957,8 +1983,8 @@ export function yearStudents(
     const lastSittings = sittings.slice(-LAST_SITTINGS);
     const struggledMonths = lastSittings.filter((paper) => results.has(paper.key) && struggled(results.get(paper.key)!)).map((paper) => paper.month);
     const attemptedScores = sittings
-      .map((paper) => (results.has(paper.key) ? scoreOf(results.get(paper.key)!.overall) : null))
-      .filter((score): score is number => score != null);
+      .filter((paper) => results.has(paper.key))
+      .map((paper) => scoreOf(results.get(paper.key)!.overall));
     const student = studentOf.get(userId);
     return {
       key,
@@ -2113,10 +2139,8 @@ export function yearStudentSheets(
 export type NvsYearStudentView = "struggling" | "declining" | "improving" | "all";
 
 /** The Students over the year filters (PF-H4): Exam preparing for (or none recorded), Paper Series (its key), and a name / ID search. */
-export interface NvsYearStudentFilters {
-  exam: NvsExamPreparingFor | "not_set" | "all";
+export interface NvsYearStudentFilters extends NvsStudentSearchFilters {
   seriesKey: string | "all";
-  search: string;
 }
 
 export const NO_YEAR_STUDENT_FILTERS: NvsYearStudentFilters = { exam: "all", seriesKey: "all", search: "" };
@@ -2147,20 +2171,18 @@ export function yearStudentsShown(rows: NvsYearStudentRow[], view: NvsYearStuden
   return rows.filter(
     (row) =>
       inYearView(row, view) &&
-      (filters.exam === "all" || (row.examPreparingFor ?? "not_set") === filters.exam) &&
-      (filters.seriesKey === "all" || row.seriesKey === filters.seriesKey) &&
-      (search === "" || row.name.toLowerCase().includes(search) || (row.studentId ?? "").toLowerCase().includes(search)),
+      matchesStudentSearch(row, filters, search) &&
+      (filters.seriesKey === "all" || row.seriesKey === filters.seriesKey),
   );
 }
 
 /** The filters' choices: the rows' exams (fixed order, then "not_set") and Paper Series (by grade, then label). */
 export function yearStudentFilterOptions(rows: NvsYearStudentRow[]): {
-  exams: (NvsExamPreparingFor | "not_set")[];
+  exams: NvsExamFilterOption[];
   papers: { key: string; label: string }[];
 } {
-  const exams = new Set(rows.map((row) => row.examPreparingFor ?? "not_set"));
   return {
-    exams: [...EXAM_ORDER, "not_set" as const].filter((exam) => exams.has(exam)),
+    exams: examFilterOptions(rows),
     papers: [...new Map(rows.map((row) => [row.seriesKey, row])).values()]
       .sort(bySeries)
       .map((row) => ({ key: row.seriesKey, label: row.seriesLabel })),

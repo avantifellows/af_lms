@@ -30,6 +30,7 @@ let sessionRows: Record<string, unknown>[];
 let chapterRows: Record<string, unknown>[];
 let questionRows: Record<string, unknown>[];
 let chapterNameRows: Record<string, unknown>[];
+let yearRows: Record<string, unknown>[];
 
 function row(role: string, overrides: Record<string, unknown> = {}) {
   return {
@@ -51,6 +52,7 @@ const isChapterTable = (sql: string) => sql.includes("fact_student_test_results_
 const isChapterRead = (sql: string) => isChapterTable(sql) && sql.includes("@udise");
 const isChapterNamesRead = (sql: string) => isChapterTable(sql) && !sql.includes("@udise");
 const isQuestionRead = (sql: string) => sql.includes("fact_student_test_results_question_level");
+const isYearRead = (sql: string) => sql.includes("fact_student_test_results_overall");
 
 async function get(month = "2026-11", udise = "JNV001") {
   return GET(new NextRequest(`http://localhost/api/school/${udise}/nvs-performance/months/${month}`), {
@@ -124,10 +126,17 @@ beforeEach(async () => {
   chapterRows = [];
   questionRows = [];
   chapterNameRows = [];
+  yearRows = [];
   permissionRow = row("pmu_govt_school_user");
   mockGetServerSession.mockResolvedValue({ user: { email } });
   mockBigQuery.mockImplementation(async ({ query }: { query: string }) => [
-    isChapterRead(query) ? chapterRows : isChapterNamesRead(query) ? chapterNameRows : questionRows,
+    isChapterRead(query)
+      ? chapterRows
+      : isChapterNamesRead(query)
+        ? chapterNameRows
+        : isYearRead(query)
+          ? yearRows
+          : questionRows,
   ]);
   mockQuery.mockImplementation(async (sql: string) => {
     if (sql.includes("FROM user_permission")) return permissionRow ? [permissionRow] : [];
@@ -244,7 +253,9 @@ describe("GET /api/school/[udise]/nvs-performance/months/[month] — the month",
     const question = calls.find((options) => isQuestionRead(options.query));
     const names = calls.find((options) => isChapterNamesRead(options.query));
     const quizIds = ["nov-g11-jee-a", "nov-g11-jee-b", "nov-g12-clat"];
-    expect(calls).toHaveLength(3);
+    // 3 month reads (chapter, question, chapter names) + 1 year results read because
+    // November has a merged Paper (nov-g11-jee-a + nov-g11-jee-b).
+    expect(calls).toHaveLength(4);
     expect(names.params).toEqual({ program: "JNV NVS", quizIds });
     expect(names.query).toMatch(/SELECT DISTINCT/);
     expect(names.query).not.toMatch(/enrollment_user_id|student_full_name|marks_scored/);
@@ -267,7 +278,7 @@ describe("GET /api/school/[udise]/nvs-performance/months/[month] — the month",
     await get();
     await get();
 
-    expect(mockBigQuery).toHaveBeenCalledTimes(3);
+    expect(mockBigQuery).toHaveBeenCalledTimes(4);
   });
 
   it("answers 500 and logs only the error message when a warehouse read fails", async () => {
@@ -308,6 +319,12 @@ describe("GET /api/school/[udise]/nvs-performance/months/[month] — the month",
   // this School's students met only 2; CLAT has one placeholder chapter per
   // section ("English"), so CLAT has no chapter level.
   function useNovember() {
+    yearRows = [
+      { user_id: "10", quiz_id: "nov-g11-jee-a", section: "overall", marks: 4, max_marks: 16, num_correct: 1, num_wrong: 0, num_partially_correct: 0, questions: 4, time_spent: 99, has_quiz_ended: false, name: "Nisha", grade: 11, stream: "engineering" },
+      { user_id: "10", quiz_id: "nov-g11-jee-b", section: "overall", marks: 7, max_marks: 16, num_correct: 2, num_wrong: 2, num_partially_correct: 0, questions: 4, time_spent: 140, has_quiz_ended: true, name: "Nisha", grade: 11, stream: "engineering" },
+      { user_id: "12", quiz_id: "nov-g11-jee-a", section: "overall", marks: 0, max_marks: 16, num_correct: 0, num_wrong: 0, num_partially_correct: 0, questions: 4, time_spent: 5, has_quiz_ended: false, name: "Ravi", grade: 11, stream: "engineering" },
+      { user_id: "14", quiz_id: "nov-g12-clat", section: "overall", marks: 1, max_marks: 1, num_correct: 1, num_wrong: 0, num_partially_correct: 0, questions: 1, time_spent: 60, has_quiz_ended: true, name: "Maya", grade: 12, stream: "clat" },
+    ];
     chapterNameRows = [
       chapterName("nov-g11-jee-a", "Physics", "Kinematics"),
       chapterName("nov-g11-jee-a", "Physics", "Laws of Motion"),

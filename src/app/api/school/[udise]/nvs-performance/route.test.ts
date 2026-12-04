@@ -325,7 +325,7 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
         seriesKey: "G11 JEE",
         seriesLabel: "Grade 11 · JEE",
         grade: 11,
-        sessions: [{ quizId: "oct-g11-jee", sessionId: "501", sessionKey: "key-501", name: "NVS G11 JEE October Test", cmsTestId: null }],
+        sessions: [{ quizId: "oct-g11-jee", sessionId: "501", sessionKey: "key-501", name: "NVS G11 JEE October Test" }],
         opensAt: "2026-10-05T23:30:00.000Z", // 6 Oct 05:00 IST
         closesAt: "2026-10-10T18:25:00.000Z", // 10 Oct 23:55 IST
         status: "results",

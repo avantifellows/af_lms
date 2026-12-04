@@ -58,7 +58,7 @@ export async function loadNvsPerformance(
   now: Date = new Date(),
 ): Promise<NvsPerformanceResponse> {
   const [{ listed, joinedOn }, sessions] = await Promise.all([loadListedStudents(school.schoolId), readNvsPapers()]);
-  const { papers } = buildPaperCatalogue(sessions);
+  const papers = buildPaperCatalogue(sessions);
   const quizIds = papers.flatMap((paper) => paper.sessions.map((session) => session.quizId));
   const months = papers.map((paper) => paper.month);
   const [rows, available, comparisons] = await Promise.all([
@@ -106,13 +106,21 @@ export async function loadNvsMonth(
   school: { udise: string },
   month: string,
 ): Promise<NvsMonthResponse | null> {
-  const { papers } = buildPaperCatalogue(await readNvsPapers());
-  const quizIds = papers.filter((paper) => paper.month === month).flatMap((paper) => paper.sessions.map((s) => s.quizId));
+  const papers = buildPaperCatalogue(await readNvsPapers());
+  const monthPapers = papers.filter((paper) => paper.month === month);
+  const quizIds = monthPapers.flatMap((paper) => paper.sessions.map((s) => s.quizId));
   if (quizIds.length === 0) return null;
-  const [chapters, questions, names] = await Promise.all([
+  // When a Paper in this month merges multiple sessions, resolve each student's
+  // counted attempt from the same year read `loadNvsPerformance` uses (sharing
+  // its 60s cache key) so month detail never picks a different session.
+  const hasMergedPaper = monthPapers.some((paper) => paper.sessions.length > 1);
+  const allQuizIds = papers.flatMap((paper) => paper.sessions.map((s) => s.quizId));
+  const [chapters, questions, names, yearRows] = await Promise.all([
     readSchoolChapterResults(school.udise, quizIds),
     readSchoolQuestionResults(school.udise, quizIds),
     readChapterNames(quizIds),
+    hasMergedPaper ? readSchoolYearResults(school.udise, allQuizIds) : Promise.resolve(null),
   ]);
-  return monthDetailFrom(month, papers, chapters, questions, names);
+  const counted = yearRows ? paperResultsFrom(monthPapers, yearRows) : undefined;
+  return monthDetailFrom(month, papers, chapters, questions, names, counted);
 }

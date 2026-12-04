@@ -10,7 +10,7 @@
 // carries trailing spaces, and the CUET Commerce Paper is spelt "Commerece".
 
 import { earliestTime, latestTime } from "@/lib/test-attendance-rules";
-import type { NvsPaperSession, Paper, PaperCatalogue, PaperSeries } from "@/types/nvs-performance";
+import type { NvsPaperSession, Paper } from "@/types/nvs-performance";
 
 const MONTH_WORDS =
   "January|February|March|April|May|June|July|August|September|October|November|December";
@@ -61,14 +61,13 @@ export function priorityExamOf(paper: Pick<Paper, "seriesKey" | "grade">): "JEE"
 }
 
 /**
- * The year's catalogue from the reader's rows (in start-time order): one
- * Paper per month and Paper Series, oldest month first, and each Paper Series
- * with its Papers oldest first. Sessions of one month with the same grade and
- * label are one Paper, open from the earliest opening to the latest closing.
+ * The year's Papers from the reader's rows (in start-time order): one Paper
+ * per month and Paper Series, oldest month first. Sessions of one month with
+ * the same grade and label are one Paper, open from the earliest opening to
+ * the latest closing.
  */
-export function buildPaperCatalogue(rows: NvsPaperSession[]): PaperCatalogue {
+export function buildPaperCatalogue(rows: NvsPaperSession[]): Paper[] {
   const papers = new Map<string, Paper>();
-  const series = new Map<string, PaperSeries>();
   for (const row of rows) {
     const { key: seriesKey, label } = seriesOf(row);
     const key = `${row.month}/${seriesKey}`;
@@ -85,35 +84,33 @@ export function buildPaperCatalogue(rows: NvsPaperSession[]): PaperCatalogue {
         closesAt: row.closesAt,
       };
       papers.set(key, paper);
-      let line = series.get(seriesKey);
-      if (!line) {
-        line = { key: seriesKey, grade: row.grade, label, papers: [] };
-        series.set(seriesKey, line);
-      }
-      line.papers.push(paper);
     }
     paper.sessions.push({
       quizId: row.quizId,
       sessionId: row.sessionId,
       sessionKey: row.sessionKey,
       name: row.name,
-      cmsTestId: row.cmsTestId,
     });
     paper.opensAt = earliestTime([paper.opensAt, row.opensAt]);
     paper.closesAt = latestTime([paper.closesAt, row.closesAt]);
   }
-  return { papers: [...papers.values()], series: [...series.values()] };
+  return [...papers.values()];
 }
 
 /**
  * A Paper's previous sitting: the same Paper Series' Paper in the most recent
  * earlier month it was held; null for the series' first sitting.
  */
-export function previousSitting(catalogue: PaperCatalogue, paper: Paper): Paper | null {
-  const line = catalogue.series.find((candidate) => candidate.key === paper.seriesKey);
+export function previousSitting(papers: Paper[], paper: Paper): Paper | null {
   let previous: Paper | null = null;
-  for (const candidate of line?.papers ?? []) {
-    if (candidate.month < paper.month && (previous == null || candidate.month > previous.month)) previous = candidate;
+  for (const candidate of papers) {
+    if (
+      candidate.seriesKey === paper.seriesKey &&
+      candidate.month < paper.month &&
+      (previous == null || candidate.month > previous.month)
+    ) {
+      previous = candidate;
+    }
   }
   return previous;
 }

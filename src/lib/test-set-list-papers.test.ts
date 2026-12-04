@@ -40,7 +40,7 @@ describe("readNvsPapers", () => {
     expect(sql).not.toMatch(/system_wide_mandated|EnableStudents|2026-04-01/);
   });
 
-  it("returns each session's quiz id, session id and key, name, grade, IST month, times (as UTC) and CMS test id", async () => {
+  it("returns each session's quiz id, session id and key, name, grade, IST month and times (as UTC)", async () => {
     mockQuery.mockResolvedValue([
       {
         session_id: "20797",
@@ -51,8 +51,6 @@ describe("readNvsPapers", () => {
         month: "2026-10",
         start_time: "2026-10-24 09:00:00",
         end_time: "2026-10-24 18:00:00",
-        cms_test_id: "https://cms.peerlearning.com/tests/69117c203562d90cd0000084?test_set_name=A",
-        cms_source_id: null,
       },
       {
         session_id: "22167",
@@ -63,8 +61,6 @@ describe("readNvsPapers", () => {
         month: "2026-11",
         start_time: null,
         end_time: "not a time",
-        cms_test_id: null,
-        cms_source_id: " 1234 ",
       },
       {
         session_id: "19922",
@@ -75,8 +71,6 @@ describe("readNvsPapers", () => {
         month: "2026-09",
         start_time: "2026-09-26 09:00:00",
         end_time: "2026-09-26 23:55:00",
-        cms_test_id: "",
-        cms_source_id: null,
       },
     ]);
     expect(await readNvsPapers()).toEqual([
@@ -89,7 +83,6 @@ describe("readNvsPapers", () => {
         month: "2026-10",
         opensAt: "2026-10-24T03:30:00.000Z",
         closesAt: "2026-10-24T12:30:00.000Z",
-        cmsTestId: "69117c203562d90cd0000084",
       },
       {
         quizId: "6afd3142b057585d519582aa",
@@ -100,7 +93,6 @@ describe("readNvsPapers", () => {
         month: "2026-11",
         opensAt: null,
         closesAt: null,
-        cmsTestId: "1234",
       },
       {
         quizId: "6a9e52dee4707c285fdf1a45",
@@ -111,7 +103,6 @@ describe("readNvsPapers", () => {
         month: "2026-09",
         opensAt: "2026-09-26T03:30:00.000Z",
         closesAt: "2026-09-26T18:25:00.000Z",
-        cmsTestId: null,
       },
     ]);
   });

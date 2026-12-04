@@ -10,6 +10,7 @@ import {
   hasChapterLevel,
   hasStudentFilters,
   marksText,
+  monthDetailFrom,
   monthStudentRows,
   papersWithStatus,
   studentNotes,
@@ -823,6 +824,57 @@ describe("hasChapterLevel (PF-D0: a Paper with no chapter level)", () => {
 
     expect(hasChapterLevel(JEE, names)).toBe(true);
     expect(hasChapterLevel(JEE, names.slice(0, 3))).toBe(false);
+  });
+});
+
+describe("monthDetailFrom on a merged Paper (Item 13)", () => {
+  const MERGED = paper("2026-11", "G11 JEE", 11, "results", ["jee-a", "jee-b"]);
+  const names = ["Kinematics", "Optics", "Waves"].map((chapter) => ({ quizId: "jee-a", section: "Physics", chapter }));
+  const priority = { engineering: null, medical: null };
+
+  it("keeps the exact counted attempt chosen by paperResultsFrom even when detail rows disagree or omit the counted session", () => {
+    // Student 10: year view (overall) picked jee-a (submitted: true) over jee-b (submitted: false).
+    // Student 11: year view picked jee-b (later session), which has no chapter/question rows yet, while jee-a does.
+    const counted = paperResultsFrom(
+      [MERGED],
+      [
+        { userId: "10", quizId: "jee-a", section: "overall", submitted: true, measures: measures({ marks: 80, maxMarks: 100 }) },
+        { userId: "10", quizId: "jee-b", section: "overall", submitted: false, measures: measures({ marks: 10, maxMarks: 100 }) },
+        { userId: "11", quizId: "jee-a", section: "overall", submitted: false, measures: measures({ marks: 20, maxMarks: 100 }) },
+        { userId: "11", quizId: "jee-b", section: "overall", submitted: false, measures: measures({ marks: 0, maxMarks: 100 }) },
+      ],
+    );
+    expect(counted.map((r) => [r.userId, r.quizId])).toEqual([
+      ["10", "jee-a"],
+      ["11", "jee-b"],
+    ]);
+
+    const detail = monthDetailFrom(
+      "2026-11",
+      [MERGED],
+      [
+        // Detail rows say submitted: false on both jee-a and jee-b for student 10 (would pick jee-b without countedResults),
+        // and only jee-a exists for student 11 (would pick jee-a without countedResults).
+        { userId: "10", quizId: "jee-a", section: "Physics", chapter: "Kinematics", submitted: false, measures: measures({ marks: 12, maxMarks: 12 }), priority },
+        { userId: "10", quizId: "jee-b", section: "Physics", chapter: "Kinematics", submitted: false, measures: measures({ marks: 0, maxMarks: 12 }), priority },
+        { userId: "11", quizId: "jee-a", section: "Physics", chapter: "Kinematics", submitted: false, measures: measures({ marks: 4, maxMarks: 12 }), priority },
+      ],
+      [
+        { userId: "10", quizId: "jee-a", section: "Physics", chapter: "Kinematics", questionId: "q1", position: 0, answered: true, correct: true, timeSpent: 60, submitted: false },
+        { userId: "10", quizId: "jee-b", section: "Physics", chapter: "Kinematics", questionId: "q1", position: 0, answered: false, correct: false, timeSpent: 5, submitted: false },
+        { userId: "11", quizId: "jee-a", section: "Physics", chapter: "Kinematics", questionId: "q1", position: 0, answered: true, correct: false, timeSpent: 30, submitted: false },
+      ],
+      names,
+      counted,
+    );
+
+    // Student 10 gets jee-a (marks 12, time 60); student 11's uncounted jee-a row is excluded.
+    expect(detail.chapters).toEqual([
+      expect.objectContaining({ userId: "10", marks: 12, timeSpent: 60 }),
+    ]);
+    expect(detail.questions).toEqual([
+      { paperKey: MERGED.key, subject: "Physics", chapter: "Kinematics", questionNumber: 1, tookTest: 1, correct: 1, incorrect: 0, notAttempted: 0 },
+    ]);
   });
 });
 
@@ -2009,6 +2061,36 @@ describe("Subjects weak again and again (PF-G1–PF-G3, PF-G5)", () => {
     ]);
   });
 
+  it("counts a sitting with results elsewhere that nobody here opened (no_attempts) in the last 3 sittings window (Item 5)", () => {
+    // Grade 11 JEE held in Aug (results: 10%), Sep (results: 15%), Oct (results: 50%),
+    // Nov (no_attempts: results exist elsewhere, nobody at this school opened it),
+    // Dec (closed_no_results: not held), Jan (awaiting_results: not ready).
+    // Last 3 sittings with results anywhere are Sep, Oct, Nov — Aug MUST NOT slide in!
+    const data = response({
+      papers: [
+        paper("2026-08", "G11 JEE", 11, "results"),
+        paper("2026-09", "G11 JEE", 11, "results"),
+        paper("2026-10", "G11 JEE", 11, "results"),
+        paper("2026-11", "G11 JEE", 11, "no_attempts"),
+        paper("2026-12", "G11 JEE", 11, "closed_no_results"),
+        paper("2027-01", "G11 JEE", 11, "awaiting_results"),
+      ],
+      results: [
+        withSubjects("D", "2026-08/G11 JEE", [["Physics", 10, 100]]),
+        withSubjects("D", "2026-09/G11 JEE", [["Physics", 15, 100]]),
+        withSubjects("D", "2026-10/G11 JEE", [["Physics", 50, 100]]),
+      ],
+    });
+
+    const table = weakSubjects(data, "all");
+    expect(table.months).toEqual(["2026-08", "2026-09", "2026-10", "2026-11"]);
+    expect(table.rows).toHaveLength(1);
+    expect(table.rows[0].enoughSittings).toBe(true);
+    expect(table.rows[0].under20Months).toEqual(["2026-09"]);
+    expect(table.rows[0].weak).toBe(false);
+    expect(weakSubjectVerdict(table.rows[0])).toBe("Under 20% in Sep");
+  });
+
   it("follows the Grade filter: its Paper Series, over its months with results", () => {
     const table = weakSubjects(WEAK, 11);
 
@@ -2313,8 +2395,33 @@ describe("Students over the year", () => {
       // Fewer than 3 attempted sittings.
       [[0.4, 0.9], "Not enough tests"],
       [[], "Not enough tests"],
+      // Attempted sitting with null score inside the last 3: never reach back to an older 4th sitting (Item 11).
+      [[0, 0.4, null, 0.7], "Not enough tests"],
+      [[0.1, null, 0.7], "Not enough tests"],
+      [[null, 0.4, 0.7], "Not enough tests"],
+      // Older 4th sitting with null score does not affect the last 3 valid attempted sittings.
+      [[null, 0.1, 0.4, 0.7], "Improving"],
     ])("%j → %s", (scores, expected) => {
       expect(directionText(studentDirection(scores))).toBe(expected);
+    });
+
+    it("does not reach back past an attempted sitting with null score in yearStudents (0%, 40%, —, 70%)", () => {
+      const sittings = ["2026-07", "2026-08", "2026-09", "2026-10"].map((m) => paper(m, "G12 JEE", 12, "results"));
+      const data = response({
+        papers: sittings,
+        students: [student("u1", "Riya", 12, "Engineering")],
+        enrolled: sittings.map((p) => ({ month: p.month, grade: 12, userIds: ["u1"] })),
+        results: [
+          result("u1", "2026-07/G12 JEE", { marks: 0, maxMarks: 100 }),
+          result("u1", "2026-08/G12 JEE", { marks: 40, maxMarks: 100 }),
+          // Attempted in September, but maxMarks unknown → score is null.
+          result("u1", "2026-09/G12 JEE", { marks: 0, maxMarks: null }),
+          result("u1", "2026-10/G12 JEE", { marks: 70, maxMarks: 100 }),
+        ],
+      });
+
+      const [row] = yearStudents(data, 12).rows;
+      expect(row.direction).toBe("not_enough");
     });
   });
 });
