@@ -4,7 +4,7 @@ import { notFound, redirect } from "next/navigation";
 import PageHeader from "@/components/PageHeader";
 import StudentPhaseWorkspace from "@/components/holistic-mentorship/StudentPhaseWorkspace";
 import { authOptions } from "@/lib/auth";
-import { isHolisticMentorshipProgramId, PROGRAM_IDS } from "@/lib/constants";
+import { CURRENT_ACADEMIC_YEAR, isHolisticMentorshipProgramId, PROGRAM_IDS } from "@/lib/constants";
 import { coverageReturnQuery, splitCoverageReturn } from "@/lib/holistic-coverage-filters";
 import {
   getHolisticDictationRemainingSeconds,
@@ -13,6 +13,7 @@ import {
 import { holisticStudentPhaseHref, type HolisticStudentPhaseSource } from "@/lib/holistic-links";
 import { validateAcademicYear } from "@/lib/holistic-phase-plans";
 import {
+  getHolisticStudentActivePhaseId,
   getHolisticStudentPhase,
   type HolisticStudentPhaseDetail,
 } from "@/lib/holistic-student-phase";
@@ -148,7 +149,7 @@ function usageReadFailureClass(error: unknown): string {
 }
 
 function unlockedPhase(phase: PhaseNavigationItem) {
-  return phase.phaseId !== null && "locked" in phase && !phase.locked;
+  return phase.phaseId !== null && "locked" in phase && !phase.locked && !phase.archived;
 }
 
 function phaseInAcademicYear(phase: PhaseNavigationItem, academicYear: string) {
@@ -165,17 +166,20 @@ function fallbackPhaseId(detail: HolisticStudentPhaseDetail, academicYear: strin
   return preferredPhase(currentYear)?.phaseId ?? preferredPhase(available)?.phaseId ?? null;
 }
 
-function redirectFromLockedPhase(detail: HolisticStudentPhaseDetail, request: {
+type RedirectTargetRequest = {
   studentId: number;
   schoolCode: string;
   academicYear: string;
   programId: number;
   source?: HolisticStudentPhaseSource;
   returnQuery: string;
-}, role: string) {
-  if (!("locked" in detail.selectedPhase) || !detail.selectedPhase.locked) return;
-  const source = request.source;
-  const phaseId = fallbackPhaseId(detail, request.academicYear);
+};
+
+function redirectToPhaseOrBack(
+  phaseId: number | null,
+  request: RedirectTargetRequest,
+  role: string,
+): never {
   if (phaseId) {
     redirect(holisticStudentPhaseHref({
       studentId: request.studentId,
@@ -183,11 +187,20 @@ function redirectFromLockedPhase(detail: HolisticStudentPhaseDetail, request: {
       schoolCode: request.schoolCode,
       academicYear: request.academicYear,
       programId: request.programId,
-      source,
+      source: request.source,
       returnQuery: request.returnQuery,
     }));
   }
-  redirect(studentPhaseBackHref(role, request.schoolCode, request.programId, source, request.returnQuery));
+  redirect(studentPhaseBackHref(role, request.schoolCode, request.programId, request.source, request.returnQuery));
+}
+
+function redirectFromLockedPhase(
+  detail: HolisticStudentPhaseDetail,
+  request: RedirectTargetRequest,
+  role: string,
+) {
+  if (!("locked" in detail.selectedPhase) || !detail.selectedPhase.locked) return;
+  redirectToPhaseOrBack(fallbackPhaseId(detail, request.academicYear), request, role);
 }
 
 export default async function StudentPhasePage(props: StudentPhasePageProps) {
@@ -207,7 +220,23 @@ export default async function StudentPhasePage(props: StudentPhasePageProps) {
     role: access.permission.role,
     canEdit: access.canEdit,
   });
-  if (!detail) notFound();
+  if (!detail) {
+    // A Teacher who passed access for this Mentee is redirected away from any
+    // non-visible Phase id (Archived, draft, or unknown) so the redirect reveals nothing (#614).
+    if (access.permission.role === "teacher") {
+      const activePhaseId = await getHolisticStudentActivePhaseId({
+        studentId: request.studentId,
+        schoolId: access.school!.id,
+        programId: request.programId,
+      });
+      redirectToPhaseOrBack(
+        activePhaseId,
+        { ...request, academicYear: CURRENT_ACADEMIC_YEAR },
+        access.permission.role,
+      );
+    }
+    notFound();
+  }
   redirectFromLockedPhase(detail, request, access.permission.role);
 
   const source = request.source;

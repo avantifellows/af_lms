@@ -2,9 +2,10 @@ import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
-  mockAccess, mockDetail, mockDictationSettings, mockNotFound, mockRedirect, mockRemainingSeconds, mockSession,
+  mockAccess, mockActivePhaseId, mockDetail, mockDictationSettings, mockNotFound, mockRedirect, mockRemainingSeconds, mockSession,
 } = vi.hoisted(() => ({
   mockAccess: vi.fn(),
+  mockActivePhaseId: vi.fn(),
   mockDictationSettings: vi.fn(() => ({ enabled: false, apiKey: null as string | null, zeroRetention: false })),
   mockRemainingSeconds: vi.fn(),
   mockDetail: vi.fn(),
@@ -17,7 +18,10 @@ vi.mock("next-auth", () => ({ getServerSession: mockSession }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("next/navigation", () => ({ notFound: mockNotFound, redirect: mockRedirect }));
 vi.mock("@/lib/holistic-mentorship", () => ({ requireHolisticMentorshipAccess: mockAccess }));
-vi.mock("@/lib/holistic-student-phase", () => ({ getHolisticStudentPhase: mockDetail }));
+vi.mock("@/lib/holistic-student-phase", () => ({
+  getHolisticStudentPhase: mockDetail,
+  getHolisticStudentActivePhaseId: mockActivePhaseId,
+}));
 vi.mock("@/lib/holistic-dictation", () => ({
   holisticDictationSettings: mockDictationSettings,
   getHolisticDictationRemainingSeconds: mockRemainingSeconds,
@@ -485,6 +489,86 @@ describe("StudentPhasePage", () => {
 
     await expect(StudentPhasePage(coverageProps({ source: "school", centre_id: "30", hm_progress: "no_active_phase" })))
       .rejects.toThrow("REDIRECT:/centre/30?tab=holistic_mentorship&hm_progress=no_active_phase");
+  });
+
+  describe("Archived and non-visible Phase redirects (#614)", () => {
+    const teacherAccess = {
+      ok: true,
+      permission: { role: "teacher" },
+      school: { id: 4, name: "School One" },
+      actorUserId: 9,
+      canEdit: true,
+    };
+
+    it("redirects a Teacher from any non-visible Phase id to the Student's current Active Phase", async () => {
+      mockSession.mockResolvedValue({ user: { email: "teacher@example.com" } });
+      mockAccess.mockResolvedValue(teacherAccess);
+      mockDetail.mockResolvedValue(null);
+      mockActivePhaseId.mockResolvedValue(88);
+
+      await expect(StudentPhasePage(props)).rejects.toThrow(
+        "REDIRECT:/holistic-mentorship/students/41/phases/88?school_code=SCH001&academic_year=2026-2027&program_id=1"
+      );
+      expect(mockActivePhaseId).toHaveBeenCalledWith({ studentId: 41, schoolId: 4, programId: 1 });
+      expect(mockNotFound).not.toHaveBeenCalled();
+    });
+
+    it("redirects a Teacher to the back link when a non-visible Phase has no current Active Phase", async () => {
+      mockSession.mockResolvedValue({ user: { email: "teacher@example.com" } });
+      mockAccess.mockResolvedValue(teacherAccess);
+      mockDetail.mockResolvedValue(null);
+      mockActivePhaseId.mockResolvedValue(null);
+
+      await expect(StudentPhasePage(props)).rejects.toThrow(
+        "REDIRECT:/school/SCH001?tab=holistic_mentorship"
+      );
+      expect(mockNotFound).not.toHaveBeenCalled();
+    });
+
+    it.each(["admin", "holistic_mentorship_admin", "program_manager", "program_admin"] as const)(
+      "keeps notFound() for a %s when the Phase is not visible",
+      async (role) => {
+        mockSession.mockResolvedValue({ user: { email: `${role}@example.com` } });
+        mockAccess.mockResolvedValue({
+          ok: true,
+          permission: { role },
+          school: { id: 4, name: "School One" },
+          canEdit: false,
+        });
+        mockDetail.mockResolvedValue(null);
+
+        await expect(StudentPhasePage(props)).rejects.toThrow("NOT_FOUND");
+        expect(mockActivePhaseId).not.toHaveBeenCalled();
+      },
+    );
+
+    it("never picks an Archived Phase as fallback when redirecting from a Locked Phase", async () => {
+      coverageAdmin({
+        phases: [
+          { phaseId: 73, number: 4, title: "Locked", locked: true },
+          { phaseId: 74, number: 5, title: "Old Phase 5", locked: false, archived: true, active: false, closed: false, academicYear: "2026-2027" },
+          { phaseId: 75, number: 5, title: "Closed Phase", locked: false, archived: false, active: false, closed: true, academicYear: "2026-2027" },
+        ],
+        selectedPhase: { phaseId: 73, number: 4, title: "Locked", locked: true },
+      });
+
+      await expect(StudentPhasePage(coverageProps({ source: "school" }))).rejects.toThrow(
+        "REDIRECT:/holistic-mentorship/students/41/phases/75?school_code=SCH001&academic_year=2026-2027&program_id=78&source=school"
+      );
+
+      // When only Locked and Archived Phases exist, fall back to the back link instead of the Archived Phase.
+      coverageAdmin({
+        phases: [
+          { phaseId: 73, number: 4, title: "Locked", locked: true },
+          { phaseId: 74, number: 5, title: "Old Phase 5", locked: false, archived: true, active: false, closed: false, academicYear: "2026-2027" },
+        ],
+        selectedPhase: { phaseId: 73, number: 4, title: "Locked", locked: true },
+      });
+
+      await expect(StudentPhasePage(coverageProps({ source: "school" }))).rejects.toThrow(
+        "REDIRECT:/school/SCH001?tab=holistic_mentorship&program_id=78"
+      );
+    });
   });
 
   describe("Dictation", () => {

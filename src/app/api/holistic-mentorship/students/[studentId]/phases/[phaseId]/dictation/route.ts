@@ -103,7 +103,12 @@ export async function POST(
     actorUserId: mentorUserId,
     kind,
   });
-  if (refusal) return refuse(refusal.error, refusal.status);
+  if (refusal) {
+    return NextResponse.json(
+      { error: refusal.error, currentPhaseId: refusal.currentPhaseId },
+      { status: refusal.status }
+    );
+  }
 
   const valid = validateClip(form);
   if (!valid.ok) return valid.response;

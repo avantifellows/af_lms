@@ -43,5 +43,8 @@ export async function POST(
   });
   return result.ok
     ? NextResponse.json({ id: result.id }, { status: 201 })
-    : NextResponse.json({ error: result.error }, { status: result.status });
+    : NextResponse.json(
+        { error: result.error, currentPhaseId: result.currentPhaseId },
+        { status: result.status }
+      );
 }

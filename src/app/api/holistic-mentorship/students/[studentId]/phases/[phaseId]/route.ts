@@ -136,5 +136,12 @@ export async function PATCH(
   });
   return result.ok
     ? NextResponse.json(result)
-    : NextResponse.json({ error: result.error, currentRevision: result.currentRevision }, { status: result.status });
+    : NextResponse.json(
+        {
+          error: result.error,
+          currentRevision: result.currentRevision,
+          currentPhaseId: result.currentPhaseId,
+        },
+        { status: result.status }
+      );
 }

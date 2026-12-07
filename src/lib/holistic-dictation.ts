@@ -60,7 +60,12 @@ export type HolisticDictationScopeInput = HolisticMentorWriteScopeInput & {
   kind: HolisticDictationKind;
 };
 
-export type HolisticDictationRefusal = { ok: false; status: 404 | 422; error: string };
+export type HolisticDictationRefusal = {
+  ok: false;
+  status: 404 | 422;
+  error: string;
+  currentPhaseId?: number | null;
+};
 
 // The Mentor's write scope (Phase open and applicable, Student not a dropout,
 // no privacy tombstone), plus submitted Notes for a Follow-up clip. Its own

@@ -7,7 +7,11 @@ import {
   knownHolisticChallengeCategories,
   type HolisticChallengeCategoryCode,
 } from "./holistic-challenge-categories";
-import { withHolisticPhaseNumbers } from "./holistic-phase-number";
+import {
+  isHolisticPhaseInSequence,
+  withHolisticPhaseNumbers,
+  type HolisticPhaseState,
+} from "./holistic-phase-number";
 import {
   HOLISTIC_FOLLOW_UP_QUESTIONS,
   type HolisticFollowUpNote,
@@ -18,8 +22,10 @@ export type HolisticPhaseProgress = "pending" | "skipped" | "completed";
 export type HolisticPhaseTimeline = {
   id: number;
   position: number;
+  state?: HolisticPhaseState;
+  replacesPhaseId?: number | null;
   transitions: Array<{
-    toState: "locked" | "open";
+    toState: HolisticPhaseState;
     occurredAt: string;
   }>;
 };
@@ -60,11 +66,17 @@ export type HolisticStudentContext = {
   // Notes-based context only, from the same source Notes as the items.
   challengeCategories?: HolisticChallengeCategoryCode[];
   regeneration?: HolisticProfileRegeneration | null;
+  /**
+   * False on an Archived entry-Grade first Phase: Profile context stays visible,
+   * while Regenerate is offered only on the live first Phase (#614).
+   */
+  canRegenerateProfile?: boolean;
 } | {
   label: null;
   items: [];
   missing: "Profile unavailable" | "No previous session notes available";
   regeneration?: HolisticProfileRegeneration | null;
+  canRegenerateProfile?: boolean;
 };
 
 export type HolisticProfileRegeneration = {
@@ -83,6 +95,7 @@ export type HolisticPhaseSummary =
       grade: 11 | 12;
       academicYear: string;
       locked: false;
+      archived?: false;
       active: boolean;
       /**
        * Opened, but no longer the Active Phase of the Mentee's current Grade:
@@ -91,36 +104,60 @@ export type HolisticPhaseSummary =
       closed: boolean;
       progress: HolisticPhaseProgress;
       draftSaved: boolean;
+    }
+  | {
+      phaseId: number;
+      number: number;
+      title: string;
+      grade: 11 | 12;
+      academicYear: string;
+      locked: false;
+      /** Replaced by a newer Phase; read-only for non-Teacher viewers (#614). */
+      archived: true;
+      active: false;
+      closed: false;
+      progress: HolisticPhaseProgress;
+      draftSaved: boolean;
     };
+
+type HolisticSelectedPhaseNotes = {
+  state: "draft" | "submitted";
+  revision: number;
+  authorName: string | null;
+  firstSubmittedAt: string | null;
+  lastEditedAt: string;
+  answers?: Array<{ questionId: number; question: string; answer: string }>;
+  challengeCategories?: HolisticChallengeCategoryCode[];
+};
+
+type HolisticSelectedPhaseContent = {
+  revision: number;
+  mappingId: number | null;
+  notesRevision: number;
+  canEditNotes: boolean;
+  guidanceMarkdown: string;
+  context: HolisticStudentContext;
+  questions: Array<{ questionId: number; text: string; position: number }>;
+  notes: null | HolisticSelectedPhaseNotes;
+  followUpNotes: HolisticFollowUpNote[];
+};
 
 export type HolisticStudentPhaseDetail = {
   student: { id: number; name: string; externalStudentId: string | null; grade: 11 | 12 };
   phases: HolisticPhaseSummary[];
-  selectedPhase: HolisticPhaseSummary | (Extract<HolisticPhaseSummary, { locked: false }> & {
-    revision: number;
-    mappingId: number | null;
-    notesRevision: number;
-    canEditNotes: boolean;
-    guidanceMarkdown: string;
-    context: HolisticStudentContext;
-    questions: Array<{ questionId: number; text: string; position: number }>;
-    notes: null | {
-      state: "draft" | "submitted";
-      revision: number;
-      authorName: string | null;
-      firstSubmittedAt: string | null;
-      lastEditedAt: string;
-      answers?: Array<{ questionId: number; question: string; answer: string }>;
-      challengeCategories?: HolisticChallengeCategoryCode[];
-    };
-    followUpNotes: HolisticFollowUpNote[];
-  });
+  selectedPhase:
+    | HolisticPhaseSummary
+    | (Extract<HolisticPhaseSummary, { locked: false; archived?: false }> & HolisticSelectedPhaseContent)
+    | (Extract<HolisticPhaseSummary, { archived: true }> & HolisticSelectedPhaseContent & {
+        canEditNotes: false;
+        notes: null | (HolisticSelectedPhaseNotes & { state: "submitted" });
+      });
   readOnly: boolean;
 };
 
 export function resolveHolisticStudentContext(input: {
   targetPhaseId: number;
-  phases: Array<{ id: number; number: number; title: string }>;
+  phases: Array<{ id: number; number: number; title: string; grade?: 11 | 12; state?: HolisticPhaseState }>;
   submittedNotes: Array<{
     phaseId: number;
     lastEditedAt: string;
@@ -137,6 +174,9 @@ export function resolveHolisticStudentContext(input: {
   const submittedByPhase = new Map(input.submittedNotes.map((notes) => [notes.phaseId, notes]));
   for (let index = targetIndex - 1; index >= 0; index -= 1) {
     const sourcePhase = input.phases[index];
+    // Archived Phases stay in the list so an Archived target is found, but never
+    // feed "From Phase N" context (#614).
+    if (sourcePhase.state !== undefined && !isHolisticPhaseInSequence(sourcePhase.state)) continue;
     const notes = submittedByPhase.get(sourcePhase.id);
     if (notes) {
       return {
@@ -157,17 +197,33 @@ export function resolveHolisticStudentContext(input: {
       })),
     };
   }
-  if (input.targetPhaseId === input.entryGradeFirstPhaseId) {
+  const targetPhase = targetIndex >= 0 ? input.phases[targetIndex] : undefined;
+  const entryFirstIndex = input.entryGradeFirstPhaseId === null
+    ? -1
+    : input.phases.findIndex(({ id }) => id === input.entryGradeFirstPhaseId);
+  const entryFirstPhase = entryFirstIndex >= 0 ? input.phases[entryFirstIndex] : undefined;
+  // An Archived Phase that sat before any in-sequence Phase of the entry Grade
+  // had the Student Profile as its context when Mentors used it, without Regenerate (#614).
+  const isArchivedEntryFirst =
+    targetPhase?.state === "archived" &&
+    entryFirstIndex >= 0 &&
+    targetIndex < entryFirstIndex &&
+    (targetPhase.grade === undefined || entryFirstPhase?.grade === undefined ||
+      targetPhase.grade === entryFirstPhase.grade);
+
+  if (input.targetPhaseId === input.entryGradeFirstPhaseId || isArchivedEntryFirst) {
     const regeneration = input.profileRegeneration === undefined
       ? {}
       : { regeneration: input.profileRegeneration };
+    const regenerateFlag = isArchivedEntryFirst ? { canRegenerateProfile: false as const } : {};
     return input.profile
       ? {
           label: "Student Profile",
           items: input.profile.map(({ title, summary }) => ({ label: title, content: summary })),
           ...regeneration,
+          ...regenerateFlag,
         }
-      : { label: null, items: [], missing: "Profile unavailable", ...regeneration };
+      : { label: null, items: [], missing: "Profile unavailable", ...regeneration, ...regenerateFlag };
   }
   return {
     label: null,
@@ -182,16 +238,23 @@ export function deriveHolisticPhaseProgress(
   notes: HolisticPhaseNotesState[]
 ): Map<number, HolisticPhaseProgress> {
   const mappingTime = firstMappingAt ? Date.parse(firstMappingAt) : null;
+  const positionById = new Map(phases.map((phase) => [phase.id, phase.position]));
   const activePosition = mappingTime === null
     ? null
     : phases.reduce<number | null>((latest, phase) => {
-        const state = phase.transitions
+        const stateAtMapping = phase.transitions
           .filter(({ occurredAt }) => Date.parse(occurredAt) <= mappingTime)
           .sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt))
           .at(-1)?.toState ?? "locked";
-        return state === "open" && (latest === null || phase.position > latest)
-          ? phase.position
-          : latest;
+        // Only "open" counts as open; transitions to locked, archived or
+        // replacement_draft mean the Phase was not open at that moment (#614).
+        if (stateAtMapping !== "open") return latest;
+        // A Replacement Draft takes part at the position of the Phase it replaces,
+        // so an undone replacement keeps earlier Phases Skipped and the restored Phase Pending (#614).
+        const effectivePosition = phase.state === "replacement_draft" && phase.replacesPhaseId != null
+          ? (positionById.get(phase.replacesPhaseId) ?? phase.position)
+          : phase.position;
+        return latest === null || effectivePosition > latest ? effectivePosition : latest;
       }, null);
   const notesByPhase = new Map(notes.map((item) => [item.phaseId, item.state]));
 
@@ -221,7 +284,8 @@ type PhaseRow = {
   title: string;
   position: number;
   revision: number;
-  state: "locked" | "open";
+  state: HolisticPhaseState;
+  replaces_phase_id?: number | string | null;
   guidance_markdown: string;
 };
 
@@ -234,7 +298,7 @@ type QuestionRow = {
 
 type TransitionRow = {
   phase_id: number | string;
-  to_state: "locked" | "open";
+  to_state: HolisticPhaseState;
   occurred_at: string;
 };
 
@@ -334,7 +398,9 @@ type PhaseNotes = {
   challengeCategories: HolisticChallengeCategoryCode[];
 };
 
-type NumberedPhase = Omit<PhaseRow, "id" | "grade"> & ApplicablePhase;
+type NumberedPhase = Omit<PhaseRow, "id" | "grade" | "replaces_phase_id"> & ApplicablePhase & {
+  replacesPhaseId: number | null;
+};
 
 type PhaseRelations = {
   questionRows: QuestionRow[];
@@ -459,25 +525,39 @@ async function loadEligibleCurrentStudent(params: StudentPhaseParams): Promise<S
   return students[0] ?? null;
 }
 
+function isVisiblePhaseState(state: HolisticPhaseState, teacher: boolean): boolean {
+  if (state === "replacement_draft") return false;
+  return teacher ? isHolisticPhaseInSequence(state) : true;
+}
+
+// Loads every Phase of the Plan(s) so numbering and progress replay are identical
+// for every role (#614). Draft titles/Guidance are never loaded, and Archived
+// Guidance is omitted for Teachers so Archived content is never read for them.
 async function loadPhaseRows(
   academicYears: string[],
   programId: number,
+  includeArchivedGuidance: boolean,
 ): Promise<PhaseRow[]> {
   return query<PhaseRow>(
-    `SELECT phase.id, plan.academic_year, grade.number AS grade, phase.title,
-            phase.position, phase.state, phase.guidance_markdown, phase.revision
+    `SELECT phase.id, plan.academic_year, grade.number AS grade,
+            CASE WHEN phase.state = 'replacement_draft' THEN '' ELSE phase.title END AS title,
+            phase.position, phase.state, phase.replaces_phase_id,
+            CASE WHEN phase.state = 'open' OR ($3::boolean AND phase.state = 'archived')
+              THEN phase.guidance_markdown ELSE '' END AS guidance_markdown,
+            phase.revision
      FROM holistic_mentorship_phases phase
      JOIN holistic_mentorship_phase_plans plan ON plan.id = phase.phase_plan_id
      JOIN grade ON grade.id = phase.grade_id
      WHERE plan.program_id = $1 AND plan.academic_year = ANY($2::text[])
      ORDER BY plan.academic_year, phase.position`,
-    [programId, academicYears]
+    [programId, academicYears, includeArchivedGuidance]
   );
 }
 
 async function loadPhaseRelations(
   params: StudentPhaseParams,
-  phaseIds: number[],
+  contentPhaseIds: number[],
+  transitionPhaseIds: number[],
   academicYears: string[]
 ): Promise<PhaseRelations> {
   const canReadOwnDraft = params.role === "teacher" && params.actorUserId !== undefined;
@@ -485,12 +565,12 @@ async function loadPhaseRelations(
     query<QuestionRow>(
       `SELECT id, phase_id, text, position FROM holistic_mentorship_phase_questions
        WHERE phase_id = ANY($1::bigint[]) ORDER BY phase_id, position`,
-      [phaseIds]
+      [contentPhaseIds]
     ),
     query<TransitionRow>(
       `SELECT phase_id, to_state, occurred_at FROM holistic_mentorship_phase_state_transitions
        WHERE phase_id = ANY($1::bigint[]) ORDER BY phase_id, occurred_at, id`,
-      [phaseIds]
+      [transitionPhaseIds]
     ),
     query<{ academic_year: string; started_at: string }>(
       `SELECT academic_year, MIN(started_at) AS started_at
@@ -516,7 +596,7 @@ async function loadPhaseRelations(
        WHERE notes.student_id = $1 AND notes.phase_id = ANY($2::bigint[])
          AND (notes.state = 'submitted' OR ($3::boolean AND notes.author_user_id = $4))
        ORDER BY notes.phase_id, question.position`,
-      [params.studentId, phaseIds, canReadOwnDraft, params.actorUserId ?? null]
+      [params.studentId, contentPhaseIds, canReadOwnDraft, params.actorUserId ?? null]
     ),
     query<ProfileRow>(
       `SELECT summary.question_set_title AS title, summary.summary, summary.position,
@@ -617,7 +697,12 @@ function groupNotes(rows: NotesRow[]): Map<number, PhaseNotes> {
 // Rows may span Academic Years (a continuing Grade 12 Mentee's prior-year Grade 11
 // Phases); each year's Plan is numbered on its own.
 function numberPhases(rows: PhaseRow[]): NumberedPhase[] {
-  const typed = rows.map((row) => ({ ...row, id: Number(row.id), grade: Number(row.grade) as 11 | 12 }));
+  const typed = rows.map(({ replaces_phase_id, ...row }) => ({
+    ...row,
+    id: Number(row.id),
+    grade: Number(row.grade) as 11 | 12,
+    replacesPhaseId: replaces_phase_id == null ? null : Number(replaces_phase_id),
+  }));
   const years = [...new Set(typed.map((row) => row.academic_year))];
   const numbered = years.flatMap((year) =>
     withHolisticPhaseNumbers(typed.filter((row) => row.academic_year === year))
@@ -641,6 +726,8 @@ function progressByPhase(params: {
         phases.map((phase) => ({
           id: phase.id,
           position: phase.position,
+          state: phase.state,
+          replacesPhaseId: phase.replacesPhaseId,
           transitions: params.transitionsByPhase.get(phase.id) ?? [],
         })),
         params.firstMappingByYear.get(year) ?? null,
@@ -675,14 +762,16 @@ function studentSummary(student: StudentRow, grade: 11 | 12) {
 // Active = the latest ordered Open Phase of its Grade in the current Academic
 // Year's Plan. A past year's Plan has no Active Phase, whichever year is viewed.
 function isActivePhase(phase: NumberedPhase, active: Map<string, number>) {
-  return phase.academic_year === CURRENT_ACADEMIC_YEAR &&
+  return phase.state === "open" &&
+    phase.academic_year === CURRENT_ACADEMIC_YEAR &&
     active.get(`${phase.academic_year}:${phase.grade}`) === phase.id;
 }
 
 // The same rule as the Mentor write scope: only the Active Phase takes writes.
 // An earlier Open Phase, and every opened Phase of a past year's Plan, are Closed.
+// Archived Phases are not Closed; they have their own read-only Archived state (#614).
 function isClosedPhase(phase: NumberedPhase, active: Map<string, number>) {
-  return !isActivePhase(phase, active);
+  return phase.state === "open" && !isActivePhase(phase, active);
 }
 
 function summarizePhase(
@@ -695,6 +784,24 @@ function summarizePhase(
   if (phase.state === "locked") {
     return { phaseId: phase.id, number: phase.number, title: phase.title, locked: true };
   }
+  if (phase.state === "archived") {
+    return {
+      phaseId: phase.id,
+      number: phase.number,
+      title: phase.title,
+      grade: phase.grade,
+      academicYear: phase.academic_year,
+      locked: false,
+      archived: true,
+      active: false,
+      closed: false,
+      progress: progress.get(phase.id) ?? "pending",
+      draftSaved: false,
+    };
+  }
+  if (phase.state !== "open") {
+    throw new Error(`Unexpected visible Phase state: ${phase.state}`);
+  }
   const notes = notesByPhase.get(phase.id);
   return {
     phaseId: phase.id,
@@ -703,6 +810,7 @@ function summarizePhase(
     grade: phase.grade,
     academicYear: phase.academic_year,
     locked: false,
+    archived: false,
     active: isActivePhase(phase, active),
     closed: isClosedPhase(phase, active),
     progress: progress.get(phase.id) ?? "pending",
@@ -751,13 +859,17 @@ function historicalContext(rows: OpenSelectedPhaseParams["historicalRows"]) {
 function selectedPhaseContext(params: OpenSelectedPhaseParams) {
   return resolveHolisticStudentContext({
     targetPhaseId: params.selected.id,
-    phases: params.applicable.map(({ id, number, title }) => ({ id, number, title })),
+    phases: params.applicable.map(({ id, number, title, grade, state }) => ({
+      id, number, title, grade, state,
+    })),
     submittedNotes: submittedPhaseNotes(params.applicable, params.notesByPhase),
     profile: profileContext(params.profileRows),
     profileRegeneration: profileRegeneration(params.profileRows),
     historicalAnswers: historicalContext(params.historicalRows),
     launchGrade12: params.currentGrade === 12 && params.entryGrade === 12 && !params.hasPriorYearMapping,
-    entryGradeFirstPhaseId: params.applicable.find(({ grade }) => grade === params.entryGrade)?.id ?? null,
+    entryGradeFirstPhaseId: params.applicable.find(
+      ({ grade, state }) => grade === params.entryGrade && isHolisticPhaseInSequence(state)
+    )?.id ?? null,
   });
 }
 
@@ -794,10 +906,47 @@ function canEditSelectedNotes(
 ) {
   if (!teacher) return false;
   if (!params.canEdit) return false;
-  if (isClosedPhase(params.selected, params.active)) return false;
+  if (params.selected.state !== "open" || isClosedPhase(params.selected, params.active)) return false;
   if (!notes) return true;
   if (notes.authorUserId === params.actorUserId) return true;
   return erasedDraft;
+}
+
+function archivedSelectedPhase(params: OpenSelectedPhaseParams) {
+  const rawNotes = params.notesByPhase.get(params.selected.id);
+  const submitted = rawNotes?.state === "submitted" ? rawNotes : undefined;
+  return {
+    phaseId: params.selected.id,
+    number: params.selected.number,
+    title: params.selected.title,
+    grade: params.selected.grade,
+    academicYear: params.selected.academic_year,
+    locked: false as const,
+    archived: true as const,
+    active: false as const,
+    closed: false as const,
+    progress: params.progress.get(params.selected.id) ?? "pending",
+    draftSaved: false as const,
+    revision: params.selected.revision,
+    mappingId: params.mappingId,
+    notesRevision: submitted?.revision ?? 0,
+    canEditNotes: false as const,
+    guidanceMarkdown: params.selected.guidance_markdown,
+    context: selectedPhaseContext(params),
+    questions: params.questionsByPhase.get(params.selected.id) ?? [],
+    notes: submitted
+      ? {
+          state: "submitted" as const,
+          revision: submitted.revision,
+          authorName: submitted.authorName,
+          firstSubmittedAt: submitted.firstSubmittedAt,
+          lastEditedAt: submitted.lastEditedAt,
+          answers: submitted.answers,
+          challengeCategories: submitted.challengeCategories,
+        }
+      : null,
+    followUpNotes: params.followUpNotes,
+  };
 }
 
 function openSelectedPhase(params: OpenSelectedPhaseParams) {
@@ -812,6 +961,7 @@ function openSelectedPhase(params: OpenSelectedPhaseParams) {
     grade: params.selected.grade,
     academicYear: params.selected.academic_year,
     locked: false as const,
+    archived: false as const,
     active: isActivePhase(params.selected, params.active),
     closed: isClosedPhase(params.selected, params.active),
     progress: params.progress.get(params.selected.id) ?? "pending",
@@ -828,6 +978,57 @@ function openSelectedPhase(params: OpenSelectedPhaseParams) {
   };
 }
 
+/**
+ * The Active Phase id for a mapped Student's current Grade in the current
+ * Academic Year's Plan (null when not currently mapped or no Phase is Open).
+ * Used by the Student Phase page to redirect a Teacher away from any Phase id
+ * that is not visible without revealing whether the Phase exists (#614).
+ */
+export async function getHolisticStudentActivePhaseId(params: {
+  studentId: number;
+  schoolId: number;
+  programId: number;
+}): Promise<number | null> {
+  const [row] = await query<{ id: number | string }>(
+    `SELECT phase.id
+     FROM holistic_mentorship_mentor_mentee_mappings mapping
+     JOIN student st ON st.id = mapping.student_id AND st.status IS DISTINCT FROM 'dropout'
+     JOIN "user" u ON u.id = st.user_id
+     JOIN LATERAL (
+       SELECT MIN(roster_student.grade) AS grade
+       FROM centre_students roster_student
+       JOIN centres roster_centre
+         ON roster_centre.id = roster_student.centre_id
+        AND roster_centre.school_id = mapping.school_id
+        AND roster_centre.program_id = mapping.program_id
+        AND roster_centre.is_active IS TRUE
+       WHERE roster_student.user_id = u.id
+         AND roster_student.academic_year = mapping.academic_year
+         AND roster_student.program_id = mapping.program_id
+         AND roster_student.grade IN (11, 12)
+       HAVING COUNT(DISTINCT roster_student.grade) = 1
+     ) current_roster ON true
+     JOIN holistic_mentorship_phase_plans plan
+       ON plan.program_id = mapping.program_id
+      AND plan.academic_year = mapping.academic_year
+     JOIN holistic_mentorship_phases phase
+       ON phase.phase_plan_id = plan.id
+      AND phase.state = 'open'
+     JOIN grade phase_grade
+       ON phase_grade.id = phase.grade_id
+      AND phase_grade.number = current_roster.grade
+     WHERE mapping.student_id = $1
+       AND mapping.school_id = $2
+       AND mapping.program_id = $3
+       AND mapping.academic_year = $4
+       AND mapping.ended_at IS NULL
+     ORDER BY phase.position DESC
+     LIMIT 1`,
+    [params.studentId, params.schoolId, params.programId, CURRENT_ACADEMIC_YEAR]
+  );
+  return row ? Number(row.id) : null;
+}
+
 export async function getHolisticStudentPhase(params: {
   studentId: number;
   phaseId: number;
@@ -838,18 +1039,21 @@ export async function getHolisticStudentPhase(params: {
   role: string;
   canEdit: boolean;
 }): Promise<HolisticStudentPhaseDetail | null> {
-  const student = params.role !== "teacher" && params.academicYear === CURRENT_ACADEMIC_YEAR
+  const teacher = params.role === "teacher";
+  const student = !teacher && params.academicYear === CURRENT_ACADEMIC_YEAR
     ? await loadEligibleCurrentStudent(params)
     : await loadMappedStudent(params);
   if (!student) return null;
 
   const priorYear = previousAcademicYear(params.academicYear);
   const academicYears = [priorYear, params.academicYear];
-  const phaseRows = await loadPhaseRows(academicYears, params.programId);
-  if (!phaseRows.some(({ id }) => Number(id) === params.phaseId)) return null;
+  const phaseRows = await loadPhaseRows(academicYears, params.programId, !teacher);
+  const visiblePhaseRows = phaseRows.filter((phase) => isVisiblePhaseState(phase.state, teacher));
+  if (!visiblePhaseRows.some(({ id }) => Number(id) === params.phaseId)) return null;
 
   const relations = await loadPhaseRelations(
     params,
+    visiblePhaseRows.map(({ id }) => Number(id)),
     phaseRows.map(({ id }) => Number(id)),
     academicYears
   );
@@ -862,29 +1066,33 @@ export async function getHolisticStudentPhase(params: {
   const currentGrade = Number(student.grade) as 11 | 12;
   const hasPriorYearMapping = firstMappingByYear.has(priorYear);
   const entryGrade = Number(student.entry_grade ?? (hasPriorYearMapping ? 11 : currentGrade)) as 11 | 12;
-  const applicable = buildHolisticApplicablePhases({
-    currentGrade,
-    entryGrade,
-    hasPriorYearMapping,
-    currentPhases: numbered.filter(({ academic_year }) => academic_year === params.academicYear),
-    priorGrade11Phases: numbered.filter(({ academic_year, grade }) => academic_year === priorYear && grade === 11),
-  });
-  const realApplicable = applicable.filter((phase): phase is NumberedPhase => "id" in phase);
-  const selected = realApplicable.find(({ id }) => id === params.phaseId);
-  if (!selected) return null;
 
+  // Replay runs on every Phase of the Plan(s) before trimming to this viewer's
+  // visible Phases, so Skipped / Pending never differ between Teacher and Admin (#614).
   const progress = progressByPhase({
-    phases: realApplicable,
+    phases: numbered,
     academicYears,
     firstMappingByYear,
     transitionsByPhase,
     notesByPhase,
   });
+  const visibleNumbered = numbered.filter((phase) => isVisiblePhaseState(phase.state, teacher));
+  const applicable = buildHolisticApplicablePhases({
+    currentGrade,
+    entryGrade,
+    hasPriorYearMapping,
+    currentPhases: visibleNumbered.filter(({ academic_year }) => academic_year === params.academicYear),
+    priorGrade11Phases: visibleNumbered.filter(({ academic_year, grade }) => academic_year === priorYear && grade === 11),
+  });
+  const realApplicable = applicable.filter((phase): phase is NumberedPhase => "id" in phase);
+  const selected = realApplicable.find(({ id }) => id === params.phaseId);
+  if (!selected) return null;
+
   const active = activePhases(numbered);
   const phases = applicable.map((phase) =>
     summarizePhase(phase, notesByPhase, progress, active));
   const selectedSummary = summarizePhase(selected, notesByPhase, progress, active);
-  const readOnly = params.role !== "teacher" || !params.canEdit;
+  const readOnly = !teacher || !params.canEdit;
   if (selected.state === "locked") {
     return {
       student: studentSummary(student, currentGrade),
@@ -894,27 +1102,38 @@ export async function getHolisticStudentPhase(params: {
     };
   }
 
+  const detailParams: OpenSelectedPhaseParams = {
+    selected,
+    applicable: realApplicable,
+    notesByPhase,
+    questionsByPhase,
+    progress,
+    active,
+    profileRows,
+    historicalRows,
+    currentGrade,
+    entryGrade,
+    hasPriorYearMapping,
+    followUpNotes: await loadFollowUpNotes(params.studentId, selected.id),
+    actorUserId: params.actorUserId,
+    role: params.role,
+    canEdit: params.canEdit,
+    mappingId: student.mapping_id === null ? null : Number(student.mapping_id),
+  };
+
+  if (selected.state === "archived") {
+    return {
+      student: studentSummary(student, currentGrade),
+      phases,
+      selectedPhase: archivedSelectedPhase(detailParams),
+      readOnly: true,
+    };
+  }
+
   return {
     student: studentSummary(student, currentGrade),
     phases,
-    selectedPhase: openSelectedPhase({
-      selected,
-      applicable: realApplicable,
-      notesByPhase,
-      questionsByPhase,
-      progress,
-      active,
-      profileRows,
-      historicalRows,
-      currentGrade,
-      entryGrade,
-      hasPriorYearMapping,
-      followUpNotes: await loadFollowUpNotes(params.studentId, selected.id),
-      actorUserId: params.actorUserId,
-      role: params.role,
-      canEdit: params.canEdit,
-      mappingId: student.mapping_id === null ? null : Number(student.mapping_id),
-    }),
+    selectedPhase: openSelectedPhase(detailParams),
     readOnly,
   };
 }

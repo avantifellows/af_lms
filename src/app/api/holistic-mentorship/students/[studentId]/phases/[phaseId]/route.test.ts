@@ -422,6 +422,27 @@ describe("Holistic Student Phase API", () => {
     });
   });
 
+  it.each([88, null])("carries currentPhaseId=%s in a replaced-Phase 422 response", async (currentPhaseId) => {
+    mockAccess.mockResolvedValue({ ok: true, actorUserId: 9, school: { id: 4 } });
+    mockSave.mockResolvedValue({
+      ok: false,
+      status: 422,
+      error: "This Phase was replaced. Notes can be added or changed only in the current Phase.",
+      currentPhaseId,
+    });
+
+    const response = await PATCH(new Request(
+      "http://localhost/api/holistic-mentorship/students/41/phases/73?school_code=SCH001&academic_year=2026-2027&program_id=1",
+      { method: "PATCH", body: JSON.stringify({ action: "draft", expected_revision: 0, answers: [], challenge_categories: [] }) }
+    ) as never, context);
+
+    expect(response.status).toBe(422);
+    await expect(response.json()).resolves.toEqual({
+      error: "This Phase was replaced. Notes can be added or changed only in the current Phase.",
+      currentPhaseId,
+    });
+  });
+
   it("rejects Submit without all current revision tokens and confirmation", async () => {
     mockAccess.mockResolvedValue({ ok: true, actorUserId: 9, school: { id: 4 } });
     const response = await PATCH(new Request(

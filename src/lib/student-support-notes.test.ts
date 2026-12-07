@@ -30,6 +30,8 @@ describe("getMentorNoteCounts", () => {
     expect(mockAccess).toHaveBeenCalledWith(SESSION, "roster_view", { schoolCode: "70705", programId: 1 });
     // The mentor filter is the last parameter.
     expect(mockQuery.mock.calls[0][1]?.at(-1)).toBe(9);
+    // Mentor counts exclude Archived and replacement_draft Phases (#614).
+    expect(mockQuery.mock.calls[0][0]).toContain("phase.state IN ('locked', 'open')");
   });
 
   it("gives program roles the whole grade, with no mentor filter", async () => {
@@ -40,6 +42,8 @@ describe("getMentorNoteCounts", () => {
     await getMentorNoteCounts(SESSION, "70705", "JNV CoE", 11);
     expect(mockAccess).toHaveBeenCalledWith(SESSION, "mapped_student_read", { schoolCode: "70705", programId: 1 });
     expect(mockQuery.mock.calls[0][1]?.at(-1)).toBeNull();
+    // Program reader keeps Archived Phases and excludes replacement_draft (#614).
+    expect(mockQuery.mock.calls[0][0]).toContain("phase.state <> 'replacement_draft'");
   });
 
   it("asks the gate for the program being viewed, so a School in two Holistic programs still answers", async () => {
@@ -112,6 +116,10 @@ describe("getMentorNotes", () => {
     await expect(getMentorNotes(SESSION, "70705", "JNV CoE", "101")).resolves.toEqual([
       { title: "Phase 2", date: "2026-10-01", mentor: "A B", answers: [{ question: "Q1", answer: "yes" }] },
     ]);
+    // Program reader keeps Archived Phases with " (archived)" appended and excludes drafts (#614).
+    const sql = mockQuery.mock.calls[1][0].replace(/\s+/g, " ");
+    expect(sql).toContain("CASE WHEN phase.state = 'archived' THEN phase.title || ' (archived)' ELSE phase.title END AS title");
+    expect(sql).toContain("phase.state <> 'replacement_draft'");
   });
 
   it("asks both gates for the program being viewed", async () => {
@@ -122,6 +130,8 @@ describe("getMentorNotes", () => {
     await expect(getMentorNotes(SESSION, "70705", "Punjab CoE", "101")).resolves.toEqual([]);
     expect(mockAccess).toHaveBeenNthCalledWith(1, SESSION, "roster_view", { schoolCode: "70705", programId: 74 });
     expect(mockAccess).toHaveBeenNthCalledWith(2, SESSION, "mapped_student_read", expect.objectContaining({ programId: 74 }));
+    // Mentor reader excludes Archived and replacement_draft Phases (#614).
+    expect(mockQuery.mock.calls[1][0]).toContain("phase.state IN ('locked', 'open')");
   });
 
   it("answers null for a program that isn't a Holistic Mentorship program", async () => {
