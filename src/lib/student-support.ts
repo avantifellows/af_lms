@@ -11,6 +11,7 @@ import {
   getCumulativeALData,
 } from "./bigquery";
 import { getRetestSessionIds } from "./quiz-session-retests";
+import legacyChapterMap from "./data/legacy-chapter-map.json";
 import { isAdvancedTest } from "./academic-level";
 import { CURRENT_ACADEMIC_YEAR } from "./constants";
 import { query } from "./db";
@@ -60,7 +61,12 @@ const CHAPTER_DIM_TABLE = "`avantifellows.production_dbt_final.dim_chapter`";
 // (JM-/JA-/NE-), so the topic of the test's own exam wins, then the primary
 // or most confident tag, as in the prototype.
 const QUESTION_TOPIC_TABLE = "`avantifellows.production_dbt_final.bridge_question_topic`";
-const TOPIC_DIM_TABLE = "`avantifellows.production_dbt_final.dim_topic`";
+// Old-CMS chapter name (lower-cased) + subject -> this year's chapter code, for
+// old-CMS questions with no per-question tag: the curated "Legacy Chapter Map"
+// of the AY 2026-27 question tagging (Sep 2026): 416 legacy spellings onto 115
+// chapters; names that aren't chapters, like "MOCK PAPERS", are left out.
+const LEGACY_CHAPTERS: { name: string; subject: string; code: string }[] = legacyChapterMap;
+const TOPIC_DIM_TABLE ="`avantifellows.production_dbt_final.dim_topic`";
 const LEGACY_TOPIC_TAGS_TABLE = "`avantifellows.curriculum.legacy_question_topic_tags`";
 const CUTOFF_TABLE = "`avantifellows.production_dbt_final.dim_test_cutoffs`";
 
@@ -390,8 +396,12 @@ interface ChapterRaw {
  * One student's answers per exam × subject × chapter × topic, summed across tests.
  * Each question's chapter comes from bridge_question_chapter: the new-CMS
  * question's own chapter, or for an old-CMS question its chapter in Vishal's
- * per-question tags. An old-CMS question without a tag has no chapter and is
- * left out (the chapter fact's old-CMS codes use an older numbering). The
+ * per-question tags. An old-CMS question without a tag falls back to the
+ * chapter NAME the old CMS gave it (the fact's chapter_name; its old-CMS
+ * chapter ids use an older numbering), mapped to this year's chapter code by
+ * LEGACY_CHAPTERS. Its name and priority then come from dim_chapter (one row
+ * per code: the one with a priority). On a legacy chapter this year splits in
+ * two, the map names the first. A question with neither is left out. The
  * topic comes from the matching topic source; a question without one stays
  * in its chapter under a null topic.
  * The question table is partitioned on hashed_session_id: naming the
@@ -407,7 +417,8 @@ async function getChapterRows(
   const sql = `
     WITH answers AS (
       SELECT session_id, question_id, test_course, section, question_source, question_source_id,
-             is_answered, is_correct, marks_obtained, marking_scheme_correct
+             is_answered, is_correct, marks_obtained, marking_scheme_correct,
+             LOWER(TRIM(chapter_name)) AS legacy_chapter
       FROM ${FACT_QUESTION_LEVEL_TABLE}
       WHERE hashed_session_id IN UNNEST(@hashes)
         AND session_id IN UNNEST(@sessions)
@@ -438,14 +449,36 @@ async function getChapterRows(
                    WHEN 'JEE Advanced' THEN 'JA-' WHEN 'NEET' THEN 'NE-' END) DESC,
                  tp.is_primary DESC, tp.confidence DESC, tp.fk_chapter_id, tp.pk_topic_id
       ) = 1
+    ),
+    legacy_chapters AS (
+      SELECT name, LOWER(subject) AS subject, code FROM UNNEST(@legacy_chapters)
+    ),
+    chapter_by_code AS (
+      SELECT chapter_code, chapter_name, ${priority} AS priority
+      FROM ${CHAPTER_DIM_TABLE}
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY chapter_code ORDER BY ${priority} IS NULL, pk_chapter_id) = 1
+    ),
+    resolved AS (
+      SELECT a.*, COALESCE(b.chapter_code, l.code) AS chapter_code,
+             b.chapter_name AS tagged_name, c.${priority} AS tagged_priority
+      FROM answer_topics a
+      LEFT JOIN ${QUESTION_CHAPTER_TABLE} b
+        ON b.question_source = a.question_source AND b.question_source_id = a.question_source_id
+      LEFT JOIN ${CHAPTER_DIM_TABLE} c ON c.pk_chapter_id = b.fk_chapter_id
+      LEFT JOIN legacy_chapters l ON b.question_source IS NULL AND l.name = a.legacy_chapter
+      -- A legacy name in two subjects: the question's own subject wins.
+      QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY a.session_id, a.question_id
+        ORDER BY l.subject = LOWER(a.section) DESC, b.fk_chapter_id
+      ) = 1
     )
     SELECT
       a.test_course,
       a.section,
-      b.chapter_code AS chapter_key,
-      ANY_VALUE(b.chapter_name) AS chapter_name,
-      b.chapter_code,
-      ANY_VALUE(c.${priority}) AS priority,
+      a.chapter_code AS chapter_key,
+      ANY_VALUE(COALESCE(a.tagged_name, d.chapter_name)) AS chapter_name,
+      a.chapter_code,
+      ANY_VALUE(COALESCE(a.tagged_priority, d.priority)) AS priority,
       a.topic_code,
       ANY_VALUE(a.topic_name) AS topic_name,
       COUNT(*) AS n,
@@ -454,11 +487,10 @@ async function getChapterRows(
       SUM(a.marks_obtained) AS marks,
       SUM(a.marking_scheme_correct) AS max_marks,
       ARRAY_AGG(DISTINCT a.session_id) AS sessions
-    FROM answer_topics a
-    JOIN ${QUESTION_CHAPTER_TABLE} b
-      ON b.question_source = a.question_source AND b.question_source_id = a.question_source_id
-    LEFT JOIN ${CHAPTER_DIM_TABLE} c ON c.pk_chapter_id = b.fk_chapter_id
-    GROUP BY a.test_course, a.section, b.chapter_code, a.topic_code
+    FROM resolved a
+    LEFT JOIN chapter_by_code d ON d.chapter_code = a.chapter_code
+    WHERE a.chapter_code IS NOT NULL
+    GROUP BY a.test_course, a.section, a.chapter_code, a.topic_code
   `;
   const [rows] = await getBigQueryClient().query({
     query: sql,
@@ -468,6 +500,7 @@ async function getChapterRows(
       formats: COMPETENCY_FORMATS,
       hashes: [...new Set(sessions.map((x) => x.hash))],
       sessions: sessions.map((x) => x.id),
+      legacy_chapters: LEGACY_CHAPTERS,
     },
   });
   return rows as ChapterRaw[];

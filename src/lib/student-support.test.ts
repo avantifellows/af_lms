@@ -477,13 +477,20 @@ describe("getStudentReport", () => {
     const [chapters] = callsTo("WITH answers AS");
     expect(chapters.query).toContain("priority_engineering");
     // Only the sessions the student sat in their stream, baselines left out.
-    expect(chapters.params).toEqual({
+    const { legacy_chapters: legacy, ...params } = chapters.params;
+    expect(params).toEqual({
       uid: 101,
       courses: ["JEE Mains", "JEE Advanced"],
       formats: ["major_test", "mock_test", "chapter_test"],
       hashes: [14, 12, 11, 16],
       sessions: ["adv", "b", "a", "ch"],
     });
+    // Untagged old-CMS questions fall back to their chapter name through the
+    // legacy map, onto this year's chapter codes.
+    expect(chapters.query).toContain("LOWER(TRIM(chapter_name)) AS legacy_chapter");
+    expect(chapters.query).toContain("COALESCE(b.chapter_code, l.code)");
+    expect(legacy).toContainEqual({ name: "atomic structure", subject: "Chemistry", code: "11C2" });
+    expect(legacy.every((l: { code: string }) => /^1[12][PCMB]\d+$/.test(l.code))).toBe(true);
   });
 
   it("is null for a student who isn't enrolled in this grade", async () => {
