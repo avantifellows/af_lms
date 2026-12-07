@@ -23,7 +23,7 @@ export function focusChapters(chapters: ChapterRow[]): ChapterRow[] {
 }
 
 /** A chapter with too few answers to be flagged or called on track. */
-export const tooFewAnswers = (c: ChapterRow) => c.n < MIN_CHAPTER_ANSWERS;
+const tooFewAnswers = (c: ChapterRow) => c.n < MIN_CHAPTER_ANSWERS;
 
 /** The competency map's three groups: flagged, on track, too few answers. */
 export function chapterGroups(chapters: ChapterRow[]): { title: string; list: ChapterRow[] }[] {

@@ -681,6 +681,15 @@ describe("getStudentReport", () => {
     expect(chapters.params.hashes).toEqual([14, 12, 11, 16, 40]);
   });
 
+  it("leaves a repeated chapter test out of the chapter answers", async () => {
+    await reportWith([
+      ...TEST_ROWS,
+      testRow({ session_id: "ch2", hashed_session_id: 43, test_name: "12P01 Electrostatics", test_format: "chapter_test",
+        test_stream: null, section: "Physics", start_date: "2026-08-15" }),
+    ]);
+    expect(callsTo("WITH answers AS")[0].params.sessions).toEqual(["adv", "b", "a", "ch"]);
+  });
+
   it("orders the exams JEE Main, NEET, then JEE Advanced, whatever order the warehouse returns", async () => {
     warehouse({ students: [ASHA], cutoffs: CUTOFFS, tests: TEST_ROWS, chapters: [...CHAPTER_ROWS].reverse() });
     const { chapters } = (await mod.getStudentReport("70705", 12, "JNV CoE", "101"))!;

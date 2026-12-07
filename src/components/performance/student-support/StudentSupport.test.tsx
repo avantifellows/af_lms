@@ -75,7 +75,8 @@ describe("StudentSupport report", () => {
     const scrollTo = vi.fn();
     vi.stubGlobal("scrollTo", scrollTo);
     render(<StudentSupport schoolUdise="70705" grade={12} program="JNV CoE" />);
-    scrollTo.mockClear();
+    // Loading the view doesn't move the page.
+    expect(scrollTo).not.toHaveBeenCalled();
     // Scrolled 900px down the list; the view's top is 500px above the screen (page y 400).
     Object.defineProperty(window, "scrollY", { configurable: true, value: 900 });
     const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ top: -500 } as DOMRect);

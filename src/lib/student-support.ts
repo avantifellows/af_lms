@@ -747,6 +747,18 @@ function shapeTests(rows: TestRaw[], retests: Set<string>, changes: Map<string, 
 }
 
 /** Ids of the student's own retests among the full tests they sat. */
+/** Ids of the student's own repeats among every full or chapter test they
+ *  sat in `rows` (one sitting per session), for the chapter map. */
+function satRetests(rows: TestRaw[]): Set<string> {
+  const sittings = new Map<string, { sessionId: string; name: string; date: string; stream: string | null }>();
+  for (const r of rows) {
+    if (r.section && !sittings.has(r.session_id)) {
+      sittings.set(r.session_id, { sessionId: r.session_id, name: r.test_name, date: dateString(r.start_date), stream: r.test_stream });
+    }
+  }
+  return studentRetests([...sittings.values()]);
+}
+
 function reportRetests(rows: TestRaw[]): Set<string> {
   return studentRetests(
     rows
@@ -826,7 +838,8 @@ async function loadStudentReport(
   const flagged = await getRetestSessionIds([...new Set([...testRows, ...competencyRows].map((r) => r.session_id))]);
   const retests = reportRetests(testRows);
   for (const id of flagged) retests.add(id);
-  const competencyRetests = new Set([...retests, ...reportRetests(lastYearRows)]);
+  const thisYearRows = competencyRows.filter((r) => dateString(r.start_date) >= YEAR_START);
+  const competencyRetests = new Set([...retests, ...satRetests(lastYearRows), ...satRetests(thisYearRows)]);
   const sat = new Map<string, number>();
   for (const r of competencyRows) {
     if (

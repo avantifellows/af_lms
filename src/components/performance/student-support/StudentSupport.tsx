@@ -76,11 +76,16 @@ function StudentSupportView({ schoolUdise, grade, program, stream, testGrade }: 
   // A report opens at its top; Back returns to the same place in the list.
   // The Score journey stays mounted (hidden) under the report, so its data,
   // filters and sort are still there and the page is the same height.
+  // Only on opening or closing a report, never on first load (the view
+  // remounts on a grade or program change and must not jump to the top).
+  const shown = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (student) {
+    const before = shown.current;
+    shown.current = student;
+    if (student && !before) {
       const y = top.current ? top.current.getBoundingClientRect().top + window.scrollY : 0;
       if (window.scrollY > y) window.scrollTo({ top: y });
-    } else {
+    } else if (!student && before) {
       window.scrollTo({ top: journeyScroll.current });
     }
   }, [student]);
