@@ -19,10 +19,29 @@ const EXAMS = [
   { stream: "medical", exam: "NEET", outOf: 720, levels: ["B1", "B2", "B3"] },
 ];
 
-const CATEGORY_ORDER = ["Gen", "Gen-EWS", "OBC", "SC", "ST", "PWD-Gen", "PWD-EWS", "PWD-OBC", "PWD-SC", "PWD-ST"];
+const ALL_PWD = "All PwD";
+const CATEGORY_ORDER = ["Gen", "Gen-EWS", "OBC", "SC", "ST", "PWD-Gen", "PWD-EWS", "PWD-OBC", "PWD-SC", "PWD-ST", ALL_PWD];
 const categoryRank = (c: string) => (CATEGORY_ORDER.includes(c) ? CATEGORY_ORDER.indexOf(c) : CATEGORY_ORDER.length);
 
-function ExamTable({ exam, rows }: { exam: (typeof EXAMS)[number]; rows: CutoffRow[] }) {
+const isPwd = (c: string) => c.toUpperCase().startsWith("PWD");
+
+/** Folds the PwD categories into one "All PwD" row when they share the same
+ *  cutoffs at every level; if any differs, they stay as separate rows. */
+function mergePwd(rows: CutoffRow[]): CutoffRow[] {
+  const pwd = rows.filter((r) => isPwd(r.category));
+  const categories = new Set(pwd.map((r) => r.category));
+  if (categories.size < 2) return rows;
+  const levels = new Map<string, Set<number>>();
+  for (const r of pwd) levels.set(r.level, (levels.get(r.level) ?? new Set()).add(r.marks));
+  const same = [...levels.values()].every((m) => m.size === 1) &&
+    [...categories].every((c) => pwd.filter((r) => r.category === c).length === levels.size);
+  if (!same) return rows;
+  const merged = [...levels].map(([level, marks]) => ({ ...pwd[0], category: ALL_PWD, level, marks: [...marks][0] }));
+  return [...rows.filter((r) => !isPwd(r.category)), ...merged];
+}
+
+function ExamTable({ exam, rows: allRows }: { exam: (typeof EXAMS)[number]; rows: CutoffRow[] }) {
+  const rows = mergePwd(allRows);
   const [top, mid, low] = exam.levels;
   const cut = new Map(rows.map((r) => [`${r.category}|${r.level}`, r.marks]));
   const categories = [...new Set(rows.map((r) => r.category))].sort(

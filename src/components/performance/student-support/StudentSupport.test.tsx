@@ -120,6 +120,34 @@ describe("StudentSupport report", () => {
     vi.unstubAllGlobals();
   });
 
+  it("folds PwD categories into one All PwD row when their cutoffs match, and keeps them apart when not", async () => {
+    const pwd = (category: string, m1: number, m2: number, stream = "engineering", levels = ["M1", "M2"]) => [
+      { year: "2026-2027", stream, category, level: levels[0], marks: m1 },
+      { year: "2026-2027", stream, category, level: levels[1], marks: m2 },
+    ];
+    stubJsonFetch(() => ({
+      ok: true,
+      body: {
+        cutoffs: [
+          ...pwd("Gen", 129, 99),
+          ...pwd("PWD-Gen", 20, 10),
+          ...pwd("PWD-SC", 20, 10),
+          ...pwd("PWD-ST", 20, 10),
+          ...pwd("PWD-Gen", 300, 150, "medical", ["B1", "B2"]),
+          ...pwd("PWD-SC", 250, 150, "medical", ["B1", "B2"]),
+        ],
+      },
+    }));
+    render(<StudentSupport schoolUdise="70705" grade={12} program="JNV CoE" />);
+    await userEvent.click(screen.getByRole("button", { name: "AL score table" }));
+    const [jee, neet] = await screen.findAllByRole("table");
+    const names = (t: HTMLElement) => within(t).getAllByRole("row").slice(1).map((r) => r.firstElementChild!.textContent);
+    expect(names(jee)).toEqual(["Gen", "All PwD"]);
+    expect(within(jee).getAllByRole("row")[2]).toHaveTextContent("All PwD20+10–19below 10");
+    expect(names(neet)).toEqual(["PWD-Gen", "PWD-SC"]);
+    vi.unstubAllGlobals();
+  });
+
   it("keeps the report open when only the stream or test grade changes", async () => {
     const rerender = await openReport();
     rerender(<StudentSupport schoolUdise="70705" grade={12} program="JNV CoE" stream="medical" testGrade={11} />);
