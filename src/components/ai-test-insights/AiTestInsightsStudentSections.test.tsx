@@ -141,7 +141,7 @@ describe("AiTestInsightsStudentSections", () => {
     renderSections();
 
     expect(await within(summary()).findByRole("checkbox", { name: /Mock Test 1/ })).toBeChecked();
-    expect(within(summary()).getByRole("checkbox", { name: /Major Test 2/ })).not.toBeChecked();
+    expect(within(summary()).getByRole("checkbox", { name: /Major Test 2/ })).toBeChecked();
     expect(newestTestLine()).toBe("Mock Test 1 · 2 Nov 2026");
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith("/api/ai-test-insights/students/1005/tests");
@@ -280,7 +280,10 @@ describe("AiTestInsightsStudentSections", () => {
     renderSections(false);
 
     const checkboxes = await within(summary()).findAllByRole("checkbox");
-    for (const checkbox of checkboxes) expect(checkbox).toBeDisabled();
+    for (const checkbox of checkboxes) {
+      expect(checkbox).toBeDisabled();
+      expect(checkbox).toBeChecked();
+    }
   });
   describe("Session Notes and the AI Summary card", () => {
     it("links the completed request the card shows on load", async () => {

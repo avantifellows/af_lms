@@ -456,7 +456,7 @@ test.describe("AI Test Insights tab", () => {
       await expect(performance.getByRole("alert")).toBeVisible();
     });
 
-    test("lists the Student's tests in the AI Summary card with the newest ticked, and shows it as the newest test", async ({
+    test("lists the Student's tests in the AI Summary card with every test ticked, and shows the newest as the newest test", async ({
       page,
     }) => {
       // Esha has no Insight Request, so nothing is in progress and the picker is free.
@@ -471,18 +471,22 @@ test.describe("AI Test Insights tab", () => {
         "Major Test 212 Oct 2026 · Major Test",
       ]);
       const mock = summary.getByRole("checkbox", { name: /Mock Test 1/ });
+      const full = summary.getByRole("checkbox", { name: /Full Syllabus Test 1/ });
+      const major = summary.getByRole("checkbox", { name: /Major Test 2/ });
       await expect(mock).toBeChecked();
-      await expect(summary.getByRole("checkbox", { name: /Full Syllabus Test 1/ })).not.toBeChecked();
-      await expect(summary.getByRole("checkbox", { name: /Major Test 2/ })).not.toBeChecked();
+      await expect(full).toBeChecked();
+      await expect(major).toBeChecked();
       const card = await studentCard(page);
       expect(card.fields.find(([label]) => label === "Newest test")).toEqual(["Newest test", "Mock Test 1 · 2 Nov 2026"]);
 
-      // The last ticked test stays ticked; once another is ticked it can go.
+      // Unticking down to one leaves the last ticked test disabled; once another is ticked it can go.
+      await full.uncheck();
+      await major.uncheck();
       await expect(mock).toBeDisabled();
-      await summary.getByRole("checkbox", { name: /Major Test 2/ }).check();
+      await major.check();
       await mock.uncheck();
       await expect(mock).not.toBeChecked();
-      await expect(summary.getByRole("checkbox", { name: /Major Test 2/ })).toBeDisabled();
+      await expect(major).toBeDisabled();
 
       // One read feeds both the picker and the newest test line.
       expect(asked).toEqual([`/api/ai-test-insights/students/${ids.studentIds.esha}/tests`]);
@@ -494,8 +498,10 @@ test.describe("AI Test Insights tab", () => {
 
       const checkboxes = pmPage.getByRole("region", { name: "AI Summary" }).getByRole("checkbox");
       await expect(checkboxes).toHaveCount(3);
-      for (const checkbox of await checkboxes.all()) await expect(checkbox).toBeDisabled();
-      await expect(checkboxes.first()).toBeChecked();
+      for (const checkbox of await checkboxes.all()) {
+        await expect(checkbox).toBeDisabled();
+        await expect(checkbox).toBeChecked();
+      }
     });
 
     test("says when the Student has no submitted Major, Full Syllabus or Mock test this year", async ({ adminPage }) => {
@@ -559,8 +565,6 @@ test.describe("AI Test Insights tab", () => {
         const sameSummary = await openBhavya(samePage);
         const otherSummary = await openBhavya(otherPage);
 
-        await summary.getByRole("checkbox", { name: /Major Test 2/ }).check();
-        await summary.getByRole("checkbox", { name: /Full Syllabus Test 1/ }).check();
         await summary.getByRole("button", { name: "Generate" }).click();
         await expect(summary.getByText(WAITING)).toBeVisible();
         await expect(summary.getByText(LEAVE)).toBeVisible();
@@ -590,6 +594,7 @@ test.describe("AI Test Insights tab", () => {
         // nothing and shows the request already waiting, with its tests.
         await sameSummary.getByRole("button", { name: "Generate" }).click();
         await expect(sameSummary.getByText(WAITING)).toBeVisible();
+        await otherSummary.getByRole("checkbox", { name: /Major Test 2/ }).uncheck();
         await otherSummary.getByRole("button", { name: "Generate" }).click();
         await expect(otherSummary.getByText(WAITING)).toBeVisible();
         for (const name of [/Mock Test 1/, /Full Syllabus Test 1/, /Major Test 2/]) {
@@ -664,7 +669,7 @@ test.describe("AI Test Insights tab", () => {
         const summary = page.getByRole("region", { name: "AI Summary" });
         const tryAgain = summary.getByRole("button", { name: "Try again" });
         await expect(summary.getByText(GENERAL, { exact: true })).toBeVisible();
-        await summary.getByRole("checkbox", { name: /Major Test 2/ }).check();
+        await summary.getByRole("checkbox", { name: /Full Syllabus Test 1/ }).uncheck();
         await summary.getByRole("button", { name: "Generate" }).click();
         await expect(summary.getByText(WAITING)).toBeVisible();
         const fixtureRows = await readInsightRequests(pool, ids.studentIds.divya);
@@ -893,7 +898,7 @@ test.describe("AI Test Insights tab", () => {
           const rows = await readInsightRequests(pool, ids.studentIds.esha);
           expect(rows).toHaveLength(2);
           expect(rows[0]).toMatchObject({ state: "no_data", outcomeCode: "missing_category_for_cutoff" });
-          expect(rows[1]).toMatchObject({ state: "failed", outcomeCode: "interrupted", selectedTestIds: ["T9"] });
+          expect(rows[1]).toMatchObject({ state: "failed", outcomeCode: "interrupted", selectedTestIds: ["T9", "T7", "T4"] });
           for (const row of rows) {
             expect(Math.abs((row.finishedAt as number) - nowSeconds)).toBeLessThan(90);
             expect(Math.abs((row.startedAt as number) - nowSeconds)).toBeLessThan(90);
@@ -922,7 +927,7 @@ test.describe("AI Test Insights tab", () => {
           const tryAgain = summary.getByRole("button", { name: "Try again" });
           await expect(summary.getByText(WRITING)).toBeVisible(POLLED);
           const [stalled] = await readInsightRequests(pool, ids.studentIds.esha);
-          expect(stalled).toMatchObject({ state: "running", selectedTestIds: ["T9"] });
+          expect(stalled).toMatchObject({ state: "running", selectedTestIds: ["T9", "T7", "T4"] });
 
           // The page is still following it: the next poll reads it as failed,
           // and the card stops polling.
@@ -958,7 +963,7 @@ test.describe("AI Test Insights tab", () => {
           expect(Math.abs((rows[0].finishedAt as number) - nowSeconds)).toBeLessThan(60);
           expect(Math.abs(rows[0].updatedAt - nowSeconds)).toBeLessThan(60);
           expect(rows[1].requestKey).not.toBe(stalled.requestKey);
-          expect(rows[1]).toMatchObject({ state: "queued", outcomeCode: null, selectedTestIds: ["T9"] });
+          expect(rows[1]).toMatchObject({ state: "queued", outcomeCode: null, selectedTestIds: ["T9", "T7", "T4"] });
         });
 
         test("re-delivers nothing on a Teacher's poll of a stalled queued request", async ({ page }) => {
@@ -1061,12 +1066,14 @@ test.describe("AI Test Insights tab", () => {
 
           // The fake completes it; the page shows it with no reload.
           await expectFixedText(summary, POLLED);
-          await expect(summary.getByText("Made from: Mock Test 1", { exact: true })).toBeVisible();
+          await expect(
+            summary.getByText("Made from: Mock Test 1, Full Syllabus Test 1, Major Test 2", { exact: true }),
+          ).toBeVisible();
           await expect(summary.getByRole("button", { name: "Generate" })).toBeVisible();
 
           // The fake wrote what AI Mentorship Guide writes.
           const [request] = await readInsightRequests(pool, ids.studentIds.esha);
-          expect(request).toMatchObject({ state: "completed", outcomeCode: null, selectedTestIds: ["T9"] });
+          expect(request).toMatchObject({ state: "completed", outcomeCode: null, selectedTestIds: ["T9", "T7", "T4"] });
           const item = await readInsightRequestItem(pool, request.requestKey);
           expect(item).not.toBeNull();
           const folder = `acad-mentorship/staging/items/${item!.itemId}`;
@@ -1100,7 +1107,9 @@ test.describe("AI Test Insights tab", () => {
           const callsBefore = await enqueueOrWakeCalls();
           await page.reload();
           await expectFixedText(summary);
-          await expect(summary.getByText("Made from: Mock Test 1", { exact: true })).toBeVisible();
+          await expect(
+            summary.getByText("Made from: Mock Test 1, Full Syllabus Test 1, Major Test 2", { exact: true }),
+          ).toBeVisible();
           await expect(
             summary.getByText("Asked for by E2E ATI Teacher on 27 Nov 2026, 11:00", { exact: true }),
           ).toBeVisible();
@@ -1176,11 +1185,15 @@ test.describe("AI Test Insights tab", () => {
             await viewer.goto(studentUrl("esha"));
             const summary = viewer.getByRole("region", { name: "AI Summary" });
             await expectFixedText(summary);
-            await expect(summary.getByText("Made from: Mock Test 1", { exact: true })).toBeVisible();
+            await expect(
+              summary.getByText("Made from: Mock Test 1, Full Syllabus Test 1, Major Test 2", { exact: true }),
+            ).toBeVisible();
             await expect(summary.getByText(/^Asked for by E2E ATI Teacher on /)).toBeVisible();
             await expect(summary.getByRole("button", { name: "Generate" })).toHaveCount(0);
-            // The ticked test is the AI Summary's test, which reads "Generate again" for a Teacher (#567).
-            await expect(summary.getByRole("checkbox", { name: /Mock Test 1/ })).toBeChecked();
+            // The ticked tests are the AI Summary's tests, which reads "Generate again" for a Teacher (#567).
+            for (const name of [/Mock Test 1/, /Full Syllabus Test 1/, /Major Test 2/]) {
+              await expect(summary.getByRole("checkbox", { name })).toBeChecked();
+            }
             await expect(summary.getByRole("button", { name: "Generate again" })).toHaveCount(0);
             await expectFixedPdfDownload(viewer, summary, `ai-summary-${ids.studentIds.esha}-2026-11-28.pdf`);
           }
@@ -1207,14 +1220,14 @@ test.describe("AI Test Insights tab", () => {
 
           const summary = await generateForEsha(page);
           await expectFixedText(summary, POLLED);
-          // The ticked test is the shown AI Summary's test.
+          // The ticked tests are the shown AI Summary's tests.
           await expect(summary.getByRole("button", { name: "Generate again" })).toBeVisible();
           await expect(summary.getByRole("button", { name: "Generate", exact: true })).toHaveCount(0);
           const [earlier] = await readInsightRequests(pool, ids.studentIds.esha);
-          expect(earlier).toMatchObject({ state: "completed", selectedTestIds: ["T9"] });
+          expect(earlier).toMatchObject({ state: "completed", selectedTestIds: ["T9", "T7", "T4"] });
           const callsBefore = await enqueueOrWakeCalls();
 
-          // Generate for the same test in the stale tab: the existing AI Summary, no new row, no call.
+          // Generate for the same tests in the stale tab: the existing AI Summary, no new row, no call.
           await staleSummary.getByRole("button", { name: "Generate", exact: true }).click();
           await expect(staleSummary.getByText(EXISTS, { exact: true })).toBeVisible();
           await expectFixedText(staleSummary);
@@ -1242,7 +1255,7 @@ test.describe("AI Test Insights tab", () => {
           const rows = await readInsightRequests(pool, ids.studentIds.esha);
           expect(rows).toHaveLength(2);
           expect(rows[0]).toEqual(earlier);
-          expect(rows[1]).toMatchObject({ state: "queued", selectedTestIds: ["T9"] });
+          expect(rows[1]).toMatchObject({ state: "queued", selectedTestIds: ["T9", "T7", "T4"] });
           expect(rows[1].requestKey).not.toBe(earlier.requestKey);
         });
 
@@ -1283,7 +1296,7 @@ test.describe("AI Test Insights tab", () => {
           expect(rows).toHaveLength(3);
           expect(rows[0]).toEqual(earlier);
           expect(rows[1]).toMatchObject({ requestKey: stalled.requestKey, state: "failed", outcomeCode: "timed_out" });
-          expect(rows[2]).toMatchObject({ state: "queued", outcomeCode: null, selectedTestIds: ["T9"] });
+          expect(rows[2]).toMatchObject({ state: "queued", outcomeCode: null, selectedTestIds: ["T9", "T7", "T4"] });
         });
 
         test("makes a new request for a different set of tests with no confirmation", async ({ page }) => {
@@ -1293,7 +1306,7 @@ test.describe("AI Test Insights tab", () => {
           await expectFixedText(summary, POLLED);
 
           await steerFakeAiMentorshipGuide({ enqueue: "accept" });
-          await summary.getByRole("checkbox", { name: /Major Test 2/ }).check();
+          await summary.getByRole("checkbox", { name: /Full Syllabus Test 1/ }).uncheck();
           await summary.getByRole("button", { name: "Generate", exact: true }).click();
           await expect(
             summary.getByText("Waiting to start. This can take about 2 minutes if the server was asleep."),
@@ -1301,7 +1314,7 @@ test.describe("AI Test Insights tab", () => {
           await expect(page.getByRole("dialog")).toHaveCount(0);
           const rows = await readInsightRequests(pool, ids.studentIds.esha);
           expect(rows.map((row) => [row.state, row.selectedTestIds])).toEqual([
-            ["completed", ["T9"]],
+            ["completed", ["T9", "T7", "T4"]],
             ["queued", ["T9", "T4"]],
           ]);
         });
@@ -1317,7 +1330,7 @@ test.describe("AI Test Insights tab", () => {
           await answerTestPicker(page, 200, { tests: PICKER_TESTS });
           await page.goto(studentUrl("esha"));
           const summary = page.getByRole("region", { name: "AI Summary" });
-          await summary.getByRole("checkbox", { name: /Major Test 2/ }).check();
+          await summary.getByRole("checkbox", { name: /Full Syllabus Test 1/ }).uncheck();
           await summary.getByRole("button", { name: "Generate", exact: true }).click();
           await expectFixedText(summary, POLLED);
           const [earlier] = await readInsightRequests(pool, ids.studentIds.esha);
