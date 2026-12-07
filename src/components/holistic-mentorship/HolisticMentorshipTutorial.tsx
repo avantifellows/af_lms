@@ -356,6 +356,12 @@ const adminSteps: GuideStep[] = [
           </li>
           <li>
             Check and edit the saved draft as often as needed. Save all changes before replacing.
+            If a later phase is opened for that grade while a draft is waiting, the draft can no
+            longer go live.
+          </li>
+          <li>
+            Before replacing, ask mentors to submit any notes they are still drafting in the old
+            phase: unsubmitted drafts are not visible anywhere afterwards.
           </li>
           <li>
             Choose <strong>Replace Phase N now</strong> (using that phase&apos;s number), review the
@@ -365,14 +371,15 @@ const adminSteps: GuideStep[] = [
         <GuideCallout tone="warning" title="What mentors and admins see afterwards">
           The new phase goes live with the same phase number and mentors start fresh there. The old
           phase is archived: mentors no longer see it anywhere, while admins and read-only program
-          roles can still read its submitted notes and follow-up notes in{" "}
-          <strong>Students &amp; Progress</strong>, the student view, and the Challenge Category
-          heatmap.
+          roles can read its submitted notes and follow-up notes on the student page (as a{" "}
+          <strong>Phase N (archived)</strong> tab), see each student&apos;s status in{" "}
+          <strong>Students &amp; Progress</strong>, and pick it in the Challenge Category heatmap
+          phase filter.
         </GuideCallout>
         <GuideCallout title="Undo window">
           If you replaced a phase by mistake, choose <strong>Undo replacement</strong> on the new
-          phase before any mentor saves notes in it. Once a mentor saves anything, the replacement
-          is final.
+          phase before any mentor saves notes in it (and while no new replacement draft waits on
+          it). Once a mentor saves anything, the replacement is final.
         </GuideCallout>
       </>
     ),
@@ -444,7 +451,7 @@ const teacherHelp = [
   ["Student is missing", "Ask your Program Manager to check the student's school, grade, and Academic Year."],
   ["No active phase", "Ask the Mentorship Admin (Rahul or Nitin) to open the phase for that grade."],
   ["Phase shows Closed", "A newer phase is active for that grade. You can read the notes in a closed phase, but notes can be added or changed only in the active phase."],
-  ["My Phase changed / the Phase I was writing in is gone", "The Mentorship Admin replaced that grade's active phase with a new one. If you were writing notes when it changed, copy anything you need from the screen and open the current phase using the link shown or from My Mentees."],
+  ["My phase changed / the phase I was writing in is gone", "The Mentorship Admin replaced that grade's active phase (or undid a recent replacement). If you were writing notes when it changed, copy anything you need from the screen and open the current phase using the link shown or from My Mentees."],
 ] as const;
 
 const adminHelp = [

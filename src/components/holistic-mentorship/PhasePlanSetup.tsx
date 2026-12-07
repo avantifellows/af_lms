@@ -11,6 +11,7 @@ import {
 import {
   HOLISTIC_CLOSING_PHASE_CHANGED_ERROR,
   HOLISTIC_REPLACE_CONFIRMATION_STALE_ERROR,
+  HOLISTIC_REPLACEMENT_ALREADY_EXISTS_ERROR,
   HOLISTIC_UNDONE_DRAFT_GRADE_ERROR,
   HOLISTIC_UNDONE_DRAFT_LOCK_ERROR,
   HOLISTIC_UNDONE_DRAFT_UNDO_ERROR,
@@ -46,7 +47,13 @@ type Phase = {
   questions: Question[];
 };
 type Plan = { id: number; academicYear: string; editable: boolean; phases: Phase[] };
-type PreparingReplacement = { id: number; number: number; title: string; revision: number };
+type PreparingReplacement = {
+  id: number;
+  number: number;
+  title: string;
+  revision: number;
+  blockedReason?: string;
+};
 type Draft = {
   id?: number;
   revision?: number;
@@ -192,6 +199,7 @@ const WAITING_DRAFT_ALERT_ID = "holistic-phase-waiting-draft";
 const REPLACE_BLOCKED_ALERT_ID = "holistic-phase-replace-blocked";
 const REPLACE_DIRTY_NOTE_ID = "holistic-phase-replace-dirty";
 const DELETE_DRAFT_BLOCKED_ID = "holistic-phase-delete-draft-blocked";
+const PREPARE_BLOCKED_ALERT_ID = "holistic-phase-prepare-blocked";
 
 type OpenImpact = { closing: { id: number; number: number; menteesWithoutNotes: number; unsubmittedDrafts: number } | null };
 type ReplaceImpact = {
@@ -266,14 +274,22 @@ function returnToLockedPrompt(phase: Phase, plan: Plan | null | undefined) {
   ].join("\n\n");
 }
 
-async function fetchReplaceImpact(draftPhaseId: number, programId: number): Promise<ReplaceImpact | null> {
+type ReplaceImpactResult =
+  | { ok: true; impact: ReplaceImpact }
+  | { ok: false; stale: boolean };
+
+async function fetchReplaceImpact(draftPhaseId: number, programId: number): Promise<ReplaceImpactResult> {
   try {
     const params = new URLSearchParams({ program_id: String(programId), replace_impact_phase_id: String(draftPhaseId) });
     const response = await fetch(`/api/holistic-mentorship/phase-plans?${params}`, { cache: "no-store" });
-    if (!response.ok) return null;
-    return ((await response.json()).impact ?? null) as ReplaceImpact | null;
+    if (response.status === 404 || response.status === 409) {
+      return { ok: false, stale: true };
+    }
+    if (!response.ok) return { ok: false, stale: false };
+    const impact = ((await response.json()).impact ?? null) as ReplaceImpact | null;
+    return impact ? { ok: true, impact } : { ok: false, stale: true };
   } catch {
-    return null;
+    return { ok: false, stale: false };
   }
 }
 
@@ -310,8 +326,19 @@ const REPLACE_STALE_RELOAD_FAILED =
   "The Phase being replaced changed while you were confirming, so nothing was replaced. The Plan could not be reloaded. Reload the page before trying again.";
 
 function refusalMessage(status: number, data: { error?: string; currentRevision?: number }) {
-  if (status !== 409) return data.error ?? "Could not save the Plan";
-  return `${data.error}. Reload to review revision ${data.currentRevision ?? "latest"}; your unsaved text is preserved.`;
+  if (status !== 409 || data.currentRevision === undefined) {
+    return data.error ?? "Could not save the Plan";
+  }
+  return `${data.error}. Reload to review revision ${data.currentRevision}; your unsaved text is preserved.`;
+}
+
+function hasTypedUnsavedDraft(draft: Draft | null, selectedPhase: Phase | undefined): boolean {
+  if (!draft) return false;
+  if (selectedPhase) return draftIsDirty(draft, selectedPhase);
+  return draft.title !== "" ||
+    draft.guidanceMarkdown !== "" ||
+    draft.questions.length > 1 ||
+    draft.questions.some((question) => question.text !== "");
 }
 
 function confirmPreviouslyOpenedPhase(phase: Phase | null | undefined) {
@@ -396,7 +423,11 @@ export default function PhasePlanSetup({
   const selectedPhase = selectedDraftPhase(plan, draft);
   const definitionReadOnly = isDefinitionReadOnly(plan, selectedPhase);
 
-  const load = useCallback(async (year = academicYear, selectPhaseId?: number) => {
+  const load = useCallback(async (
+    year = academicYear,
+    selectPhaseId?: number,
+    preserveDraft?: (nextPlan: Plan | null) => Draft | null,
+  ): Promise<Plan | null | false> => {
     const requestId = ++loadId.current;
     setPlan(undefined);
     setCanCopyPriorPlan(false);
@@ -412,9 +443,14 @@ export default function PhasePlanSetup({
       setMessage(loaded.error);
       setCanCopyPriorPlan(canCopy);
       setPlan(nextPlan);
-      const keep = selectPhaseId ? nextPlan?.phases.find((phase) => phase.id === selectPhaseId) : undefined;
-      if (keep) setDraft(draftFromPhase(keep));
-      return !loaded.error;
+      const preserved = preserveDraft ? preserveDraft(nextPlan) : null;
+      if (preserved) {
+        setDraft(preserved);
+      } else {
+        const keep = selectPhaseId ? nextPlan?.phases.find((phase) => phase.id === selectPhaseId) : undefined;
+        if (keep) setDraft(draftFromPhase(keep));
+      }
+      return loaded.error ? false : nextPlan;
     } catch {
       if (requestId !== loadId.current) return false;
       setMessage("Could not load the Plan");
@@ -442,27 +478,7 @@ export default function PhasePlanSetup({
       });
       const data = await result.json();
       if (!result.ok) {
-        if (data.error === HOLISTIC_CLOSING_PHASE_CHANGED_ERROR) {
-          await showPlanAfterStateConflict(
-            Number(payload.phase_id),
-            HOLISTIC_CLOSING_PHASE_CHANGED_ERROR,
-            CLOSING_CHANGED_RELOAD_FAILED,
-          );
-        } else if (data.error === HOLISTIC_REPLACE_CONFIRMATION_STALE_ERROR) {
-          await showPlanAfterStateConflict(
-            Number(payload.phase_id),
-            HOLISTIC_REPLACE_CONFIRMATION_STALE_ERROR,
-            REPLACE_STALE_RELOAD_FAILED,
-          );
-        } else if (typeof data.error === "string" && isHolisticReplaceTargetNotActiveError(data.error)) {
-          await showPlanAfterStateConflict(
-            Number(payload.phase_id),
-            data.error,
-            `${data.error}. The Plan could not be reloaded. Reload the page before trying again.`,
-          );
-        } else {
-          setMessage(refusalMessage(result.status, data));
-        }
+        await handleRequestFailure(method, payload, result.status, data);
         return false;
       }
       if (reload) await load();
@@ -475,9 +491,116 @@ export default function PhasePlanSetup({
     }
   }
 
-  // Another Admin changed the Grade's Active Phase while this Admin was confirming,
-  // so nothing changed: show the Plan as it is now, keep any unsaved edits to the
-  // Phase on screen (the reload would otherwise drop them), and say what happened.
+  async function handleRequestFailure(
+    method: string,
+    payload: Record<string, unknown>,
+    status: number,
+    data: { error?: string; currentRevision?: number },
+  ) {
+    const action = payload.action;
+    const errorText = data.error ?? "Could not save the Plan";
+    if (action === "prepare_replacement") {
+      await handlePrepareRefusal(status, errorText);
+      return;
+    }
+    if (errorText === HOLISTIC_CLOSING_PHASE_CHANGED_ERROR) {
+      await showPlanAfterStateConflict(
+        Number(payload.phase_id),
+        HOLISTIC_CLOSING_PHASE_CHANGED_ERROR,
+        CLOSING_CHANGED_RELOAD_FAILED,
+      );
+      return;
+    }
+    if (errorText === HOLISTIC_REPLACE_CONFIRMATION_STALE_ERROR) {
+      await showPlanAfterStateConflict(
+        Number(payload.phase_id),
+        HOLISTIC_REPLACE_CONFIRMATION_STALE_ERROR,
+        REPLACE_STALE_RELOAD_FAILED,
+      );
+      return;
+    }
+    if (isHolisticReplaceTargetNotActiveError(errorText)) {
+      await showPlanAfterStateConflict(
+        Number(payload.phase_id),
+        errorText,
+        `${errorText}. The Plan could not be reloaded. Reload the page before trying again.`,
+      );
+      return;
+    }
+    if (
+      action === "undo_replacement" ||
+      action === "replace" ||
+      (method === "DELETE" && selectedPhase?.state === "replacement_draft")
+    ) {
+      const shownMessage = status === 409
+        ? `${errorText}. The Plan below is now up to date.`
+        : errorText;
+      await showPlanAfterStateConflict(
+        Number(payload.phase_id),
+        shownMessage,
+        `${errorText}. The Plan could not be reloaded. Reload the page before trying again.`,
+      );
+      return;
+    }
+    setMessage(refusalMessage(status, data));
+  }
+
+  // When preparing a replacement is refused because the target changed, a draft now
+  // waits on it, or the target is no longer Active, reload the Plan while keeping
+  // the Admin's typed text in the editor so it is never lost or stuck (#614).
+  async function handlePrepareRefusal(status: number, errorText: string) {
+    const targetConflict = status === 409 || status === 404 ||
+      errorText === "Only a Grade's Active Phase can be replaced";
+    const targetInfo = draft?.preparingReplacementFor;
+    if (!targetConflict || !draft || !targetInfo) {
+      setMessage(errorText);
+      return;
+    }
+    const unsaved = draft;
+    const previousPlan = plan;
+    let nextMessage = errorText;
+    const reloaded = await load(academicYear, undefined, (nextPlan) => {
+      const freshTarget = nextPlan?.phases.find((phase) => phase.id === targetInfo.id);
+      const existingDraft = freshTarget ? waitingDraftFor(nextPlan, freshTarget.id) : undefined;
+      if (freshTarget && freshTarget.state === "open" && freshTarget.active && !existingDraft) {
+        nextMessage = `Phase ${freshTarget.number} changed while you were writing. Your draft is still here; save again when ready.`;
+        return {
+          ...unsaved,
+          preparingReplacementFor: {
+            id: freshTarget.id,
+            number: freshTarget.number,
+            title: freshTarget.title,
+            revision: freshTarget.revision,
+          },
+        };
+      }
+      const blockedReason = existingDraft
+        ? `${HOLISTIC_REPLACEMENT_ALREADY_EXISTS_ERROR}. Copy any text you need, then discard this form to open the existing draft.`
+        : `Phase ${freshTarget?.number ?? targetInfo.number} is no longer the Active Phase, so this draft cannot be saved. Copy any text you need, then discard this form.`;
+      nextMessage = existingDraft ? HOLISTIC_REPLACEMENT_ALREADY_EXISTS_ERROR : errorText;
+      return {
+        ...unsaved,
+        preparingReplacementFor: {
+          ...targetInfo,
+          number: freshTarget?.number ?? targetInfo.number,
+          title: freshTarget?.title ?? targetInfo.title,
+          revision: freshTarget?.revision ?? targetInfo.revision,
+          blockedReason,
+        },
+      };
+    });
+    if (reloaded === false) {
+      if (previousPlan) setPlan(previousPlan);
+      setDraft(unsaved);
+      setMessage(`${errorText}. The Plan could not be reloaded. Copy your text or reload the page before trying again.`);
+      return;
+    }
+    setMessage(nextMessage);
+  }
+
+  // Another Admin changed the Grade's Active Phase or a Mentor saved Notes while
+  // this Admin was acting: reload the Plan so the screen shows the truth, preserve
+  // unsaved edits when the Phase is still editable, and keep the refusal visible.
   // If the reload fails, do not claim the Plan is up to date.
   async function showPlanAfterStateConflict(
     phaseId: number,
@@ -485,9 +608,14 @@ export default function PhasePlanSetup({
     reloadFailedMessage: string,
   ) {
     const unsaved = draft?.id === phaseId && draftIsDirty(draft, selectedPhase) ? draft : null;
-    const reloaded = await load(academicYear, phaseId);
-    if (reloaded && unsaved) setDraft(unsaved);
-    setMessage(reloaded ? errorMessage : reloadFailedMessage);
+    const reloaded = await load(academicYear, phaseId, (nextPlan) => {
+      if (!unsaved) return null;
+      const reloadedPhase = nextPlan?.phases.find((phase) => phase.id === phaseId);
+      return reloadedPhase && !isDefinitionReadOnly(nextPlan, reloadedPhase)
+        ? { ...unsaved, revision: reloadedPhase.revision }
+        : null;
+    });
+    setMessage(reloaded !== false ? errorMessage : reloadFailedMessage);
   }
 
   async function create(copy: boolean) {
@@ -498,18 +626,32 @@ export default function PhasePlanSetup({
     });
   }
 
+  function confirmDiscardUnsaved() {
+    if (!hasTypedUnsavedDraft(draft, selectedPhase)) return true;
+    return window.confirm("Discard your unsaved changes?");
+  }
+
   function edit(phase: Phase) {
+    if (draft?.id === phase.id && !draft.preparingReplacementFor) return;
+    if (!confirmDiscardUnsaved()) return;
     setDraft(draftFromPhase(phase));
     setMessage("");
   }
 
   function startReplacement(target: Phase) {
+    if (!confirmDiscardUnsaved()) return;
     setDraft(emptyReplacementDraft(target));
     setMessage("");
   }
 
+  function startNewPhase(grade: 11 | 12) {
+    if (!confirmDiscardUnsaved()) return;
+    setDraft(emptyDraft(grade));
+    setMessage("");
+  }
+
   async function save() {
-    if (!draft) return;
+    if (!draft || draft.preparingReplacementFor?.blockedReason) return;
     const phase = draft.id ? plan?.phases.find((item) => item.id === draft.id) : null;
     if (!confirmPreviouslyOpenedPhase(phase)) return;
     const confirmed = !!phase?.everOpened && phase.state !== "replacement_draft";
@@ -555,18 +697,33 @@ export default function PhasePlanSetup({
   async function replaceWithDraft(draftPhase: Phase) {
     setBusy(true);
     setMessage("");
-    const impact = await fetchReplaceImpact(draftPhase.id, programId);
-    setBusy(false);
-    if (!impact) {
-      setMessage("Could not check the Phase being replaced. Please try again.");
+    const result = await fetchReplaceImpact(draftPhase.id, programId);
+    if (!result.ok) {
+      if (result.stale) {
+        const reloaded = await load(academicYear, draftPhase.id);
+        if (reloaded !== false) {
+          const stillExists = reloaded?.phases.some((phase) => phase.id === draftPhase.id);
+          if (!stillExists && draftPhase.replacesPhaseId != null) {
+            const target = reloaded?.phases.find((phase) => phase.id === draftPhase.replacesPhaseId);
+            if (target) setDraft(draftFromPhase(target));
+          }
+          setMessage("This Replacement Draft changed. The Plan below is now up to date.");
+        } else {
+          setMessage("This Replacement Draft changed, and the Plan could not be reloaded. Reload the page before trying again.");
+        }
+      } else {
+        setMessage("Could not check the Phase being replaced. Please try again.");
+      }
+      setBusy(false);
       return;
     }
-    if (!window.confirm(replacePhasePrompt(draftPhase, impact))) return;
+    setBusy(false);
+    if (!window.confirm(replacePhasePrompt(draftPhase, result.impact))) return;
     const replaced = await request("PATCH", {
       action: "replace",
       phase_id: draftPhase.id,
       expected_revision: draftPhase.revision,
-      expected_archiving_phase_id: impact.archiving.id,
+      expected_archiving_phase_id: result.impact.archiving.id,
       confirmed: true,
     }, false);
     if (replaced) await load(academicYear, draftPhase.id);
@@ -620,8 +777,7 @@ export default function PhasePlanSetup({
     <section className="space-y-5" aria-label="Phase Setup">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold text-text-primary">Phase Setup</h2>
-        {plan?.editable && <AddPhaseButton phases={plan.phases} busy={busy}
-          onAdd={(grade) => setDraft(emptyDraft(grade))} />}
+        {plan?.editable && <AddPhaseButton phases={plan.phases} busy={busy} onAdd={startNewPhase} />}
       </div>
       {message && <p role="alert" className="rounded-md bg-danger-bg p-3 text-sm text-danger">{message}</p>}
       <PlanContent plan={plan ?? null} academicYear={academicYear} draft={draft} selectedPhase={selectedPhase}
@@ -893,6 +1049,7 @@ function PhaseEditor({ draft, plan, selectedPhase, definitionReadOnly, busy, onC
     </div>
     <PhaseEditorFooter editable={showFooter} dirty={dirty} readOnly={definitionReadOnly}
       saveLabel={isDraftMode ? "Save draft" : "Save Phase"}
+      saveDisabledReasonId={draft.preparingReplacementFor?.blockedReason ? PREPARE_BLOCKED_ALERT_ID : undefined}
       busy={busy} onSave={onSave} onDiscard={onDiscard} />
   </article>;
 }
@@ -961,9 +1118,12 @@ function PhaseEditorAlerts({ draft, phase, plan, dirty }: {
         : (draftWasLive(waitingDraft) ? HOLISTIC_UNDONE_DRAFT_LOCK_ERROR : HOLISTIC_WAITING_DRAFT_LOCK_ERROR)
     : null;
   return <>
-    {!phase && draft.preparingReplacementFor && <InlineAlert tone="info" icon={<FilePenLine className="h-4 w-4" />}
+    {!phase && draft.preparingReplacementFor && !draft.preparingReplacementFor.blockedReason && <InlineAlert tone="info" icon={<FilePenLine className="h-4 w-4" />}
       title="Replacement draft, not visible to Mentors."
       copy={`Preparing a replacement for Phase ${draft.preparingReplacementFor.number} - ${draft.preparingReplacementFor.title}. Nothing is stored until you save this draft.`} />}
+    {!phase && draft.preparingReplacementFor?.blockedReason && <InlineAlert id={PREPARE_BLOCKED_ALERT_ID} tone="warning"
+      icon={<TriangleAlert className="h-4 w-4" />} title="Cannot save this replacement draft."
+      copy={draft.preparingReplacementFor.blockedReason} />}
     {archived && <InlineAlert tone="info" icon={<Archive className="h-4 w-4" />} title="Archived Phase."
       copy={`${formatArchivedMeta(phase)}. Mentors no longer see this Phase, and its definition is read-only.`} />}
     {editable && isSavedDraft && targetActive && <InlineAlert tone="info" icon={<FilePenLine className="h-4 w-4" />}
@@ -1028,7 +1188,7 @@ function PhaseDefinition({ draft, readOnly, gradeLockReason: lockReason, onChang
         {blocked.length > 0 && <p id={hintId} className="mt-1 text-xs text-text-muted">
           {blocked.map((grade) => `${holisticGradeFullError(grade)}.`).join(" ")}
         </p>}
-        {lockReason && !readOnly && <p id={gradeHintId} className="mt-1 max-w-56 text-xs text-text-muted">
+        {lockReason && !readOnly && <p id={gradeHintId} className="mt-1 max-w-72 text-xs text-text-muted">
           {lockReason}
         </p>}
       </fieldset>
@@ -1097,11 +1257,12 @@ function QuestionEditorRow({ draft, question, index, onChange, hint }: {
   </div>;
 }
 
-function PhaseEditorFooter({ editable, dirty, readOnly, saveLabel, busy, onSave, onDiscard }: {
+function PhaseEditorFooter({ editable, dirty, readOnly, saveLabel, saveDisabledReasonId, busy, onSave, onDiscard }: {
   editable: boolean;
   dirty: boolean;
   readOnly: boolean;
   saveLabel: string;
+  saveDisabledReasonId?: string;
   busy: boolean;
   onSave: () => Promise<void>;
   onDiscard: () => void;
@@ -1110,7 +1271,9 @@ function PhaseEditorFooter({ editable, dirty, readOnly, saveLabel, busy, onSave,
   return <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-4">
     {dirty && !readOnly && <p role="status" className="mr-auto text-xs font-semibold text-warning-text">Unsaved changes</p>}
     <Button type="button" variant="secondary" onClick={onDiscard} disabled={busy || readOnly || !dirty}>Discard</Button>
-    <Button type="button" onClick={() => void onSave()} disabled={busy || readOnly || !dirty}>
+    <Button type="button" onClick={() => void onSave()}
+      aria-describedby={saveDisabledReasonId}
+      disabled={busy || readOnly || !dirty || !!saveDisabledReasonId}>
       <Save aria-hidden="true" className="h-4 w-4" /> {saveLabel}
     </Button>
   </footer>;
@@ -1175,7 +1338,7 @@ function PhaseLifecycleActions({ phase, plan, busy, onChangeState, onPrepareRepl
     </Button>}
     {phase.state === "open" && !liveReplacement && <Button type="button" variant="secondary"
       onClick={() => void onChangeState(phase)}
-      aria-describedby={waitingDraft ? WAITING_DRAFT_ALERT_ID : undefined}
+      aria-describedby={waitingDraft && !phase.frozen && !phase.used ? WAITING_DRAFT_ALERT_ID : undefined}
       disabled={busy || phase.frozen || phase.used || !!waitingDraft}>
       <EyeOff aria-hidden="true" className="h-4 w-4" /> Return to Locked
     </Button>}
