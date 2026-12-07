@@ -7,6 +7,16 @@ export type HolisticProgressFilter = HolisticProgress | "unassigned";
 
 export type HolisticProgressCoverage = { eligible: number; assigned: number; unassigned: number };
 
+export type HolisticPhaseAvailability = "active" | "closed" | "locked" | "archived";
+
+export type HolisticProgressPhaseOption = {
+  id: number;
+  number: number;
+  title: string;
+  grade: 11 | 12;
+  state: "open" | "locked" | "archived";
+};
+
 export type HolisticAssignedProgressRow = {
   studentId: number;
   studentName: string;
@@ -19,8 +29,8 @@ export type HolisticAssignedProgressRow = {
   phaseId: number | null;
   phaseNumber: number | null;
   phaseTitle: string | null;
-  /** "closed": opened, but a later Phase of the Grade is now the Active one. */
-  phaseState: "active" | "closed" | "locked" | null;
+  /** "closed": opened, but a later Phase of the Grade is now Active; "archived": replaced (#614). */
+  phaseState: HolisticPhaseAvailability | null;
   progress: HolisticProgress;
   completedAt: string | null;
   notesAuthor: string | null;

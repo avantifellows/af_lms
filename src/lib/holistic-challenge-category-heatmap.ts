@@ -6,16 +6,24 @@ import {
   holisticChallengeCategoryPercent,
   isHolisticChallengeCategoryCode,
 } from "./holistic-challenge-categories";
-import { holisticPhaseNumber } from "./holistic-phase-number";
+import {
+  holisticPhaseInSequenceSql,
+  isHolisticPhaseInSequence,
+  withHolisticPhaseNumbers,
+} from "./holistic-phase-number";
 import { csvCell, getHolisticProgressAcademicYears } from "./holistic-progress";
 import { buildHolisticSchoolScopePredicate } from "./holistic-scope";
 import type { UserPermission } from "./permissions";
 import type {
   ChallengeCategoryCounts,
   ChallengeCategoryHeatmap,
+  ChallengeCategoryHeatmapPhase,
 } from "@/types/holistic-challenge-category-heatmap";
 
-export type { ChallengeCategoryHeatmap } from "@/types/holistic-challenge-category-heatmap";
+export type {
+  ChallengeCategoryHeatmap,
+  ChallengeCategoryHeatmapPhase,
+} from "@/types/holistic-challenge-category-heatmap";
 
 // `allPrograms`: the viewer's scoped Holistic Programs at once (no Phases).
 export type HolisticChallengeCategoryHeatmapFilters = {
@@ -56,7 +64,11 @@ function heatmapSql(schoolScopeSql: string) {
        JOIN grade phase_grade ON phase_grade.id = phase.grade_id
        WHERE plan.program_id = ANY($1::bigint[]) AND plan.academic_year = $2
          AND phase_grade.number = $3
-         AND ($4::bigint IS NULL OR phase.id = $4)
+         -- "All Phases" counts only Phases in the sequence, single-Program and All-Programs (#614).
+         AND (
+           ($4::bigint IS NULL AND ${holisticPhaseInSequenceSql("phase")})
+           OR (phase.id = $4 AND phase.state <> 'replacement_draft')
+         )
      ), student_categories AS (
        SELECT DISTINCT notes.student_id, challenge.category_code::text AS category_code
        FROM holistic_mentorship_post_session_notes notes
@@ -97,23 +109,45 @@ function heatmapSql(schoolScopeSql: string) {
      WHERE NOT EXISTS (SELECT 1 FROM counted WHERE counted.school_id = mapping_school_ids.school_id)`;
 }
 
-// The Grade's Phases in Plan order; `number` is the displayed Phase N (per Grade, issue #516).
+// The Grade's Phases: in-sequence first, then Archived in Plan order (#614).
+// `number` is the displayed Phase N from `withHolisticPhaseNumbers` (#516, #614).
 // All Programs has no Phases: each Program has its own Phase Plan.
-async function heatmapPhases(filters: HolisticChallengeCategoryHeatmapFilters) {
+async function heatmapPhases(
+  filters: HolisticChallengeCategoryHeatmapFilters,
+): Promise<ChallengeCategoryHeatmapPhase[]> {
   if (filters.allPrograms) return [];
-  const rows = await query<{ id: number | string; position: number; title: string; state: "open" | "locked" }>(
+  const rows = await query<{
+    id: number | string;
+    position: number;
+    title: string;
+    state: "open" | "locked" | "archived";
+  }>(
     `SELECT phase.id, phase.position, phase.title, phase.state
      FROM holistic_mentorship_phase_plans plan
      JOIN holistic_mentorship_phases phase ON phase.phase_plan_id = plan.id
      JOIN grade phase_grade ON phase_grade.id = phase.grade_id
      WHERE plan.program_id = $1 AND plan.academic_year = $2 AND phase_grade.number = $3
+       AND phase.state <> 'replacement_draft'
      ORDER BY phase.position, phase.id`,
     [filters.programIds[0], filters.academicYear, filters.grade],
   );
-  return rows.map((phase, index) => ({
-    id: Number(phase.id), number: holisticPhaseNumber(filters.grade, index + 1),
-    title: phase.title, state: phase.state,
-  }));
+  const numbered = withHolisticPhaseNumbers(
+    rows.map((phase) => ({
+      id: Number(phase.id),
+      grade: filters.grade,
+      position: Number(phase.position),
+      title: phase.title,
+      state: phase.state,
+    })),
+  );
+  return [
+    ...numbered
+      .filter((phase) => isHolisticPhaseInSequence(phase.state))
+      .sort((a, b) => a.number - b.number || a.position - b.position || a.id - b.id),
+    ...numbered
+      .filter((phase) => !isHolisticPhaseInSequence(phase.state))
+      .sort((a, b) => a.position - b.position || a.id - b.id),
+  ].map(({ id, number, title, state }) => ({ id, number, title, state }));
 }
 
 function addCount(counts: ChallengeCategoryCounts, code: string, students: number) {

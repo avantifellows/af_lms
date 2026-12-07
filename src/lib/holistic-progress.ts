@@ -4,20 +4,31 @@ import {
   groupHolisticChallengeCategories,
   knownHolisticChallengeCategories,
 } from "./holistic-challenge-categories";
-import { holisticPhaseNumberSql, withHolisticPhaseNumbers } from "./holistic-phase-number";
+import {
+  holisticPhaseNumberSql,
+  isHolisticPhaseInSequence,
+  withHolisticPhaseNumbers,
+} from "./holistic-phase-number";
 import { reconcileHolisticMappings } from "./holistic-reconciliation";
 import { buildHolisticSchoolScopePredicate } from "./holistic-scope";
 import type { UserPermission } from "./permissions";
 import type {
   HolisticAssignedProgressRow,
+  HolisticPhaseAvailability,
   HolisticProgress,
   HolisticProgressCoverage,
   HolisticProgressFilter,
+  HolisticProgressPhaseOption,
   HolisticProgressRow,
   HolisticUnassignedProgressRow,
 } from "@/types/holistic-progress";
 
-export type { HolisticProgressFilter, HolisticProgressRow } from "@/types/holistic-progress";
+export type {
+  HolisticPhaseAvailability,
+  HolisticProgressFilter,
+  HolisticProgressPhaseOption,
+  HolisticProgressRow,
+} from "@/types/holistic-progress";
 export type HolisticProgressSort = "student_name" | "school" | "grade" | "mentor" | "phase" | "progress";
 export type HolisticProgressDirection = "asc" | "desc";
 export const DEFAULT_HOLISTIC_PROGRESS_SORT: HolisticProgressSort = "school";
@@ -39,7 +50,7 @@ export type HolisticProgressFilters = {
 export type HolisticProgressOptions = {
   schools: Array<{ code: string; name: string }>;
   mentors: Array<{ userId: number; name: string }>;
-  phases: Array<{ id: number; number: number; title: string; grade: 11 | 12; state: "open" | "locked" }>;
+  phases: HolisticProgressPhaseOption[];
 };
 
 type ProgressDatabaseRow = {
@@ -54,7 +65,7 @@ type ProgressDatabaseRow = {
   phase_id: number | string | null;
   phase_number: number | string | null;
   phase_title: string | null;
-  phase_state: "active" | "closed" | "locked" | null;
+  phase_state: HolisticPhaseAvailability | null;
   progress: HolisticProgress;
   completed_at: string | null;
   notes_author: string | null;
@@ -297,6 +308,8 @@ async function listUnassignedStudents(
                JOIN holistic_mentorship_phases phase ON phase.phase_plan_id = plan.id
                JOIN grade phase_grade ON phase_grade.id = phase.grade_id
                WHERE plan.program_id = $1 AND plan.academic_year = $2
+                 -- Replacement drafts are invisible here; Archived Phases still narrow by Grade (#614).
+                 AND phase.state <> 'replacement_draft'
                  AND phase.id = $7 AND phase_grade.number = eligible.grade
              ))
      ), counts AS (
@@ -438,6 +451,8 @@ async function listAssignedMentees(
          SELECT phase.id, phase.position, phase.title,
                 ${holisticPhaseNumberSql("phase", "phase_grade.number")} AS number,
                 CASE WHEN phase.state = 'locked' THEN 'locked'
+                     -- Archived stays archived even in past years (#614).
+                     WHEN phase.state = 'archived' THEN 'archived'
                      -- A past year's Plan has no Active Phase (#536).
                      WHEN $2 <> $11 THEN 'closed'
                      WHEN phase.position = (
@@ -453,14 +468,22 @@ async function listAssignedMentees(
          JOIN grade phase_grade ON phase_grade.id = phase.grade_id
            AND phase_grade.number = COALESCE(current_roster.grade, historical_grade.grade)
          WHERE plan.program_id = $1 AND plan.academic_year = $2
+           AND phase.state <> 'replacement_draft'
            AND (($3::bigint IS NULL AND phase.state = 'open') OR phase.id = $3)
          ORDER BY CASE WHEN phase.id = $3 THEN 0 ELSE 1 END, phase.position DESC
          LIMIT 1
        ) selected_phase ON true
        LEFT JOIN LATERAL (
-         SELECT phase.position
+         -- Replay state transitions at first Mapping (#614): Archived Phases take part at
+         -- their own position; a Replacement Draft takes part at the position of the Phase
+         -- it replaces (so an undone live replacement keeps earlier Phases Skipped and the
+         -- restored Phase Pending); transitions to archived or replacement_draft are not open.
+         SELECT CASE WHEN phase.state = 'replacement_draft'
+                     THEN COALESCE(replaced_phase.position, phase.position)
+                     ELSE phase.position END AS position
          FROM holistic_mentorship_phase_plans plan
          JOIN holistic_mentorship_phases phase ON phase.phase_plan_id = plan.id
+         LEFT JOIN holistic_mentorship_phases replaced_phase ON replaced_phase.id = phase.replaces_phase_id
          JOIN grade phase_grade ON phase_grade.id = phase.grade_id
            AND phase_grade.number = COALESCE(current_roster.grade, historical_grade.grade)
          JOIN LATERAL (
@@ -470,7 +493,10 @@ async function listAssignedMentees(
            ORDER BY transition.occurred_at DESC, transition.id DESC LIMIT 1
          ) phase_state ON phase_state.to_state = 'open'
          WHERE plan.program_id = $1 AND plan.academic_year = $2
-         ORDER BY phase.position DESC LIMIT 1
+         ORDER BY CASE WHEN phase.state = 'replacement_draft'
+                       THEN COALESCE(replaced_phase.position, phase.position)
+                       ELSE phase.position END DESC
+         LIMIT 1
        ) initial_active ON true
        WHERE COALESCE(current_roster.grade, historical_grade.grade) IS NOT NULL
          AND ($3::bigint IS NULL OR selected_phase.id IS NOT NULL)
@@ -618,26 +644,38 @@ export async function getHolisticProgressOptions(
        ORDER BY name NULLS LAST, mentor.email`,
       [programId, academicYear, CURRENT_ACADEMIC_YEAR, ...schoolScope.params]
     ),
-    query<{ id: number | string; position: number; title: string; grade: number | string; state: "open" | "locked" }>(
+    query<{ id: number | string; position: number; title: string; grade: number | string; state: "open" | "locked" | "archived" }>(
       `SELECT phase.id, phase.position, phase.title, grade.number AS grade, phase.state
        FROM holistic_mentorship_phase_plans plan
        JOIN holistic_mentorship_phases phase ON phase.phase_plan_id = plan.id
        JOIN grade ON grade.id = phase.grade_id
        WHERE plan.program_id = $1 AND plan.academic_year = $2
+         AND phase.state <> 'replacement_draft'
        ORDER BY phase.position, phase.id`,
       [programId, academicYear]
     ),
   ]);
+  const numberedPhases = withHolisticPhaseNumbers(
+    phases.map((phase) => ({
+      ...phase,
+      id: Number(phase.id),
+      position: Number(phase.position),
+      grade: Number(phase.grade) as 11 | 12,
+    })),
+  );
+  // Phases in the sequence first in displayed-number order, then Archived Phases in Plan order (#614).
+  const orderedPhases = [
+    ...numberedPhases
+      .filter((phase) => isHolisticPhaseInSequence(phase.state))
+      .sort((a, b) => a.number - b.number || a.position - b.position || a.id - b.id),
+    ...numberedPhases
+      .filter((phase) => !isHolisticPhaseInSequence(phase.state))
+      .sort((a, b) => a.position - b.position || a.id - b.id),
+  ].map(({ id, number, title, grade, state }) => ({ id, number, title, grade, state }));
   return {
     schools,
     mentors: mentors.map((mentor) => ({ userId: Number(mentor.user_id), name: mentor.name || mentor.email })),
-    // Listed by displayed number (Grade 11's Phases, then Grade 12's), not Plan order.
-    phases: withHolisticPhaseNumbers(
-      phases.map((phase) => ({ ...phase, grade: Number(phase.grade) as 11 | 12 }))
-    ).map((phase) => ({
-      id: Number(phase.id), number: phase.number, title: phase.title,
-      grade: phase.grade, state: phase.state,
-    })).sort((a, b) => a.number - b.number),
+    phases: orderedPhases,
   };
 }
 
@@ -744,10 +782,15 @@ export function formatHolisticProgressCsv(
       (_, index) => row.answers.find(({ position }) => position === index + 1)
     );
     const categories = groupHolisticChallengeCategories(row.challengeCategories);
+    const phaseLabel = row.phaseNumber === null
+      ? ""
+      : row.phaseState === "archived"
+        ? `Phase ${row.phaseNumber} (archived)`
+        : `Phase ${row.phaseNumber}`;
     return [
       academicYear, programId, PROGRAM_ID_TO_LABEL[programId], row.schoolName, row.schoolCode,
       row.studentName, row.externalStudentId,
-      row.grade, row.mentorName, row.mentorEmail, row.phaseNumber === null ? "" : `Phase ${row.phaseNumber}`,
+      row.grade, row.mentorName, row.mentorEmail, phaseLabel,
       row.phaseTitle, row.phaseState, row.progress, row.completedAt,
       ...answers.flatMap((answer) => [answer?.question ?? "", answer?.answer ?? ""]),
       categories.academic.map(({ label }) => label).join("; "),

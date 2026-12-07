@@ -35,11 +35,13 @@ function filtersFrom(request: Request): RequestedFilters | null {
   return { programId, academicYear, grade, phaseId, csv: format === "csv" };
 }
 
-// e.g. challenge-categories-2026-2027-grade-11-program-1-phase-2.csv; the Phase is its displayed Phase N.
+// e.g. challenge-categories-2026-2027-grade-11-program-1-phase-2.csv (or ...-phase-5-archived.csv, #614).
 function csvFilename(heatmap: ChallengeCategoryHeatmap, allPrograms: boolean) {
   const program = allPrograms ? "all-programs" : `program-${heatmap.programIds[0]}`;
-  const phaseNumber = heatmap.phases.find(({ id }) => id === heatmap.phaseId)?.number;
-  const phase = phaseNumber === undefined ? "all-phases" : `phase-${phaseNumber}`;
+  const selected = heatmap.phases.find(({ id }) => id === heatmap.phaseId);
+  const phase = selected === undefined
+    ? "all-phases"
+    : `phase-${selected.number}${selected.state === "archived" ? "-archived" : ""}`;
   return `challenge-categories-${heatmap.academicYear}-grade-${heatmap.grade}-${program}-${phase}.csv`;
 }
 

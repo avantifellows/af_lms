@@ -510,10 +510,106 @@ describe("Holistic progress", () => {
     }, adminPermission);
 
     const sql = String(mockQuery.mock.calls[0][0]).replace(/\s+/g, " ");
-    expect(sql).toContain("same_grade_phase.grade_id = phase.grade_id AND same_grade_phase.position <= phase.position");
+    expect(sql).toContain(
+      "same_grade_phase.grade_id = phase.grade_id AND same_grade_phase.state IN ('locked', 'open') AND same_grade_phase.position < phase.position",
+    );
+    expect(sql).toContain("CASE WHEN phase.state = 'replacement_draft' THEN 0 ELSE 1 END");
     expect(sql).toContain("CASE WHEN phase_grade.number = 12 THEN 3 ELSE 0 END)::int AS number");
     expect(sql).toContain("selected_phase.number AS phase_number, selected_phase.position AS phase_position");
     expect(sql).toContain("ORDER BY phase_number ASC NULLS LAST");
+  });
+
+  // Issue #614: Archived availability, Replacement Draft exclusion, replay, options order and CSV.
+  describe("Phase replacement reporting (#614)", () => {
+    const baseFilters = {
+      programId: 1,
+      academicYear: "2026-2027",
+      phaseId: null,
+      schoolCode: null,
+      grade: null,
+      mentorUserId: null,
+      progress: null,
+      search: "",
+      sort: DEFAULT_HOLISTIC_PROGRESS_SORT,
+      direction: "asc" as const,
+      page: 1,
+    };
+
+    it("checks archived availability before past-year closed, hides drafts, and replays replaced positions", async () => {
+      mockQuery.mockResolvedValueOnce([{ ...databaseRow, phase_number: "5", phase_state: "archived" }]);
+
+      const result = await listHolisticProgress({ ...baseFilters, phaseId: 70 }, adminPermission);
+
+      const sql = String(mockQuery.mock.calls[0][0]).replace(/\s+/g, " ");
+      const archivedCase = sql.indexOf("WHEN phase.state = 'archived' THEN 'archived'");
+      const pastYearClosed = sql.indexOf("WHEN $2 <> $11 THEN 'closed'");
+      expect(archivedCase).toBeGreaterThan(sql.indexOf("WHEN phase.state = 'locked' THEN 'locked'"));
+      expect(archivedCase).toBeLessThan(pastYearClosed);
+      expect(sql).toContain("AND phase.state <> 'replacement_draft'");
+      expect(sql).toContain("LEFT JOIN holistic_mentorship_phases replaced_phase ON replaced_phase.id = phase.replaces_phase_id");
+      expect(sql).toContain(
+        "CASE WHEN phase.state = 'replacement_draft' THEN COALESCE(replaced_phase.position, phase.position) ELSE phase.position END",
+      );
+      expect(result.rows[0]).toMatchObject({ phaseNumber: 5, phaseState: "archived" });
+    });
+
+    it("treats a replacement_draft phase_id as unknown in the Unassigned list while keeping Archived Phases", async () => {
+      await listHolisticProgress({ ...baseFilters, phaseId: 75, progress: "unassigned" }, adminPermission);
+
+      const sql = String(mockQuery.mock.calls[0][0]);
+      expect(sql).toContain("AND phase.state <> 'replacement_draft'");
+      expect(sql).toContain("AND phase.id = $7 AND phase_grade.number = eligible.grade");
+    });
+
+    it("lists in-sequence Phases by number first, then Archived Phases in Plan order, never drafts", async () => {
+      mockQuery
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([
+          { id: "10", position: 1, title: "G11 A", grade: "11", state: "open" },
+          { id: "20", position: 2, title: "G12 A", grade: "12", state: "open" },
+          { id: "21", position: 3, title: "G12 B first 5", grade: "12", state: "archived" },
+          { id: "22", position: 4, title: "G12 C second 5", grade: "12", state: "archived" },
+          { id: "23", position: 5, title: "G12 D live 5", grade: "12", state: "open" },
+          { id: "11", position: 7, title: "G11 B", grade: "11", state: "open" },
+          { id: "24", position: 8, title: "G12 F", grade: "12", state: "locked" },
+        ]);
+
+      const options = await getHolisticProgressOptions("2026-2027", 1, adminPermission);
+
+      expect(String(mockQuery.mock.calls[2][0])).toContain("AND phase.state <> 'replacement_draft'");
+      expect(options.phases).toEqual([
+        { id: 10, number: 1, title: "G11 A", grade: 11, state: "open" },
+        { id: 11, number: 2, title: "G11 B", grade: 11, state: "open" },
+        { id: 20, number: 4, title: "G12 A", grade: 12, state: "open" },
+        { id: 23, number: 5, title: "G12 D live 5", grade: 12, state: "open" },
+        { id: 24, number: 6, title: "G12 F", grade: 12, state: "locked" },
+        { id: 21, number: 5, title: "G12 B first 5", grade: 12, state: "archived" },
+        { id: 22, number: 5, title: "G12 C second 5", grade: 12, state: "archived" },
+      ]);
+    });
+
+    it("prints Phase N (archived) and availability archived in CSV", () => {
+      const archivedRow: HolisticProgressRow = {
+        studentId: 41, studentName: "Student One", externalStudentId: "AF-41", grade: 12,
+        schoolName: "School One", schoolCode: "SCH001", mentorName: "Mentor One", mentorEmail: "mentor@example.com",
+        phaseId: 21, phaseNumber: 5, phaseTitle: "Old Phase 5", phaseState: "archived", progress: "completed",
+        completedAt: "2026-07-01T10:00:00.000Z", notesAuthor: "Mentor One", notesAuthorEmail: "mentor@example.com",
+        notesLastEditedAt: "2026-07-01T11:00:00.000Z",
+        answers: [{ position: 1, question: "Goal?", answer: "On track" }],
+        challengeCategories: [],
+      };
+      const liveRow: HolisticProgressRow = {
+        ...archivedRow, studentId: 42, phaseId: 23, phaseTitle: "New Phase 5", phaseState: "active",
+        progress: "pending", completedAt: null, notesAuthor: null, notesAuthorEmail: null, notesLastEditedAt: null,
+        answers: [],
+      };
+
+      const [, archivedLine, liveLine] = formatHolisticProgressCsv("2026-2027", 1, [archivedRow, liveRow]).split("\r\n");
+
+      expect(archivedLine).toContain(",Phase 5 (archived),Old Phase 5,archived,completed,");
+      expect(liveLine).toContain(",Phase 5,New Phase 5,active,pending,");
+    });
   });
 
   it("exports only approved fields and neutralizes formula-leading names and authored text", () => {
