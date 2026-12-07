@@ -1399,7 +1399,7 @@ test.describe("AI Test Insights tab", () => {
             await page.reload();
             await expectFixedText(summary);
             expect(await historyEntries(page)).toEqual([
-              ["AI Summary of 20 Nov 2026", "Made from: Mock Test 1", "Asked for by E2E ATI Teacher on 20 Nov 2026, 11:00"],
+              ["AI Summary of 20 Nov 2026", "Made from: Mock Test 1, Full Syllabus Test 1, Major Test 2", "Asked for by E2E ATI Teacher on 20 Nov 2026, 11:00"],
             ]);
 
             // Nothing is read before it is opened; opening reads the text once and polls nothing.
@@ -1410,7 +1410,7 @@ test.describe("AI Test Insights tab", () => {
             expect(reads).toEqual({ summary: 0, status: 0 });
             await entry.getByRole("button", { name: "View AI Summary" }).click();
             await expectFixedText(entry);
-            await expect(entry.getByText("Made from: Mock Test 1", { exact: true })).toBeVisible();
+            await expect(entry.getByText("Made from: Mock Test 1, Full Syllabus Test 1, Major Test 2", { exact: true })).toBeVisible();
             await expectFixedPdfDownload(page, entry, `ai-summary-${ids.studentIds.esha}-2026-11-20.pdf`);
             await entry.getByRole("button", { name: "Hide AI Summary" }).click();
             await expect(entry.getByRole("article")).toHaveCount(0);
@@ -1983,7 +1983,7 @@ test.describe("AI Test Insights tab", () => {
           // Before the submit the AI Summary is a History entry of its own.
           const ESHA_AI_SUMMARY = [
             "AI Summary of 27 Nov 2026",
-            "Made from: Mock Test 1",
+            "Made from: Mock Test 1, Full Syllabus Test 1, Major Test 2",
             "Asked for by E2E ATI Teacher on 27 Nov 2026, 11:00",
           ];
           expect(await historyEntries(page)).toEqual([ESHA_AI_SUMMARY]);
