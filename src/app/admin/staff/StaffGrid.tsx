@@ -106,6 +106,11 @@ function addKindFor(role: AddRole): "teacher" | "apc" | "staff" {
   return role === "teacher" || role === "apc" ? role : "staff";
 }
 
+// Today's date in the viewer's own timezone, as YYYY-MM-DD.
+function localToday(): string {
+  return new Date().toLocaleDateString("en-CA");
+}
+
 function rowKey(row: StaffRosterRow): string {
   return `${row.kind}:${row.recordId}`;
 }
@@ -190,6 +195,8 @@ export default function StaffGrid({
   const [exitArmed, setExitArmed] = useState(false);
   const [seatCentreDraft, setSeatCentreDraft] = useState("");
   const [seatRoleDraft, setSeatRoleDraft] = useState<SeatRole>("physics");
+  // The date a seat change actually happened (payroll splits pay by it).
+  const [seatDateDraft, setSeatDateDraft] = useState("");
   // Create-teacher form (completing a pending_teacher): chosen subject + centre.
   const [subjects, setSubjects] = useState<SubjectOptionItem[]>([]);
   const [subjectDraft, setSubjectDraft] = useState("");
@@ -301,6 +308,7 @@ export default function StaffGrid({
     setExitDraft(new Date().toISOString().slice(0, 10));
     setExitArmed(false);
     setSeatCentreDraft("");
+    setSeatDateDraft(localToday());
     // Teacher-band rows never read the draft (their new seats inherit the
     // person's current role); "pm" is the default tier for staff rows.
     setSeatRoleDraft("pm");
@@ -555,6 +563,7 @@ export default function StaffGrid({
           centre_id: Number(seatCentreDraft),
           role,
           user_id: row.userId,
+          effective_on: seatDateDraft,
         }),
       })
     );
@@ -583,7 +592,7 @@ export default function StaffGrid({
       const response = await fetch(url, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ user_id: null }),
+        body: JSON.stringify({ user_id: null, effective_on: seatDateDraft }),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -1039,6 +1048,16 @@ export default function StaffGrid({
                 <h4 className="mb-2 text-xs font-bold uppercase tracking-wide text-text-muted">
                   Assigned Centres
                 </h4>
+                <label className="mb-3 flex flex-wrap items-center gap-2 text-sm text-text-muted">
+                  Changes below take effect on
+                  <Input
+                    type="date"
+                    value={seatDateDraft}
+                    onChange={(event) => setSeatDateDraft(event.target.value)}
+                    aria-label="Centre change effective date"
+                    className="w-auto"
+                  />
+                </label>
                 {modalRow.seats.length === 0 ? (
                   <p className="text-sm text-text-muted">No Centre assigned</p>
                 ) : (

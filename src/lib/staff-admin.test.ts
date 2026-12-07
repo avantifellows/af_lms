@@ -22,6 +22,26 @@ vi.mock("./permissions", () => ({
   getUserPermission: mockGetUserPermission,
 }));
 
+// History writes are covered in staff-history.test.ts; here they are recorded
+// calls so the query sequences below stay about the staff writes themselves.
+const { mockAppendSeatHistory, mockWithPermissionHistory, mockRecordPermissionGranted } =
+  vi.hoisted(() => ({
+    mockAppendSeatHistory: vi.fn(),
+    mockWithPermissionHistory: vi.fn(),
+    mockRecordPermissionGranted: vi.fn(),
+  }));
+vi.mock("./staff-history", async () => {
+  const actual = await vi.importActual<typeof import("./staff-history")>("./staff-history");
+  return {
+    ...actual,
+    appendSeatHistory: mockAppendSeatHistory,
+    withPermissionHistory: mockWithPermissionHistory,
+    recordPermissionGranted: mockRecordPermissionGranted,
+  };
+});
+
+const ACTOR = { by: "admin@avantifellows.org", source: "lms_ui" as const };
+
 import {
   STAFF_REQUIRED_COLUMNS,
   createPosition,
@@ -60,7 +80,17 @@ beforeEach(() => {
     async (fn: (client: { query: typeof mockClientQuery }) => Promise<unknown>) =>
       fn({ query: mockClientQuery })
   );
-  mockClientQuery.mockResolvedValue({ rows: [] });
+  // A seat INSERT returns its id (RETURNING id), which the history entry needs.
+  mockClientQuery.mockImplementation(async (sql: unknown) =>
+    String(sql).includes("INSERT INTO centre_positions")
+      ? { rows: [{ id: 900 }] }
+      : { rows: [] }
+  );
+  mockAppendSeatHistory.mockResolvedValue(undefined);
+  mockRecordPermissionGranted.mockResolvedValue(undefined);
+  mockWithPermissionHistory.mockImplementation(
+    (_client: unknown, _selector: unknown, _actor: unknown, write: () => Promise<unknown>) => write()
+  );
 });
 
 afterEach(() => {
@@ -697,7 +727,7 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user
     mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard
     mockQuery.mockResolvedValueOnce([]); // duplicate check (none)
-    mockClientQuery.mockResolvedValueOnce({ rows: [] }); // INSERT centre_positions
+    mockClientQuery.mockResolvedValueOnce({ rows: [{ id: 900 }] }); // INSERT centre_positions
     mockClientQuery.mockResolvedValueOnce({ rows: [{ id: 2 }] }); // subject lookup → Chemistry
     expect(
       await createPosition({ body: { centre_id: 8, role: "chemistry", user_id: 70 } })
@@ -1064,15 +1094,24 @@ describe("positions", () => {
 
   it("setUserRole updates every active seat for the person", async () => {
     mockSchemaReady();
-    mockClientQuery.mockResolvedValueOnce({ rows: [{ id: 44 }, { id: 51 }] }); // 2 seats updated
+    mockClientQuery.mockResolvedValueOnce({
+      rows: [{ id: 44, old_role: "pm" }, { id: 51, old_role: "spm" }],
+    }); // 2 seats updated, one already spm
     expect(
-      await setUserRole({ body: { user_id: 70, role: "spm" } })
+      await setUserRole({ body: { user_id: 70, role: "spm" }, actor: ACTOR })
     ).toEqual({ ok: true });
     const updateCall = mockClientQuery.mock.calls.find(([sql]) =>
-      String(sql).includes("UPDATE centre_positions SET role = $1")
+      String(sql).includes("UPDATE centre_positions cp SET role = $1")
     )!;
     expect(updateCall[0]).toContain("WHERE user_id = $2 AND deleted_at IS NULL");
     expect(updateCall[1]).toEqual(["spm", 70]);
+    // Only the seat whose role actually changed gets a history entry.
+    expect(mockAppendSeatHistory).toHaveBeenCalledWith(
+      expect.anything(),
+      [44],
+      { action: "role_changed", userId: 70 },
+      ACTOR
+    );
     // spm is a PM tier, not a subject — no teacher.subject_id write.
     expect(
       mockClientQuery.mock.calls.some(([sql]) =>
@@ -1129,7 +1168,7 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user
     mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard
     mockQuery.mockResolvedValueOnce([]); // duplicate check (none)
-    mockClientQuery.mockResolvedValueOnce({ rows: [] }); // INSERT centre_positions
+    mockClientQuery.mockResolvedValueOnce({ rows: [{ id: 900 }] }); // INSERT centre_positions
     mockClientQuery.mockResolvedValueOnce({ rows: [] }); // clearExplicitSchoolScope
     mockClientQuery.mockResolvedValueOnce({ rows: [{ n: 1 }] }); // has a PM-tier seat
     expect(
@@ -1232,6 +1271,7 @@ describe("positions", () => {
       if (s.includes("SELECT DISTINCT c.program_id"))
         return Promise.resolve({ rows: programIds.map((program_id: number) => ({ program_id })) });
       if (s.includes("role = ANY")) return Promise.resolve({ rows: hasPmSeat ? [{ n: 1 }] : [] });
+      if (s.includes("INSERT INTO centre_positions")) return Promise.resolve({ rows: [{ id: 900 }] });
       return Promise.resolve({ rows: [] });
     });
 
@@ -1312,8 +1352,7 @@ describe("positions", () => {
     const seatInsert = mockClientQuery.mock.calls.find((c) =>
       String(c[0]).includes("INSERT INTO centre_positions")
     );
-    expect(String(seatInsert![0])).toContain("'subject_tbd'");
-    expect(seatInsert![1]).toEqual([8, 500]);
+    expect(seatInsert![1]).toEqual([8, "subject_tbd", 500]);
     // seat-as-source-of-truth: explicit scope cleared on seat creation
     expect(
       mockClientQuery.mock.calls.some((c) =>
@@ -1673,5 +1712,160 @@ describe("positions", () => {
         String(sql).includes("SET deleted_at = now()")
       )
     ).toBe(true);
+  });
+});
+
+describe("change history", () => {
+  it("records a seat swap as vacated (leaver) then assigned (new occupant) on the effective date", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([
+      { id: 44, centre_id: 8, role: "physics", user_id: 60 },
+    ]); // position, held by 60
+    mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user lookup
+    mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard
+    mockQuery.mockResolvedValueOnce([]); // duplicate check
+    expect(
+      await updatePosition({
+        id: 44,
+        body: { user_id: 70, effective_on: "2026-11-15" },
+        actor: ACTOR,
+      })
+    ).toEqual({ ok: true });
+    expect(mockAppendSeatHistory.mock.calls.map((c) => c.slice(1))).toEqual([
+      [[44], { action: "vacated", userId: 60, effectiveOn: "2026-11-15" }, ACTOR],
+      [[44], { action: "assigned", userId: 70, effectiveOn: "2026-11-15" }, ACTOR],
+    ]);
+  });
+
+  it("refuses a malformed effective date before writing anything", async () => {
+    mockSchemaReady();
+    expect(
+      await updatePosition({ id: 44, body: { user_id: 70, effective_on: "15/11/2026" }, actor: ACTOR })
+    ).toMatchObject({ ok: false, status: 422, fields: { effective_on: expect.any(String) } });
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+    expect(mockAppendSeatHistory).not.toHaveBeenCalled();
+  });
+
+  it("createPosition records the new occupant as assigned; a vacant seat gets no entry", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 8 }]); // centre
+    expect(
+      await createPosition({ body: { centre_id: 8, role: "physics", user_id: null }, actor: ACTOR })
+    ).toEqual({ ok: true });
+    expect(mockAppendSeatHistory).not.toHaveBeenCalled();
+
+    // Schema check is cached after the first call.
+    mockQuery.mockResolvedValueOnce([{ id: 8 }]); // centre
+    mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user
+    mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard
+    mockQuery.mockResolvedValueOnce([]); // duplicate check
+    expect(
+      await createPosition({
+        body: { centre_id: 8, role: "physics", user_id: 70, effective_on: "2026-12-01" },
+        actor: ACTOR,
+      })
+    ).toEqual({ ok: true });
+    expect(mockAppendSeatHistory).toHaveBeenCalledWith(
+      expect.anything(),
+      [900],
+      { action: "assigned", userId: 70, effectiveOn: "2026-12-01" },
+      ACTOR
+    );
+  });
+
+  it("deletePosition records the deletion with the occupant", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 44, user_id: 70 }]); // position
+    mockQuery.mockResolvedValueOnce([{ id: 45 }]); // not the last seat
+    expect(await deletePosition({ id: 44, actor: ACTOR })).toEqual({ ok: true });
+    expect(mockAppendSeatHistory).toHaveBeenCalledWith(
+      expect.anything(),
+      [44],
+      { action: "deleted", userId: 70, effectiveOn: null },
+      ACTOR
+    );
+  });
+
+  it("a staff exit vacates every seat as of the exit date and revokes access with history", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 5, user_id: 70 }]); // staff row
+    mockClientQuery.mockImplementation(async (sql: unknown) =>
+      String(sql).includes("UPDATE centre_positions SET user_id = NULL")
+        ? { rows: [{ id: 44 }, { id: 45 }] }
+        : { rows: [] }
+    );
+    expect(
+      await updateStaffMember({ id: 5, body: { exit_date: "2026-11-30" }, actor: ACTOR })
+    ).toEqual({ ok: true });
+    expect(mockAppendSeatHistory).toHaveBeenCalledWith(
+      expect.anything(),
+      [44, 45],
+      { action: "vacated", userId: 70, effectiveOn: "2026-11-30", reason: "exit" },
+      ACTOR
+    );
+    expect(mockWithPermissionHistory).toHaveBeenCalledWith(
+      expect.anything(),
+      { userId: 70, liveOnly: true },
+      ACTOR,
+      expect.any(Function),
+      "exit"
+    );
+  });
+
+  it("createSeatedUser re-grants a revoked permission row instead of refusing or inserting", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 8, program_id: 2 }]); // centre
+    mockQuery.mockResolvedValueOnce([{ id: 600, revoked: true }]); // revoked row for this email
+    mockClientQuery
+      .mockResolvedValueOnce({ rows: [] }) // re-grant UPDATE (inside withPermissionHistory)
+      .mockResolvedValueOnce({ rows: [{ id: 700 }] }); // SELECT user (found)
+    expect(
+      await createSeatedUser({
+        body: { email: "back@x.org", full_name: "Back Again", kind: "teacher", centre_id: 8, subject_id: 4 },
+        actor: ACTOR,
+      })
+    ).toEqual({ ok: true });
+    expect(
+      mockClientQuery.mock.calls.some((c) => String(c[0]).includes("INSERT INTO user_permission"))
+    ).toBe(false);
+    const regrant = mockClientQuery.mock.calls.find((c) =>
+      String(c[0]).includes("revoked_at = NULL")
+    );
+    expect(regrant![1]).toEqual([600, "teacher", [2], "Back Again"]);
+    expect(mockRecordPermissionGranted).not.toHaveBeenCalled();
+  });
+
+  it("createSeatedUser still refuses an email with a live permission row", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 8, program_id: 2 }]); // centre
+    mockQuery.mockResolvedValueOnce([{ id: 600, revoked: false }]); // live row
+    expect(
+      await createSeatedUser({
+        body: { email: "live@x.org", full_name: "Live", kind: "teacher", centre_id: 8, subject_id: 4 },
+        actor: ACTOR,
+      })
+    ).toMatchObject({ ok: false, status: 409 });
+  });
+
+  it("createSeatedUser records a brand-new permission row as granted", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 8, program_id: 2 }]); // centre
+    mockQuery.mockResolvedValueOnce([]); // no permission row
+    mockClientQuery
+      .mockResolvedValueOnce({ rows: [{ id: 600 }] }) // INSERT user_permission
+      .mockResolvedValueOnce({ rows: [] }) // SELECT user (none)
+      .mockResolvedValueOnce({ rows: [{ id: 700 }] }); // INSERT user
+    expect(
+      await createSeatedUser({
+        body: { email: "new@x.org", full_name: "New", kind: "teacher", centre_id: 8, subject_id: 4 },
+        actor: ACTOR,
+      })
+    ).toEqual({ ok: true });
+    expect(mockRecordPermissionGranted).toHaveBeenCalledWith(
+      expect.anything(),
+      600,
+      ACTOR,
+      "added in Staff Management"
+    );
   });
 });

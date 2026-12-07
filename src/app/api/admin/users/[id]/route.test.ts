@@ -44,6 +44,12 @@ const mockSession = vi.mocked(getServerSession);
 const mockGetUserPermission = vi.mocked(getUserPermission);
 const ADMIN_PERMISSION = { email: "admin@avantifellows.org", level: 3, role: "admin" } as UserPermission;
 
+// The user_permission UPDATE's params (history snapshots run around it).
+function permissionUpdateArgs(): unknown[] {
+  const call = mockQuery.mock.calls.find(([sql]) => String(sql).includes("SET level = COALESCE"));
+  return call![1] as unknown[];
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   mockWithTransaction.mockImplementation(
@@ -138,12 +144,49 @@ describe("DELETE /api/admin/users/[id]", () => {
       expect.any(Array),
     ]);
     expect(mockWithTransaction).toHaveBeenCalledOnce();
+    // Delete revokes the row (keeping its history) instead of deleting it.
     expect(
       mockQuery.mock.calls.some(([sql]) => String(sql).includes("DELETE FROM user_permission"))
-    ).toBe(true);
+    ).toBe(false);
+    const revoke = mockQuery.mock.calls.find(([sql]) =>
+      String(sql).includes("UPDATE user_permission SET revoked_at = now()")
+    );
+    expect(revoke?.[1]).toEqual(["5"]);
     expect(
       mockQuery.mock.calls.some(([sql]) => String(sql).includes("has_mapping_history"))
     ).toBe(false);
+  });
+
+  it("records the removal in seat and permission history, by the acting admin", async () => {
+    mockSession.mockResolvedValue(ADMIN_SESSION);
+    mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
+    let revoked = false;
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes("COALESCE(up.user_id, u.id) AS user_id")) return [{ email: "gone@test.com", user_id: 70 }];
+      if (sql.includes("UPDATE centre_positions SET deleted_at")) return [{ id: 44 }];
+      if (sql.includes("UPDATE user_permission SET revoked_at")) {
+        revoked = true;
+        return [];
+      }
+      if (sql.includes("SELECT id, email")) {
+        return [{ id: 5, email: "gone@test.com", revoked_at: revoked ? new Date("2026-12-07T10:00:00Z") : null }];
+      }
+      return [];
+    });
+
+    const res = await DELETE(jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" }) as never, params);
+
+    expect(res.status).toBe(200);
+    const historyCalls = mockQuery.mock.calls.filter(([sql]) => String(sql).includes("SET history = history ||"));
+    const seatEntry = historyCalls.find(([sql]) => String(sql).includes("UPDATE centre_positions"));
+    expect(seatEntry![1]).toEqual([
+      [44], "admin@avantifellows.org", "lms_ui", "deleted", 70, null, "user removed in Admin → Users",
+    ]);
+    const permissionEntry = historyCalls.find(([sql]) => String(sql).includes("UPDATE user_permission"));
+    expect(permissionEntry![1]).toEqual([
+      5, "admin@avantifellows.org", "lms_ui", "revoked",
+      JSON.stringify({ revoked_at: "2026-12-07T10:00:00.000Z" }), "removed in Admin → Users",
+    ]);
   });
 
   it("resolves legacy null permission user_id by email before mapping-history checks", async () => {
@@ -306,7 +349,7 @@ describe("PATCH /api/admin/users/[id]", () => {
     });
 
     expect((await PATCH(req as never, params)).status).toBe(200);
-    expect(mockQuery.mock.calls[1][1]).toEqual([
+    expect(permissionUpdateArgs()).toEqual([
       3,
       "holistic_mentorship_admin",
       null,
@@ -381,7 +424,7 @@ describe("PATCH /api/admin/users/[id]", () => {
     });
     const res = await PATCH(req as never, params);
     expect(res.status).toBe(200);
-    const updateArgs = mockQuery.mock.calls[2][1] as unknown[];
+    const updateArgs = permissionUpdateArgs();
     expect(updateArgs[2]).toBeNull(); // school_codes
     expect(updateArgs[3]).toBeNull(); // regions
   });
@@ -399,7 +442,7 @@ describe("PATCH /api/admin/users/[id]", () => {
     });
     const res = await PATCH(req as never, params);
     expect(res.status).toBe(200);
-    const updateArgs = mockQuery.mock.calls[2][1] as unknown[];
+    const updateArgs = permissionUpdateArgs();
     expect(updateArgs[2]).toEqual(["54019"]); // school_codes applied
   });
 

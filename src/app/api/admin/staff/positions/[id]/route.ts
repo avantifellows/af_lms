@@ -8,6 +8,7 @@ import {
   safeStaffApiError,
   updatePosition,
 } from "@/lib/staff-admin";
+import { historyActor } from "@/lib/staff-history";
 
 async function parsePositionId(
   params: Promise<{ id: string }>
@@ -42,6 +43,7 @@ export async function PATCH(
   const result = await updatePosition({
     id: positionId,
     body: (body ?? {}) as Record<string, unknown>,
+    actor: historyActor(access.email),
     force: request.nextUrl.searchParams.get("force") === "true",
   });
   if (!result.ok) {
@@ -71,6 +73,8 @@ export async function DELETE(
   const result = await deletePosition({
     id: positionId,
     force: request.nextUrl.searchParams.get("force") === "true",
+    effectiveOn: request.nextUrl.searchParams.get("effective_on"),
+    actor: historyActor(access.email),
   });
   if (!result.ok) {
     return NextResponse.json(safeStaffApiError(result), {

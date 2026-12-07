@@ -7,6 +7,7 @@ import {
   requireStaffAdmin,
   safeStaffApiError,
 } from "@/lib/staff-admin";
+import { historyActor } from "@/lib/staff-history";
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -24,6 +25,7 @@ export async function POST(request: NextRequest) {
 
   const result = await createStaffMember({
     body: (body ?? {}) as Record<string, unknown>,
+    actor: historyActor(access.email),
   });
   if (!result.ok) {
     return NextResponse.json(safeStaffApiError(result), {

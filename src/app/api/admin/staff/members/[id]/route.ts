@@ -7,6 +7,7 @@ import {
   safeStaffApiError,
   updateStaffMember,
 } from "@/lib/staff-admin";
+import { historyActor } from "@/lib/staff-history";
 
 export async function PATCH(
   request: NextRequest,
@@ -34,6 +35,7 @@ export async function PATCH(
   const result = await updateStaffMember({
     id: staffId,
     body: (body ?? {}) as Record<string, unknown>,
+    actor: historyActor(access.email),
   });
   if (!result.ok) {
     return NextResponse.json(safeStaffApiError(result), {

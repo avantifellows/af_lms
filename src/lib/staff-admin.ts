@@ -21,6 +21,13 @@ import {
 } from "./holistic-mappings";
 import { ALUMNI_MANAGER_ROLE, BLENDED_ROLES, isAlumniRole, isBlendedRole, isPmuRole, PMU_ROLES } from "./constants";
 import {
+  appendSeatHistory,
+  type HistoryActor,
+  parseEffectiveOn,
+  recordPermissionGranted,
+  withPermissionHistory,
+} from "./staff-history";
+import {
   type AdminGuardResult,
   type AdminSession,
   makeSchemaChecker,
@@ -73,6 +80,10 @@ export const STAFF_REQUIRED_COLUMNS: Array<{ table: string; column: string }> = 
   { table: "teacher", column: "exit_date" },
   { table: "user_permission", column: "user_id" },
   { table: "user_permission", column: "revoked_at" },
+  { table: "user_permission", column: "history" },
+  { table: "user_permission", column: "updated_by" },
+  { table: "centre_positions", column: "history" },
+  { table: "centre_positions", column: "updated_by" },
   { table: "centres", column: "id" },
   { table: "centres", column: "name" },
 ];
@@ -598,6 +609,7 @@ async function dbServiceTeacherPatch(
 export async function updateTeacherRecord(params: {
   id: number;
   body: TeacherUpdateBody;
+  actor: HistoryActor;
 }): Promise<TeacherUpdateResult> {
   const schema = await checkStaffManagementSchema();
   if (!schema.ok) return schema;
@@ -642,28 +654,47 @@ export async function updateTeacherRecord(params: {
 
   // Exits also vacate seats + revoke LMS access (LMS-owned tables).
   if (payload.exit_date && existing[0].user_id !== null) {
+    const exitDate = payload.exit_date;
     await withTransaction(async (client) => {
-      await vacateSeatsAndRevoke(client, Number(existing[0].user_id));
+      await vacateSeatsAndRevoke(client, Number(existing[0].user_id), params.actor, exitDate);
     });
   }
 
   return { ok: true };
 }
 
+// An exit vacates every seat as of the exit date (what payroll needs) and
+// revokes LMS access.
 async function vacateSeatsAndRevoke(
   client: PoolClient,
-  userId: number
+  userId: number,
+  actor: HistoryActor,
+  exitDate: string
 ): Promise<void> {
   await endIneligibleHolisticMappings(client, userId, "mentor_exit", true);
-  await client.query(
+  const vacated = await client.query<{ id: number }>(
     `UPDATE centre_positions SET user_id = NULL, updated_at = now()
-     WHERE user_id = $1 AND deleted_at IS NULL`,
+     WHERE user_id = $1 AND deleted_at IS NULL
+     RETURNING id`,
     [userId]
   );
-  await client.query(
-    `UPDATE user_permission SET revoked_at = now(), updated_at = now()
-     WHERE user_id = $1 AND revoked_at IS NULL`,
-    [userId]
+  await appendSeatHistory(
+    client,
+    vacated.rows.map((row) => Number(row.id)),
+    { action: "vacated", userId, effectiveOn: exitDate, reason: "exit" },
+    actor
+  );
+  await withPermissionHistory(
+    client,
+    { userId, liveOnly: true },
+    actor,
+    () =>
+      client.query(
+        `UPDATE user_permission SET revoked_at = now(), updated_at = now()
+         WHERE user_id = $1 AND revoked_at IS NULL`,
+        [userId]
+      ),
+    "exit"
   );
 }
 
@@ -715,14 +746,77 @@ export async function endIneligibleHolisticMappings(
 // set, so re-saving an already-seated person doesn't churn the row.
 async function clearExplicitSchoolScope(
   client: PoolClient,
-  userId: number
+  userId: number,
+  actor: HistoryActor
 ): Promise<void> {
-  await client.query(
-    `UPDATE user_permission
-     SET school_codes = NULL, regions = NULL, updated_at = now()
-     WHERE user_id = $1 AND (school_codes IS NOT NULL OR regions IS NOT NULL)`,
-    [userId]
+  await withPermissionHistory(
+    client,
+    { userId },
+    actor,
+    () =>
+      client.query(
+        `UPDATE user_permission
+         SET school_codes = NULL, regions = NULL, updated_at = now()
+         WHERE user_id = $1 AND (school_codes IS NOT NULL OR regions IS NOT NULL)`,
+        [userId]
+      ),
+    "seated: school scope comes from seats"
   );
+}
+
+// Link a permission row to its `user` record.
+async function linkPermissionUser(
+  client: PoolClient,
+  permissionId: number,
+  userId: number,
+  actor: HistoryActor
+): Promise<void> {
+  await withPermissionHistory(
+    client,
+    { ids: [permissionId] },
+    actor,
+    () =>
+      client.query(
+        `UPDATE user_permission SET user_id = $1, updated_at = now() WHERE id = $2`,
+        [userId, permissionId]
+      ),
+    "linked user"
+  );
+}
+
+// Insert a new seat (occupied or vacant) and record the assignment.
+async function insertSeat(
+  client: PoolClient,
+  seat: { centreId: number; role: string; userId: number | null },
+  actor: HistoryActor,
+  effectiveOn: string | null
+): Promise<void> {
+  const inserted = await client.query<{ id: number }>(
+    `INSERT INTO centre_positions (centre_id, role, user_id, inserted_at, updated_at)
+     VALUES ($1, $2, $3, now(), now())
+     RETURNING id`,
+    [seat.centreId, seat.role, seat.userId]
+  );
+  if (seat.userId === null) return;
+  await appendSeatHistory(
+    client,
+    [Number(inserted.rows[0].id)],
+    { action: "assigned", userId: seat.userId, effectiveOn },
+    actor
+  );
+}
+
+function effectiveOnOrFailure(
+  raw: unknown
+): { ok: true; value: string | null } | StaffValidationFailure {
+  const parsed = parseEffectiveOn(raw);
+  if (parsed.ok) return parsed;
+  return {
+    ok: false,
+    status: 422,
+    error: "Validation failed",
+    fields: { effective_on: parsed.error },
+  };
 }
 
 // Reject a user whose live permission row can't hold a centre seat:
@@ -861,6 +955,7 @@ export type StaffMutationResult =
 
 export async function createStaffMember(params: {
   body: CreateStaffMemberBody;
+  actor: HistoryActor;
 }): Promise<StaffMutationResult> {
   const schema = await checkStaffManagementSchema();
   if (!schema.ok) return schema;
@@ -963,10 +1058,7 @@ export async function createStaffMember(params: {
       userId = Number(inserted.rows[0].id);
     }
     if (userId !== permission.user_id) {
-      await client.query(
-        `UPDATE user_permission SET user_id = $1, updated_at = now() WHERE id = $2`,
-        [userId, permission.id]
-      );
+      await linkPermissionUser(client, permission.id, userId, params.actor);
     }
     await client.query(
       `INSERT INTO staff (user_id, employee_code, staff_type, designation, inserted_at, updated_at)
@@ -985,6 +1077,7 @@ export interface CreateTeacherBody {
   subject_id?: unknown;
   centre_id?: unknown;
   teacher_id?: unknown; // optional AF code; blank => not-yet-hired (TBH)
+  effective_on?: unknown; // seat start date, YYYY-MM-DD; blank => today
 }
 
 // Complete a pending_teacher (a role=teacher user_permission with no teacher
@@ -994,9 +1087,13 @@ export interface CreateTeacherBody {
 // invariant (clear explicit school scope on seat creation).
 export async function createTeacher(params: {
   body: CreateTeacherBody;
+  actor: HistoryActor;
 }): Promise<StaffMutationResult> {
   const schema = await checkStaffManagementSchema();
   if (!schema.ok) return schema;
+
+  const effectiveOn = effectiveOnOrFailure(params.body.effective_on);
+  if (!effectiveOn.ok) return effectiveOn;
 
   const fields: Record<string, string> = {};
   const permissionId = Number(params.body.user_permission_id);
@@ -1127,10 +1224,7 @@ export async function createTeacher(params: {
       userId = Number(inserted.rows[0].id);
     }
     if (userId !== permission.user_id) {
-      await client.query(
-        `UPDATE user_permission SET user_id = $1, updated_at = now() WHERE id = $2`,
-        [userId, permission.id]
-      );
+      await linkPermissionUser(client, permission.id, userId, params.actor);
     }
     // Teacher seats carry role 'subject_tbd' (the displayed subject lives in
     // teacher.subject_id, not the seat role) — same shape seat-pending-teachers.ts uses.
@@ -1139,12 +1233,13 @@ export async function createTeacher(params: {
        VALUES ($1, true, $2, $3, now(), now())`,
       [userId, subjectId, code]
     );
-    await client.query(
-      `INSERT INTO centre_positions (centre_id, role, user_id, inserted_at, updated_at)
-       VALUES ($1, 'subject_tbd', $2, now(), now())`,
-      [centreId, userId]
+    await insertSeat(
+      client,
+      { centreId, role: "subject_tbd", userId },
+      params.actor,
+      effectiveOn.value
     );
-    await clearExplicitSchoolScope(client, userId);
+    await clearExplicitSchoolScope(client, userId, params.actor);
   });
 
   return { ok: true };
@@ -1160,6 +1255,7 @@ export interface CreateSeatedUserBody {
   subject_id?: unknown; // required for "teacher", optional for "apc"
   role?: unknown; // staff only: PM tier (apm/pm/spm/ph)
   af_id?: unknown; // optional AF code
+  effective_on?: unknown; // seat start date, YYYY-MM-DD; blank => today
 }
 
 // "apc" is a teacher-record kind, not a separate table: an APC gets the same
@@ -1335,12 +1431,15 @@ function validateSeatedUserBody(
 // orphaned user_permission (the phantom-duplicate failure mode).
 export async function createSeatedUser(params: {
   body: CreateSeatedUserBody;
+  actor: HistoryActor;
 }): Promise<StaffMutationResult> {
   const schema = await checkStaffManagementSchema();
   if (!schema.ok) return schema;
 
   const validated = validateSeatedUserBody(params.body);
   if (!validated.ok) return validated;
+  const effectiveOn = effectiveOnOrFailure(params.body.effective_on);
+  if (!effectiveOn.ok) return effectiveOn;
   const { email, fullName, kind, centreId, subjectId, seatRole, code } =
     validated.input;
 
@@ -1365,13 +1464,16 @@ export async function createSeatedUser(params: {
   }
 
   // "Add" is for NEW people. Refuse (case-insensitively, closing the
-  // case-variant dup gap for this path) when a permission already exists — the
-  // admin should edit that person from the roster instead.
-  const existingPerm = await query<{ id: number }>(
-    `SELECT id FROM user_permission WHERE LOWER(email) = LOWER($1)`,
+  // case-variant dup gap for this path) when a live permission already exists —
+  // the admin should edit that person from the roster instead. A revoked row
+  // (removed or exited person) is re-granted below, keeping its history.
+  const existingPerm = await query<{ id: number; revoked: boolean }>(
+    `SELECT id, revoked_at IS NOT NULL AS revoked
+     FROM user_permission WHERE LOWER(email) = LOWER($1)
+     ORDER BY id`,
     [email]
   );
-  if (existingPerm.length > 0) {
+  if (existingPerm.some((row) => !row.revoked)) {
     return {
       ok: false,
       status: 409,
@@ -1404,15 +1506,39 @@ export async function createSeatedUser(params: {
 
   const role = makesTeacherRecord(kind) ? "teacher" : "program_manager";
 
+  const revokedPermissionId = existingPerm.length > 0 ? Number(existingPerm[0].id) : null;
+
   await withTransaction(async (client) => {
-    const permIns = await client.query(
-      `INSERT INTO user_permission
-         (email, level, role, school_codes, regions, program_ids, read_only, full_name, inserted_at, updated_at)
-       VALUES ($1, 1, $2, NULL, NULL, $3, false, $4, now(), now())
-       RETURNING id`,
-      [email, role, [programId], fullName || null]
-    );
-    const permissionId = Number(permIns.rows[0].id);
+    let permissionId: number;
+    let granted = false;
+    if (revokedPermissionId !== null) {
+      permissionId = revokedPermissionId;
+      await withPermissionHistory(
+        client,
+        { ids: [permissionId] },
+        params.actor,
+        () =>
+          client.query(
+            `UPDATE user_permission
+             SET level = 1, role = $2, school_codes = NULL, regions = NULL,
+                 program_ids = $3, read_only = false, full_name = $4,
+                 revoked_at = NULL, updated_at = now()
+             WHERE id = $1`,
+            [permissionId, role, [programId], fullName || null]
+          ),
+        "re-added in Staff Management"
+      );
+    } else {
+      const permIns = await client.query(
+        `INSERT INTO user_permission
+           (email, level, role, school_codes, regions, program_ids, read_only, full_name, inserted_at, updated_at)
+         VALUES ($1, 1, $2, NULL, NULL, $3, false, $4, now(), now())
+         RETURNING id`,
+        [email, role, [programId], fullName || null]
+      );
+      permissionId = Number(permIns.rows[0].id);
+      granted = true;
+    }
 
     // Reuse an existing user row for this email if one somehow exists; else mint.
     let userId: number | null = null;
@@ -1432,10 +1558,15 @@ export async function createSeatedUser(params: {
       userId = Number(userIns.rows[0].id);
     }
 
-    await client.query(
-      `UPDATE user_permission SET user_id = $1, updated_at = now() WHERE id = $2`,
-      [userId, permissionId]
-    );
+    if (granted) {
+      await client.query(
+        `UPDATE user_permission SET user_id = $1, updated_at = now() WHERE id = $2`,
+        [userId, permissionId]
+      );
+      await recordPermissionGranted(client, permissionId, params.actor, "added in Staff Management");
+    } else {
+      await linkPermissionUser(client, permissionId, userId, params.actor);
+    }
 
     // Reuse a dormant teacher/staff record if one exists (e.g. left behind when
     // this person was previously removed) rather than inserting a duplicate —
@@ -1483,10 +1614,11 @@ export async function createSeatedUser(params: {
       }
     }
 
-    await client.query(
-      `INSERT INTO centre_positions (centre_id, role, user_id, inserted_at, updated_at)
-       VALUES ($1, $2, $3, now(), now())`,
-      [centreId, seatRole, userId]
+    await insertSeat(
+      client,
+      { centreId, role: seatRole, userId },
+      params.actor,
+      effectiveOn.value
     );
   });
 
@@ -1515,6 +1647,7 @@ export interface UpdateStaffMemberBody {
 export async function updateStaffMember(params: {
   id: number;
   body: UpdateStaffMemberBody;
+  actor: HistoryActor;
 }): Promise<StaffMutationResult> {
   const schema = await checkStaffManagementSchema();
   if (!schema.ok) return schema;
@@ -1589,7 +1722,12 @@ export async function updateStaffMember(params: {
       params.body.exit_date !== undefined &&
       isIsoDate(params.body.exit_date)
     ) {
-      await vacateSeatsAndRevoke(client, Number(existing[0].user_id));
+      await vacateSeatsAndRevoke(
+        client,
+        Number(existing[0].user_id),
+        params.actor,
+        params.body.exit_date
+      );
     }
   });
 
@@ -1610,6 +1748,7 @@ export interface UpdateStaffNameBody {
 // the name stays consistent everywhere instead of drifting between screens.
 export async function updateStaffName(params: {
   body: UpdateStaffNameBody;
+  actor: HistoryActor;
 }): Promise<StaffMutationResult> {
   const schema = await checkStaffManagementSchema();
   if (!schema.ok) return schema;
@@ -1670,18 +1809,32 @@ export async function updateStaffName(params: {
         [firstName, lastName, userId]
       );
       touched += userUpdate.rowCount ?? 0;
-      const permUpdate = await client.query(
-        `UPDATE user_permission SET full_name = $1, updated_at = now()
-         WHERE user_id = $2 AND revoked_at IS NULL`,
-        [normalized, userId]
+      const permUpdate = await withPermissionHistory(
+        client,
+        { userId, liveOnly: true },
+        params.actor,
+        () =>
+          client.query(
+            `UPDATE user_permission SET full_name = $1, updated_at = now()
+             WHERE user_id = $2 AND revoked_at IS NULL`,
+            [normalized, userId]
+          ),
+        "name edited in Staff Management"
       );
       touched += permUpdate.rowCount ?? 0;
     }
     if (permissionId !== null) {
-      const permUpdate = await client.query(
-        `UPDATE user_permission SET full_name = $1, updated_at = now()
-         WHERE id = $2`,
-        [normalized, permissionId]
+      const permUpdate = await withPermissionHistory(
+        client,
+        { ids: [permissionId] },
+        params.actor,
+        () =>
+          client.query(
+            `UPDATE user_permission SET full_name = $1, updated_at = now()
+             WHERE id = $2`,
+            [normalized, permissionId]
+          ),
+        "name edited in Staff Management"
       );
       touched += permUpdate.rowCount ?? 0;
     }
@@ -1699,6 +1852,7 @@ export interface CreatePositionBody {
   centre_id?: unknown;
   role?: unknown;
   user_id?: unknown;
+  effective_on?: unknown; // seat start date, YYYY-MM-DD; blank => today
 }
 
 // Keep `teacher.subject_id` — the source the roster Subject column reads — in
@@ -1741,7 +1895,8 @@ async function syncTeacherSubjectFromRole(
 // the new and prior occupant on a move).
 async function syncAppRoleFromSeats(
   client: PoolClient,
-  userId: number
+  userId: number,
+  actor: HistoryActor
 ): Promise<void> {
   const pmSeat = await client.query(
     `SELECT 1 FROM centre_positions
@@ -1750,14 +1905,21 @@ async function syncAppRoleFromSeats(
     [userId, [...PM_SEAT_ROLES]]
   );
   const desired = pmSeat.rows.length > 0 ? "program_manager" : "teacher";
-  await client.query(
-    `UPDATE user_permission
-     SET role = $2, updated_at = now()
-     WHERE user_id = $1
-       AND revoked_at IS NULL
-       AND role IN ('teacher', 'program_manager')
-       AND role <> $2`,
-    [userId, desired]
+  await withPermissionHistory(
+    client,
+    { userId, liveOnly: true },
+    actor,
+    () =>
+      client.query(
+        `UPDATE user_permission
+         SET role = $2, updated_at = now()
+         WHERE user_id = $1
+           AND revoked_at IS NULL
+           AND role IN ('teacher', 'program_manager')
+           AND role <> $2`,
+        [userId, desired]
+      ),
+    "role derived from seats"
   );
 }
 
@@ -1786,7 +1948,8 @@ const PROGRAM_SYNC_SKIPPED_ROLES = [
 
 async function syncProgramIdsFromSeats(
   client: PoolClient,
-  userId: number
+  userId: number,
+  actor: HistoryActor
 ): Promise<void> {
   const rows = await client.query<{ program_id: number }>(
     `SELECT DISTINCT c.program_id
@@ -1797,22 +1960,33 @@ async function syncProgramIdsFromSeats(
   );
   if (rows.rows.length === 0) return;
   const programIds = rows.rows.map((r) => Number(r.program_id)).sort((a, b) => a - b);
-  await client.query(
-    `UPDATE user_permission
-     SET program_ids = $2, updated_at = now()
-     WHERE user_id = $1
-       AND revoked_at IS NULL
-       AND role <> ALL($3::text[])
-       AND COALESCE(program_ids, '{}') <> $2`,
-    [userId, programIds, PROGRAM_SYNC_SKIPPED_ROLES]
+  await withPermissionHistory(
+    client,
+    { userId, liveOnly: true },
+    actor,
+    () =>
+      client.query(
+        `UPDATE user_permission
+         SET program_ids = $2, updated_at = now()
+         WHERE user_id = $1
+           AND revoked_at IS NULL
+           AND role <> ALL($3::text[])
+           AND COALESCE(program_ids, '{}') <> $2`,
+        [userId, programIds, PROGRAM_SYNC_SKIPPED_ROLES]
+      ),
+    "programs derived from seats"
   );
 }
 
 export async function createPosition(params: {
   body: CreatePositionBody;
+  actor: HistoryActor;
 }): Promise<StaffMutationResult> {
   const schema = await checkStaffManagementSchema();
   if (!schema.ok) return schema;
+
+  const effectiveOn = effectiveOnOrFailure(params.body.effective_on);
+  if (!effectiveOn.ok) return effectiveOn;
 
   const fields: Record<string, string> = {};
   const centreId = Number(params.body.centre_id);
@@ -1848,16 +2022,12 @@ export async function createPosition(params: {
   }
 
   await withTransaction(async (client) => {
-    await client.query(
-      `INSERT INTO centre_positions (centre_id, role, user_id, inserted_at, updated_at)
-       VALUES ($1, $2, $3, now(), now())`,
-      [centreId, role, userId]
-    );
+    await insertSeat(client, { centreId, role, userId }, params.actor, effectiveOn.value);
     if (userId !== null) {
       await syncTeacherSubjectFromRole(client, userId, role);
-      await clearExplicitSchoolScope(client, userId);
-      await syncAppRoleFromSeats(client, userId);
-      await syncProgramIdsFromSeats(client, userId);
+      await clearExplicitSchoolScope(client, userId, params.actor);
+      await syncAppRoleFromSeats(client, userId, params.actor);
+      await syncProgramIdsFromSeats(client, userId, params.actor);
     }
   });
 
@@ -1866,15 +2036,20 @@ export async function createPosition(params: {
 
 export interface UpdatePositionBody {
   user_id?: unknown;
+  effective_on?: unknown; // date the change happened, YYYY-MM-DD; blank => today
 }
 
 export async function updatePosition(params: {
   id: number;
   body: UpdatePositionBody;
   force?: boolean;
+  actor: HistoryActor;
 }): Promise<StaffMutationResult> {
   const schema = await checkStaffManagementSchema();
   if (!schema.ok) return schema;
+
+  const effectiveOn = effectiveOnOrFailure(params.body.effective_on);
+  if (!effectiveOn.ok) return effectiveOn;
 
   if (!("user_id" in params.body)) {
     return {
@@ -1930,26 +2105,45 @@ export async function updatePosition(params: {
     return LAST_SEAT_BLOCK;
   }
 
+  const priorUserId = position.user_id === null ? null : Number(position.user_id);
+
   await withTransaction(async (client) => {
     await client.query(
       `UPDATE centre_positions SET user_id = $1, updated_at = now() WHERE id = $2`,
       [userId, params.id]
     );
+    // A swap records the leaver first, then the new occupant.
+    if (priorUserId !== null && priorUserId !== userId) {
+      await appendSeatHistory(
+        client,
+        [params.id],
+        { action: "vacated", userId: priorUserId, effectiveOn: effectiveOn.value },
+        params.actor
+      );
+    }
+    if (userId !== null && userId !== priorUserId) {
+      await appendSeatHistory(
+        client,
+        [params.id],
+        { action: "assigned", userId, effectiveOn: effectiveOn.value },
+        params.actor
+      );
+    }
     if (userId !== null) {
-      await clearExplicitSchoolScope(client, userId);
-      await syncAppRoleFromSeats(client, userId);
-      await syncProgramIdsFromSeats(client, userId);
+      await clearExplicitSchoolScope(client, userId, params.actor);
+      await syncAppRoleFromSeats(client, userId, params.actor);
+      await syncProgramIdsFromSeats(client, userId, params.actor);
     }
     // The prior occupant just lost this seat — re-derive their app role and
     // program scope too (this may have been their last seat in a program).
-    if (position.user_id !== null && position.user_id !== userId) {
+    if (priorUserId !== null && priorUserId !== userId) {
       await endIneligibleHolisticMappings(
         client,
-        position.user_id,
+        priorUserId,
         "mentor_seat_changed"
       );
-      await syncAppRoleFromSeats(client, position.user_id);
-      await syncProgramIdsFromSeats(client, position.user_id);
+      await syncAppRoleFromSeats(client, priorUserId, params.actor);
+      await syncProgramIdsFromSeats(client, priorUserId, params.actor);
     }
   });
 
@@ -1967,6 +2161,7 @@ export interface SetUserRoleBody {
 
 export async function setUserRole(params: {
   body: SetUserRoleBody;
+  actor: HistoryActor;
 }): Promise<StaffMutationResult> {
   const schema = await checkStaffManagementSchema();
   if (!schema.ok) return schema;
@@ -1986,16 +2181,27 @@ export async function setUserRole(params: {
 
   let updatedCount = 0;
   await withTransaction(async (client) => {
-    const updated = await client.query<{ id: number }>(
-      `UPDATE centre_positions SET role = $1, updated_at = now()
-       WHERE user_id = $2 AND deleted_at IS NULL
-       RETURNING id`,
+    const updated = await client.query<{ id: number; old_role: string }>(
+      `UPDATE centre_positions cp SET role = $1, updated_at = now()
+       FROM (
+         SELECT id, role AS old_role FROM centre_positions
+         WHERE user_id = $2 AND deleted_at IS NULL
+         FOR UPDATE
+       ) prior
+       WHERE cp.id = prior.id
+       RETURNING cp.id, prior.old_role`,
       [role, userId]
     );
     updatedCount = updated.rows.length;
     if (updatedCount === 0) return;
+    await appendSeatHistory(
+      client,
+      updated.rows.filter((row) => row.old_role !== role).map((row) => Number(row.id)),
+      { action: "role_changed", userId },
+      params.actor
+    );
     await syncTeacherSubjectFromRole(client, userId, role);
-    await syncAppRoleFromSeats(client, userId);
+    await syncAppRoleFromSeats(client, userId, params.actor);
     await endIneligibleHolisticMappings(client, userId, "mentor_role_changed");
   });
   if (updatedCount === 0) {
@@ -2012,9 +2218,14 @@ export async function setUserRole(params: {
 export async function deletePosition(params: {
   id: number;
   force?: boolean;
+  effectiveOn?: unknown;
+  actor: HistoryActor;
 }): Promise<StaffMutationResult> {
   const schema = await checkStaffManagementSchema();
   if (!schema.ok) return schema;
+
+  const effectiveOn = effectiveOnOrFailure(params.effectiveOn);
+  if (!effectiveOn.ok) return effectiveOn;
 
   const positions = await query<{ id: number; user_id: number | null }>(
     `SELECT id, user_id FROM centre_positions WHERE id = $1 AND deleted_at IS NULL`,
@@ -2040,6 +2251,16 @@ export async function deletePosition(params: {
       `UPDATE centre_positions SET deleted_at = now(), updated_at = now() WHERE id = $1`,
       [params.id]
     );
+    await appendSeatHistory(
+      client,
+      [params.id],
+      {
+        action: "deleted",
+        userId: position.user_id === null ? null : Number(position.user_id),
+        effectiveOn: effectiveOn.value,
+      },
+      params.actor
+    );
     // The occupant just lost this seat — re-derive their app role and program
     // scope in case it was their last PM-tier seat / last seat in a program.
     if (position.user_id !== null) {
@@ -2048,8 +2269,8 @@ export async function deletePosition(params: {
         position.user_id,
         "mentor_seat_changed"
       );
-      await syncAppRoleFromSeats(client, position.user_id);
-      await syncProgramIdsFromSeats(client, position.user_id);
+      await syncAppRoleFromSeats(client, position.user_id, params.actor);
+      await syncProgramIdsFromSeats(client, position.user_id, params.actor);
     }
   });
 

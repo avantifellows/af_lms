@@ -10,6 +10,7 @@ import { HOLISTIC_MENTORSHIP_PROGRAM_IDS, isAlumniRole, isBlendedRole, isPmuRole
 import { requireAdminApiAccess } from "../../route-helpers";
 import { ALUMNI_SEATED_ERROR, isSeatedEmail, PMU_SEATED_ERROR, resolvePmuRow } from "../pmu-rows";
 import { BLENDED_ROW, BLENDED_SEATED_ERROR } from "../blended-rows";
+import { appendSeatHistory, historyActor, type HistoryActor, withPermissionHistory } from "@/lib/staff-history";
 
 interface RouteParams {
   params: Promise<{ id: string }>;
@@ -75,9 +76,11 @@ async function updatePermission(
   client: PoolClient,
   updateParams: unknown[],
   userRole: string | undefined,
-  targetUserId: number
+  targetUserId: number,
+  actor: HistoryActor
 ) {
-  await client.query(
+  const permissionId = Number(updateParams[updateParams.length - 1]);
+  await withPermissionHistory(client, { ids: [permissionId] }, actor, () => client.query(
     `UPDATE user_permission
      SET level = COALESCE($1, level),
          role = COALESCE($2, role),
@@ -89,7 +92,7 @@ async function updatePermission(
          updated_at = NOW()
      WHERE id = $8`,
     updateParams
-  );
+  ), "edited in Admin → Users");
 
   if (!userRole || userRole === "teacher" || !Number.isSafeInteger(targetUserId)) return;
 
@@ -211,7 +214,7 @@ async function missingProgramsError(id: string, body: UserPatchBody, stored: Sto
   return error ? NextResponse.json({ error }, { status: 400 }) : null;
 }
 
-async function applyPatch(id: string, body: UserPatchBody) {
+async function applyPatch(id: string, body: UserPatchBody, actor: HistoryActor) {
   const seat = await seatedUser(id);
   const stored = await storedForPinnedRoleCheck(id, body.role);
   const effectiveRole = body.role ?? stored?.role;
@@ -219,13 +222,13 @@ async function applyPatch(id: string, body: UserPatchBody) {
   const conflict = await seatConflict(body, effectiveRole, seat, stored);
   if (conflict) return conflict;
 
-  if (isPmuRole(effectiveRole)) return updatePmuUser(id, body, effectiveRole, stored, seat);
-  if (isBlendedRole(effectiveRole)) return updateBlendedUser(id, body, seat);
+  if (isPmuRole(effectiveRole)) return updatePmuUser(id, body, effectiveRole, stored, seat, actor);
+  if (isBlendedRole(effectiveRole)) return updateBlendedUser(id, body, seat, actor);
 
   const isAlumni = isAlumniRole(effectiveRole);
   const missing = await missingProgramsError(id, body, stored, isAlumni);
   if (missing) return missing;
-  return updateStandardUser(id, body, seat, isAlumni);
+  return updateStandardUser(id, body, seat, isAlumni, actor);
 }
 
 async function updatePmuUser(
@@ -233,7 +236,8 @@ async function updatePmuUser(
   body: UserPatchBody,
   role: PmuRole,
   stored: StoredPermission | null,
-  seat: SeatedUser
+  seat: SeatedUser,
+  actor: HistoryActor
 ) {
   const { school_codes, regions } = body;
   const resolved = await resolvePmuRow({
@@ -252,21 +256,23 @@ async function updatePmuUser(
       [row.level, body.role, row.school_codes, row.regions, row.program_ids,
         body.read_only, body.full_name ?? null, id],
       body.role,
-      seat.targetUserId
+      seat.targetUserId,
+      actor
     )
   );
   return NextResponse.json({ success: true });
 }
 
 // Blended Learning rows never carry School scope or Programs.
-async function updateBlendedUser(id: string, body: UserPatchBody, seat: SeatedUser) {
+async function updateBlendedUser(id: string, body: UserPatchBody, seat: SeatedUser, actor: HistoryActor) {
   await withTransaction((client) =>
     updatePermission(
       client,
       [BLENDED_ROW.level, body.role, BLENDED_ROW.school_codes, BLENDED_ROW.regions,
         BLENDED_ROW.program_ids, body.read_only, body.full_name ?? null, id],
       body.role,
-      seat.targetUserId
+      seat.targetUserId,
+      actor
     )
   );
   return NextResponse.json({ success: true });
@@ -276,7 +282,8 @@ async function updateStandardUser(
   id: string,
   body: UserPatchBody,
   seat: SeatedUser,
-  isAlumni: boolean
+  isAlumni: boolean,
+  actor: HistoryActor
 ) {
   const userRole = body.role;
   const isHolisticAdmin = userRole === "holistic_mentorship_admin";
@@ -293,13 +300,16 @@ async function updateStandardUser(
     id,
   ];
   await withTransaction((client) =>
-    updatePermission(client, updateParams, userRole, seat.targetUserId)
+    updatePermission(client, updateParams, userRole, seat.targetUserId, actor)
   );
 
   return NextResponse.json({ success: true });
 }
 
-// DELETE /api/admin/users/[id] - Delete user
+// DELETE /api/admin/users/[id] - Remove a user's access.
+// Revokes rather than deleting the row, so its change history survives; every
+// access check reads only live (revoked_at IS NULL) rows. Re-adding the email
+// re-grants this same row.
 export async function DELETE(request: NextRequest, { params }: RouteParams) {
   const access = await requireAdminApiAccess({ forWrite: true });
   const { id } = await params;
@@ -343,6 +353,7 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
     }
   }
 
+  const actor = historyActor(access.email);
   await withTransaction(async (client) => {
     if (targetUserId != null) {
       await endIneligibleHolisticMappings(
@@ -351,13 +362,31 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
         "mentor_access_revoked",
         true
       );
-      await client.query(
+      const seats = await client.query<{ id: number }>(
         `UPDATE centre_positions SET deleted_at = now(), updated_at = now()
-         WHERE user_id = $1 AND deleted_at IS NULL`,
+         WHERE user_id = $1 AND deleted_at IS NULL
+         RETURNING id`,
         [targetUserId]
       );
+      await appendSeatHistory(
+        client,
+        seats.rows.map((row) => Number(row.id)),
+        { action: "deleted", userId: Number(targetUserId), reason: "user removed in Admin → Users" },
+        actor
+      );
     }
-    await client.query(`DELETE FROM user_permission WHERE id = $1`, [id]);
+    await withPermissionHistory(
+      client,
+      { ids: [Number(id)] },
+      actor,
+      () =>
+        client.query(
+          `UPDATE user_permission SET revoked_at = now(), updated_at = now()
+           WHERE id = $1 AND revoked_at IS NULL`,
+          [id]
+        ),
+      "removed in Admin → Users"
+    );
   });
 
   return NextResponse.json({ success: true });
@@ -373,7 +402,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     const body = (await request.json()) as UserPatchBody;
     const invalid = invalidRequest(body);
     if (invalid) return invalid;
-    return await applyPatch(id, body);
+    return await applyPatch(id, body, historyActor(access.email));
   } catch (error) {
     console.error("Error updating user:", error);
     return NextResponse.json(

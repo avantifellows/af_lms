@@ -382,7 +382,7 @@ describe("StaffGrid", () => {
     });
   });
 
-  it("vacates a seat from the edit modal via PATCH with user_id null", async () => {
+  it("vacates a seat from the edit modal via PATCH with user_id null and the chosen effective date", async () => {
     const mockFetch = stubFetch((url, init) => {
       if (url === "/api/admin/staff/positions/44" && init?.method === "PATCH") {
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
@@ -392,6 +392,10 @@ describe("StaffGrid", () => {
 
     renderGrid();
     fireEvent.click(screen.getByLabelText("Edit Asha Teacher"));
+    // Defaults to today; the admin backdates the move.
+    const dateInput = screen.getByLabelText("Centre change effective date") as HTMLInputElement;
+    expect(dateInput.value).toBe(new Date().toLocaleDateString("en-CA"));
+    fireEvent.change(dateInput, { target: { value: "2026-11-15" } });
     fireEvent.click(
       screen.getByLabelText("Remove Physics assignment at JNV Adilabad - CoE")
     );
@@ -401,7 +405,7 @@ describe("StaffGrid", () => {
         "/api/admin/staff/positions/44",
         expect.objectContaining({
           method: "PATCH",
-          body: JSON.stringify({ user_id: null }),
+          body: JSON.stringify({ user_id: null, effective_on: "2026-11-15" }),
         })
       );
     });
@@ -562,7 +566,12 @@ describe("StaffGrid", () => {
         "/api/admin/staff/positions",
         expect.objectContaining({
           method: "POST",
-          body: JSON.stringify({ centre_id: 3, role: "physics", user_id: 70 }),
+          body: JSON.stringify({
+            centre_id: 3,
+            role: "physics",
+            user_id: 70,
+            effective_on: new Date().toLocaleDateString("en-CA"),
+          }),
         })
       );
     });

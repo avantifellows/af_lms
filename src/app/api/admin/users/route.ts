@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { CENTRE_ASSIGNMENTS_SUBQUERY } from "@/lib/centres";
-import { query } from "@/lib/db";
+import { query, withTransaction } from "@/lib/db";
+import { historyActor, recordPermissionGranted, withPermissionHistory } from "@/lib/staff-history";
 import { isUserRole, type UserRole } from "@/lib/permissions";
 import { HOLISTIC_MENTORSHIP_PROGRAM_IDS, isAlumniRole, isBlendedRole, isPmuRole } from "@/lib/constants";
 import { requireAdminApiAccess } from "../route-helpers";
@@ -104,6 +105,7 @@ export async function GET() {
             ${CENTRE_ASSIGNMENTS_SUBQUERY},
             inserted_at, updated_at
      FROM user_permission
+     WHERE revoked_at IS NULL
      ORDER BY level DESC, role, email`
   );
 
@@ -141,23 +143,48 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: ALUMNI_SEATED_ERROR }, { status: 409 });
     }
 
-    const result = await query<{ id: number }>(
-      `INSERT INTO user_permission (email, level, role, school_codes, regions, program_ids, read_only, full_name)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-       ON CONFLICT (email) DO UPDATE SET
-         level = EXCLUDED.level,
-         role = EXCLUDED.role,
-         school_codes = EXCLUDED.school_codes,
-         regions = EXCLUDED.regions,
-         program_ids = EXCLUDED.program_ids,
-         read_only = EXCLUDED.read_only,
-         full_name = EXCLUDED.full_name,
-         updated_at = NOW()
-       RETURNING id`,
-      userWriteParams(body, pmuRow)
-    );
+    // Upsert on email. An existing row (including one revoked by Delete or an
+    // exit) is updated and re-granted in place, so its history carries on.
+    const actor = historyActor(access.email);
+    const id = await withTransaction(async (client) => {
+      const existing = await client.query<{ id: number }>(
+        `SELECT id FROM user_permission WHERE email = $1`,
+        [body.email]
+      );
+      const upsert = () =>
+        client.query<{ id: number }>(
+          `INSERT INTO user_permission (email, level, role, school_codes, regions, program_ids, read_only, full_name)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           ON CONFLICT (email) DO UPDATE SET
+             level = EXCLUDED.level,
+             role = EXCLUDED.role,
+             school_codes = EXCLUDED.school_codes,
+             regions = EXCLUDED.regions,
+             program_ids = EXCLUDED.program_ids,
+             read_only = EXCLUDED.read_only,
+             full_name = EXCLUDED.full_name,
+             revoked_at = NULL,
+             updated_at = NOW()
+           RETURNING id`,
+          userWriteParams(body, pmuRow)
+        );
+      if (existing.rows.length > 0) {
+        const result = await withPermissionHistory(
+          client,
+          { ids: [Number(existing.rows[0].id)] },
+          actor,
+          upsert,
+          "added in Admin → Users"
+        );
+        return Number(result.rows[0].id);
+      }
+      const result = await upsert();
+      const newId = Number(result.rows[0].id);
+      await recordPermissionGranted(client, newId, actor, "added in Admin → Users");
+      return newId;
+    });
 
-    return NextResponse.json({ id: result[0].id, success: true });
+    return NextResponse.json({ id, success: true });
   } catch (error) {
     console.error("Error creating user:", error);
     return NextResponse.json(

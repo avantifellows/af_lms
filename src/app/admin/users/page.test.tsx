@@ -147,6 +147,7 @@ describe("UsersPage (server component)", () => {
     // Users query
     const usersSql = mockQuery.mock.calls[0][0];
     expect(usersSql).toContain("user_permission");
+    expect(usersSql).toContain("WHERE revoked_at IS NULL");
     expect(usersSql).toContain("ORDER BY level DESC");
     // Regions query
     const regionsSql = mockQuery.mock.calls[1][0];
