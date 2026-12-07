@@ -21,7 +21,7 @@ edges:
     condition: when adding a write that must proxy to the DB Service
   - target: patterns/add-api-route.md
     condition: when adding a route that reads or writes
-last_updated: 2026-12-01
+last_updated: 2026-12-07
 ---
 
 # Data Access
@@ -1025,7 +1025,7 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   is hard-coded). **Save order (one transaction):** a per-Student
   `pg_advisory_xact_lock(hashtextextended('blended_learning_jee_form:<studentId>', 0))` (serializes
   two tabs) → `lockMappingInScope` (out of scope → 404 before any KMS/S3/DB Service write) →
-  latest update → for Filled, `writeApplication` (plan/409, password/422/403, KMS, PDF, exam record;
+  latest update → for Filled, `writeApplication` (NVS-only/403, plan/409, KMS, PDF, exam record;
   its reads on the transaction client; a refusal rolls back with the same status) → append the
   update + flag/tick → commit. The lock is held across those HTTP calls (accepted). Left as is: if
   the insert/commit fails after the exam record write, the record keeps the new number/password
@@ -1041,10 +1041,14 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   "Reminder" line shows Done. A typed password can't be compared with the saved ciphertext, so it
   always counts as a change (201, a new update that keeps the PDF). A failed DB Service/S3 call is
   a 502 and withdraws the stored PDF.
-- **Sessions applied (2026-11-24):** Filled also takes one multipart `sessions` entry per JEE Main
-  session applied for (Session 1 / Session 2 checkboxes in `JeeFormEditor`, worded as the Exams
-  tab's "Sessions applied"; at least one, 422 `fieldErrors.sessions` in the browser and on the
-  server). `validateJeeForm` parses them (text or numbers) through the Exams tab's exported
+- **Sessions applied (2026-11-24; Session 2 hidden 2026-12-07):** Filled also takes one multipart
+  `sessions` entry per JEE Main session applied for (`JeeFormEditor`, worded as the Exams tab's
+  "Sessions applied"; at least one, 422 `fieldErrors.sessions` in the browser and on the server).
+  Since 2026-12-07 `SessionChoices` renders checkboxes only for `JEE_FORM_OFFERED_SESSIONS`
+  (`[1]`, hiding Session 2 until its registration opens; adding `2` back turns it on again), while
+  `draftFrom` keeps every saved session in `JEE_FORM_SESSIONS` (`[1, 2]`) so a saved Session 2 is
+  sent again and preserved on save, and saved displays (row summary, panel, Mentee status line)
+  still show it. `validateJeeForm` parses them (text or numbers) through the Exams tab's exported
   `canonicalizeSessions` (`exam-records-payload.ts`: deduped, sorted, only
   `examSessionsFor("JEE Mains")` = [1, 2]); Not filled ignores them and never touches the record.
   They live only on the JEE Mains 2027 `student_exam_record.sessions_applied` (no column on
@@ -1059,24 +1063,23 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   without), which pre-fills the checkboxes and shows read-only for Filled in `JeeFormPanel`
   ("Sessions applied: Session 1, Session 2"), the tab's row summary and the Mentee page's status
   line (`JeeStatusDetail`: "Sessions 1, 2"). Status-only (team lead) views never carry them.
-- **Exam-portal password (write-only):** Filled also takes `password`. It is required (422
-  `fieldErrors.password`, also checked in the browser through `validateJeeForm(…, { requirePassword })`)
-  while the record being written has no `application_password_ciphertext`, and always when the
-  record is an older one taken over (its ciphertext is the old registration's: it counts as no
-  password saved, and the new ciphertext replaces it); once one is saved on the 2027 record, a
-  blank password keeps it and a new one replaces it. It is trimmed, ≤ 255, refused (403) for a JNV
-  NVS-only Student (`isPmuOnlyStudent`, a safety net), encrypted with Aman's `encryptExamPassword`
-  (KMS, bound to the Student) before anything is written, sent as `application_password_ciphertext`
-  with the plan's POST/PATCH (or a PATCH of its own when the number is unchanged) together with
-  `application_password: null`, which clears any legacy plaintext as the Exams tab does (a number
-  change without a new password sends neither password key, as the Exams tab's "keep"), then read
-  back from Postgres (`confirmCiphertextStored`: this ciphertext AND `application_password IS NULL`,
-  the legacy value never selected) because an old DB Service drops the unknown key with a 2xx; a
-  record still holding a plaintext there is a 502. A KMS failure is a 502 before any write. Page data carries only `JeeFormView.passwordSaved`
-  (ciphertext IS NOT NULL on the 2027 record), never the password or the ciphertext.
-  So a JNV NVS-only Student can't be recorded as Filled (422 without a password, 403 with one);
-  Not filled still works. Accepted on review of #507 (Blended Learning has no NVS Students); if
-  NVS Students are ever mapped, don't offer Filled for them or drop the password requirement.
+- **Exam-portal password (write-only, optional):** Filled takes an optional `password` (trimmed,
+  ≤ 255). Leaving it blank keeps any saved password on a 2027 record (neither password key is sent
+  on a create or a 2027 patch, as the Exams tab's "keep"), and when taking over an older-year
+  record (`plan.kind === "patch"` with `examYear`) clears both password columns
+  (`application_password: null`, `application_password_ciphertext: null`) so the old registration's
+  password isn't kept for 2027, then confirms from Postgres (`confirmPasswordCleared`: both columns
+  `IS NULL`, never selecting either value; 502 on failure). A typed password is encrypted with
+  Aman's `encryptExamPassword` (KMS, bound to the Student) before anything is written, sent as
+  `application_password_ciphertext` with the plan's POST/PATCH (or a PATCH of its own when the
+  number and sessions are unchanged) together with `application_password: null`, which clears any
+  legacy plaintext as the Exams tab does, then read back from Postgres (`confirmCiphertextStored`:
+  this ciphertext AND `application_password IS NULL`, the legacy value never selected) because an
+  old DB Service drops the unknown key with a 2xx; a record still holding a plaintext there is a
+  502. A KMS failure is a 502 before any write. Page data carries only `JeeFormView.passwordSaved`
+  (ciphertext IS NOT NULL on the 2027 record), never the password or the ciphertext. Filled is
+  refused (403, `isPmuOnlyStudent`) for a JNV NVS-only Student with or without a password before
+  any KMS, S3 or DB Service write; Not filled still works.
 - **Reveal:** `POST /api/blended-learning/students/[id]/jee-form/password` (`reveal_exam_password`:
   not read-only, Mentor or admin, as the Exams tab needs edit rights; a read-only account gets 403
   before anything is decrypted or logged, and `JeePasswordReveal` renders "Show password" disabled
@@ -1089,11 +1092,11 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   email + BL role) before the password is returned; a failed log is a 500 and no reveal. The Exams
   tab's `exam-records-gate` can't be used here (it denies Blended roles). UI: `jee-form/JeePassword.tsx`.
 - **Never the plaintext:** no read selects the legacy `application_password` (no `SELECT *`; the
-  read-back only tests it IS NULL; a record holding only legacy plaintext counts as no password, so
-  the form asks again), and the only value ever written to it is null, with a new ciphertext;
-  `createExamRecordWithoutPlaintext` / `patchExamRecordWithoutPlaintext` in
-  `src/lib/db-service-exam-records.ts` send named fields only (number, year, sessions, ciphertext, and the
-  legacy key only as the literal null) and never
+  read-backs only test it IS NULL; a record holding only legacy plaintext counts as no password
+  saved), and the only value ever written to it is null, alongside a new ciphertext or a takeover
+  clear; `createExamRecordWithoutPlaintext` / `patchExamRecordWithoutPlaintext` in
+  `src/lib/db-service-exam-records.ts` send named fields only (number, year, sessions, ciphertext
+  or null on PATCH, and the legacy key only as the literal null) and never
   read the DB Service's response body (it contains the legacy password); failures log the status
   only. Nothing logs a password or ciphertext (error names only). E2E encrypts against a fake KMS in
   the DB Service stub (`EXAM_PASSWORD_KMS_ENDPOINT`, e2e only; in production only a localhost
@@ -1152,9 +1155,10 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   `DB_SERVICE_URL` at it, so no spec reaches a real DB Service; it writes `student_exam_record` /
   `lms_student_documents` as the DB Service does and lists requests at `/__requests`.
   `blended-learning-jee-form.spec.ts` (the tab, the status line and the reminder rule) uses Mentor
-  C's `JEE_FORM_MENTEES` (K1–K3, seeded last, with
-  the reminder pushed to them and K2's yearless JEE Mains record, which the phone test takes over
-  with a new number). `blended-learning-jee-reminder.spec.ts`
+  C's `JEE_FORM_MENTEES` (K1–K5, seeded last, with
+  the reminder pushed to them, K2's yearless JEE Mains record taken over with a new number and
+  password, K4 saved Filled without a password, and K5's 2026 record with ciphertext taken over
+  without a password to clear it). `blended-learning-jee-reminder.spec.ts`
   (a push and Push again to a Filled / Not filled / not-recorded mix; a reminder left open for a
   Filled Student ticked by a re-save; a renamed reminder still ticked while an un-keyed twin with
   its text isn't; a removed reminder created again gets the key) uses `JEE_REMINDER_MENTEES` (L1–L7,

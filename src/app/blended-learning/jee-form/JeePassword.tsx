@@ -12,8 +12,10 @@ import { FieldError, LABEL_CLASSES, Optional } from "../students/[id]/log/formPa
 // The JEE form's exam-portal password. It is write-only: page data says only
 // whether one is saved, never what it is.
 //
-// - JeePasswordField: the Filled form's field. Required while none is saved;
-//   once one is, it shows "Saved" with Show password and Replace password.
+// - JeePasswordField: the Filled form's optional password field. When a
+//   password is saved it shows "Password saved" with Show password and
+//   Replace password; otherwise (or while replacing) it shows an optional
+//   masked input.
 // - JeePasswordReveal: "Show password". Each Show asks the server, which logs
 //   the reveal before answering (and refuses one it can't log). Hide forgets
 //   it again. A read-only account can't reveal (the server refuses it too):
@@ -125,7 +127,6 @@ function TypedPassword({
           onChange={(event) => onChange(event.target.value)}
           maxLength={APPLICATION_PASSWORD_MAX_LENGTH}
           autoComplete="new-password"
-          required={!passwordSaved}
           aria-invalid={Boolean(error)}
           placeholder={passwordSaved ? "New password" : undefined}
           className={`block w-full max-w-sm bg-bg-input font-mono ${baseInputClasses}`}
@@ -151,7 +152,7 @@ export function JeePasswordField(props: FieldProps) {
   return (
     <div>
       <label htmlFor={typing ? inputId : undefined} className={LABEL_CLASSES}>
-        Exam portal password {passwordSaved && replacing && <Optional />}
+        Exam portal password {typing && <Optional />}
       </label>
       {typing ? <TypedPassword {...props} inputId={inputId} /> : <SavedPassword studentId={studentId} onReplace={onReplace} />}
       <FieldError message={error} />
