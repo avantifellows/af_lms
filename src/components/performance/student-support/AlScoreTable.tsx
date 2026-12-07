@@ -34,7 +34,7 @@ function mergePwd(rows: CutoffRow[]): CutoffRow[] {
   const levels = new Map<string, Set<number>>();
   for (const r of pwd) levels.set(r.level, (levels.get(r.level) ?? new Set()).add(r.marks));
   const same = [...levels.values()].every((m) => m.size === 1) &&
-    [...categories].every((c) => pwd.filter((r) => r.category === c).length === levels.size);
+    [...categories].every((c) => new Set(pwd.filter((r) => r.category === c).map((r) => r.level)).size === levels.size);
   if (!same) return rows;
   const merged = [...levels].map(([level, marks]) => ({ ...pwd[0], category: ALL_PWD, level, marks: [...marks][0] }));
   return [...rows.filter((r) => !isPwd(r.category)), ...merged];
