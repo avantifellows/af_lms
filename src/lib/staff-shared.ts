@@ -25,9 +25,11 @@ export const PM_SEAT_ROLES = ["apm", "pm", "spm", "ph"] as const;
 /**
  * PM tiers that oversee their centres' field visits (#291): a holder reads every
  * Visit at the School of a centre they hold one of these seats at, whoever made
- * it. APMs see only their own Visits. Read-only — editing stays with the owner.
+ * it, and opens the School Visit Summary (School-wise page, resolve/comment/reopen
+ * concerns) for those Schools. Includes APMs so they can work their Schools'
+ * concerns. Visit edits stay with the owner.
  */
-export const VISIT_MANAGER_SEAT_ROLES = ["pm", "spm", "ph"] as const;
+export const VISIT_MANAGER_SEAT_ROLES = ["apm", "pm", "spm", "ph"] as const;
 
 /**
  * Seat roles that name a teaching subject. These line up name-for-name

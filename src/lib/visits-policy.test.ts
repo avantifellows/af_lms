@@ -220,7 +220,7 @@ describe("buildVisitScopePredicate (seat-aware list filter)", () => {
   });
 });
 
-// #291: PM/SPM/PH Centre seats let a Program Manager read every Visit at those
+// #291: APM/PM/SPM/PH Centre seats let a Program Manager read every Visit at those
 // Centres' Schools, whoever made it — never edit it.
 describe("visit-manager Centre seats", () => {
   const manager = buildVisitsActor(
