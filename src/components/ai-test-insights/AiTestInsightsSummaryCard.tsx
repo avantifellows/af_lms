@@ -2,12 +2,12 @@
 
 // The AI Summary card on the AI Test Insights Student page (#550, physical
 // centres only). This slice gives it the test picker: the Student's submitted
-// Major, Full Syllabus and Mock tests of this year, newest first, with the
-// newest ticked. A Teacher ticks the tests the conversation is about, and at
-// least one stays ticked; a viewer sees the list read-only. The tests come
-// from the page's one read of the picker route, which the Student card's
-// newest test line shares. A client component: rendered inside
-// AiTestInsightsStudentSections, which holds that read.
+// Major, Full Syllabus and Mock tests of this year, newest first, with every
+// test ticked by default. A Teacher can untick or tick the tests the
+// conversation is about, and at least one stays ticked; a viewer sees the list
+// read-only. The tests come from the page's one read of the picker route,
+// which the Student card's newest test line shares. A client component:
+// rendered inside AiTestInsightsStudentSections, which holds that read.
 //
 // Generate (#560) records an Insight Request for the ticked tests, sent in
 // the picker's order (newest first). The card shows one request: the
@@ -352,7 +352,7 @@ function TestPicker({
 
 /**
  * The loaded picker and Generate. Mounted once per load, so a reload (Retry)
- * starts again from the newest test ticked. While a request is in progress the
+ * starts again with every test ticked. While a request is in progress the
  * picker shows that request's tests, locked.
  */
 function PickerAndGenerate({
@@ -368,7 +368,7 @@ function PickerAndGenerate({
   submitting: boolean;
   onGenerate: (selectedTestIds: string[], generateAgain?: boolean) => void;
 }) {
-  const [ticked, setTicked] = useState<ReadonlySet<string>>(() => new Set([tests[0].id]));
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(() => new Set(tests.map((test) => test.id)));
   const [confirming, setConfirming] = useState(false);
   const inProgress = isInsightRequestInProgress(request);
   // The picker's order: newest first.

@@ -24,7 +24,7 @@ const ticked = () =>
     .map((checkbox) => checkbox.getAttribute("value"));
 
 describe("AiTestInsightsSummaryCard", () => {
-  it("lists the tests newest first, each with its date and kind, with the newest ticked", () => {
+  it("lists the tests newest first, each with its date and kind, with every test ticked", () => {
     render(<AiTestInsightsSummaryCard tests={{ status: "loaded", tests: TESTS }} canEdit onRetry={() => {}} requestsUrl={URL} />);
 
     const rows = within(card()).getAllByRole("listitem").map((item) => item.textContent);
@@ -33,24 +33,28 @@ describe("AiTestInsightsSummaryCard", () => {
       "Full Syllabus Test 120 Oct 2026 · Full Syllabus Test",
       "Major Test 212 Oct 2026 · Major Test",
     ]);
-    expect(ticked()).toEqual(["T9"]);
+    expect(ticked()).toEqual(["T9", "T7", "T4"]);
   });
 
-  it("lets a Teacher tick more tests and untick them again", async () => {
+  it("lets a Teacher untick tests and tick them again", async () => {
     const user = userEvent.setup();
     render(<AiTestInsightsSummaryCard tests={{ status: "loaded", tests: TESTS }} canEdit onRetry={() => {}} requestsUrl={URL} />);
 
     await user.click(box(/Major Test 2/));
-    await user.click(box(/Full Syllabus Test 1/));
-    expect(ticked()).toEqual(["T9", "T7", "T4"]);
+    await user.click(box(/Mock Test 1/));
+    expect(ticked()).toEqual(["T7"]);
 
     await user.click(box(/Mock Test 1/));
-    expect(ticked()).toEqual(["T7", "T4"]);
+    expect(ticked()).toEqual(["T9", "T7"]);
   });
 
   it("keeps the last ticked test ticked", async () => {
     const user = userEvent.setup();
     render(<AiTestInsightsSummaryCard tests={{ status: "loaded", tests: TESTS }} canEdit onRetry={() => {}} requestsUrl={URL} />);
+
+    expect(within(card()).queryByText("At least one test stays ticked.")).not.toBeInTheDocument();
+    await user.click(box(/Full Syllabus Test 1/));
+    await user.click(box(/Major Test 2/));
 
     expect(box(/Mock Test 1/)).toBeDisabled();
     await user.click(box(/Mock Test 1/));
@@ -64,7 +68,7 @@ describe("AiTestInsightsSummaryCard", () => {
     expect(box(/Major Test 2/)).toBeDisabled();
   });
 
-  it("shows a viewer the picker read-only, with the newest test ticked", async () => {
+  it("shows a viewer the picker read-only, with every test ticked", async () => {
     const user = userEvent.setup();
     render(
       <AiTestInsightsSummaryCard tests={{ status: "loaded", tests: TESTS }} canEdit={false} onRetry={() => {}} requestsUrl={URL} />,
@@ -74,7 +78,7 @@ describe("AiTestInsightsSummaryCard", () => {
     expect(checkboxes).toHaveLength(3);
     for (const checkbox of checkboxes) expect(checkbox).toBeDisabled();
     await user.click(box(/Major Test 2/));
-    expect(ticked()).toEqual(["T9"]);
+    expect(ticked()).toEqual(["T9", "T7", "T4"]);
     expect(within(card()).queryByText("At least one test stays ticked.")).not.toBeInTheDocument();
   });
 
@@ -135,13 +139,12 @@ describe("AiTestInsightsSummaryCard", () => {
       vi.unstubAllGlobals();
     });
 
-    it("posts the ticked ids in the picker's order, newest first", async () => {
+    it("starts with every test ticked and posts all ids newest first on Generate", async () => {
       const user = userEvent.setup();
       const fetchMock = answerPost(201, { outcome: "created", request: request({ selectedTestIds: ["T9", "T7", "T4"] }) });
       render(<AiTestInsightsSummaryCard tests={LOADED} canEdit onRetry={() => {}} requestsUrl={URL} />);
 
-      await user.click(box(/Major Test 2/));
-      await user.click(box(/Full Syllabus Test 1/));
+      expect(ticked()).toEqual(["T9", "T7", "T4"]);
       await user.click(generate()!);
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -151,12 +154,29 @@ describe("AiTestInsightsSummaryCard", () => {
       expect(JSON.parse(String(init?.body))).toEqual({ selectedTestIds: ["T9", "T7", "T4"] });
     });
 
+    it("posts the ticked ids in the picker's order, newest first", async () => {
+      const user = userEvent.setup();
+      const fetchMock = answerPost(201, { outcome: "created", request: request({ selectedTestIds: ["T9", "T4"] }) });
+      render(<AiTestInsightsSummaryCard tests={LOADED} canEdit onRetry={() => {}} requestsUrl={URL} />);
+
+      await user.click(box(/Mock Test 1/));
+      await user.click(box(/Full Syllabus Test 1/));
+      await user.click(box(/Mock Test 1/));
+      await user.click(generate()!);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe(URL);
+      expect(init?.method).toBe("POST");
+      expect(JSON.parse(String(init?.body))).toEqual({ selectedTestIds: ["T9", "T4"] });
+    });
+
     it("shows the new request waiting, locks the picker and hides Generate", async () => {
       const user = userEvent.setup();
       answerPost(201, { outcome: "created", request: request({ requestedAt: new Date().toISOString() }) });
       render(<AiTestInsightsSummaryCard tests={LOADED} canEdit onRetry={() => {}} requestsUrl={URL} />);
 
-      await user.click(box(/Major Test 2/));
+      await user.click(box(/Full Syllabus Test 1/));
       await user.click(generate()!);
 
       expect(await within(card()).findByText(WAITING)).toBeInTheDocument();
@@ -231,7 +251,7 @@ describe("AiTestInsightsSummaryCard", () => {
         );
 
         expect(generate()).toBeEnabled();
-        expect(ticked()).toEqual(["T9"]);
+        expect(ticked()).toEqual(["T9", "T7", "T4"]);
         expect(box(/Major Test 2/)).toBeEnabled();
         expect(within(card()).queryByText(LEAVE)).not.toBeInTheDocument();
       },
@@ -528,8 +548,8 @@ describe("AiTestInsightsSummaryCard", () => {
         />,
       );
 
-      await user.click(box(/Full Syllabus Test 1/));
       await user.click(box(/Mock Test 1/));
+      await user.click(box(/Major Test 2/));
       await user.click(within(card()).getByRole("button", { name: "Generate" }));
 
       expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ selectedTestIds: ["T7"] });
@@ -823,12 +843,12 @@ describe("AiTestInsightsSummaryCard AI Summary", () => {
     expect(within(card()).getByText("Asked for by Asha Teacher on 27 Nov 2026, 11:00")).toBeInTheDocument();
   });
 
-  it("keeps the picker and Generate under it, with the newest test ticked", async () => {
+  it("keeps the picker and Generate under it, with every test ticked", async () => {
     answerSummary(MARKDOWN);
     renderWith(completed());
 
     await summaryText();
-    expect(ticked()).toEqual(["T9"]);
+    expect(ticked()).toEqual(["T9", "T7", "T4"]);
     expect(box(/Major Test 2/)).toBeEnabled();
     expect(within(card()).getByRole("button", { name: "Generate" })).toBeEnabled();
   });
@@ -1117,7 +1137,7 @@ describe("AiTestInsightsSummaryCard Generate again", () => {
     renderWith(completed());
 
     expect(button("Generate")).toBeInTheDocument();
-    await user.click(box(/Major Test 2/));
+    await user.click(box(/Full Syllabus Test 1/));
     expect(button("Generate again")).toBeInTheDocument();
     expect(button("Generate")).not.toBeInTheDocument();
 
@@ -1132,7 +1152,7 @@ describe("AiTestInsightsSummaryCard Generate again", () => {
     answer({ status: 201, json: {} });
     renderWith(completed({ state: "failed", outcomeCode: "interrupted" }));
 
-    await user.click(box(/Major Test 2/));
+    await user.click(box(/Full Syllabus Test 1/));
     expect(button("Generate")).toBeInTheDocument();
     expect(button("Generate again")).not.toBeInTheDocument();
   });
@@ -1142,7 +1162,7 @@ describe("AiTestInsightsSummaryCard Generate again", () => {
     answer({ status: 201, json: {} });
     renderWith(completed());
 
-    await user.click(box(/Major Test 2/));
+    await user.click(box(/Full Syllabus Test 1/));
     await user.click(button("Generate again")!);
 
     expect(dialog()).toBeInTheDocument();
@@ -1154,7 +1174,7 @@ describe("AiTestInsightsSummaryCard Generate again", () => {
     const fetchMock = answer({ status: 201, json: {} });
     renderWith(completed());
 
-    await user.click(box(/Major Test 2/));
+    await user.click(box(/Full Syllabus Test 1/));
     await user.click(button("Generate again")!);
     await user.click(within(dialog()!).getByRole("button", { name: "Cancel" }));
 
@@ -1168,7 +1188,7 @@ describe("AiTestInsightsSummaryCard Generate again", () => {
     const fetchMock = answer({ status: 201, json: { outcome: "created", request: queued() } });
     renderWith(completed());
 
-    await user.click(box(/Major Test 2/));
+    await user.click(box(/Full Syllabus Test 1/));
     await user.click(button("Generate again")!);
     await user.click(within(dialog()!).getByRole("button", { name: "Generate again" }));
 
@@ -1181,13 +1201,16 @@ describe("AiTestInsightsSummaryCard Generate again", () => {
 
   it("sends other tests with no confirmation and no generateAgain", async () => {
     const user = userEvent.setup();
-    const fetchMock = answer({ status: 201, json: { outcome: "created", request: queued({ selectedTestIds: ["T9"] }) } });
+    const fetchMock = answer({
+      status: 201,
+      json: { outcome: "created", request: queued({ selectedTestIds: ["T9", "T7", "T4"] }) },
+    });
     renderWith(completed());
 
     await user.click(button("Generate")!);
 
     expect(dialog()).not.toBeInTheDocument();
-    expect(posts(fetchMock)).toEqual([[URL, { selectedTestIds: ["T9"] }]]);
+    expect(posts(fetchMock)).toEqual([[URL, { selectedTestIds: ["T9", "T7", "T4"] }]]);
   });
 
   it("shows an existing answer's AI Summary with a note, and offers Generate again", async () => {
@@ -1195,7 +1218,7 @@ describe("AiTestInsightsSummaryCard Generate again", () => {
     const fetchMock = answer({ status: 200, json: { outcome: "existing", request: completed() } });
     renderWith(null);
 
-    await user.click(box(/Major Test 2/));
+    await user.click(box(/Full Syllabus Test 1/));
     await user.click(button("Generate")!);
 
     expect(await within(card()).findByText(EXISTS_NOTE)).toBeInTheDocument();
@@ -1209,7 +1232,7 @@ describe("AiTestInsightsSummaryCard Generate again", () => {
     const fetchMock = answer({ status: 200, json: { outcome: "existing", request: completed() } });
     renderWith(null);
 
-    await user.click(box(/Major Test 2/));
+    await user.click(box(/Full Syllabus Test 1/));
     await user.click(button("Generate")!);
     await within(card()).findByText(EXISTS_NOTE);
     fetchMock.mockImplementation(() =>
@@ -1224,10 +1247,10 @@ describe("AiTestInsightsSummaryCard Generate again", () => {
 
   it("shows a viewer no Generate again", async () => {
     answer({ status: 201, json: {} });
-    renderWith(completed({ selectedTestIds: ["T9"] }), false);
+    renderWith(completed({ selectedTestIds: ["T9", "T7", "T4"] }), false);
 
     await within(card()).findByRole("article", { name: "AI Summary text" });
-    expect(ticked()).toEqual(["T9"]);
+    expect(ticked()).toEqual(["T9", "T7", "T4"]);
     expect(button("Generate again")).not.toBeInTheDocument();
     expect(button("Generate")).not.toBeInTheDocument();
   });
