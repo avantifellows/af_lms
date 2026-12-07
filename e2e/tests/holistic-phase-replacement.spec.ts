@@ -19,6 +19,7 @@ import { getTestPool } from "../helpers/db";
 
 const REPLACED_ERROR =
   "This Phase was replaced. Notes can be added or changed only in the current Phase.";
+const LEAVE_UNSAVED_PROMPT = "Leave this page? What you typed here was not saved and will be gone.";
 const REPLACEMENT_TITLE = "Synthetic Grade 12 Wellbeing";
 const REPLACEMENT_GUIDANCE = "Focus on student wellbeing and exam readiness.";
 const REPLACEMENT_QUESTION = "How is the student coping with exam preparation?";
@@ -671,8 +672,15 @@ test.describe.serial("Holistic Phase replacement (#614)", () => {
     await expect(page.getByRole("textbox")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Submit Notes" })).toHaveCount(0);
 
+    // Text the server never accepted is on screen, so leaving asks once (#614).
+    let leavePrompt = "";
+    page.once("dialog", (dialog) => {
+      leavePrompt = dialog.message();
+      void dialog.accept();
+    });
     await alert.getByRole("link", { name: "open the current Phase" }).click();
     await expect(page).toHaveURL(new RegExp(`/phases/${snapshot.replacementPhaseId}\\b`));
+    expect(leavePrompt).toBe(LEAVE_UNSAVED_PROMPT);
   });
 
   test("Mentor mid-typing a Follow-up Note pop-up freezes when replaced, keeps typed text, and links to the new Phase", async ({
@@ -708,8 +716,15 @@ test.describe.serial("Holistic Phase replacement (#614)", () => {
     await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
     await expect(page).toHaveURL(new RegExp(`/phases/${snapshot.oldPhaseId}\\b`));
 
+    // Text the server never accepted is on screen, so leaving asks once (#614).
+    let leavePrompt = "";
+    page.once("dialog", (dialog) => {
+      leavePrompt = dialog.message();
+      void dialog.accept();
+    });
     await alert.getByRole("link", { name: "open the current Phase" }).click();
     await expect(page).toHaveURL(new RegExp(`/phases/${snapshot.replacementPhaseId}\\b`));
+    expect(leavePrompt).toBe(LEAVE_UNSAVED_PROMPT);
   });
 
   test("Mentor dictating when replaced freezes with the replaced message, keeps text, writes no usage record, and links to the new Phase", async ({
@@ -765,3 +780,4 @@ test.describe.serial("Holistic Phase replacement (#614)", () => {
     await assertAdminOrPmArchivedViews(holisticPmPage, "Program Manager");
   });
 });
+
