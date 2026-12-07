@@ -177,7 +177,7 @@ describe("StudentReport", () => {
     await screen.findByText("Asha");
     const map = section("Detailed chapter competency map");
     expect(map.getByText("On track · 1")).toBeInTheDocument();
-    const few = map.getByText("Too few questions (under 4 answers) · 1").parentElement!;
+    const few = map.getByText("Too few questions (under 4) · 1").parentElement!;
     expect(within(few).getByText("Rays")).toBeInTheDocument();
   });
 
@@ -188,7 +188,7 @@ describe("StudentReport", () => {
     const map = section("Detailed chapter competency map");
     const stat = (label: string) => map.getAllByText(label)[0].nextElementSibling?.textContent;
     expect([stat("Attempt"), stat("Accuracy"), stat("Pass mark")]).toEqual(["75%", "—", "35%"]);
-    expect(map.getByText("24")).toBeInTheDocument();
+    expect(map.getAllByText("Questions")[0].nextElementSibling).toHaveTextContent("24");
     expect(map.getByText("Needs work · 2")).toBeInTheDocument();
     expect(map.getByText("On track · 1")).toBeInTheDocument();
     // Priority, then weakest.
@@ -227,7 +227,8 @@ describe("StudentReport", () => {
     renderReport();
     await screen.findByText("Asha");
     const history = section("Detailed full test scores · JEE Main");
-    expect(history.getByText("2 of 3 tests sat · average 35%")).toBeInTheDocument();
+    expect(history.getByText("Tests sat").nextElementSibling).toHaveTextContent("2 of 3");
+    expect(history.getByText("Average").nextElementSibling).toHaveTextContent("35%");
     const rows = history.getAllByRole("row").slice(1);
     expect(rows.map((r) => within(r).getAllByRole("cell")[0].textContent)).toEqual(["FT B", "FT C", "FT A· Retest"]);
     expect(within(rows[0]).getAllByRole("cell")[1]).toHaveTextContent("1 Aug 2026");
@@ -271,7 +272,8 @@ describe("StudentReport", () => {
     expect(screen.getByRole("button", { name: "Biology (1)" })).toHaveAttribute("aria-pressed", "true");
     expect(mapChapters()).toEqual(["Cells"]);
     const history = section("Detailed full test scores · NEET");
-    expect(history.getByText("1 of 1 tests sat · average 55%")).toBeInTheDocument();
+    expect(history.getByText("Tests sat").nextElementSibling).toHaveTextContent("1 of 1");
+    expect(history.getByText("Average").nextElementSibling).toHaveTextContent("55%");
     expect(history.getByText("—/—")).toBeInTheDocument();
   });
 

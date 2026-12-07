@@ -22,15 +22,15 @@ export function focusChapters(chapters: ChapterRow[]): ChapterRow[] {
   return [...flagged("High"), ...flagged("Medium")].slice(0, FOCUS_CARDS);
 }
 
-/** A chapter with too few answers to be flagged or called on track. */
+/** A chapter with too few questions to be flagged or called on track. */
 const tooFewAnswers = (c: ChapterRow) => c.n < MIN_CHAPTER_ANSWERS;
 
-/** The competency map's three groups: flagged, on track, too few answers. */
+/** The competency map's three groups: flagged, on track, too few questions. */
 export function chapterGroups(chapters: ChapterRow[]): { title: string; list: ChapterRow[] }[] {
   return [
     { title: "Needs work", list: chapters.filter((c) => c.flag) },
     { title: "On track", list: chapters.filter((c) => !c.flag && !tooFewAnswers(c)) },
-    { title: `Too few questions (under ${MIN_CHAPTER_ANSWERS} answers)`, list: chapters.filter((c) => !c.flag && tooFewAnswers(c)) },
+    { title: `Too few questions (under ${MIN_CHAPTER_ANSWERS})`, list: chapters.filter((c) => !c.flag && tooFewAnswers(c)) },
   ];
 }
 
