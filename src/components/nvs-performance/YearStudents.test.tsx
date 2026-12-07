@@ -14,7 +14,7 @@ const paper = (month: string): NvsPerformancePaper => ({
   seriesKey: "G12 JEE",
   seriesLabel: "Grade 12 · JEE",
   grade: 12,
-  sessions: [{ quizId: `${month}-JEE`, sessionId: "1", sessionKey: "k", name: "JEE", cmsTestId: null }],
+  sessions: [{ quizId: `${month}-JEE`, sessionId: "1", sessionKey: "k", name: "JEE" }],
   opensAt: null,
   closesAt: null,
   status: "results",

@@ -19,9 +19,11 @@ vi.mock("@/lib/school-students", () => ({
   getSchoolRoster: vi.fn(),
   filterActiveRosterStudents: vi.fn(),
 }));
-vi.mock("@/lib/bigquery", () => ({ isSessionOnlyForProgram: vi.fn() }));
+vi.mock("@/lib/bigquery", () => ({
+  isSessionOnlyForProgram: vi.fn(),
+  hasNvsStudentsInSession: vi.fn(),
+}));
 vi.mock("@/lib/test-set-list", () => ({ nvsMonthlyTestSessionKeys: vi.fn() }));
-vi.mock("@/lib/nvs-performance-warehouse", () => ({ hasNvsStudentsInSession: vi.fn() }));
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 
@@ -32,9 +34,8 @@ import {
 } from "@/lib/reporting-service";
 import type { CombinedReportJob } from "@/lib/reporting-service";
 import { getSessionWindow } from "@/lib/combined-report-eligibility";
-import { isSessionOnlyForProgram } from "@/lib/bigquery";
+import { hasNvsStudentsInSession, isSessionOnlyForProgram } from "@/lib/bigquery";
 import { nvsMonthlyTestSessionKeys } from "@/lib/test-set-list";
-import { hasNvsStudentsInSession } from "@/lib/nvs-performance-warehouse";
 import {
   getSchoolRoster,
   filterActiveRosterStudents,
@@ -477,10 +478,10 @@ describe("combined-reports POST with a program that isn't a string", () => {
   });
 });
 
-// Item 16: JNV NVS students also sit non-monthly sessions (practice, optional, mock).
-// A caller who hides JNV NVS at a mixed JNV School must not list or generate
-// combined reports for any non-monthly session that has JNV NVS student results.
-describe("combined-reports non-monthly NVS session refusal at a JNV School", () => {
+// Edge cases of refuseCombinedReportSession (canonical UDISE, blank/missing
+// udise_code, 502 fail-closed, monthly vs non-monthly) are unit-tested in
+// src/lib/performance-session-pin.test.ts; keep per-route wiring checks here.
+describe("combined-reports session guard wiring at a JNV School", () => {
   const TEACHER_PERMISSION = {
     email: "teacher@avantifellows.org",
     level: 1 as const,
@@ -501,46 +502,26 @@ describe("combined-reports non-monthly NVS session refusal at a JNV School", () 
     vi.mocked(nvsMonthlyTestSessionKeys).mockResolvedValue(new Set());
   });
 
-  it("GET 403s a non-monthly session sat by JNV NVS students without listing saved jobs", async () => {
+  it("GET and POST 403 a non-monthly NVS session without listing or submitting", async () => {
     vi.mocked(hasNvsStudentsInSession).mockResolvedValue(true);
 
-    const res = await GET(
+    const getRes = await GET(
       new Request(`${URL_BASE}?session_id=${NON_MONTHLY_NVS}`),
       routeParams({ udise: "27361106702" }),
     );
+    expect(getRes.status).toBe(403);
 
-    expect(res.status).toBe(403);
-    expect(hasNvsStudentsInSession).toHaveBeenCalledWith("27361106702", NON_MONTHLY_NVS);
-    expect(mockList).not.toHaveBeenCalled();
-  });
-
-  it("POST 403s a non-monthly session sat by JNV NVS students without listing or submitting", async () => {
-    vi.mocked(hasNvsStudentsInSession).mockResolvedValue(true);
-
-    const res = await POST(
+    const postRes = await POST(
       jsonRequest(URL_BASE, { method: "POST", body: { session_id: NON_MONTHLY_NVS, grade: 12 } }),
       routeParams({ udise: "27361106702" }),
     );
-
-    expect(res.status).toBe(403);
+    expect(postRes.status).toBe(403);
+    expect(hasNvsStudentsInSession).toHaveBeenCalledWith("27361106702", NON_MONTHLY_NVS);
     expect(mockList).not.toHaveBeenCalled();
     expect(mockSubmit).not.toHaveBeenCalled();
   });
 
-  it("GET 502s (fails closed) when the NVS student session check fails", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.mocked(hasNvsStudentsInSession).mockRejectedValue(new Error("bq down"));
-
-    const res = await GET(
-      new Request(`${URL_BASE}?session_id=${NON_MONTHLY_NVS}`),
-      routeParams({ udise: "27361106702" }),
-    );
-
-    expect(res.status).toBe(502);
-    expect(mockList).not.toHaveBeenCalled();
-  });
-
-  it("GET allows a non-monthly session with no JNV NVS students", async () => {
+  it("GET lists jobs when the non-monthly session has no JNV NVS students", async () => {
     vi.mocked(hasNvsStudentsInSession).mockResolvedValue(false);
 
     const res = await GET(
@@ -550,56 +531,5 @@ describe("combined-reports non-monthly NVS session refusal at a JNV School", () 
 
     expect(res.status).toBe(200);
     expect(mockList).toHaveBeenCalledWith("CoE_only", SCHOOL.code);
-  });
-
-  it("uses canonical auth.school.udise_code (not raw school.code param) for GET and POST", async () => {
-    const jnvByCode = { ...JNV, code: "34054", udise_code: "27360205901" };
-    mockAuth.mockResolvedValue({ authorized: true, school: jnvByCode, readOnly: false, permission: TEACHER_PERMISSION });
-    vi.mocked(hasNvsStudentsInSession).mockResolvedValue(true);
-
-    const getRes = await GET(
-      new Request(`http://localhost/api/quiz-analytics/34054/combined-reports?session_id=${NON_MONTHLY_NVS}`),
-      routeParams({ udise: "34054" }),
-    );
-    expect(getRes.status).toBe(403);
-    expect(hasNvsStudentsInSession).toHaveBeenCalledWith("27360205901", NON_MONTHLY_NVS);
-    expect(mockList).not.toHaveBeenCalled();
-
-    vi.mocked(hasNvsStudentsInSession).mockClear();
-    const postRes = await POST(
-      jsonRequest("http://localhost/api/quiz-analytics/34054/combined-reports", {
-        method: "POST",
-        body: { session_id: NON_MONTHLY_NVS, grade: 12 },
-      }),
-      routeParams({ udise: "34054" }),
-    );
-    expect(postRes.status).toBe(403);
-    expect(hasNvsStudentsInSession).toHaveBeenCalledWith("27360205901", NON_MONTHLY_NVS);
-    expect(mockSubmit).not.toHaveBeenCalled();
-  });
-
-  it.each([null, "", "   "])("fails closed (403) without calling BigQuery when auth.school.udise_code is %j", async (missingUdise) => {
-    mockAuth.mockResolvedValue({
-      authorized: true,
-      school: { ...JNV, udise_code: missingUdise },
-      readOnly: false,
-      permission: TEACHER_PERMISSION,
-    });
-
-    const getRes = await GET(
-      new Request(`${URL_BASE}?session_id=CoE_only`),
-      routeParams({ udise: "27361106702" }),
-    );
-    expect(getRes.status).toBe(403);
-
-    const postRes = await POST(
-      jsonRequest(URL_BASE, { method: "POST", body: { session_id: "CoE_only", grade: 12 } }),
-      routeParams({ udise: "27361106702" }),
-    );
-    expect(postRes.status).toBe(403);
-
-    expect(hasNvsStudentsInSession).not.toHaveBeenCalled();
-    expect(mockList).not.toHaveBeenCalled();
-    expect(mockSubmit).not.toHaveBeenCalled();
   });
 });

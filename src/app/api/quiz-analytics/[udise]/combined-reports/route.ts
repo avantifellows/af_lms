@@ -8,8 +8,7 @@ import {
   resolvePerformanceProgram,
   withPerformanceRead,
 } from "@/lib/performance-program";
-import { refuseOutsidePmuSession } from "@/lib/performance-session-pin";
-import { refuseNvsCombinedReportSession } from "./nvs-session-guard";
+import { refuseCombinedReportSession } from "@/lib/performance-session-pin";
 import {
   getSchoolRoster,
   filterActiveRosterStudents,
@@ -28,7 +27,7 @@ import {
 
 // GET /api/quiz-analytics/[udise]/combined-reports?session_id=...
 // List the combined-report jobs for this school + test (the Performance-tab view).
-export const GET = withPerformanceRead(async ({ auth, url, hidesNvs: hideNvs }, udise) => {
+export const GET = withPerformanceRead(async ({ auth, url }) => {
 
   const sessionId = url.searchParams.get("session_id");
   if (!sessionId) {
@@ -36,18 +35,8 @@ export const GET = withPerformanceRead(async ({ auth, url, hidesNvs: hideNvs }, 
   }
 
   try {
-    // A PMU caller may only list a JNV NVS test's jobs (and their links).
-    const outside = await refuseOutsidePmuSession(auth.permission, udise, sessionId);
-    if (outside) return outside;
-    // A caller who hides JNV NVS (#607) gets no reports for an NVS Monthly Test
-    // or any non-monthly session JNV NVS students sat at this School: combined
-    // reports cover the whole session, so they can't be filtered row by row.
-    const nvsSession = await refuseNvsCombinedReportSession(
-      hideNvs,
-      auth.school.udise_code,
-      sessionId,
-    );
-    if (nvsSession) return nvsSession;
+    const refused = await refuseCombinedReportSession(auth, sessionId);
+    if (refused) return refused;
     const jobs = await listCombinedReportJobs(sessionId, auth.school.code);
     // The panel renders its button from this, so it needs the same verdict the
     // POST route will apply — otherwise the button invites a click that 409s.
@@ -78,24 +67,6 @@ export const GET = withPerformanceRead(async ({ auth, url, hidesNvs: hideNvs }, 
     );
   }
 });
-
-/**
- * Why this caller may not generate a report for this session, or null: a PMU
- * caller only for a JNV NVS test (ADR 0007), and a caller who hides JNV NVS
- * never for an NVS Monthly Test or any session with JNV NVS students (#607).
- */
-async function refuseGeneration(
-  permission: Parameters<typeof refuseOutsidePmuSession>[0],
-  hideNvs: boolean,
-  udise: string,
-  schoolUdise: string | null | undefined,
-  sessionId: string,
-): Promise<NextResponse | null> {
-  return (
-    (await refuseOutsidePmuSession(permission, udise, sessionId)) ??
-    (await refuseNvsCombinedReportSession(hideNvs, schoolUdise, sessionId))
-  );
-}
 
 const idText = (value: unknown) => (value != null ? String(value) : null);
 
@@ -158,13 +129,7 @@ export async function POST(
 
   try {
     const hideNvs = hidesNvs(auth.permission, auth.school);
-    const refused = await refuseGeneration(
-      auth.permission,
-      hideNvs,
-      udise,
-      auth.school.udise_code,
-      body.session_id,
-    );
+    const refused = await refuseCombinedReportSession(auth, body.session_id);
     if (refused) return refused;
     // Gate before doing any work: the session must have closed, and this test
     // must not already have an in-flight report. An existing finished report

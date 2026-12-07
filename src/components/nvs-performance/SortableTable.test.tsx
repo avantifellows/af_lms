@@ -13,7 +13,7 @@ interface Row {
 }
 
 const columns: SortableColumn<Row>[] = [
-  { key: "name", header: "Name", rowHeader: true, sortValue: (row) => row.name, cell: (row) => row.name },
+  { key: "name", header: "Name", rowHeader: true, defaultDirection: "ascending", sortValue: (row) => row.name, cell: (row) => row.name },
   { key: "score", header: "Score", sortValue: (row) => row.score, cell: (row) => (row.score == null ? "—" : `${row.score}%`) },
 ];
 

@@ -15,7 +15,7 @@ const paper = (month: string, label: string, status: NvsPaperStatus): NvsPerform
   seriesKey: `G11 ${label}`,
   seriesLabel: `Grade 11 · ${label}`,
   grade: 11,
-  sessions: [{ quizId: `${month}-${label}`, sessionId: "1", sessionKey: `key-${month}-${label}`, name: `NVS G11 ${label} Test`, cmsTestId: null }],
+  sessions: [{ quizId: `${month}-${label}`, sessionId: "1", sessionKey: `key-${month}-${label}`, name: `NVS G11 ${label} Test` }],
   opensAt: null,
   closesAt: null,
   status,

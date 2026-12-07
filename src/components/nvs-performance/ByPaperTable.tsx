@@ -100,29 +100,6 @@ export default function ByPaperTable({
               <SortHelp />
             </>
           }
-          card={(row) => {
-            const message = STATUS_MESSAGE[row.status];
-            return (
-              <>
-                <p className="text-sm font-medium text-text-primary">{row.label}</p>
-                {message ? (
-                  <p className="text-sm text-text-muted">{message}</p>
-                ) : (
-                  <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-text-secondary">
-                    {columns
-                      .filter((column) => !column.rowHeader && column.sortValue)
-                      .map((column) => (
-                        <div key={column.key} className="flex justify-between gap-2">
-                          <dt>{column.header}</dt>
-                          <dd className="font-mono text-text-primary">{column.cell(row)}</dd>
-                        </div>
-                      ))}
-                  </dl>
-                )}
-                {withResults(row) && <OpenButton row={row} onOpen={onOpen} />}
-              </>
-            );
-          }}
         />
       )}
       {detail === "failed" && (

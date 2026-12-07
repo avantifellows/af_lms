@@ -46,21 +46,4 @@ describe("nvs-performance-warehouse SQL contracts", () => {
     expect(questionCall).toMatch(/PARTITION BY enrollment_user_id, CAST\(test_id AS STRING\), question_id/);
     expect(questionCall).toMatch(/ORDER BY has_quiz_ended DESC NULLS LAST, time_spent DESC NULLS LAST/);
   });
-
-  it("hasNvsStudentsInSession checks for any JNV NVS row for the School and session", async () => {
-    mockBigQuery.mockResolvedValueOnce([[{ has_nvs: 1 }]]);
-    await expect(warehouse.hasNvsStudentsInSession("27361106702", "EnableStudents_opt")).resolves.toBe(true);
-
-    const [call] = mockBigQuery.mock.calls[0];
-    expect(call.query).toContain("`avantifellows.production_dbt_final.fact_student_test_results_overall`");
-    expect(call.query).toContain("LIMIT 1");
-    expect(call.params).toEqual({
-      udise: "27361106702",
-      sessionId: "EnableStudents_opt",
-      program: "JNV NVS",
-    });
-
-    mockBigQuery.mockResolvedValueOnce([[]]);
-    await expect(warehouse.hasNvsStudentsInSession("27361106702", "CoE_session")).resolves.toBe(false);
-  });
 });

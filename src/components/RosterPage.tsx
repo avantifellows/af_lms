@@ -871,13 +871,14 @@ function shouldShowNvsPerformance(
 // NVS Performance view audience: NVS Schools only (#553). On a JNV School
 // page (never a Centre page), PMU roles always get the NVS view as the whole
 // Performance tab (even before any Student is on the Test Attendance list — it
-// handles empty/no-tests states cleanly). An Admin gets it as the "JNV NVS"
-// program tab once the roster has at least one Student on the Test Attendance
-// list (the whole tab without waiting on the old grades route when the roster
-// has only NVS Students). A viewer without `nvs_performance` (teachers,
-// Program Managers, program admins) gets no Performance tab (null) on a School
-// page whose roster has only NVS Students; elsewhere they keep the old tab,
-// whose program list no longer offers JNV NVS to them.
+// handles empty/no-tests states cleanly). An Admin gets it once the roster has
+// at least one Student on the Test Attendance list — as the whole tab when the
+// roster has only NVS Students (skipping the legacy PerformanceTab wrapper and
+// grades route), or as the "JNV NVS" program tab at a mixed School. A viewer
+// without `nvs_performance` (teachers, Program Managers, program admins) gets
+// no Performance tab (null) on a School page whose roster has only NVS
+// Students; elsewhere they keep the old tab, whose program list no longer
+// offers JNV NVS to them.
 function performanceContent(
   scope: RosterScope,
   canViewNvs: boolean,
@@ -891,13 +892,12 @@ function performanceContent(
   const nvsView = shouldShowNvsPerformance(scope, canViewNvs, isPmu, roster) ? (
     <NvsPerformanceTab schoolUdise={schoolUdise} schoolCode={scope.school.code} schoolName={scope.school.name} />
   ) : undefined;
-  if (nvsView && isPmu) return nvsView;
+  if (nvsView && (isPmu || nvsOnlyRoster)) return nvsView;
   return (
     <PerformanceTab
       schoolUdise={schoolUdise}
       lockedProgram={lockedProgram}
       nvsView={nvsView}
-      nvsOnly={nvsOnlyRoster}
     />
   );
 }

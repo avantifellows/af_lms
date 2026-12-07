@@ -16,7 +16,7 @@ const paper = (label: string, grade: number): NvsPerformancePaper => ({
   seriesKey: `G${grade} ${label}`,
   seriesLabel: `Grade ${grade} · ${label}`,
   grade,
-  sessions: [{ quizId: `q-${label}`, sessionId: "1", sessionKey: "k", name: label, cmsTestId: null }],
+  sessions: [{ quizId: `q-${label}`, sessionId: "1", sessionKey: "k", name: label }],
   opensAt: null,
   closesAt: null,
   status: "results",
@@ -266,5 +266,23 @@ describe("PaperBreakdown", () => {
     expect(within(list).getByRole("button", { name: /Quantitative Aptitude/ })).toHaveAttribute("aria-expanded", "true");
     const questions = within(list).getByRole("list", { name: "Questions · Quantitative Aptitude" });
     expect(within(questions).getByText("Q1")).toBeInTheDocument();
+  });
+
+  it("keeps desktop and mobile question sort state synchronized", async () => {
+    renderJee();
+    await userEvent.click(within(table()).getByRole("button", { name: /Optics/ }));
+
+    const desktopQuestions = screen.getByRole("table", { name: "Questions · Optics" });
+    const mobileQuestions = screen.getByRole("list", { name: "Questions · Optics" });
+
+    // Default order: Q8 (2 incorrect), Q7 (1 incorrect). Sort by Question high → low, then low → high.
+    await userEvent.click(within(desktopQuestions).getByRole("button", { name: /Question/ }));
+    await userEvent.click(within(desktopQuestions).getByRole("button", { name: /Question/ }));
+
+    expect(within(desktopQuestions).getAllByRole("rowheader").map((cell) => cell.textContent)).toEqual(["Q7", "Q8"]);
+    expect(within(mobileQuestions).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      expect.stringMatching(/^Q7/),
+      expect.stringMatching(/^Q8/),
+    ]);
   });
 });

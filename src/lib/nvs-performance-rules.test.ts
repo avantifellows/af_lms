@@ -97,7 +97,7 @@ const paper = (month: string, series: string, grade: number, status: NvsPaperSta
   seriesKey: series,
   seriesLabel: `Grade ${grade} · ${series}`,
   grade,
-  sessions: quizIds.map((quizId, index) => ({ quizId, sessionId: `${quizId}-${index}`, sessionKey: `key-${quizId}`, name: quizId, cmsTestId: null })),
+  sessions: quizIds.map((quizId, index) => ({ quizId, sessionId: `${quizId}-${index}`, sessionKey: `key-${quizId}`, name: quizId })),
   opensAt: `${month}-10T00:00:00.000Z`,
   closesAt: `${month}-15T00:00:00.000Z`,
   status,

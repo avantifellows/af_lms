@@ -13,11 +13,13 @@
 // so beside the button when it fails.
 import { useEffect, useId, useRef, useState } from "react";
 
+import { Toggle, toggled } from "@/components/nvs-performance/ListControls";
 import SheetsDownload from "@/components/nvs-performance/SheetsDownload";
 import { Card } from "@/components/ui";
 import {
   HowToRead,
   MobileSortControl,
+  nextSortState,
   SortHeader,
   SortHelp,
   sortedBy,
@@ -67,9 +69,61 @@ const QUESTION_COLUMNS: SortableColumn<NvsBreakdownQuestion>[] = [
   { key: "notAttempted", header: "Did not attempt", sortValue: (q) => q.notAttempted, cell: (q) => q.notAttempted },
 ];
 
-function QuestionsTable({ label, questions }: { label: string; questions: NvsBreakdownQuestion[] }) {
-  const { sort, onSort } = useTableSort();
+const QUESTION_VALUE_COLUMNS = QUESTION_COLUMNS.filter((column) => !column.rowHeader);
+
+interface QuestionSortHandle {
+  sortFor: (key: string) => SortState | null;
+  onSortFor: (key: string) => (columnKey: string, defaultDirection?: SortDirection) => void;
+}
+
+/** Per-section question sort shared by desktop and mobile so both layouts stay in sync. */
+function useQuestionSorts(): QuestionSortHandle {
+  const [sorts, setSorts] = useState<Record<string, SortState | null>>({});
+  const onSortFor = (sectionKey: string) => (columnKey: string, defaultDirection: SortDirection = "descending") =>
+    setSorts((current) => ({
+      ...current,
+      [sectionKey]: nextSortState(current[sectionKey] ?? null, columnKey, defaultDirection),
+    }));
+  return { sortFor: (sectionKey: string) => sorts[sectionKey] ?? null, onSortFor };
+}
+
+function QuestionsBlock({
+  label,
+  questions,
+  sort,
+  onSort,
+  layout,
+}: {
+  label: string;
+  questions: NvsBreakdownQuestion[];
+  sort: SortState | null;
+  onSort: (key: string, defaultDirection?: SortDirection) => void;
+  layout: "table" | "mobile";
+}) {
   if (questions.length === 0) return <p className="py-2 text-xs text-text-muted">No questions recorded.</p>;
+  const rows = sortedBy(questions, QUESTION_COLUMNS, sort);
+  if (layout === "mobile") {
+    return (
+      <div className="space-y-2 border-t border-border pt-2">
+        <MobileSortControl label={label} columns={QUESTION_COLUMNS} sort={sort} onSort={onSort} />
+        <ul aria-label={label} className="space-y-1.5">
+          {rows.map((q, index) => (
+            <li key={`${q.questionNumber ?? "?"}-${index}`} className="rounded border border-border bg-bg-card p-2 text-xs">
+              <div className="font-medium text-text-primary">{q.questionNumber == null ? "—" : `Q${q.questionNumber}`}</div>
+              <dl className="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 text-text-secondary">
+                {QUESTION_VALUE_COLUMNS.map((column) => (
+                  <div key={column.key} className="flex justify-between gap-2">
+                    <dt>{column.header}</dt>
+                    <dd className="font-mono text-text-primary">{column.cell(q)}</dd>
+                  </div>
+                ))}
+              </dl>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
   return (
     <table aria-label={label} className="w-full text-xs">
       <thead>
@@ -80,7 +134,7 @@ function QuestionsTable({ label, questions }: { label: string; questions: NvsBre
         </tr>
       </thead>
       <tbody>
-        {sortedBy(questions, QUESTION_COLUMNS, sort).map((q, index) => (
+        {rows.map((q, index) => (
           <tr key={`${q.questionNumber ?? "?"}-${index}`} className="border-b border-border last:border-0">
             {QUESTION_COLUMNS.map((column) =>
               column.rowHeader ? (
@@ -100,138 +154,113 @@ function QuestionsTable({ label, questions }: { label: string; questions: NvsBre
   );
 }
 
-function MobileQuestionsList({ label, questions }: { label: string; questions: NvsBreakdownQuestion[] }) {
-  const { sort, onSort } = useTableSort();
-  if (questions.length === 0) return <p className="py-2 text-xs text-text-muted">No questions recorded.</p>;
-  const valueColumns = QUESTION_COLUMNS.filter((column) => !column.rowHeader);
-  return (
-    <div className="space-y-2 border-t border-border pt-2">
-      <MobileSortControl label={label} columns={QUESTION_COLUMNS} rows={questions} sort={sort} onSort={onSort} />
-      <ul aria-label={label} className="space-y-1.5">
-        {sortedBy(questions, QUESTION_COLUMNS, sort).map((q, index) => (
-          <li key={`${q.questionNumber ?? "?"}-${index}`} className="rounded border border-border bg-bg-card p-2 text-xs">
-            <div className="font-medium text-text-primary">{q.questionNumber == null ? "—" : `Q${q.questionNumber}`}</div>
-            <dl className="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 text-text-secondary">
-              {valueColumns.map((column) => (
-                <div key={column.key} className="flex justify-between gap-2">
-                  <dt>{column.header}</dt>
-                  <dd className="font-mono text-text-primary">{column.cell(q)}</dd>
-                </div>
-              ))}
-            </dl>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-function MobileMetrics({ row, priorityFor }: { row: Row; priorityFor: NvsPaperBreakdown["priorityFor"] }) {
-  const priority = isChapter(row) && priorityFor && row.priority ? row.priority : null;
+function MobileMetrics({ row, valueColumns }: { row: Row; valueColumns: SortableColumn<Row>[] }) {
+  const shown = valueColumns.filter((column) => column.key !== "priority" || (isChapter(row) && row.priority));
   return (
     <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-text-secondary">
-      <div className="flex justify-between gap-2">
-        <dt>Avg score</dt>
-        <dd className="font-mono text-text-primary">
-          <ScoreText row={row} />
-        </dd>
-      </div>
-      <div className="flex justify-between gap-2">
-        <dt>Accuracy</dt>
-        <dd className="font-mono text-text-primary">{percentText(row.accuracy)}</dd>
-      </div>
-      <div className="flex justify-between gap-2">
-        <dt>Attempt rate</dt>
-        <dd className="font-mono text-text-primary">{percentText(row.attemptRate)}</dd>
-      </div>
-      {priority && (
-        <div className="flex justify-between gap-2">
-          <dt>{`Priority (${priorityFor})`}</dt>
-          <dd className="font-mono text-text-primary">{priority}</dd>
+      {shown.map((column) => (
+        <div key={column.key} className="flex justify-between gap-2">
+          <dt>{column.header}</dt>
+          <dd className="font-mono text-text-primary">{column.cell(row)}</dd>
         </div>
-      )}
+      ))}
     </dl>
   );
 }
 
-function MobileBreakdownList({
-  shown,
-  columns,
-  sort,
-  onSort,
-  closedSubjects,
-  openChapters,
-  onToggleSubject,
-  onToggleChapter,
-  setChapterRef,
+function MobileChapterCard({
+  chapter,
+  valueColumns,
+  open,
+  onToggle,
+  questionSorts,
 }: {
-  shown: NvsPaperBreakdown;
-  columns: SortableColumn<Row>[];
+  chapter: NvsBreakdownChapter;
+  valueColumns: SortableColumn<Row>[];
+  open: boolean;
+  onToggle: () => void;
+  questionSorts: QuestionSortHandle;
+}) {
+  const key = chapterKey(chapter);
+  return (
+    <li data-chapter-key={key} className="scroll-mt-4 space-y-1.5 rounded-md border border-border bg-bg-card-alt p-2.5">
+      <Toggle open={open} onClick={onToggle} className="min-h-11 w-full gap-1.5 text-sm font-medium text-text-primary">
+        <span className="min-w-0 break-words">{chapter.chapter}</span>
+      </Toggle>
+      <MobileMetrics row={chapter} valueColumns={valueColumns} />
+      {open && (
+        <QuestionsBlock
+          label={`Questions · ${chapter.chapter}`}
+          questions={chapter.questions}
+          sort={questionSorts.sortFor(key)}
+          onSort={questionSorts.onSortFor(key)}
+          layout="mobile"
+        />
+      )}
+    </li>
+  );
+}
+
+interface BreakdownControls {
   sort: SortState | null;
   onSort: (key: string, defaultDirection?: SortDirection) => void;
   closedSubjects: ReadonlySet<string>;
   openChapters: ReadonlySet<string>;
   onToggleSubject: (subject: string) => void;
   onToggleChapter: (key: string) => void;
-  setChapterRef: (key: string, element: HTMLElement | null) => void;
+  questionSorts: QuestionSortHandle;
+}
+
+function MobileBreakdownList({
+  shown,
+  columns,
+  valueColumns,
+  controls,
+}: {
+  shown: NvsPaperBreakdown;
+  columns: SortableColumn<Row>[];
+  valueColumns: SortableColumn<Row>[];
+  controls: BreakdownControls;
 }) {
   return (
     <div className="space-y-3 sm:hidden">
-      <MobileSortControl
-        label="Subjects, chapters and questions"
-        columns={columns}
-        rows={shown.subjects}
-        sort={sort}
-        onSort={onSort}
-      />
+      <MobileSortControl label="Subjects, chapters and questions" columns={columns} sort={controls.sort} onSort={controls.onSort} />
       <ul aria-label="Subjects, chapters and questions" className="space-y-2">
         {shown.subjects.map((subject) => {
-          const open = !closedSubjects.has(subject.subject);
+          const open = !controls.closedSubjects.has(subject.subject);
           const label = subjectLabel(subject.subject);
           return (
             <li key={subject.subject} className="space-y-2 rounded-lg border border-border bg-bg-card p-3">
-              <button
-                type="button"
-                aria-expanded={open}
-                onClick={() => onToggleSubject(subject.subject)}
-                className="inline-flex min-h-11 w-full items-start gap-1.5 text-left text-sm font-semibold text-text-primary hover:text-accent"
+              <Toggle
+                open={open}
+                onClick={() => controls.onToggleSubject(subject.subject)}
+                className="min-h-11 w-full gap-1.5 text-sm font-semibold text-text-primary"
               >
-                <span aria-hidden="true" className="w-3 shrink-0 text-text-muted">
-                  {open ? "▾" : "▸"}
-                </span>
                 <span className="min-w-0 break-words">{label}</span>
-              </button>
-              <MobileMetrics row={subject} priorityFor={shown.priorityFor} />
+              </Toggle>
+              <MobileMetrics row={subject} valueColumns={valueColumns} />
               {open && !shown.chapterLevel && (
-                <MobileQuestionsList label={`Questions · ${label}`} questions={subject.questions} />
+                <QuestionsBlock
+                  label={`Questions · ${label}`}
+                  questions={subject.questions}
+                  sort={controls.questionSorts.sortFor(subject.subject)}
+                  onSort={controls.questionSorts.onSortFor(subject.subject)}
+                  layout="mobile"
+                />
               )}
               {open && shown.chapterLevel && (
                 <ul className="space-y-2 border-t border-border pt-2">
                   {subject.chapters.map((chapter) => {
                     const key = chapterKey(chapter);
-                    const chapterOpen = openChapters.has(key);
                     return (
-                      <li
+                      <MobileChapterCard
                         key={key}
-                        ref={(element) => setChapterRef(key, element)}
-                        className="scroll-mt-4 space-y-1.5 rounded-md border border-border bg-bg-card-alt p-2.5"
-                      >
-                        <button
-                          type="button"
-                          aria-expanded={chapterOpen}
-                          onClick={() => onToggleChapter(key)}
-                          className="inline-flex min-h-11 w-full items-start gap-1.5 text-left text-sm font-medium text-text-primary hover:text-accent"
-                        >
-                          <span aria-hidden="true" className="w-3 shrink-0 text-text-muted">
-                            {chapterOpen ? "▾" : "▸"}
-                          </span>
-                          <span className="min-w-0 break-words">{chapter.chapter}</span>
-                        </button>
-                        <MobileMetrics row={chapter} priorityFor={shown.priorityFor} />
-                        {chapterOpen && (
-                          <MobileQuestionsList label={`Questions · ${chapter.chapter}`} questions={chapter.questions} />
-                        )}
-                      </li>
+                        chapter={chapter}
+                        valueColumns={valueColumns}
+                        open={controls.openChapters.has(key)}
+                        onToggle={() => controls.onToggleChapter(key)}
+                        questionSorts={controls.questionSorts}
+                      />
                     );
                   })}
                 </ul>
@@ -303,60 +332,7 @@ function ChaptersToFocusOn({
   );
 }
 
-/** "Download for teachers" of the table in its on-screen order, the sheets it holds, and a line when the file could not be made. */
-function TeacherDownload({ breakdown, onDownload }: { breakdown: NvsPaperBreakdown; onDownload: (sheets: NvsSheet[]) => Promise<void> }) {
-  return (
-    <SheetsDownload
-      label="Download for teachers"
-      sheetNames={teacherSheets(breakdown).map((sheet) => sheet.name)}
-      onDownload={() => onDownload(teacherSheets(breakdown))}
-    />
-  );
-}
-
-export default function PaperBreakdown({
-  breakdown,
-  onDownload,
-}: {
-  breakdown: NvsPaperBreakdown;
-  /** Saves the sheets as a file; rejects when it cannot be made. */
-  onDownload: (sheets: NvsSheet[]) => Promise<void>;
-}) {
-  const { sort, onSort } = useTableSort();
-  // Subjects start open (a closed one is listed); chapters start closed (an open one is listed).
-  const [closedSubjects, setClosedSubjects] = useState<Set<string>>(new Set());
-  const [openChapters, setOpenChapters] = useState<Set<string>>(new Set());
-  // The chapter a tile asked for: scrolled to once its row has rendered open.
-  const scrollTo = useRef<string | null>(null);
-  const desktopChapterRows = useRef(new Map<string, HTMLElement>());
-  const mobileChapterRows = useRef(new Map<string, HTMLElement>());
-
-  useEffect(() => {
-    if (scrollTo.current == null) return;
-    const key = scrollTo.current;
-    const desktop = desktopChapterRows.current.get(key);
-    const mobile = mobileChapterRows.current.get(key);
-    const target = desktop?.offsetParent ? desktop : mobile?.offsetParent ? mobile : (desktop ?? mobile);
-    target?.scrollIntoView?.({ behavior: "smooth", block: "start" });
-    scrollTo.current = null;
-  });
-
-  const toggle = (set: Set<string>, key: string) => {
-    const next = new Set(set);
-    if (!next.delete(key)) next.add(key);
-    return next;
-  };
-
-  const pickChapter = (chapter: NvsBreakdownChapter) => {
-    setClosedSubjects((current) => {
-      const next = new Set(current);
-      next.delete(chapter.subject);
-      return next;
-    });
-    scrollTo.current = chapterKey(chapter);
-    setOpenChapters((current) => new Set(current).add(chapterKey(chapter)));
-  };
-
+function breakdownColumns(breakdown: NvsPaperBreakdown): SortableColumn<Row>[] {
   const columns: SortableColumn<Row>[] = [
     {
       key: "name",
@@ -378,8 +354,20 @@ export default function PaperBreakdown({
       cell: (row) => (isChapter(row) ? (row.priority ?? "") : ""),
     });
   }
-  const valueColumns = columns.filter((column) => !column.rowHeader);
+  return columns;
+}
 
+function DesktopBreakdownTable({
+  shown,
+  columns,
+  valueColumns,
+  controls,
+}: {
+  shown: NvsPaperBreakdown;
+  columns: SortableColumn<Row>[];
+  valueColumns: SortableColumn<Row>[];
+  controls: BreakdownControls;
+}) {
   const valueCells = (row: Row) =>
     valueColumns.map((column) => (
       <td key={column.key} className="py-2 pr-3 font-mono text-text-primary">
@@ -387,58 +375,43 @@ export default function PaperBreakdown({
       </td>
     ));
 
-  const toggleButton = (label: string, expanded: boolean, onClick: () => void) => (
-    <button type="button" aria-expanded={expanded} onClick={onClick} className="inline-flex items-start gap-1 text-left hover:text-accent">
-      <span aria-hidden="true" className="w-3 shrink-0 text-text-muted">
-        {expanded ? "▾" : "▸"}
-      </span>
-      {label}
-    </button>
-  );
-
   const questionsRow = (key: string, label: string, questions: NvsBreakdownQuestion[]) => (
     <tr key={`${key}-questions`} className="border-b border-border">
       <td colSpan={columns.length} className="bg-bg-card-alt py-2 pl-8 pr-3">
-        <QuestionsTable label={label} questions={questions} />
+        <QuestionsBlock
+          label={label}
+          questions={questions}
+          sort={controls.questionSorts.sortFor(key)}
+          onSort={controls.questionSorts.onSortFor(key)}
+          layout="table"
+        />
       </td>
     </tr>
   );
 
-  // The table's order (subjects, and each subject's chapters, by the chosen sort): shown and downloaded.
-  const shown: NvsPaperBreakdown = {
-    ...breakdown,
-    subjects: (sortedBy<Row>(breakdown.subjects, columns, sort) as NvsBreakdownSubject[]).map((subject) => ({
-      ...subject,
-      chapters: sortedBy<Row>(subject.chapters, columns, sort) as NvsBreakdownChapter[],
-    })),
-  };
-
   const body = shown.subjects.flatMap((subject) => {
-    const open = !closedSubjects.has(subject.subject);
+    const open = !controls.closedSubjects.has(subject.subject);
     const rows = [
       <tr key={`subject-${subject.subject}`} className="border-b border-border bg-bg-card-alt">
         <th scope="row" className="py-2 pr-3 text-left font-semibold text-text-primary">
-          {toggleButton(subjectLabel(subject.subject), open, () => setClosedSubjects((current) => toggle(current, subject.subject)))}
+          <Toggle open={open} onClick={() => controls.onToggleSubject(subject.subject)}>
+            {subjectLabel(subject.subject)}
+          </Toggle>
         </th>
         {valueCells(subject)}
       </tr>,
     ];
     if (!open) return rows;
-    if (!breakdown.chapterLevel) return [...rows, questionsRow(subject.subject, `Questions · ${subjectLabel(subject.subject)}`, subject.questions)];
+    if (!shown.chapterLevel) return [...rows, questionsRow(subject.subject, `Questions · ${subjectLabel(subject.subject)}`, subject.questions)];
     for (const chapter of subject.chapters) {
       const key = chapterKey(chapter);
-      const chapterOpen = openChapters.has(key);
+      const chapterOpen = controls.openChapters.has(key);
       rows.push(
-        <tr
-          key={`chapter-${key}`}
-          ref={(element) => {
-            if (element) desktopChapterRows.current.set(key, element);
-            else desktopChapterRows.current.delete(key);
-          }}
-          className="scroll-mt-4 border-b border-border"
-        >
+        <tr key={`chapter-${key}`} data-chapter-key={key} className="scroll-mt-4 border-b border-border">
           <th scope="row" className="py-2 pl-5 pr-3 text-left font-medium text-text-primary">
-            {toggleButton(chapter.chapter, chapterOpen, () => setOpenChapters((current) => toggle(current, key)))}
+            <Toggle open={chapterOpen} onClick={() => controls.onToggleChapter(key)}>
+              {chapter.chapter}
+            </Toggle>
           </th>
           {valueCells(chapter)}
         </tr>,
@@ -449,12 +422,90 @@ export default function PaperBreakdown({
   });
 
   return (
-    <div className="space-y-4">
+    <div className="hidden overflow-x-auto sm:block">
+      <table aria-label="Subjects, chapters and questions" className="w-full text-xs sm:text-sm">
+        <thead>
+          <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-text-muted">
+            {columns.map((column) => (
+              <SortHeader key={column.key} column={column} sort={controls.sort} onSort={controls.onSort} />
+            ))}
+          </tr>
+        </thead>
+        <tbody>{body}</tbody>
+      </table>
+    </div>
+  );
+}
+
+export default function PaperBreakdown({
+  breakdown,
+  onDownload,
+}: {
+  breakdown: NvsPaperBreakdown;
+  /** Saves the sheets as a file; rejects when it cannot be made. */
+  onDownload: (sheets: NvsSheet[]) => Promise<void>;
+}) {
+  const { sort, onSort } = useTableSort();
+  const questionSorts = useQuestionSorts();
+  // Subjects start open (a closed one is listed); chapters start closed (an open one is listed).
+  const [closedSubjects, setClosedSubjects] = useState<Set<string>>(new Set());
+  const [openChapters, setOpenChapters] = useState<Set<string>>(new Set());
+  // The chapter a focus tile asked for: scrolled to when `scrollTarget` increments.
+  const [scrollTarget, setScrollTarget] = useState<{ key: string; seq: number } | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!scrollTarget || !containerRef.current) return;
+    const matches = Array.from(containerRef.current.querySelectorAll<HTMLElement>("[data-chapter-key]")).filter(
+      (element) => element.dataset.chapterKey === scrollTarget.key,
+    );
+    const target = matches.find((element) => element.offsetParent !== null) ?? matches[0];
+    target?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  }, [scrollTarget]);
+
+  const pickChapter = (chapter: NvsBreakdownChapter) => {
+    const key = chapterKey(chapter);
+    setClosedSubjects((current) => {
+      const next = new Set(current);
+      next.delete(chapter.subject);
+      return next;
+    });
+    setOpenChapters((current) => new Set(current).add(key));
+    setScrollTarget((current) => ({ key, seq: (current?.seq ?? 0) + 1 }));
+  };
+
+  const columns = breakdownColumns(breakdown);
+  const valueColumns = columns.filter((column) => !column.rowHeader);
+  const sheetNames = breakdown.chapterLevel
+    ? ["Subjects", "Subjects + chapters", "Subjects + chapters + questions"]
+    : ["Subjects", "Subjects + questions"];
+
+  // The table's order (subjects, and each subject's chapters, by the chosen sort): shown and downloaded.
+  const shown: NvsPaperBreakdown = {
+    ...breakdown,
+    subjects: (sortedBy<Row>(breakdown.subjects, columns, sort) as NvsBreakdownSubject[]).map((subject) => ({
+      ...subject,
+      chapters: sortedBy<Row>(subject.chapters, columns, sort) as NvsBreakdownChapter[],
+    })),
+  };
+
+  const controls: BreakdownControls = {
+    sort,
+    onSort,
+    closedSubjects,
+    openChapters,
+    onToggleSubject: (subject) => setClosedSubjects((current) => toggled(current, subject)),
+    onToggleChapter: (key) => setOpenChapters((current) => toggled(current, key)),
+    questionSorts,
+  };
+
+  return (
+    <div ref={containerRef} className="space-y-4">
       {breakdown.focus && <ChaptersToFocusOn focus={breakdown.focus} priorityFor={breakdown.priorityFor} onPick={pickChapter} />}
       <Card elevation="sm" className="space-y-3 p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <h4 className="text-sm font-bold text-text-primary">{breakdown.chapterLevel ? "Subjects and chapters" : "Subjects and questions"}</h4>
-          <TeacherDownload breakdown={shown} onDownload={onDownload} />
+          <SheetsDownload label="Download for teachers" sheetNames={sheetNames} onDownload={() => onDownload(teacherSheets(shown))} />
         </div>
         <HowToRead>
           <p><strong>Avg score</strong>: the average of each student&apos;s marks ÷ maximum marks in the subject or chapter; negative marks count.</p>
@@ -466,32 +517,8 @@ export default function PaperBreakdown({
           </p>
           <SortHelp />
         </HowToRead>
-        <MobileBreakdownList
-          shown={shown}
-          columns={columns}
-          sort={sort}
-          onSort={onSort}
-          closedSubjects={closedSubjects}
-          openChapters={openChapters}
-          onToggleSubject={(subject) => setClosedSubjects((current) => toggle(current, subject))}
-          onToggleChapter={(key) => setOpenChapters((current) => toggle(current, key))}
-          setChapterRef={(key, element) => {
-            if (element) mobileChapterRows.current.set(key, element);
-            else mobileChapterRows.current.delete(key);
-          }}
-        />
-        <div className="hidden overflow-x-auto sm:block">
-          <table aria-label="Subjects, chapters and questions" className="w-full text-xs sm:text-sm">
-            <thead>
-              <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-text-muted">
-                {columns.map((column) => (
-                  <SortHeader key={column.key} column={column} sort={sort} onSort={onSort} />
-                ))}
-              </tr>
-            </thead>
-            <tbody>{body}</tbody>
-          </table>
-        </div>
+        <MobileBreakdownList shown={shown} columns={columns} valueColumns={valueColumns} controls={controls} />
+        <DesktopBreakdownTable shown={shown} columns={columns} valueColumns={valueColumns} controls={controls} />
       </Card>
     </div>
   );

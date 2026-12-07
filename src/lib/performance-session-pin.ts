@@ -1,11 +1,29 @@
 import { NextResponse } from "next/server";
-import { isSessionOnlyForProgram } from "@/lib/bigquery";
+import { hasNvsStudentsInSession, isSessionOnlyForProgram } from "@/lib/bigquery";
+import { hidesNvs } from "@/lib/performance-program";
+import type { UserPermission } from "@/lib/permissions";
 import { nvsMonthlyTestSessionKeys } from "@/lib/test-set-list";
 import {
   PMU_PROGRAM_ID,
   PROGRAM_ID_TO_LABEL,
   isPmuRole,
 } from "@/lib/constants";
+
+function sessionRefusal(status: 403 | 404): NextResponse {
+  return NextResponse.json(
+    { error: status === 404 ? "Not found" : "Access denied" },
+    { status },
+  );
+}
+
+function lookupFailure(label: string, error: unknown): NextResponse {
+  // Message only — never the session's rows.
+  console.error(label, error instanceof Error ? error.message : "unknown error");
+  return NextResponse.json(
+    { error: "Failed to check the test's program" },
+    { status: 502 },
+  );
+}
 
 // The session-level half of the PMU Performance pin (ADR 0007).
 // `resolvePerformanceProgram` only checks the `program` a caller names; routes
@@ -29,11 +47,7 @@ export async function refuseOutsidePmuSession(
     sessionId,
     PROGRAM_ID_TO_LABEL[PMU_PROGRAM_ID],
   );
-  if (allowed) return null;
-  return NextResponse.json(
-    { error: status === 404 ? "Not found" : "Access denied" },
-    { status },
-  );
+  return allowed ? null : sessionRefusal(status);
 }
 
 // For routes that read a caller-named session's scores (deep dive, question
@@ -44,19 +58,12 @@ export async function refusePmuSessionOr502(
   permission: { role: string } | null | undefined,
   udise: string,
   sessionId: string,
+  status: 403 | 404 = 403,
 ): Promise<NextResponse | null> {
   try {
-    return await refuseOutsidePmuSession(permission, udise, sessionId);
+    return await refuseOutsidePmuSession(permission, udise, sessionId, status);
   } catch (error) {
-    // Message only — never the session's rows.
-    console.error(
-      "PMU session pin lookup failed:",
-      error instanceof Error ? error.message : "unknown error",
-    );
-    return NextResponse.json(
-      { error: "Failed to check the test's program" },
-      { status: 502 },
-    );
+    return lookupFailure("PMU session pin lookup failed:", error);
   }
 }
 
@@ -78,15 +85,60 @@ export async function refuseNvsMonthlyTestSession(
   try {
     nvs = await nvsMonthlyTestSessionKeys([sessionId]);
   } catch (error) {
-    console.error(
-      "NVS Monthly Test session lookup failed:",
-      error instanceof Error ? error.message : "unknown error",
-    );
-    return NextResponse.json({ error: "Failed to check the test's program" }, { status: 502 });
+    return lookupFailure("NVS Monthly Test session lookup failed:", error);
   }
-  if (!nvs.has(sessionId)) return null;
-  return NextResponse.json(
-    { error: status === 404 ? "Not found" : "Access denied" },
-    { status },
+  return nvs.has(sessionId) ? sessionRefusal(status) : null;
+}
+
+async function refuseNonMonthlyNvsSession(
+  udise: string,
+  sessionId: string,
+  status: 403 | 404,
+): Promise<NextResponse | null> {
+  let hasNvs: boolean;
+  try {
+    hasNvs = await hasNvsStudentsInSession(udise, sessionId);
+  } catch (error) {
+    return lookupFailure("NVS session student lookup failed:", error);
+  }
+  return hasNvs ? sessionRefusal(status) : null;
+}
+
+export interface CombinedReportSessionAuth {
+  permission?: UserPermission | null;
+  school: { udise_code?: string | null; af_school_category?: string | null };
+}
+
+/**
+ * Combined-report session guard (ADR 0007 + #607):
+ * - PMU roles may only access JNV NVS sessions at this School.
+ * - Callers who `hidesNvs` (teacher, Program Manager or program admin at a JNV
+ *   School) are refused both NVS Monthly Test sessions (Postgres rule) and any
+ *   non-monthly session JNV NVS students sat in BigQuery, because combined
+ *   reports cover the whole session and cannot be filtered row by row.
+ *
+ * Uses canonical `auth.school.udise_code` for both warehouse checks and fails
+ * closed (403/404 when `udise_code` or `sessionId` is missing/blank; 502 when
+ * a lookup fails). Returns null with no lookups for all other callers.
+ */
+export async function refuseCombinedReportSession(
+  auth: CombinedReportSessionAuth,
+  sessionId: string | null | undefined,
+  status: 403 | 404 = 403,
+): Promise<NextResponse | null> {
+  const isPmu = Boolean(auth.permission && isPmuRole(auth.permission.role));
+  const hideNvs = hidesNvs(auth.permission, auth.school);
+  if (!isPmu && !hideNvs) return null;
+
+  const canonicalUdise = auth.school.udise_code?.trim();
+  const trimmedSessionId = sessionId?.trim();
+  if (!canonicalUdise || !trimmedSessionId) return sessionRefusal(status);
+
+  if (isPmu) {
+    return refusePmuSessionOr502(auth.permission, canonicalUdise, trimmedSessionId, status);
+  }
+  return (
+    (await refuseNvsMonthlyTestSession(true, trimmedSessionId, status)) ??
+    (await refuseNonMonthlyNvsSession(canonicalUdise, trimmedSessionId, status))
   );
 }

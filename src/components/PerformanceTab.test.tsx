@@ -364,18 +364,6 @@ describe("PerformanceTab", () => {
       expect(screen.queryByRole("button", { name: "JNV NVS" })).not.toBeInTheDocument();
       expect(screen.queryByText("No quiz data available for this school yet.")).not.toBeInTheDocument();
     });
-
-    it("renders nvsView immediately without calling the legacy grades route when nvsOnly is true", () => {
-      const mockFetch = vi.fn(() => Promise.resolve({ ok: false, status: 500 })) as any;
-      vi.stubGlobal("fetch", mockFetch);
-
-      render(<PerformanceTab schoolUdise="12345" nvsView={nvsView} nvsOnly />);
-
-      expect(screen.getByTestId("nvs-view")).toBeInTheDocument();
-      expect(screen.queryByText("Loading quiz data...")).not.toBeInTheDocument();
-      expect(screen.queryByText("Failed to load quiz data")).not.toBeInTheDocument();
-      expect(mockFetch).not.toHaveBeenCalled();
-    });
   });
 
   it("does not show program tabs for single program", async () => {

@@ -20,9 +20,9 @@ export interface SortableColumn<Row> {
   header: string;
   /** What the column sorts on; null sorts last both ways. A column without one (an action) doesn't sort. */
   sortValue?: (row: Row) => number | string | null;
-  /** First-click direction: defaults to "descending" for numbers and "ascending" for text. */
+  /** First-click direction: defaults to "descending" (set "ascending" for text columns). */
   defaultDirection?: SortDirection;
-  cell: (row: Row) => ReactNode;
+  cell: (row: Row, index?: number, rows?: readonly Row[]) => ReactNode;
   /** The column that names the row (`<th scope="row">`). */
   rowHeader?: boolean;
   className?: string;
@@ -38,18 +38,6 @@ function compare(a: number | string | null, b: number | string | null, direction
   if (a == null || b == null) return a == null ? (b == null ? 0 : 1) : -1;
   const asc = typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b));
   return direction === "ascending" ? asc : -asc;
-}
-
-/** First-click direction for a column: explicit override, else text → ascending (A → Z), numbers → descending (high → low). */
-function defaultDirectionFor<Row>(column: SortableColumn<Row>, rows?: readonly Row[]): SortDirection {
-  if (column.defaultDirection) return column.defaultDirection;
-  if (rows && column.sortValue) {
-    for (const row of rows) {
-      const value = column.sortValue(row);
-      if (value != null) return typeof value === "string" ? "ascending" : "descending";
-    }
-  }
-  return "descending";
 }
 
 /** The rows in the chosen order; a grouped table sorts inside each group (groups keep their order). */
@@ -97,16 +85,19 @@ export function HowToRead({ children }: { children: ReactNode }) {
   );
 }
 
+/** Next sort state after clicking a column header (or clearing with ""). */
+export function nextSortState(current: SortState | null, key: string, defaultDirection: SortDirection = "descending"): SortState | null {
+  if (!key) return null;
+  return current?.key === key
+    ? { key, direction: current.direction === "descending" ? "ascending" : "descending" }
+    : { key, direction: defaultDirection };
+}
+
 /** A table's sort: none until a header is clicked; numbers high → low first, text A → Z first. */
 export function useTableSort() {
   const [sort, setSort] = useState<SortState | null>(null);
   const onSort = (key: string, defaultDirection: SortDirection = "descending") =>
-    setSort((current) => {
-      if (!key) return null;
-      return current?.key === key
-        ? { key, direction: current.direction === "descending" ? "ascending" : "descending" }
-        : { key, direction: defaultDirection };
-    });
+    setSort((current) => nextSortState(current, key, defaultDirection));
   return { sort, onSort };
 }
 
@@ -120,15 +111,13 @@ export function SortHeader<Row>({
   column,
   sort,
   onSort,
-  defaultDirection,
 }: {
   column: SortableColumn<Row>;
   sort: SortState | null;
   onSort: (key: string, defaultDirection?: SortDirection) => void;
-  defaultDirection?: SortDirection;
 }) {
   const direction = sort?.key === column.key ? sort.direction : undefined;
-  const initialDirection = defaultDirection ?? column.defaultDirection ?? "descending";
+  const initialDirection = column.defaultDirection ?? "descending";
   if (!column.sortValue) {
     return (
       <th scope="col" className="py-2 pr-3 align-bottom font-medium">
@@ -161,13 +150,11 @@ function directionLabel(direction: SortDirection, isText: boolean): string {
 export function MobileSortControl<Row>({
   label,
   columns,
-  rows,
   sort,
   onSort,
 }: {
   label: string;
   columns: SortableColumn<Row>[];
-  rows: readonly Row[];
   sort: SortState | null;
   onSort: (key: string, defaultDirection?: SortDirection) => void;
 }) {
@@ -175,7 +162,7 @@ export function MobileSortControl<Row>({
   const sortable = columns.filter((column) => column.sortValue);
   if (sortable.length === 0) return null;
   const activeColumn = sortable.find((column) => column.key === sort?.key);
-  const activeDefault = activeColumn ? defaultDirectionFor(activeColumn, rows) : "descending";
+  const activeDefault = activeColumn?.defaultDirection ?? "descending";
   const isText = activeDefault === "ascending";
 
   const handleSelectChange = (key: string) => {
@@ -185,7 +172,7 @@ export function MobileSortControl<Row>({
     }
     const column = sortable.find((entry) => entry.key === key);
     if (!column || sort?.key === key) return;
-    onSort(key, defaultDirectionFor(column, rows));
+    onSort(key, column.defaultDirection ?? "descending");
   };
 
   return (
@@ -225,6 +212,50 @@ export function MobileSortControl<Row>({
   );
 }
 
+function DefaultRowCard<Row>({
+  row,
+  index,
+  rows,
+  columns,
+  message,
+}: {
+  row: Row;
+  index: number;
+  rows: readonly Row[];
+  columns: SortableColumn<Row>[];
+  message: string | null;
+}) {
+  const headers = columns.filter((column) => column.rowHeader);
+  const values = columns.filter((column) => !column.rowHeader && column.sortValue);
+  const actions = columns.filter((column) => !column.rowHeader && !column.sortValue);
+  return (
+    <>
+      {headers.map((column) => (
+        <p key={column.key} className="text-sm font-medium text-text-primary">
+          {column.cell(row, index, rows)}
+        </p>
+      ))}
+      {message ? (
+        <p className="text-sm text-text-muted">{message}</p>
+      ) : (
+        <>
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-text-secondary">
+            {values.map((column) => (
+              <div key={column.key} className="flex justify-between gap-2">
+                <dt>{column.header}</dt>
+                <dd className="font-mono text-text-primary">{column.cell(row, index, rows)}</dd>
+              </div>
+            ))}
+          </dl>
+          {actions.map((column) => (
+            <Fragment key={column.key}>{column.cell(row, index, rows)}</Fragment>
+          ))}
+        </>
+      )}
+    </>
+  );
+}
+
 export default function SortableTable<Row>({
   label,
   columns,
@@ -236,6 +267,7 @@ export default function SortableTable<Row>({
   rowMessage,
   sort: controlledSort,
   onSort: controlledOnSort,
+  presorted = false,
   afterRow,
   rowClassName,
 }: {
@@ -244,8 +276,8 @@ export default function SortableTable<Row>({
   columns: SortableColumn<Row>[];
   rows: Row[];
   rowKey: (row: Row) => string;
-  /** One row as a card, for phones. */
-  card: (row: Row) => ReactNode;
+  /** Custom phone card; defaults to column-driven key/value card when omitted. */
+  card?: (row: Row) => ReactNode;
   howToRead: ReactNode;
   groupOf?: (row: Row) => string;
   /** A message shown across the value columns in place of the row's values (such as "No students attempted"). */
@@ -253,6 +285,8 @@ export default function SortableTable<Row>({
   /** The sort, when the caller keeps it (`useTableSort`), such as to save the rows in the order shown. */
   sort?: SortState | null;
   onSort?: (key: string, defaultDirection?: SortDirection) => void;
+  /** True when the caller already ran `sortedBy` (avoids sorting a second time). */
+  presorted?: boolean;
   /** Table rows shown under a row (an opened row's parts); they don't sort. */
   afterRow?: (row: Row) => ReactNode;
   /** Extra classes for a table row, such as a highlight (a card marks it in its own content). */
@@ -261,18 +295,18 @@ export default function SortableTable<Row>({
   const ownSort = useTableSort();
   const sort = controlledOnSort ? (controlledSort ?? null) : ownSort.sort;
   const onSort = controlledOnSort ?? ownSort.onSort;
-  const sorted = sortedBy(rows, columns, sort, groupOf);
+  const sorted = presorted ? rows : sortedBy(rows, columns, sort, groupOf);
   const headerColumns = columns.filter((column) => column.rowHeader);
   const valueColumns = columns.filter((column) => !column.rowHeader);
 
-  const cellFor = (column: SortableColumn<Row>, row: Row) =>
+  const cellFor = (column: SortableColumn<Row>, row: Row, index: number) =>
     column.rowHeader ? (
       <th key={column.key} scope="row" className={`py-2 pr-3 text-left font-medium text-text-primary ${column.className ?? ""}`}>
-        {column.cell(row)}
+        {column.cell(row, index, sorted)}
       </th>
     ) : (
       <td key={column.key} className={`py-2 pr-3 font-mono text-text-primary ${column.className ?? ""}`}>
-        {column.cell(row)}
+        {column.cell(row, index, sorted)}
       </td>
     );
 
@@ -280,13 +314,13 @@ export default function SortableTable<Row>({
     <div className="space-y-3">
       <HowToRead>{howToRead}</HowToRead>
 
-      <MobileSortControl label={label} columns={columns} rows={rows} sort={sort} onSort={onSort} />
+      <MobileSortControl label={label} columns={columns} sort={sort} onSort={onSort} />
 
       <ul aria-label={label} className="space-y-2 sm:hidden">
-        {sorted.map((row) => (
+        {sorted.map((row, index) => (
           <li key={rowKey(row)}>
             <Card elevation="sm" className="space-y-1 p-3">
-              {card(row)}
+              {card ? card(row) : <DefaultRowCard row={row} index={index} rows={sorted} columns={columns} message={rowMessage?.(row) ?? null} />}
             </Card>
           </li>
         ))}
@@ -297,25 +331,19 @@ export default function SortableTable<Row>({
           <thead>
             <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-text-muted">
               {columns.map((column) => (
-                <SortHeader
-                  key={column.key}
-                  column={column}
-                  sort={sort}
-                  onSort={onSort}
-                  defaultDirection={defaultDirectionFor(column, rows)}
-                />
+                <SortHeader key={column.key} column={column} sort={sort} onSort={onSort} />
               ))}
             </tr>
           </thead>
           <tbody>
-            {sorted.map((row) => {
+            {sorted.map((row, index) => {
               const message = rowMessage?.(row) ?? null;
               return (
                 <Fragment key={rowKey(row)}>
                   <tr className={`border-b border-border last:border-0 ${rowClassName?.(row) ?? ""}`}>
-                    {headerColumns.map((column) => cellFor(column, row))}
+                    {headerColumns.map((column) => cellFor(column, row, index))}
                     {message == null ? (
-                      valueColumns.map((column) => cellFor(column, row))
+                      valueColumns.map((column) => cellFor(column, row, index))
                     ) : (
                       <td colSpan={valueColumns.length} className="py-2 pr-3 text-text-muted">
                         {message}

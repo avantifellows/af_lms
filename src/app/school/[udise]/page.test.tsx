@@ -1311,11 +1311,53 @@ describe("SchoolPage (server component)", () => {
       expect(within(performance()).queryByTestId("performance-tab")).not.toBeInTheDocument();
     });
 
+    it.each(["pmu_manager", "pmu_govt_school_user"] as const)(
+      "is the whole Performance tab for %s on a JNV School even with an empty roster",
+      async (role) => {
+        await setupViewer(role, { students: [] });
+
+        await renderPage();
+
+        expect(within(performance()).getByTestId("nvs-performance-tab")).toHaveAttribute("data-school-udise", "24120100101");
+        expect(within(performance()).queryByTestId("performance-tab")).not.toBeInTheDocument();
+      },
+    );
+
+    it("is the whole Performance tab for pmu_manager even when students are not on the Test Attendance list", async () => {
+      await setupViewer("pmu_manager", {
+        students: [makeStudent({ grade: 10, student_program_ids: [64] })],
+      });
+
+      await renderPage();
+
+      expect(within(performance()).getByTestId("nvs-performance-tab")).toBeInTheDocument();
+      expect(within(performance()).queryByTestId("performance-tab")).not.toBeInTheDocument();
+    });
+
     it.each([
       ["admin", {}],
       ["read_only admin", { read_only: true }],
-    ] as const)("is the JNV NVS program view of the Performance tab for %s", async (_label, permissionOverrides) => {
+    ] as const)("is the whole Performance tab (skipping legacy PerformanceTab) for %s at an NVS-only JNV School", async (_label, permissionOverrides) => {
       await setupViewer("admin", { permissionOverrides });
+
+      await renderPage();
+
+      expect(within(performance()).getByTestId("nvs-performance-tab")).toHaveAttribute("data-school-udise", "24120100101");
+      expect(within(performance()).queryByTestId("performance-tab")).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ["admin", {}],
+      ["read_only admin", { read_only: true }],
+    ] as const)("is the JNV NVS program view inside PerformanceTab for %s at a mixed JNV School", async (_label, permissionOverrides) => {
+      await setupViewer("admin", {
+        permissionOverrides,
+        schoolOverrides: { centre_program_ids: [1, 64] },
+        students: [
+          listedStudent(),
+          makeStudent({ group_user_id: "gu-coe", user_id: "u-coe", program_id: 1, program_name: "JNV CoE", student_program_ids: [1] }),
+        ],
+      });
 
       await renderPage();
 

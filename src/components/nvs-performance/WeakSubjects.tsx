@@ -16,10 +16,10 @@
 import { useId, useState } from "react";
 
 import CompareControl, { type CompareKey } from "@/components/nvs-performance/CompareControl";
-import { FilteredLine, FilterRow, paperField, ShowAll, stillOffered, ViewButtons } from "@/components/nvs-performance/ListControls";
+import { FilteredLine, ShowAll, stillOffered, ViewButtons } from "@/components/nvs-performance/ListControls";
 import SheetsDownload from "@/components/nvs-performance/SheetsDownload";
 import SortableTable, { sortedBy, useTableSort, type SortableColumn } from "@/components/nvs-performance/SortableTable";
-import { Card } from "@/components/ui";
+import { Card, Select } from "@/components/ui";
 import {
   NO_WEAK_SUBJECT_FILTERS,
   percentText,
@@ -89,7 +89,7 @@ function Verdict({ row }: { row: NvsWeakSubjectRow }) {
 
 const groupOf = (row: NvsWeakSubjectRow) => row.seriesKey;
 
-function columnsFor(months: string[], firstOfGroup: ReadonlySet<string>, groups: GroupFigures[]): SortableColumn<NvsWeakSubjectRow>[] {
+function columnsFor(months: string[], groups: GroupFigures[]): SortableColumn<NvsWeakSubjectRow>[] {
   return [
     {
       key: "paper",
@@ -97,8 +97,8 @@ function columnsFor(months: string[], firstOfGroup: ReadonlySet<string>, groups:
       rowHeader: true,
       defaultDirection: "ascending",
       sortValue: (row) => row.seriesLabel,
-      // Shown once, on the group's first row.
-      cell: (row) => (firstOfGroup.has(row.key) ? row.seriesLabel : null),
+      // Shown once, on the group's first row in the displayed order.
+      cell: (row, index = 0, shownRows = []) => (index === 0 || shownRows[index - 1]?.seriesKey !== row.seriesKey ? row.seriesLabel : null),
       className: "whitespace-nowrap",
     },
     {
@@ -167,16 +167,9 @@ function WeakSubjectsTable({
 }) {
   const { sort, onSort } = useTableSort();
   const [showAll, setShowAll] = useState(false);
-  // The group label shows on each group's first row in the order shown; the columns read it when they render.
-  const firstOfGroup = new Set<string>();
-  const columns = columnsFor(months, firstOfGroup, groups);
+  const columns = columnsFor(months, groups);
   const sorted = sortedBy(rows, columns, sort, groupOf);
   const visible = showAll ? sorted : sorted.slice(0, FIRST_ROWS);
-  const seen = new Set<string>();
-  for (const row of visible) {
-    if (!seen.has(row.seriesKey)) firstOfGroup.add(row.key);
-    seen.add(row.seriesKey);
-  }
 
   return (
     <div className="space-y-3">
@@ -192,6 +185,7 @@ function WeakSubjectsTable({
         rowKey={(row) => row.key}
         sort={sort}
         onSort={onSort}
+        presorted
         groupOf={groupOf}
         card={(row) => <WeakSubjectCard row={row} months={months} groups={groups} />}
         howToRead={
@@ -209,40 +203,46 @@ function WeakSubjectsTable({
   );
 }
 
-function Filters({
-  rows,
+function WeakSubjectFilters({
+  options,
   filters,
   onChange,
 }: {
-  rows: NvsWeakSubjectRow[];
+  options: ReturnType<typeof weakSubjectFilterOptions>;
   filters: NvsWeakSubjectFilters;
   onChange: (filters: NvsWeakSubjectFilters) => void;
 }) {
-  const options = weakSubjectFilterOptions(rows);
+  const id = useId();
   return (
-    <FilterRow
-      fields={[
-        {
-          kind: "select",
-          name: "subject",
-          label: "Subject",
-          value: filters.subject,
-          options: options.subjects.map((subject) => ({ value: subject, label: subjectLabel(subject) })),
-          onChange: (subject) => onChange({ ...filters, subject }),
-        },
-        paperField(filters.seriesKey, options.papers, (seriesKey) => onChange({ ...filters, seriesKey })),
-      ]}
-    />
+    <div className="grid gap-3 sm:grid-cols-3">
+      <div className="space-y-1">
+        <label htmlFor={`${id}-subject`} className="block text-xs font-medium text-text-secondary">
+          Subject
+        </label>
+        <Select id={`${id}-subject`} value={filters.subject} onChange={(event) => onChange({ ...filters, subject: event.target.value })}>
+          <option value="all">All</option>
+          {options.subjects.map((subject) => (
+            <option key={subject} value={subject}>
+              {subjectLabel(subject)}
+            </option>
+          ))}
+        </Select>
+      </div>
+      <div className="space-y-1">
+        <label htmlFor={`${id}-paper`} className="block text-xs font-medium text-text-secondary">
+          Paper
+        </label>
+        <Select id={`${id}-paper`} value={filters.seriesKey} onChange={(event) => onChange({ ...filters, seriesKey: event.target.value })}>
+          <option value="all">All</option>
+          {options.papers.map((paper) => (
+            <option key={paper.key} value={paper.key}>
+              {paper.label}
+            </option>
+          ))}
+        </Select>
+      </div>
+    </div>
   );
-}
-
-/** A filter whose choice is no longer offered (after a Grade change) is off. */
-function effectiveFilters(rows: NvsWeakSubjectRow[], filters: NvsWeakSubjectFilters): NvsWeakSubjectFilters {
-  const options = weakSubjectFilterOptions(rows);
-  return {
-    subject: stillOffered(filters.subject, options.subjects),
-    seriesKey: stillOffered(filters.seriesKey, options.papers.map((option) => option.key)),
-  };
 }
 
 export default function WeakSubjects({
@@ -259,7 +259,14 @@ export default function WeakSubjects({
   const [compare, setCompare] = useState<ReadonlySet<CompareKey>>(() => new Set());
   const [chosen, setChosen] = useState<NvsWeakSubjectFilters>(NO_WEAK_SUBJECT_FILTERS);
   const { months, rows } = weakSubjects(data, grade);
-  const filters = effectiveFilters(rows, chosen);
+  const filterOptions = weakSubjectFilterOptions(rows);
+  const filters: NvsWeakSubjectFilters = {
+    subject: stillOffered(chosen.subject, filterOptions.subjects),
+    seriesKey: stillOffered(
+      chosen.seriesKey,
+      filterOptions.papers.map((option) => option.key),
+    ),
+  };
   const filtered = filters.subject !== "all" || filters.seriesKey !== "all";
   const counts = weakSubjectCounts(rows);
   const shown = weakSubjectsShown(rows, view, filters);
@@ -279,7 +286,7 @@ export default function WeakSubjects({
         Weak again and again: under 20% in at least 2 of the paper&apos;s last 3 sittings with results.
       </p>
 
-      <Filters rows={rows} filters={filters} onChange={setChosen} />
+      <WeakSubjectFilters options={filterOptions} filters={filters} onChange={setChosen} />
       <CompareControl value={compare} onChange={setCompare} options={GROUPS.map((group) => group.key)} label="Compare subjects" />
       {groups
         .filter((group) => group.figures == null)

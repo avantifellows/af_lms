@@ -26,11 +26,11 @@ const paper = (month: string, sessions: NvsPerformancePaper["sessions"]): NvsPer
   status: "results",
 });
 
-const OCT = paper("2026-10", [{ quizId: "q-oct", sessionId: "1", sessionKey: "key-oct", name: "NVS G11 JEE Oct", cmsTestId: null }]);
+const OCT = paper("2026-10", [{ quizId: "q-oct", sessionId: "1", sessionKey: "key-oct", name: "NVS G11 JEE Oct" }]);
 const NOV = paper("2026-11", [
-  { quizId: "q-nov-a", sessionId: "2", sessionKey: "key-nov-a", name: "NVS G11 JEE Nov A", cmsTestId: null },
+  { quizId: "q-nov-a", sessionId: "2", sessionKey: "key-nov-a", name: "NVS G11 JEE Nov A" },
   // No session key: no combined-reports card.
-  { quizId: "q-nov-b", sessionId: "3", sessionKey: null, name: "NVS G11 JEE Nov B", cmsTestId: null },
+  { quizId: "q-nov-b", sessionId: "3", sessionKey: null, name: "NVS G11 JEE Nov B" },
 ]);
 
 const overall = { marks: 30, maxMarks: 100, correct: 3, attempted: 6, questions: 10, timeSpent: 600 };

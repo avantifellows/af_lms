@@ -8,7 +8,7 @@ import type {
   TestQuestionLevelRow,
   StudentQuestionRow,
 } from "@/types/quiz";
-import { CURRENT_ACADEMIC_YEAR, isNvsProgram } from "@/lib/constants";
+import { CURRENT_ACADEMIC_YEAR, PMU_PROGRAM_ID, PROGRAM_ID_TO_LABEL, isNvsProgram } from "@/lib/constants";
 import { alRank } from "@/lib/academic-level";
 import { keptProgram, programFilterSql, type ProgramFilter } from "@/lib/program-filter";
 
@@ -857,4 +857,26 @@ export async function isSessionOnlyForProgram(
   const row = (rows as { in_program: number | string; other_program: number | string }[])[0];
   if (!row) return false;
   return Number(row.in_program) > 0 && Number(row.other_program) === 0;
+}
+
+/**
+ * Whether any JNV NVS student has a result row in this session at this School
+ * (including non-monthly sessions such as practice, optional or mock tests).
+ * Used to keep saved combined reports that may contain JNV NVS students away
+ * from callers who hide JNV NVS (#607). Throws when the warehouse can't be read.
+ */
+export async function hasNvsStudentsInSession(udise: string, sessionId: string): Promise<boolean> {
+  const [rows] = await getBigQueryClient().query({
+    query: `
+      SELECT 1 AS has_nvs
+        FROM ${FACT_TABLE}
+       WHERE student_school_udise_code = @udise
+         AND session_id = @sessionId
+         AND student_program = @program
+       LIMIT 1
+    `,
+    params: { udise, sessionId, program: PROGRAM_ID_TO_LABEL[PMU_PROGRAM_ID] },
+    types: { udise: "STRING", sessionId: "STRING", program: "STRING" },
+  });
+  return (rows as unknown[]).length > 0;
 }

@@ -16,18 +16,19 @@ vi.mock("@/lib/reporting-service", () => ({
     }
   },
 }));
-vi.mock("@/lib/bigquery", () => ({ isSessionOnlyForProgram: vi.fn() }));
+vi.mock("@/lib/bigquery", () => ({
+  isSessionOnlyForProgram: vi.fn(),
+  hasNvsStudentsInSession: vi.fn(),
+}));
 vi.mock("@/lib/test-set-list", () => ({ nvsMonthlyTestSessionKeys: vi.fn() }));
-vi.mock("@/lib/nvs-performance-warehouse", () => ({ hasNvsStudentsInSession: vi.fn() }));
 
 import { authorizeSchoolAccess } from "@/lib/api-auth";
 import {
   getCombinedReportJob,
   retryCombinedReportJob,
 } from "@/lib/reporting-service";
-import { isSessionOnlyForProgram } from "@/lib/bigquery";
+import { hasNvsStudentsInSession, isSessionOnlyForProgram } from "@/lib/bigquery";
 import { nvsMonthlyTestSessionKeys } from "@/lib/test-set-list";
-import { hasNvsStudentsInSession } from "@/lib/nvs-performance-warehouse";
 import { POST } from "./route";
 import {
   PMU_GOVT_PERMISSION,
@@ -144,7 +145,9 @@ describe("POST combined-reports/[jobId]/retry as another role", () => {
     expect(mockRetry).toHaveBeenCalledWith("job-1");
   });
 
-  it("404s and does not retry a non-monthly session job with JNV NVS students at a JNV School (Item 16)", async () => {
+  // Edge cases of refuseCombinedReportSession are unit-tested in
+  // src/lib/performance-session-pin.test.ts; verify 404 wiring here.
+  it("404s and does not retry a non-monthly session job with JNV NVS students at a JNV School", async () => {
     mockAuth.mockResolvedValue({
       authorized: true,
       school: { ...SCHOOL, af_school_category: "JNV" },
@@ -167,59 +170,6 @@ describe("POST combined-reports/[jobId]/retry as another role", () => {
 
     expect(res.status).toBe(404);
     expect(hasNvsStudentsInSession).toHaveBeenCalledWith("27361106702", "EnableStudents_summer_opt");
-    expect(mockRetry).not.toHaveBeenCalled();
-  });
-
-  it("uses canonical auth.school.udise_code when addressed by school.code and 404s", async () => {
-    mockAuth.mockResolvedValue({
-      authorized: true,
-      school: { ...SCHOOL, code: "34054", udise_code: "27360205901", af_school_category: "JNV" },
-      readOnly: false,
-      permission: {
-        email: "pm@avantifellows.org",
-        level: 3,
-        role: "program_manager",
-        school_codes: null,
-        regions: null,
-        program_ids: [1],
-        read_only: false,
-      },
-    });
-    mockGet.mockResolvedValue({ school_code: "34054", session_id: "EnableStudents_summer_opt" } as never);
-    vi.mocked(nvsMonthlyTestSessionKeys).mockResolvedValue(new Set());
-    vi.mocked(hasNvsStudentsInSession).mockResolvedValue(true);
-
-    const res = await POST(
-      jsonRequest("http://localhost/api/quiz-analytics/34054/combined-reports/job-1/retry", { method: "POST" }),
-      routeParams({ udise: "34054", jobId: "job-1" }),
-    );
-
-    expect(res.status).toBe(404);
-    expect(hasNvsStudentsInSession).toHaveBeenCalledWith("27360205901", "EnableStudents_summer_opt");
-    expect(mockRetry).not.toHaveBeenCalled();
-  });
-
-  it.each([null, "", "   "])("fails closed (404) without calling BigQuery when auth.school.udise_code is %j", async (missingUdise) => {
-    mockAuth.mockResolvedValue({
-      authorized: true,
-      school: { ...SCHOOL, udise_code: missingUdise, af_school_category: "JNV" },
-      readOnly: false,
-      permission: {
-        email: "pm@avantifellows.org",
-        level: 3,
-        role: "program_manager",
-        school_codes: null,
-        regions: null,
-        program_ids: [1],
-        read_only: false,
-      },
-    });
-    mockGet.mockResolvedValue({ school_code: SCHOOL.code, session_id: "coe-session" } as never);
-
-    const res = await POST(jsonRequest(URL, { method: "POST" }), PARAMS);
-
-    expect(res.status).toBe(404);
-    expect(hasNvsStudentsInSession).not.toHaveBeenCalled();
     expect(mockRetry).not.toHaveBeenCalled();
   });
 });

@@ -1,12 +1,9 @@
 "use client";
 
-import {
-  examField,
-  FilterRow,
-  paperField,
-  searchField,
-  stillOffered,
-} from "@/components/nvs-performance/ListControls";
+import { useId } from "react";
+
+import { stillOffered } from "@/components/nvs-performance/ListControls";
+import { Input, Select } from "@/components/ui";
 
 export interface StudentFilterOptions {
   exams: readonly string[];
@@ -46,13 +43,47 @@ export default function StudentFilterBar({
   onPaperChange: (paper: string) => void;
   onSearchChange: (search: string) => void;
 }) {
+  const id = useId();
   return (
-    <FilterRow
-      fields={[
-        examField(exam, options.exams, onExamChange),
-        paperField(paper, options.papers, onPaperChange),
-        searchField(search, onSearchChange),
-      ]}
-    />
+    <div className="grid gap-3 sm:grid-cols-3">
+      <div className="space-y-1">
+        <label htmlFor={`${id}-exam`} className="block text-xs font-medium text-text-secondary">
+          Exam preparing for
+        </label>
+        <Select id={`${id}-exam`} value={exam} onChange={(event) => onExamChange(event.target.value)}>
+          <option value="all">All</option>
+          {options.exams.map((option) => (
+            <option key={option} value={option}>
+              {option === "not_set" ? "Not set" : option}
+            </option>
+          ))}
+        </Select>
+      </div>
+      <div className="space-y-1">
+        <label htmlFor={`${id}-paper`} className="block text-xs font-medium text-text-secondary">
+          Paper
+        </label>
+        <Select id={`${id}-paper`} value={paper} onChange={(event) => onPaperChange(event.target.value)}>
+          <option value="all">All</option>
+          {options.papers.map((option) => (
+            <option key={option.key} value={option.key}>
+              {option.label}
+            </option>
+          ))}
+        </Select>
+      </div>
+      <div className="space-y-1">
+        <label htmlFor={`${id}-search`} className="block text-xs font-medium text-text-secondary">
+          Search name or student ID
+        </label>
+        <Input
+          id={`${id}-search`}
+          type="search"
+          placeholder="Name or student ID"
+          value={search}
+          onChange={(event) => onSearchChange(event.target.value)}
+        />
+      </div>
+    </div>
   );
 }

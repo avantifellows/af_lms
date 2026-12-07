@@ -37,8 +37,6 @@ export interface PaperSession {
   /** `session.session_id`: the key the combined student reports routes take; null when not recorded. */
   sessionKey: string | null;
   name: string;
-  /** Deprecated: unused at runtime; kept optional for existing test fixtures. */
-  cmsTestId?: string | null;
 }
 
 /**

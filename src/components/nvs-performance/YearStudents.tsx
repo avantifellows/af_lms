@@ -280,6 +280,7 @@ function YearStudentsTable({
         rowKey={(row) => row.key}
         sort={sort}
         onSort={onSort}
+        presorted
         rowClassName={(row) => (row.struggling ? "bg-danger-bg" : undefined)}
         afterRow={afterRow}
         card={(row) => <YearStudentCard row={row} months={months} name={studentCell(row)} subjects={subjectsOf(row)} onOpenReport={onOpenReport} />}

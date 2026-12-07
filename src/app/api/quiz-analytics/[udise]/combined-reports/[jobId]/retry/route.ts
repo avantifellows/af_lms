@@ -1,8 +1,6 @@
 import { NextResponse } from "next/server";
 import { authorizeSchoolAccess } from "@/lib/api-auth";
-import { hidesNvs } from "@/lib/performance-program";
-import { refuseOutsidePmuSession } from "@/lib/performance-session-pin";
-import { refuseNvsCombinedReportSession } from "../../nvs-session-guard";
+import { refuseCombinedReportSession } from "@/lib/performance-session-pin";
 import {
   getCombinedReportJob,
   retryCombinedReportJob,
@@ -26,24 +24,8 @@ export async function POST(
     if (existing.school_code !== auth.school.code) {
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
-    // A PMU caller may only retry jobs for JNV NVS tests.
-    const outside = await refuseOutsidePmuSession(
-      auth.permission,
-      udise,
-      existing.session_id,
-      404,
-    );
-    if (outside) return outside;
-    // A caller who hides JNV NVS (#607) gets no job for an NVS Monthly Test or
-    // any non-monthly session JNV NVS students sat: it 404s like an out-of-scope
-    // job, so its link never leaves the server.
-    const nvsSession = await refuseNvsCombinedReportSession(
-      hidesNvs(auth.permission, auth.school),
-      auth.school.udise_code,
-      existing.session_id,
-      404,
-    );
-    if (nvsSession) return nvsSession;
+    const refused = await refuseCombinedReportSession(auth, existing.session_id, 404);
+    if (refused) return refused;
     const job = await retryCombinedReportJob(jobId);
     return NextResponse.json(job);
   } catch (error) {

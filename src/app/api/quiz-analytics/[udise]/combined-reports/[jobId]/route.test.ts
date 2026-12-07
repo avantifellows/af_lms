@@ -15,15 +15,16 @@ vi.mock("@/lib/reporting-service", () => ({
     }
   },
 }));
-vi.mock("@/lib/bigquery", () => ({ isSessionOnlyForProgram: vi.fn() }));
+vi.mock("@/lib/bigquery", () => ({
+  isSessionOnlyForProgram: vi.fn(),
+  hasNvsStudentsInSession: vi.fn(),
+}));
 vi.mock("@/lib/test-set-list", () => ({ nvsMonthlyTestSessionKeys: vi.fn() }));
-vi.mock("@/lib/nvs-performance-warehouse", () => ({ hasNvsStudentsInSession: vi.fn() }));
 
 import { authorizeSchoolAccess } from "@/lib/api-auth";
 import { getCombinedReportJob } from "@/lib/reporting-service";
-import { isSessionOnlyForProgram } from "@/lib/bigquery";
+import { hasNvsStudentsInSession, isSessionOnlyForProgram } from "@/lib/bigquery";
 import { nvsMonthlyTestSessionKeys } from "@/lib/test-set-list";
-import { hasNvsStudentsInSession } from "@/lib/nvs-performance-warehouse";
 import { GET } from "./route";
 import {
   PMU_GOVT_PERMISSION,
@@ -142,7 +143,9 @@ describe.each([
   });
 });
 
-describe("GET combined-reports/[jobId] hides non-monthly NVS jobs at a JNV School (Item 16)", () => {
+// Edge cases of refuseCombinedReportSession are unit-tested in
+// src/lib/performance-session-pin.test.ts; verify 404 wiring here.
+describe("GET combined-reports/[jobId] hides non-monthly NVS jobs at a JNV School", () => {
   const JNV = { ...SCHOOL, af_school_category: "JNV" };
 
   beforeEach(() => {
@@ -161,17 +164,6 @@ describe("GET combined-reports/[jobId] hides non-monthly NVS jobs at a JNV Schoo
     expect(await res.json()).not.toHaveProperty("download_url");
   });
 
-  it("502s (fails closed) without download_url when the NVS check fails", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    mockGet.mockResolvedValue(job("EnableStudents_summer_opt"));
-    vi.mocked(hasNvsStudentsInSession).mockRejectedValue(new Error("bq down"));
-
-    const res = await GET(new Request(URL), PARAMS);
-
-    expect(res.status).toBe(502);
-    expect(await res.json()).not.toHaveProperty("download_url");
-  });
-
   it("returns the job when the non-monthly session has no JNV NVS students", async () => {
     mockGet.mockResolvedValue(job("coe-session"));
     vi.mocked(hasNvsStudentsInSession).mockResolvedValue(false);
@@ -180,41 +172,5 @@ describe("GET combined-reports/[jobId] hides non-monthly NVS jobs at a JNV Schoo
 
     expect(res.status).toBe(200);
     await expect(res.json()).resolves.toMatchObject({ job_id: "job-1" });
-  });
-
-  it("uses canonical auth.school.udise_code when addressed by school.code and 404s", async () => {
-    mockAuth.mockResolvedValue({
-      authorized: true,
-      school: { ...JNV, code: "34054", udise_code: "27360205901" },
-      readOnly: false,
-      permission: PM_PERMISSION,
-    });
-    mockGet.mockResolvedValue(job("EnableStudents_summer_opt"));
-    vi.mocked(hasNvsStudentsInSession).mockResolvedValue(true);
-
-    const res = await GET(
-      new Request("http://localhost/api/quiz-analytics/34054/combined-reports/job-1"),
-      routeParams({ udise: "34054", jobId: "job-1" }),
-    );
-
-    expect(res.status).toBe(404);
-    expect(hasNvsStudentsInSession).toHaveBeenCalledWith("27360205901", "EnableStudents_summer_opt");
-    expect(await res.json()).not.toHaveProperty("download_url");
-  });
-
-  it.each([null, "", "   "])("fails closed (404) without calling BigQuery when auth.school.udise_code is %j", async (missingUdise) => {
-    mockAuth.mockResolvedValue({
-      authorized: true,
-      school: { ...JNV, udise_code: missingUdise },
-      readOnly: false,
-      permission: PM_PERMISSION,
-    });
-    mockGet.mockResolvedValue(job("coe-session"));
-
-    const res = await GET(new Request(URL), PARAMS);
-
-    expect(res.status).toBe(404);
-    expect(hasNvsStudentsInSession).not.toHaveBeenCalled();
-    expect(await res.json()).not.toHaveProperty("download_url");
   });
 });
