@@ -203,6 +203,27 @@ function redirectFromLockedPhase(
   redirectToPhaseOrBack(fallbackPhaseId(detail, request.academicYear), request, role);
 }
 
+async function handleMissingPhaseDetail(
+  access: { school?: { id: number }; permission: { role: string } },
+  request: RedirectTargetRequest & { studentId: number },
+): Promise<never> {
+  // A Teacher who passed access for this Mentee is redirected away from any
+  // non-visible Phase id (Archived, draft, or unknown) so the redirect reveals nothing (#614).
+  if (access.permission.role === "teacher") {
+    const activePhaseId = await getHolisticStudentActivePhaseId({
+      studentId: request.studentId,
+      schoolId: access.school!.id,
+      programId: request.programId,
+    });
+    redirectToPhaseOrBack(
+      activePhaseId,
+      { ...request, academicYear: CURRENT_ACADEMIC_YEAR },
+      access.permission.role,
+    );
+  }
+  notFound();
+}
+
 export default async function StudentPhasePage(props: StudentPhasePageProps) {
   const [session, request] = await Promise.all([
     getServerSession(authOptions),
@@ -221,23 +242,9 @@ export default async function StudentPhasePage(props: StudentPhasePageProps) {
     canEdit: access.canEdit,
   });
   if (!detail) {
-    // A Teacher who passed access for this Mentee is redirected away from any
-    // non-visible Phase id (Archived, draft, or unknown) so the redirect reveals nothing (#614).
-    if (access.permission.role === "teacher") {
-      const activePhaseId = await getHolisticStudentActivePhaseId({
-        studentId: request.studentId,
-        schoolId: access.school!.id,
-        programId: request.programId,
-      });
-      redirectToPhaseOrBack(
-        activePhaseId,
-        { ...request, academicYear: CURRENT_ACADEMIC_YEAR },
-        access.permission.role,
-      );
-    }
-    notFound();
+    await handleMissingPhaseDetail(access, request);
   }
-  redirectFromLockedPhase(detail, request, access.permission.role);
+  redirectFromLockedPhase(detail!, request, access.permission.role);
 
   const source = request.source;
   const backHref = studentPhaseBackHref(
@@ -247,7 +254,7 @@ export default async function StudentPhasePage(props: StudentPhasePageProps) {
     source,
     request.returnQuery,
   );
-  const dictation = await studentPhaseDictation(detail, access.actorUserId);
+  const dictation = await studentPhaseDictation(detail!, access.actorUserId);
   const canRegenerateProfile = access.canEdit && (
     access.permission.role === "admin" ||
     access.permission.role === "holistic_mentorship_admin"
@@ -256,12 +263,12 @@ export default async function StudentPhasePage(props: StudentPhasePageProps) {
     <div className="min-h-screen bg-bg">
       <PageHeader
         title="Holistic Mentorship"
-        subtitle={detail.readOnly ? undefined : access.school?.name}
-        backHref={detail.readOnly ? undefined : backHref}
+        subtitle={detail!.readOnly ? undefined : access.school?.name}
+        backHref={detail!.readOnly ? undefined : backHref}
         userEmail={session?.user?.email ?? undefined}
       />
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
-        <StudentPhaseWorkspace key={detail.student.id} detail={detail}
+        <StudentPhaseWorkspace key={detail!.student.id} detail={detail!}
           schoolCode={request.schoolCode} academicYear={request.academicYear}
           programId={request.programId}
           source={source} returnQuery={request.returnQuery} backHref={backHref}

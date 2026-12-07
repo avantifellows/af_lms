@@ -1,17 +1,21 @@
 // @vitest-environment node
 import { randomUUID } from "node:crypto";
+import { NextRequest } from "next/server";
 import type { PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { CURRENT_ACADEMIC_YEAR } from "./constants";
 import { HOLISTIC_PHASE_REPLACED_ERROR } from "./holistic-phase-messages";
 
-// Mock only the auth/permission gates used by student-support-notes so its real
-// Postgres queries run against each test's isolated synthetic Program and School.
-const { mockPermission, mockHolisticAccess } = vi.hoisted(() => ({
+// Mock only the auth/permission gates used by student-support-notes and the Student Phase
+// JSON route so real Postgres queries run against each test's isolated synthetic data.
+const { mockPermission, mockHolisticAccess, mockGetServerSession } = vi.hoisted(() => ({
   mockPermission: vi.fn(),
   mockHolisticAccess: vi.fn(),
+  mockGetServerSession: vi.fn(),
 }));
+vi.mock("next-auth", () => ({ getServerSession: mockGetServerSession }));
+vi.mock("./auth", () => ({ authOptions: {} }));
 vi.mock("./permissions", () => ({ getResolvedPermission: mockPermission }));
 vi.mock("./holistic-mentorship", () => ({ requireHolisticMentorshipAccess: mockHolisticAccess }));
 
@@ -504,7 +508,7 @@ describe.skipIf(!database)("Holistic Phase replacement Mentor/Admin views agains
       academicYear, role: "holistic_mentorship_admin", canEdit: true,
     })).toBeNull();
 
-    for (const role of ["holistic_mentorship_admin", "program_manager"] as const) {
+    for (const role of ["holistic_mentorship_admin", "program_manager", "program_admin"] as const) {
       const adminArchived = await readStudentPhase({
         studentId: done.studentId, phaseId: p5Old.phaseId, schoolId, programId: program.programId,
         academicYear, role, canEdit: role === "holistic_mentorship_admin",
@@ -858,6 +862,202 @@ describe.skipIf(!database)("Holistic Phase replacement Mentor/Admin views agains
       const withoutTimestamps = serialized.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g, "");
       for (const hiddenId of hiddenIds) {
         expect(withoutTimestamps).not.toMatch(new RegExp(`(?<!\\d)${hiddenId}(?!\\d)`));
+      }
+    }
+  });
+
+  it("answers 404 with no Phase title on the Student Phase JSON GET route for a Teacher requesting an Archived or draft Phase", async () => {
+    const route = await import("@/app/api/holistic-mentorship/students/[studentId]/phases/[phaseId]/route");
+    // Use an allowlisted Program id (99) with a synthetic future Academic Year so the real
+    // HTTP route handler + real Postgres queries run without touching CURRENT_ACADEMIC_YEAR.
+    const routeProgramId = 99;
+    const routeYear = "2098-2099";
+    let planId = 0;
+    let mentee!: Mentee;
+    let p5OldId = 0;
+    let p5NewId = 0;
+    let draftId = 0;
+
+    try {
+      await db.withTransaction(async (client) => {
+        const productId = await insertId(
+          client,
+          "INSERT INTO product (name, inserted_at, updated_at) VALUES ('Issue614 route', now(), now()) RETURNING id",
+        );
+        await client.query(
+          `INSERT INTO program (id, name, product_id, inserted_at, updated_at)
+           VALUES ($1, 'Issue614 Route Program', $2, now(), now())
+           ON CONFLICT (id) DO NOTHING`,
+          [routeProgramId, productId],
+        );
+        const schoolGroupId = await insertId(
+          client,
+          `INSERT INTO "group" (type, child_id, inserted_at, updated_at)
+           VALUES ('school', $1, now(), now()) RETURNING id`,
+          [schoolId],
+        );
+        const batchId = await insertId(
+          client,
+          `INSERT INTO batch (name, program_id, inserted_at, updated_at)
+           VALUES ('Issue614 route', $1, now(), now()) RETURNING id`,
+          [routeProgramId],
+        );
+        const batchGroupId = await insertId(
+          client,
+          `INSERT INTO "group" (type, child_id, inserted_at, updated_at)
+           VALUES ('batch', $1, now(), now()) RETURNING id`,
+          [batchId],
+        );
+        await client.query(
+          `DELETE FROM holistic_mentorship_phase_questions
+           WHERE phase_id IN (
+             SELECT phase.id FROM holistic_mentorship_phases phase
+             JOIN holistic_mentorship_phase_plans plan ON plan.id = phase.phase_plan_id
+             WHERE plan.program_id = $1 AND plan.academic_year = $2
+           )`,
+          [routeProgramId, routeYear],
+        );
+        await client.query(
+          `UPDATE holistic_mentorship_phases SET replaces_phase_id = NULL
+           WHERE phase_plan_id IN (
+             SELECT id FROM holistic_mentorship_phase_plans WHERE program_id = $1 AND academic_year = $2
+           ) AND state <> 'replacement_draft'`,
+          [routeProgramId, routeYear],
+        );
+        await client.query(
+          `DELETE FROM holistic_mentorship_phases
+           WHERE phase_plan_id IN (
+             SELECT id FROM holistic_mentorship_phase_plans WHERE program_id = $1 AND academic_year = $2
+           ) AND state = 'replacement_draft'`,
+          [routeProgramId, routeYear],
+        );
+        await client.query(
+          `DELETE FROM holistic_mentorship_phases
+           WHERE phase_plan_id IN (
+             SELECT id FROM holistic_mentorship_phase_plans WHERE program_id = $1 AND academic_year = $2
+           )`,
+          [routeProgramId, routeYear],
+        );
+        await client.query(
+          "DELETE FROM holistic_mentorship_phase_plans WHERE program_id = $1 AND academic_year = $2",
+          [routeProgramId, routeYear],
+        );
+        planId = await insertId(
+          client,
+          "INSERT INTO holistic_mentorship_phase_plans (program_id, academic_year) VALUES ($1, $2) RETURNING id",
+          [routeProgramId, routeYear],
+        );
+        p5OldId = await insertId(
+          client,
+          `INSERT INTO holistic_mentorship_phases
+             (phase_plan_id, grade_id, title, position, state, guidance_markdown, revision)
+           VALUES ($1, $2, 'ARCHIVED_ROUTE_TITLE_614', 1, 'archived', 'Hidden archived guidance', 2) RETURNING id`,
+          [planId, grade12Id],
+        );
+        p5NewId = await insertId(
+          client,
+          `INSERT INTO holistic_mentorship_phases
+             (phase_plan_id, grade_id, title, position, state, replaces_phase_id, guidance_markdown, revision)
+           VALUES ($1, $2, 'Visible Replacement Phase', 2, 'open', $3, 'Visible guidance', 2) RETURNING id`,
+          [planId, grade12Id, p5OldId],
+        );
+        draftId = await insertId(
+          client,
+          `INSERT INTO holistic_mentorship_phases
+             (phase_plan_id, grade_id, title, position, state, replaces_phase_id, guidance_markdown, revision)
+           VALUES ($1, $2, 'DRAFT_ROUTE_TITLE_614', 3, 'replacement_draft', $3, 'Hidden draft guidance', 1) RETURNING id`,
+          [planId, grade12Id, p5NewId],
+        );
+        for (const phaseId of [p5OldId, p5NewId, draftId]) {
+          await client.query(
+            "INSERT INTO holistic_mentorship_phase_questions (phase_id, text, position) VALUES ($1, 'Q1', 1)",
+            [phaseId],
+          );
+        }
+        const userId = await insertId(
+          client,
+          `INSERT INTO "user" (first_name, email, inserted_at, updated_at)
+           VALUES ('Route Student', $1, now(), now()) RETURNING id`,
+          [`issue614-route-student-${randomUUID().slice(0, 8)}@example.test`],
+        );
+        const studentId = await insertId(
+          client,
+          `INSERT INTO student (student_id, user_id, inserted_at, updated_at)
+           VALUES ($1, $2, now(), now()) RETURNING id`,
+          [`R614-${randomUUID().slice(0, 8)}`, userId],
+        );
+        for (const groupId of [schoolGroupId, batchGroupId]) {
+          await client.query("INSERT INTO group_user (user_id, group_id) VALUES ($1, $2)", [userId, groupId]);
+        }
+        await client.query(
+          `INSERT INTO enrollment_record (user_id, group_id, group_type, academic_year, is_current, inserted_at, updated_at)
+           VALUES ($1, $2, 'grade', $3, true, now(), now())`,
+          [userId, grade12Id, routeYear],
+        );
+        const mappingId = await insertId(
+          client,
+          `INSERT INTO holistic_mentorship_mentor_mentee_mappings
+             (student_id, mentor_user_id, school_id, program_id, academic_year, started_at, assignment_source)
+           VALUES ($1, $2, $3, $4, $5, now() - interval '1 day', 'issue614_views_test') RETURNING id`,
+          [studentId, mentorId, schoolId, routeProgramId, routeYear],
+        );
+        mentee = { studentId, userId, mappingId };
+      });
+
+      mockGetServerSession.mockResolvedValue({ user: { email: MENTOR_EMAIL } });
+      mockHolisticAccess.mockResolvedValue({
+        ok: true,
+        email: MENTOR_EMAIL,
+        permission: { role: "teacher", email: MENTOR_EMAIL, level: 1 },
+        canEdit: true,
+        actorUserId: mentorId,
+        programId: routeProgramId,
+        school: { id: schoolId, code: "SYNTH", name: "Synth", region: null, programId: routeProgramId },
+      });
+
+      const callGet = (phaseId: number) =>
+        route.GET(
+          new NextRequest(
+            `http://localhost/api/holistic-mentorship/students/${mentee.studentId}/phases/${phaseId}?school_code=SYNTH&academic_year=${routeYear}&program_id=${routeProgramId}`,
+          ),
+          { params: Promise.resolve({ studentId: String(mentee.studentId), phaseId: String(phaseId) }) },
+        );
+
+      // Visible Phase returns 200 (confirms the route + Plan + Mentee are wired up).
+      const liveRes = await callGet(p5NewId);
+      expect(liveRes.status).toBe(200);
+      const liveText = await liveRes.text();
+      expect(liveText).toContain("Visible Replacement Phase");
+      expect(liveText).not.toContain("ARCHIVED_ROUTE_TITLE_614");
+      expect(liveText).not.toContain("DRAFT_ROUTE_TITLE_614");
+
+      // Archived and Replacement Draft Phase ids answer 404 with no title leaked.
+      for (const hiddenPhaseId of [p5OldId, draftId]) {
+        const res = await callGet(hiddenPhaseId);
+        expect(res.status).toBe(404);
+        const text = await res.text();
+        expect(JSON.parse(text)).toEqual({ error: "Not found" });
+        expect(text).not.toContain("ARCHIVED_ROUTE_TITLE_614");
+        expect(text).not.toContain("DRAFT_ROUTE_TITLE_614");
+      }
+    } finally {
+      if (planId > 0) {
+        await db.withTransaction(async (client) => {
+          await client.query(
+            "DELETE FROM holistic_mentorship_phase_questions WHERE phase_id IN (SELECT id FROM holistic_mentorship_phases WHERE phase_plan_id = $1)",
+            [planId],
+          );
+          await client.query(
+            "DELETE FROM holistic_mentorship_phases WHERE phase_plan_id = $1 AND state = 'replacement_draft'",
+            [planId],
+          );
+          await client.query(
+            "UPDATE holistic_mentorship_phases SET replaces_phase_id = NULL WHERE phase_plan_id = $1",
+            [planId],
+          );
+          await client.query("DELETE FROM holistic_mentorship_phases WHERE phase_plan_id = $1", [planId]);
+          await client.query("DELETE FROM holistic_mentorship_phase_plans WHERE id = $1", [planId]);
+        });
       }
     }
   });

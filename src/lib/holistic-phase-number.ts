@@ -30,11 +30,10 @@ export function holisticPhaseNumber(grade: HolisticGrade, placeInGrade: number):
  *
  * Positional rule (#614): let `before` be the count of Phases in the sequence of the
  * same Grade at an earlier position. In-sequence and archived Phases take `before + 1`;
- * a replacement_draft takes `before` (the Phase it sits right after). Callers whose
- * rows do not carry `state` yet are treated as in the sequence.
+ * a replacement_draft takes `before` (the Phase it sits right after).
  */
 export function withHolisticPhaseNumbers<
-  T extends { grade: HolisticGrade; position: number; state?: HolisticPhaseState },
+  T extends { grade: HolisticGrade; position: number; state: HolisticPhaseState },
 >(
   phases: T[],
 ): Array<T & { number: number }> {
@@ -43,7 +42,7 @@ export function withHolisticPhaseNumbers<
       (other) =>
         other.grade === phase.grade &&
         other.position < phase.position &&
-        (other.state === undefined || isHolisticPhaseInSequence(other.state)),
+        isHolisticPhaseInSequence(other.state),
     ).length;
     const placeInGrade = phase.state === "replacement_draft" ? before : before + 1;
     return {

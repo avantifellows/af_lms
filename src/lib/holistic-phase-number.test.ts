@@ -25,19 +25,7 @@ describe("Holistic Phase numbers (issues #516, #614)", () => {
     expect(holisticPhaseInSequenceSql("p")).toBe("p.state IN ('locked', 'open')");
   });
 
-  it("numbers each Grade by its own order in a Plan that mixes Grades (without state)", () => {
-    const plan = [
-      { id: 1, grade: 11 as const, position: 1 },
-      { id: 2, grade: 12 as const, position: 2 },
-      { id: 15, grade: 11 as const, position: 3 },
-      { id: 16, grade: 12 as const, position: 4 },
-    ];
-
-    expect(withHolisticPhaseNumbers(plan).map(({ id, number }) => [id, number]))
-      .toEqual([[1, 1], [2, 4], [15, 2], [16, 5]]);
-  });
-
-  it("keeps unchanged behaviour for a Plan with only locked and open Phases", () => {
+  it("numbers each Grade by its own order in a Plan that mixes Grades", () => {
     const plan = [
       { id: 1, grade: 11 as const, position: 1, state: "open" as const },
       { id: 2, grade: 12 as const, position: 2, state: "open" as const },
@@ -89,10 +77,10 @@ describe("Holistic Phase numbers (issues #516, #614)", () => {
 
   it("does not depend on the order the Phases are given in, or on gaps in position", () => {
     const plan = [
-      { id: 16, grade: 12 as const, position: 40 },
-      { id: 15, grade: 11 as const, position: 30 },
-      { id: 2, grade: 12 as const, position: 7 },
-      { id: 1, grade: 11 as const, position: 2 },
+      { id: 16, grade: 12 as const, position: 40, state: "locked" as const },
+      { id: 15, grade: 11 as const, position: 30, state: "open" as const },
+      { id: 2, grade: 12 as const, position: 7, state: "open" as const },
+      { id: 1, grade: 11 as const, position: 2, state: "open" as const },
     ];
 
     expect(withHolisticPhaseNumbers(plan).map(({ id, number }) => [id, number]))
@@ -100,8 +88,8 @@ describe("Holistic Phase numbers (issues #516, #614)", () => {
   });
 
   it("numbers a Grade 12 Phase 4 when the Plan has no Grade 11 Phase, and an empty Plan gives nothing", () => {
-    expect(withHolisticPhaseNumbers([{ grade: 12 as const, position: 1 }])).toEqual([
-      { grade: 12, position: 1, number: 4 },
+    expect(withHolisticPhaseNumbers([{ grade: 12 as const, position: 1, state: "locked" as const }])).toEqual([
+      { grade: 12, position: 1, state: "locked", number: 4 },
     ]);
     expect(withHolisticPhaseNumbers([])).toEqual([]);
   });

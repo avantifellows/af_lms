@@ -156,7 +156,7 @@ export type HolisticStudentPhaseDetail = {
   readOnly: boolean;
 };
 
-export function resolveHolisticStudentContext(input: {
+type ContextInput = {
   targetPhaseId: number;
   phases: Array<{ id: number; number: number; title: string; grade?: 11 | 12; state?: HolisticPhaseState }>;
   submittedNotes: Array<{
@@ -170,11 +170,16 @@ export function resolveHolisticStudentContext(input: {
   launchGrade12: boolean;
   entryGradeFirstPhaseId: number | null;
   profileRegeneration?: HolisticProfileRegeneration | null;
-}): HolisticStudentContext {
-  const targetIndex = input.phases.findIndex(({ id }) => id === input.targetPhaseId);
-  const submittedByPhase = new Map(input.submittedNotes.map((notes) => [notes.phaseId, notes]));
+};
+
+function resolvePriorPhaseNotesContext(
+  phases: ContextInput["phases"],
+  targetIndex: number,
+  submittedNotes: ContextInput["submittedNotes"],
+): HolisticStudentContext | null {
+  const submittedByPhase = new Map(submittedNotes.map((notes) => [notes.phaseId, notes]));
   for (let index = targetIndex - 1; index >= 0; index -= 1) {
-    const sourcePhase = input.phases[index];
+    const sourcePhase = phases[index];
     // Archived Phases stay in the list so an Archived target is found, but never
     // feed "From Phase N" context (#614).
     if (sourcePhase.state !== undefined && !isHolisticPhaseInSequence(sourcePhase.state)) continue;
@@ -188,6 +193,47 @@ export function resolveHolisticStudentContext(input: {
       };
     }
   }
+  return null;
+}
+
+function gradesCompatible(a: 11 | 12 | undefined, b: 11 | 12 | undefined): boolean {
+  return a === undefined || b === undefined || a === b;
+}
+
+function isArchivedEntryGradeFirstPhase(
+  phases: ContextInput["phases"],
+  targetIndex: number,
+  entryGradeFirstPhaseId: number | null,
+): boolean {
+  const targetPhase = phases[targetIndex];
+  if (targetPhase?.state !== "archived" || entryGradeFirstPhaseId === null) return false;
+  const entryFirstIndex = phases.findIndex(({ id }) => id === entryGradeFirstPhaseId);
+  return entryFirstIndex >= 0 && targetIndex < entryFirstIndex &&
+    gradesCompatible(targetPhase.grade, phases[entryFirstIndex].grade);
+}
+
+function resolveStudentProfileContext(
+  input: Pick<ContextInput, "profile" | "profileRegeneration">,
+  isArchivedEntryFirst: boolean,
+): HolisticStudentContext {
+  const regeneration = input.profileRegeneration === undefined
+    ? {}
+    : { regeneration: input.profileRegeneration };
+  const regenerateFlag = isArchivedEntryFirst ? { canRegenerateProfile: false as const } : {};
+  return input.profile
+    ? {
+        label: "Student Profile",
+        items: input.profile.map(({ title, summary }) => ({ label: title, content: summary })),
+        ...regeneration,
+        ...regenerateFlag,
+      }
+    : { label: null, items: [], missing: "Profile unavailable", ...regeneration, ...regenerateFlag };
+}
+
+export function resolveHolisticStudentContext(input: ContextInput): HolisticStudentContext {
+  const targetIndex = input.phases.findIndex(({ id }) => id === input.targetPhaseId);
+  const priorNotes = resolvePriorPhaseNotesContext(input.phases, targetIndex, input.submittedNotes);
+  if (priorNotes) return priorNotes;
 
   if (input.launchGrade12 && input.historicalAnswers?.some(({ answer }) => answer?.trim())) {
     return {
@@ -198,33 +244,15 @@ export function resolveHolisticStudentContext(input: {
       })),
     };
   }
-  const targetPhase = targetIndex >= 0 ? input.phases[targetIndex] : undefined;
-  const entryFirstIndex = input.entryGradeFirstPhaseId === null
-    ? -1
-    : input.phases.findIndex(({ id }) => id === input.entryGradeFirstPhaseId);
-  const entryFirstPhase = entryFirstIndex >= 0 ? input.phases[entryFirstIndex] : undefined;
   // An Archived Phase that sat before any in-sequence Phase of the entry Grade
   // had the Student Profile as its context when Mentors used it, without Regenerate (#614).
-  const isArchivedEntryFirst =
-    targetPhase?.state === "archived" &&
-    entryFirstIndex >= 0 &&
-    targetIndex < entryFirstIndex &&
-    (targetPhase.grade === undefined || entryFirstPhase?.grade === undefined ||
-      targetPhase.grade === entryFirstPhase.grade);
-
+  const isArchivedEntryFirst = isArchivedEntryGradeFirstPhase(
+    input.phases,
+    targetIndex,
+    input.entryGradeFirstPhaseId,
+  );
   if (input.targetPhaseId === input.entryGradeFirstPhaseId || isArchivedEntryFirst) {
-    const regeneration = input.profileRegeneration === undefined
-      ? {}
-      : { regeneration: input.profileRegeneration };
-    const regenerateFlag = isArchivedEntryFirst ? { canRegenerateProfile: false as const } : {};
-    return input.profile
-      ? {
-          label: "Student Profile",
-          items: input.profile.map(({ title, summary }) => ({ label: title, content: summary })),
-          ...regeneration,
-          ...regenerateFlag,
-        }
-      : { label: null, items: [], missing: "Profile unavailable", ...regeneration, ...regenerateFlag };
+    return resolveStudentProfileContext(input, isArchivedEntryFirst);
   }
   return {
     label: null,

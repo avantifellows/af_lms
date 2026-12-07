@@ -1,7 +1,12 @@
 // @vitest-environment node
 import { randomUUID } from "node:crypto";
+import { NextRequest } from "next/server";
 import type { PoolClient } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+const { mockGetServerSession } = vi.hoisted(() => ({ mockGetServerSession: vi.fn() }));
+vi.mock("next-auth", () => ({ getServerSession: mockGetServerSession }));
+vi.mock("./auth", () => ({ authOptions: {} }));
 
 import { CURRENT_ACADEMIC_YEAR } from "./constants";
 import {
@@ -531,12 +536,23 @@ describe.skipIf(!database)("Holistic Phase replacement against disposable Postgr
       programId: program.programId, phaseId: g12Active.phaseId, expectedRevision: 2, actorEmail: ADMIN_EMAIL,
     })).toEqual({ ok: false, status: 422, error: "Only never-opened, unused Locked Phases can be deleted" });
 
-    // Reorder including the Archived Phase is refused (409: not in sequence).
+    // Reorder including the Archived Phase or the waiting draft is refused (409: not in sequence).
     expect(await plans.reorderHolisticPhases({
       programId: program.programId, academicYear, actorEmail: ADMIN_EMAIL,
       phases: [
         { id: g12Active.phaseId, expectedRevision: 2 },
         { id: repId, expectedRevision: 2 },
+        { id: g11Open.phaseId, expectedRevision: 1 },
+        { id: g11LockB.phaseId, expectedRevision: 1 },
+        { id: g11LockA.phaseId, expectedRevision: 1 },
+      ],
+    })).toEqual({ ok: false, status: 409, error: "Phase order changed" });
+
+    expect(await plans.reorderHolisticPhases({
+      programId: program.programId, academicYear, actorEmail: ADMIN_EMAIL,
+      phases: [
+        { id: repId, expectedRevision: 2 },
+        { id: waitingOnRepId, expectedRevision: 1 },
         { id: g11Open.phaseId, expectedRevision: 1 },
         { id: g11LockB.phaseId, expectedRevision: 1 },
         { id: g11LockA.phaseId, expectedRevision: 1 },
@@ -929,5 +945,112 @@ describe.skipIf(!database)("Holistic Phase replacement against disposable Postgr
       { id: String(target.phaseId), state: "open" },
       { id: String(replacement.phaseId), state: "open" },
     ]);
+  });
+
+  it("denies Phase Setup, replace-impact GET, and replacement actions with 403 for read-only roles and read_only Admins", async () => {
+    const route = await import("@/app/api/holistic-mentorship/phase-plans/route");
+    const tag = randomUUID().slice(0, 8);
+    const actors = [
+      { email: `issue614-pm-${tag}@example.test`, role: "program_manager", level: 2, readOnly: false },
+      { email: `issue614-pa-${tag}@example.test`, role: "program_admin", level: 2, readOnly: false },
+      { email: `issue614-teacher-${tag}@example.test`, role: "teacher", level: 1, readOnly: false },
+      { email: `issue614-ro-admin-${tag}@example.test`, role: "admin", level: 3, readOnly: true },
+      { email: `issue614-ro-hma-${tag}@example.test`, role: "holistic_mentorship_admin", level: 3, readOnly: true },
+    ] as const;
+
+    try {
+      for (const actor of actors) {
+        await db.query(
+          `INSERT INTO user_permission (email, level, role, program_ids, read_only, inserted_at, updated_at)
+           VALUES ($1, $2, $3, ARRAY[1], $4, now(), now())`,
+          [actor.email, actor.level, actor.role, actor.readOnly],
+        );
+      }
+
+      const callActions = async (email: string) => {
+        mockGetServerSession.mockResolvedValue({ user: { email } });
+        const setupGet = await route.GET(new NextRequest(
+          `http://localhost/api/holistic-mentorship/phase-plans?program_id=1&academic_year=${academicYear}`,
+        ));
+        const impactGet = await route.GET(new NextRequest(
+          "http://localhost/api/holistic-mentorship/phase-plans?program_id=1&replace_impact_phase_id=1",
+        ));
+        const preparePost = await route.POST(new NextRequest(
+          "http://localhost/api/holistic-mentorship/phase-plans",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              action: "prepare_replacement",
+              program_id: 1,
+              phase_id: 1,
+              expected_revision: 1,
+              title: "Blocked draft",
+              guidance_markdown: "Blocked",
+              questions: [{ text: "Q1" }],
+            }),
+          },
+        ));
+        const replacePatch = await route.PATCH(new NextRequest(
+          "http://localhost/api/holistic-mentorship/phase-plans",
+          {
+            method: "PATCH",
+            body: JSON.stringify({
+              action: "replace",
+              program_id: 1,
+              phase_id: 2,
+              expected_revision: 1,
+              expected_archiving_phase_id: 1,
+              confirmed: true,
+            }),
+          },
+        ));
+        const undoPatch = await route.PATCH(new NextRequest(
+          "http://localhost/api/holistic-mentorship/phase-plans",
+          {
+            method: "PATCH",
+            body: JSON.stringify({
+              action: "undo_replacement",
+              program_id: 1,
+              phase_id: 2,
+              expected_revision: 2,
+              confirmed: true,
+            }),
+          },
+        ));
+        return {
+          setupGet: setupGet.status,
+          impactGet: impactGet.status,
+          preparePost: preparePost.status,
+          replacePatch: replacePatch.status,
+          undoPatch: undoPatch.status,
+        };
+      };
+
+      // Program Manager, Program Admin, and Teacher have no Phase Setup access at all.
+      for (const actor of actors.filter((item) => !item.readOnly)) {
+        expect(await callActions(actor.email)).toEqual({
+          setupGet: 403,
+          impactGet: 403,
+          preparePost: 403,
+          replacePatch: 403,
+          undoPatch: 403,
+        });
+      }
+
+      // read_only Admin and read_only Holistic Mentorship Admin get 403 on all three write actions
+      // (while Phase Setup GET stays read-only 200).
+      for (const actor of actors.filter((item) => item.readOnly)) {
+        const statuses = await callActions(actor.email);
+        expect(statuses.setupGet).toBe(200);
+        expect(statuses.preparePost).toBe(403);
+        expect(statuses.replacePatch).toBe(403);
+        expect(statuses.undoPatch).toBe(403);
+      }
+    } finally {
+      await db.query(
+        "DELETE FROM user_permission WHERE email = ANY($1::text[])",
+        [actors.map((actor) => actor.email)],
+      );
+    }
   });
 });

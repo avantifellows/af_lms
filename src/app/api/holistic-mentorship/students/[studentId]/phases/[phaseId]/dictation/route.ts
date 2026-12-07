@@ -7,8 +7,7 @@ import {
   type HolisticDictationKind,
 } from "@/lib/holistic-dictation";
 import { HOLISTIC_DICTATION_MAX_CLIP_SECONDS } from "@/lib/holistic-dictation-limits";
-import { requireHolisticMentorshipAccess } from "@/lib/holistic-mentorship";
-import { authenticatedTarget, type RouteParams } from "../student-phase-target";
+import { authenticatedTarget, authorizeStudentPhase, type RouteParams } from "../student-phase-target";
 
 const ACCESS_ACTION = {
   post_session: "notes_draft",
@@ -84,13 +83,9 @@ export async function POST(
   const kind = form ? dictationKind(form.get("kind")) : null;
   if (!form || !kind) return refuse("Invalid request body", 422);
 
-  const access = await requireHolisticMentorshipAccess(session, ACCESS_ACTION[kind], {
-    schoolCode: target.schoolCode,
-    studentId: target.studentId,
-    academicYear: target.academicYear,
-    programId: target.programId,
-  });
-  if (!access.ok) return refuse(access.error, access.status);
+  const auth = await authorizeStudentPhase(session, ACCESS_ACTION[kind], target);
+  if (!auth.ok) return auth.response;
+  const { access } = auth;
   const mentorUserId = access.actorUserId!;
   const schoolId = access.school!.id;
 

@@ -24,7 +24,6 @@ import type {
 } from "@/types/holistic-progress";
 
 export type {
-  HolisticPhaseAvailability,
   HolisticProgressFilter,
   HolisticProgressPhaseOption,
   HolisticProgressRow,

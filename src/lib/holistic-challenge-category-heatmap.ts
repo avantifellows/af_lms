@@ -22,7 +22,6 @@ import type {
 
 export type {
   ChallengeCategoryHeatmap,
-  ChallengeCategoryHeatmapPhase,
 } from "@/types/holistic-challenge-category-heatmap";
 
 // `allPrograms`: the viewer's scoped Holistic Programs at once (no Phases).

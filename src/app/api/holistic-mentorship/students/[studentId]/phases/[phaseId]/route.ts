@@ -4,9 +4,8 @@ import { HOLISTIC_ANSWER_MAX_LENGTH } from "@/lib/holistic-answer-limit";
 import { validateHolisticChallengeCategories } from "@/lib/holistic-challenge-categories";
 import { saveHolisticNotes } from "@/lib/holistic-notes";
 import { getHolisticStudentPhase } from "@/lib/holistic-student-phase";
-import { requireHolisticMentorshipAccess } from "@/lib/holistic-mentorship";
 import { positiveInteger, readJsonObject } from "../../../../route-helpers";
-import { authenticatedTarget, type RouteParams } from "./student-phase-target";
+import { authenticatedTarget, authorizeStudentPhase, type RouteParams } from "./student-phase-target";
 
 type NotesMode = "draft" | "submit" | "edit";
 
@@ -58,15 +57,9 @@ export async function GET(
   if (!parsed.ok) return parsed.response;
   const { session, target } = parsed;
 
-  const access = await requireHolisticMentorshipAccess(session, "mapped_student_read", {
-    schoolCode: target.schoolCode,
-    studentId: target.studentId,
-    academicYear: target.academicYear,
-    programId: target.programId,
-  });
-  if (!access.ok) {
-    return NextResponse.json({ error: access.error }, { status: access.status });
-  }
+  const auth = await authorizeStudentPhase(session, "mapped_student_read", target);
+  if (!auth.ok) return auth.response;
+  const { access } = auth;
 
   const detail = await getHolisticStudentPhase({
     studentId: target.studentId,
@@ -97,13 +90,13 @@ export async function PATCH(
   }
   const mode = notesMode(value.action);
   if (!mode) return NextResponse.json({ error: "Invalid Notes" }, { status: 422 });
-  const access = await requireHolisticMentorshipAccess(session, `notes_${mode}` as "notes_draft" | "notes_submit" | "notes_edit", {
-    schoolCode: target.schoolCode,
-    studentId: target.studentId,
-    academicYear: target.academicYear,
-    programId: target.programId,
-  });
-  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
+  const auth = await authorizeStudentPhase(
+    session,
+    `notes_${mode}` as "notes_draft" | "notes_submit" | "notes_edit",
+    target,
+  );
+  if (!auth.ok) return auth.response;
+  const { access } = auth;
 
   const expectedRevision = nonNegativeInteger(value.expected_revision);
   const answers = parseAnswers(value.answers);

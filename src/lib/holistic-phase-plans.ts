@@ -458,6 +458,20 @@ function validateDefinitionGradeChange(
     : null;
 }
 
+function validateInSequenceDefinitionChange(
+  phase: MutablePhaseRow,
+  input: PhaseDefinition,
+): PhasePlanResult | null {
+  const gradeError = validateDefinitionGradeChange(phase, input.grade);
+  if (gradeError) return gradeError;
+  if ((phase.state === "open" || phase.ever_opened) && !input.guidanceMarkdown.trim()) {
+    return { ok: false, status: 422, error: "Opened Phases require Guidance" };
+  }
+  return phase.ever_opened && !input.confirmed
+    ? { ok: false, status: 422, error: "Confirmation is required" }
+    : null;
+}
+
 function validateDefinitionChange(
   phase: MutablePhaseRow,
   input: PhaseDefinition
@@ -475,14 +489,7 @@ function validateDefinitionChange(
       ? { ok: false, status: 422, error: "A Replacement Draft cannot change Grade" }
       : null;
   }
-  const gradeError = validateDefinitionGradeChange(phase, input.grade);
-  if (gradeError) return gradeError;
-  if ((phase.state === "open" || phase.ever_opened) && !input.guidanceMarkdown.trim()) {
-    return { ok: false, status: 422, error: "Opened Phases require Guidance" };
-  }
-  return phase.ever_opened && !input.confirmed
-    ? { ok: false, status: 422, error: "Confirmation is required" }
-    : null;
+  return validateInSequenceDefinitionChange(phase, input);
 }
 
 async function replaceQuestions(client: PoolClient, input: PhaseDefinition) {
@@ -1135,6 +1142,19 @@ async function lockLaterPhaseIds(
   return later.rows.map((row) => Number(row.id));
 }
 
+async function deletePhaseRowAndQuestions(
+  client: PoolClient,
+  phasePlanId: number,
+  input: DeletePhaseInput,
+) {
+  await client.query(`DELETE FROM holistic_mentorship_phase_questions WHERE phase_id = $1`, [input.phaseId]);
+  await recordPhaseMutation(client, phasePlanId, input.phaseId, "deleted", input);
+  await client.query(
+    `DELETE FROM holistic_mentorship_phases WHERE id = $1 AND revision = $2`,
+    [input.phaseId, input.expectedRevision],
+  );
+}
+
 async function deleteReplacementDraftTransaction(
   client: PoolClient,
   phase: MutablePhaseRow,
@@ -1144,18 +1164,7 @@ async function deleteReplacementDraftTransaction(
     return { ok: false, status: 422, error: "A Replacement Draft that has been live cannot be deleted" };
   }
   const laterIds = await lockLaterPhaseIds(client, Number(phase.phase_plan_id), phase.position);
-  await client.query(`DELETE FROM holistic_mentorship_phase_questions WHERE phase_id = $1`, [input.phaseId]);
-  await recordPhaseMutation(
-    client,
-    Number(phase.phase_plan_id),
-    input.phaseId,
-    "deleted",
-    input
-  );
-  await client.query(
-    `DELETE FROM holistic_mentorship_phases WHERE id = $1 AND revision = $2`,
-    [input.phaseId, input.expectedRevision]
-  );
+  await deletePhaseRowAndQuestions(client, Number(phase.phase_plan_id), input);
   await shiftLaterPositionsSilently(client, laterIds, -1);
   return { ok: true, id: input.phaseId };
 }
@@ -1192,15 +1201,7 @@ async function deletePhaseTransaction(
   if (later.rows.some(immutablePhase)) {
     return { ok: false, status: 422, error: "Deleting this Phase would move an opened or used Phase" };
   }
-  await client.query(`DELETE FROM holistic_mentorship_phase_questions WHERE phase_id = $1`, [input.phaseId]);
-  await recordPhaseMutation(
-    client,
-    Number(phase.phase_plan_id),
-    input.phaseId,
-    "deleted",
-    input
-  );
-  await client.query(`DELETE FROM holistic_mentorship_phases WHERE id = $1 AND revision = $2`, [input.phaseId, input.expectedRevision]);
+  await deletePhaseRowAndQuestions(client, Number(phase.phase_plan_id), input);
   await compactLaterPhases(client, later.rows, input);
   return { ok: true, id: input.phaseId };
 }
@@ -1555,33 +1556,36 @@ export type UndoHolisticPhaseReplacementInput = {
   confirmed: boolean;
 } & AuditActor;
 
+function validateUndoPhasePreconditions(phase: MutablePhaseRow): PhasePlanResult | null {
+  if (phase.used || phase.frozen_at) {
+    return { ok: false, status: 422, error: "Replacement cannot be undone after Mentor notes exist" };
+  }
+  if (phase.has_waiting_draft) {
+    return {
+      ok: false,
+      status: 422,
+      error: phase.has_undone_waiting_draft
+        ? HOLISTIC_UNDONE_DRAFT_UNDO_ERROR
+        : HOLISTIC_WAITING_DRAFT_UNDO_ERROR,
+    };
+  }
+  return null;
+}
+
 async function validateUndoReplacement(
   client: PoolClient,
   phase: MutablePhaseRow,
 ): Promise<{ replacedId: number; error: null } | { replacedId: null; error: PhasePlanResult }> {
   const planId = Number(phase.phase_plan_id);
-  if (
-    phase.state !== "open" ||
-    phase.replaces_phase_id == null ||
-    (await hasLaterOpenPhaseInGrade(client, planId, Number(phase.grade_id), phase.position))
-  ) {
+  const isActiveReplacement =
+    phase.state === "open" &&
+    phase.replaces_phase_id != null &&
+    !(await hasLaterOpenPhaseInGrade(client, planId, Number(phase.grade_id), phase.position));
+  if (!isActiveReplacement) {
     return { replacedId: null, error: { ok: false, status: 422, error: "Only an Active replacement Phase can be undone" } };
   }
-  if (phase.used || phase.frozen_at) {
-    return { replacedId: null, error: { ok: false, status: 422, error: "Replacement cannot be undone after Mentor notes exist" } };
-  }
-  if (phase.has_waiting_draft) {
-    return {
-      replacedId: null,
-      error: {
-        ok: false,
-        status: 422,
-        error: phase.has_undone_waiting_draft
-          ? HOLISTIC_UNDONE_DRAFT_UNDO_ERROR
-          : HOLISTIC_WAITING_DRAFT_UNDO_ERROR,
-      },
-    };
-  }
+  const preconditionError = validateUndoPhasePreconditions(phase);
+  if (preconditionError) return { replacedId: null, error: preconditionError };
   const replacedId = Number(phase.replaces_phase_id);
   const replaced = await client.query<{ id: number | string; state: HolisticPhaseState }>(
     `SELECT id, state FROM holistic_mentorship_phases
@@ -1589,7 +1593,7 @@ async function validateUndoReplacement(
      FOR UPDATE`,
     [replacedId, planId]
   );
-  if (!replaced.rows[0] || replaced.rows[0].state !== "archived") {
+  if (replaced.rows[0]?.state !== "archived") {
     return { replacedId: null, error: { ok: false, status: 422, error: "The replaced Phase is no longer Archived" } };
   }
   return { replacedId, error: null };

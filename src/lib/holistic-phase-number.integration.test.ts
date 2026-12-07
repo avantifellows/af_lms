@@ -44,7 +44,7 @@ describe.skipIf(!database)("Holistic Phase number SQL against disposable Postgre
   it("numbers a Plan that mixes Grades the same way as the JS rule", async () => {
     // Plan order: Grade 12, 11, 11, 12, 11, 12, with gaps between positions.
     const planned = [[12, 1], [11, 2], [11, 3], [12, 5], [11, 8], [12, 9]];
-    let rows: Array<{ grade: 11 | 12; position: number; number: number }> = [];
+    let rows: Array<{ grade: 11 | 12; position: number; state: HolisticPhaseState; number: number }> = [];
 
     await db.withTransaction(async (client) => {
       const product = await client.query<{ id: string }>(
@@ -75,8 +75,10 @@ describe.skipIf(!database)("Holistic Phase number SQL against disposable Postgre
           [plan.rows[0].id, grade, position]
         );
       }
-      const numbered = await client.query<{ grade: number; position: number; number: number }>(
-        `SELECT phase_grade.number AS grade, phase.position,
+      const numbered = await client.query<{
+        grade: number; position: number; state: HolisticPhaseState; number: number;
+      }>(
+        `SELECT phase_grade.number AS grade, phase.position, phase.state,
                 ${holisticPhaseNumberSql("phase", "phase_grade.number")} AS number
          FROM holistic_mentorship_phases phase
          JOIN grade phase_grade ON phase_grade.id = phase.grade_id
@@ -94,7 +96,7 @@ describe.skipIf(!database)("Holistic Phase number SQL against disposable Postgre
       [12, 4], [11, 1], [11, 2], [12, 5], [11, 3], [12, 6],
     ]);
     expect(rows.map(({ number }) => number)).toEqual(
-      withHolisticPhaseNumbers(rows.map(({ grade, position }) => ({ grade, position }))).map(({ number }) => number)
+      withHolisticPhaseNumbers(rows.map(({ grade, position, state }) => ({ grade, position, state }))).map(({ number }) => number)
     );
   });
 

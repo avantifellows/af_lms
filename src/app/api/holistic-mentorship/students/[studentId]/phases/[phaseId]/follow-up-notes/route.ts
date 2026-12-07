@@ -2,9 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { addHolisticFollowUpNote } from "@/lib/holistic-follow-up-notes";
 import { normalizeHolisticFollowUpAnswers } from "@/lib/holistic-follow-up-questions";
-import { requireHolisticMentorshipAccess } from "@/lib/holistic-mentorship";
 import { readJsonObject } from "../../../../../route-helpers";
-import { authenticatedTarget, type RouteParams } from "../student-phase-target";
+import { authenticatedTarget, authorizeStudentPhase, type RouteParams } from "../student-phase-target";
 
 // Follow-up Notes are immutable: this route only adds them.
 export async function POST(
@@ -20,13 +19,9 @@ export async function POST(
   if (!rawAnswers || typeof rawAnswers !== "object" || Array.isArray(rawAnswers)) {
     return NextResponse.json({ error: "Invalid request body" }, { status: 422 });
   }
-  const access = await requireHolisticMentorshipAccess(session, "follow_up_note_add", {
-    schoolCode: target.schoolCode,
-    studentId: target.studentId,
-    academicYear: target.academicYear,
-    programId: target.programId,
-  });
-  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
+  const auth = await authorizeStudentPhase(session, "follow_up_note_add", target);
+  if (!auth.ok) return auth.response;
+  const { access } = auth;
 
   const normalized = normalizeHolisticFollowUpAnswers(rawAnswers as Record<string, unknown>);
   if (!normalized.ok) return NextResponse.json({ error: normalized.error }, { status: 422 });
