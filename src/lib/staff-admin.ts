@@ -23,8 +23,10 @@ import { ALUMNI_MANAGER_ROLE, BLENDED_ROLES, isAlumniRole, isBlendedRole, isPmuR
 import {
   appendSeatHistory,
   type HistoryActor,
+  lockPermissionEmail,
   parseEffectiveOn,
   recordPermissionGranted,
+  seatDateConflict,
   withPermissionHistory,
 } from "./staff-history";
 import {
@@ -526,8 +528,28 @@ export type TeacherUpdateResult =
   | StaffSchemaUnavailable
   | StaffValidationFailure;
 
-function isIsoDate(value: unknown): value is string {
-  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+// An exit date becomes the vacate date in seat history, so it gets the same
+// bounds as any other effective date.
+function exitDateError(value: unknown): string | null {
+  const parsed = parseEffectiveOn(value);
+  if (!parsed.ok) return parsed.error.replace("Effective date", "Exit date");
+  return parsed.value === null ? "Exit date must be YYYY-MM-DD" : null;
+}
+
+function seatDateQuery(sql: string, params: unknown[]) {
+  return query<{ last: string | null }>(sql, params);
+}
+
+// 422 when the change would be dated before the seat's last recorded change.
+async function seatDateFailure(
+  seats: { seatId: number } | { userId: number },
+  effectiveOn: string | null,
+  field = "effective_on"
+): Promise<StaffValidationFailure | null> {
+  const last = await seatDateConflict(seatDateQuery, seats, effectiveOn);
+  if (!last) return null;
+  const error = `The date can't be before this seat's last recorded change (${last})`;
+  return { ok: false, status: 422, error, fields: { [field]: error } };
 }
 
 export function validateTeacherUpdateBody(body: TeacherUpdateBody): {
@@ -553,10 +575,11 @@ export function validateTeacherUpdateBody(body: TeacherUpdateBody): {
     }
   }
   if (body.exit_date !== undefined) {
-    if (!isIsoDate(body.exit_date)) {
-      fields.exit_date = "Exit date must be YYYY-MM-DD";
+    const exitError = exitDateError(body.exit_date);
+    if (exitError) {
+      fields.exit_date = exitError;
     } else {
-      payload.exit_date = body.exit_date;
+      payload.exit_date = body.exit_date as string;
     }
   }
 
@@ -645,7 +668,7 @@ export async function updateTeacherRecord(params: {
   }
 
   if (payload.exit_date && existing[0].user_id !== null) {
-    const blocker = await blockIfActiveAcademicMentees(Number(existing[0].user_id));
+    const blocker = await teacherExitBlocker(Number(existing[0].user_id), payload.exit_date);
     if (blocker) return blocker;
   }
 
@@ -661,6 +684,18 @@ export async function updateTeacherRecord(params: {
   }
 
   return { ok: true };
+}
+
+// A teacher exit is refused while they still have Academic Mentees, or when
+// the exit date is before one of their seats' last recorded change.
+async function teacherExitBlocker(
+  userId: number,
+  exitDate: string
+): Promise<StaffValidationFailure | null> {
+  return (
+    (await blockIfActiveAcademicMentees(userId)) ??
+    (await seatDateFailure({ userId }, exitDate, "exit_date"))
+  );
 }
 
 // An exit vacates every seat as of the exit date (what payroll needs) and
@@ -1427,22 +1462,39 @@ function validateSeatedUserBody(
 // program and explicit school scope is left NULL (resolveScope uses the seat).
 // Atomic by design: a failure rolls back the whole thing rather than leaving an
 // orphaned user_permission (the phantom-duplicate failure mode).
+const EMAIL_ALREADY_ADDED: StaffValidationFailure = {
+  ok: false,
+  status: 409,
+  error:
+    "A user with this email already exists — edit them from the roster instead of adding again.",
+};
+
 // Staff Management "Add": re-grant the person's revoked permission row (keeping
 // its history) or insert a new one. Returns the row id; a new row is recorded
-// as granted once its user is linked (linkSeatedUserPermission).
+// as granted once its user is linked (linkSeatedUserPermission). Decided under
+// the email lock, so a concurrent add of the same person returns null (409)
+// instead of overwriting their access or hitting the unique index.
 async function grantSeatedUserPermission(
   client: PoolClient,
   input: {
-    revokedPermissionId: number | null;
     email: string;
     role: string;
     programId: number;
     fullName: string;
   },
   actor: HistoryActor
-): Promise<{ id: number; isNew: boolean }> {
+): Promise<{ id: number; isNew: boolean } | null> {
+  await lockPermissionEmail(client, input.email);
+  const existing = await client.query<{ id: number | string; revoked: boolean }>(
+    `SELECT id, revoked_at IS NOT NULL AS revoked
+     FROM user_permission WHERE LOWER(email) = LOWER($1)
+     ORDER BY (revoked_at IS NULL) DESC, id
+     LIMIT 1`,
+    [input.email]
+  );
+  if (existing.rows[0] && !existing.rows[0].revoked) return null;
   const values = [input.role, [input.programId], input.fullName || null];
-  if (input.revokedPermissionId === null) {
+  if (!existing.rows[0]) {
     const inserted = await client.query(
       `INSERT INTO user_permission
          (email, level, role, school_codes, regions, program_ids, read_only, full_name, inserted_at, updated_at)
@@ -1452,7 +1504,7 @@ async function grantSeatedUserPermission(
     );
     return { id: Number(inserted.rows[0].id), isNew: true };
   }
-  const id = input.revokedPermissionId;
+  const id = Number(existing.rows[0].id);
   await withPermissionHistory(
     client,
     { ids: [id] },
@@ -1604,14 +1656,7 @@ export async function createSeatedUser(params: {
      ORDER BY id`,
     [email]
   );
-  if (existingPerm.some((row) => !row.revoked)) {
-    return {
-      ok: false,
-      status: 409,
-      error:
-        "A user with this email already exists — edit them from the roster instead of adding again.",
-    };
-  }
+  if (existingPerm.some((row) => !row.revoked)) return EMAIL_ALREADY_ADDED;
 
   if (code) {
     // A staff add ignores the person's own dormant staff row (left behind when
@@ -1637,14 +1682,13 @@ export async function createSeatedUser(params: {
 
   const role = makesTeacherRecord(kind) ? "teacher" : "program_manager";
 
-  const revokedPermissionId = existingPerm.length > 0 ? Number(existingPerm[0].id) : null;
-
-  await withTransaction(async (client) => {
+  const added = await withTransaction(async (client) => {
     const permission = await grantSeatedUserPermission(
       client,
-      { revokedPermissionId, email, role, programId, fullName },
+      { email, role, programId, fullName },
       params.actor
     );
+    if (!permission) return false;
     const userId = await findOrCreateUserByEmail(client, email, fullName);
     await linkSeatedUserPermission(client, permission, userId, params.actor);
     await reactivateOrCreateStaffRecord(client, { kind, userId, subjectId, code });
@@ -1654,7 +1698,9 @@ export async function createSeatedUser(params: {
       params.actor,
       effectiveOn.value
     );
+    return true;
   });
+  if (!added) return EMAIL_ALREADY_ADDED;
 
   return { ok: true };
 }
@@ -1708,8 +1754,9 @@ export async function updateStaffMember(params: {
     }
   }
   if (params.body.exit_date !== undefined) {
-    if (!isIsoDate(params.body.exit_date)) {
-      fields.exit_date = "Exit date must be YYYY-MM-DD";
+    const exitError = exitDateError(params.body.exit_date);
+    if (exitError) {
+      fields.exit_date = exitError;
     } else {
       values.push(params.body.exit_date);
       updates.push(`exit_date = $${values.length}`);
@@ -1746,16 +1793,22 @@ export async function updateStaffMember(params: {
     }
   }
 
+  if (typeof params.body.exit_date === "string") {
+    const backdated = await seatDateFailure(
+      { userId: Number(existing[0].user_id) },
+      params.body.exit_date,
+      "exit_date"
+    );
+    if (backdated) return backdated;
+  }
+
   await withTransaction(async (client) => {
     values.push(params.id);
     await client.query(
       `UPDATE staff SET ${updates.join(", ")}, updated_at = now() WHERE id = $${values.length}`,
       values
     );
-    if (
-      params.body.exit_date !== undefined &&
-      isIsoDate(params.body.exit_date)
-    ) {
+    if (typeof params.body.exit_date === "string") {
       await vacateSeatsAndRevoke(
         client,
         Number(existing[0].user_id),
@@ -2167,6 +2220,9 @@ export async function updatePosition(params: {
     return LAST_SEAT_BLOCK;
   }
 
+  const backdated = await seatDateFailure({ seatId: params.id }, effectiveOn.value);
+  if (backdated) return backdated;
+
   // Read the occupant and write the new one in one locked statement, so the
   // history names whoever actually held the seat even if another admin changed
   // it since the checks above.
@@ -2227,6 +2283,8 @@ export async function setUserRole(params: {
     return { ok: false, status: 422, error: "Validation failed", fields };
   }
   const role = params.body.role as SeatRole;
+  const backdated = await seatDateFailure({ userId }, effectiveOn.value);
+  if (backdated) return backdated;
 
   let updatedCount = 0;
   await withTransaction(async (client) => {
@@ -2291,6 +2349,9 @@ export async function deletePosition(params: {
   ) {
     return LAST_SEAT_BLOCK;
   }
+
+  const backdated = await seatDateFailure({ seatId: params.id }, effectiveOn.value);
+  if (backdated) return backdated;
 
   const deleted = await withTransaction(async (client) => {
     // Guarded on deleted_at so a repeated delete writes nothing; the occupant

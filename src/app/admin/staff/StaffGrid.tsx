@@ -306,7 +306,7 @@ export default function StaffGrid({
     setModalKey(rowKey(row));
     setNameDraft(row.name ?? "");
     setCodeDraft(row.employeeCode ?? "");
-    setExitDraft(new Date().toISOString().slice(0, 10));
+    setExitDraft(localToday());
     setExitArmed(false);
     setSeatCentreDraft("");
     setSeatDateDraft(localToday());

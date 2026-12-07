@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { CENTRE_ASSIGNMENTS_SUBQUERY } from "@/lib/centres";
 import { query, withTransaction } from "@/lib/db";
-import { historyActor, recordPermissionGranted, withPermissionHistory } from "@/lib/staff-history";
+import {
+  historyActor,
+  lockPermissionEmail,
+  recordPermissionGranted,
+  withPermissionHistory,
+} from "@/lib/staff-history";
 import { isUserRole, type UserRole } from "@/lib/permissions";
 import { HOLISTIC_MENTORSHIP_PROGRAM_IDS, isAlumniRole, isBlendedRole, isPmuRole } from "@/lib/constants";
 import { requireAdminApiAccess } from "../route-helpers";
@@ -149,6 +154,7 @@ export async function POST(request: NextRequest) {
     const actor = historyActor(access.email);
     const params = userWriteParams(body, pmuRow);
     const id = await withTransaction(async (client) => {
+      await lockPermissionEmail(client, body.email);
       const existing = await client.query<{ id: number | string }>(
         `SELECT id FROM user_permission WHERE LOWER(email) = LOWER($1)
          ORDER BY (revoked_at IS NULL) DESC, id

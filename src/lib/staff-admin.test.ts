@@ -24,12 +24,17 @@ vi.mock("./permissions", () => ({
 
 // History writes are covered in staff-history.test.ts; here they are recorded
 // calls so the query sequences below stay about the staff writes themselves.
-const { mockAppendSeatHistory, mockWithPermissionHistory, mockRecordPermissionGranted } =
-  vi.hoisted(() => ({
-    mockAppendSeatHistory: vi.fn(),
-    mockWithPermissionHistory: vi.fn(),
-    mockRecordPermissionGranted: vi.fn(),
-  }));
+const {
+  mockAppendSeatHistory,
+  mockWithPermissionHistory,
+  mockRecordPermissionGranted,
+  mockSeatDateConflict,
+} = vi.hoisted(() => ({
+  mockAppendSeatHistory: vi.fn(),
+  mockWithPermissionHistory: vi.fn(),
+  mockRecordPermissionGranted: vi.fn(),
+  mockSeatDateConflict: vi.fn(),
+}));
 vi.mock("./staff-history", async () => {
   const actual = await vi.importActual<typeof import("./staff-history")>("./staff-history");
   return {
@@ -37,6 +42,7 @@ vi.mock("./staff-history", async () => {
     appendSeatHistory: mockAppendSeatHistory,
     withPermissionHistory: mockWithPermissionHistory,
     recordPermissionGranted: mockRecordPermissionGranted,
+    seatDateConflict: mockSeatDateConflict,
   };
 });
 
@@ -81,6 +87,19 @@ function seatWriteRows(sql: string): { rows: unknown[] } | undefined {
   return undefined;
 }
 
+// The email lock and the in-transaction "does this person already have a
+// permission row?" check (Staff Add) are answered here, so they don't consume
+// the per-test client query sequences. Tests set `permissionRowInTx`.
+let permissionRowInTx: { id: number; revoked: boolean } | null = null;
+function transactionClientQuery(sql: unknown, params?: unknown) {
+  const text = String(sql);
+  if (String(params).startsWith("user_permission_email:")) return Promise.resolve({ rows: [] });
+  if (text.includes("revoked_at IS NOT NULL AS revoked") && text.includes("LIMIT 1")) {
+    return Promise.resolve({ rows: permissionRowInTx ? [permissionRowInTx] : [] });
+  }
+  return mockClientQuery(sql, params);
+}
+
 function mockSchemaReady() {
   mockQuery.mockResolvedValueOnce(SCHEMA_ROWS);
 }
@@ -88,14 +107,16 @@ function mockSchemaReady() {
 beforeEach(() => {
   vi.resetAllMocks();
   seatOccupant = null;
+  permissionRowInTx = null;
   resetStaffSchemaCheckForTests();
   mockWithTransaction.mockImplementation(
     async (fn: (client: { query: typeof mockClientQuery }) => Promise<unknown>) =>
-      fn({ query: mockClientQuery })
+      fn({ query: transactionClientQuery as unknown as typeof mockClientQuery })
   );
   mockClientQuery.mockImplementation(async (sql: unknown) => seatWriteRows(String(sql)) ?? { rows: [] });
   mockAppendSeatHistory.mockResolvedValue(undefined);
   mockRecordPermissionGranted.mockResolvedValue(undefined);
+  mockSeatDateConflict.mockResolvedValue(null);
   mockWithPermissionHistory.mockImplementation(
     (_client: unknown, _selector: unknown, _actor: unknown, write: () => Promise<unknown>) => write()
   );
@@ -1814,6 +1835,35 @@ describe("change history", () => {
     );
   });
 
+  it("refuses (422) a seat change dated before the seat's last recorded change", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 44, centre_id: 8, role: "physics", user_id: 60 }]); // position
+    mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user lookup
+    mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard
+    mockQuery.mockResolvedValueOnce([]); // duplicate check
+    mockSeatDateConflict.mockResolvedValueOnce("2026-12-01");
+    expect(
+      await updatePosition({ id: 44, body: { user_id: 70, effective_on: "2026-11-01" }, actor: ACTOR })
+    ).toMatchObject({ ok: false, status: 422, fields: { effective_on: expect.stringContaining("2026-12-01") } });
+    expect(mockSeatDateConflict).toHaveBeenCalledWith(expect.any(Function), { seatId: 44 }, "2026-11-01");
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+  });
+
+  it("refuses an exit dated before a seat's last change, or outside the allowed range", async () => {
+    mockSchemaReady();
+    expect(
+      await updateStaffMember({ id: 5, body: { exit_date: "2999-01-01" }, actor: ACTOR })
+    ).toMatchObject({ ok: false, status: 422, fields: { exit_date: expect.stringContaining("Exit date") } });
+
+    mockQuery.mockResolvedValueOnce([{ id: 5, user_id: 70 }]); // staff row
+    mockSeatDateConflict.mockResolvedValueOnce("2026-12-01");
+    expect(
+      await updateStaffMember({ id: 5, body: { exit_date: "2026-11-30" }, actor: ACTOR })
+    ).toMatchObject({ ok: false, status: 422, fields: { exit_date: expect.stringContaining("2026-12-01") } });
+    expect(mockSeatDateConflict).toHaveBeenCalledWith(expect.any(Function), { userId: 70 }, "2026-11-30");
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+  });
+
   it("updatePosition returns 404 when the seat is gone by the time it is locked", async () => {
     mockSchemaReady();
     mockQuery.mockResolvedValueOnce([{ id: 44, centre_id: 8, role: "physics", user_id: null }]); // position
@@ -1898,6 +1948,7 @@ describe("change history", () => {
     mockSchemaReady();
     mockQuery.mockResolvedValueOnce([{ id: 8, program_id: 2 }]); // centre
     mockQuery.mockResolvedValueOnce([{ id: 600, revoked: true }]); // revoked row for this email
+    permissionRowInTx = { id: 600, revoked: true };
     mockClientQuery
       .mockResolvedValueOnce({ rows: [] }) // re-grant UPDATE (inside withPermissionHistory)
       .mockResolvedValueOnce({ rows: [{ id: 700 }] }); // SELECT user (found)
@@ -1927,6 +1978,21 @@ describe("change history", () => {
         actor: ACTOR,
       })
     ).toMatchObject({ ok: false, status: 409 });
+  });
+
+  it("createSeatedUser returns 409, writing nothing, when someone added the person meanwhile", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 8, program_id: 2 }]); // centre
+    mockQuery.mockResolvedValueOnce([{ id: 600, revoked: true }]); // revoked when checked
+    permissionRowInTx = { id: 600, revoked: false }; // re-granted by another admin before the lock
+    expect(
+      await createSeatedUser({
+        body: { email: "back@x.org", full_name: "Back", kind: "teacher", centre_id: 8, subject_id: 4 },
+        actor: ACTOR,
+      })
+    ).toMatchObject({ ok: false, status: 409 });
+    expect(mockClientQuery).not.toHaveBeenCalled();
+    expect(mockAppendSeatHistory).not.toHaveBeenCalled();
   });
 
   it("createSeatedUser records a brand-new permission row as granted", async () => {

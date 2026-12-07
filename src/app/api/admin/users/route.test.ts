@@ -452,6 +452,12 @@ describe("Admin users: revoked rows and change history", () => {
       }) as never
     );
     expect(await res.json()).toEqual({ id: 31, success: true });
+    // The email is locked before the lookup, so two admins adding the same
+    // person can't both decide to INSERT.
+    const sqls = mockQuery.mock.calls.map(([sql]) => String(sql));
+    const lockAt = sqls.findIndex((sql) => sql.includes("pg_advisory_xact_lock"));
+    expect(lockAt).toBeGreaterThanOrEqual(0);
+    expect(lockAt).toBeLessThan(sqls.findIndex((sql) => sql.includes("WHERE LOWER(email) = LOWER($1)")));
     const history = mockQuery.mock.calls.find(([sql]) => String(sql).includes("SET history = history ||"));
     expect(history?.[1]).toEqual([
       31,

@@ -4,8 +4,10 @@ import type { PoolClient } from "pg";
 import {
   appendSeatHistory,
   historyActor,
+  lockPermissionEmail,
   parseEffectiveOn,
   recordPermissionGranted,
+  seatDateConflict,
   withPermissionHistory,
 } from "./staff-history";
 
@@ -69,6 +71,35 @@ describe("appendSeatHistory", () => {
   it("does nothing for an empty seat list", async () => {
     await appendSeatHistory(client, [], { action: "vacated", userId: 70 }, ACTOR);
     expect(mockClientQuery).not.toHaveBeenCalled();
+  });
+});
+
+describe("seatDateConflict", () => {
+  it("returns the seat's last recorded date when the new date is earlier", async () => {
+    const run = vi.fn(async () => [{ last: "2026-12-01" }]);
+    expect(await seatDateConflict(run, { seatId: 44 }, "2026-11-01")).toBe("2026-12-01");
+    const [sql, params] = run.mock.calls[0] as unknown as [string, unknown[]];
+    expect(sql).toContain("history->-1->>'effective_on'");
+    expect(sql).toContain("WHERE id = $1 AND deleted_at IS NULL");
+    expect(params).toEqual([44, "2026-11-01"]);
+  });
+
+  it("checks all of a person's seats, and passes when nothing is later", async () => {
+    const run = vi.fn(async () => [{ last: null }]);
+    expect(await seatDateConflict(run, { userId: 70 }, null)).toBeNull();
+    const [sql, params] = run.mock.calls[0] as unknown as [string, unknown[]];
+    expect(sql).toContain("WHERE user_id = $1");
+    expect(params).toEqual([70, null]);
+  });
+});
+
+describe("lockPermissionEmail", () => {
+  it("takes one transaction lock per person, whatever the email's case", async () => {
+    await lockPermissionEmail(client, " Re@X.org ");
+    expect(mockClientQuery).toHaveBeenCalledWith(
+      "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+      ["user_permission_email:re@x.org"]
+    );
   });
 });
 

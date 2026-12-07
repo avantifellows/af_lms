@@ -119,6 +119,32 @@ export async function appendSeatHistory(
   );
 }
 
+type SeatDateQuery = (
+  sql: string,
+  params: unknown[]
+) => Promise<{ last: string | null }[]>;
+
+/**
+ * A change can't be dated before the seat's last recorded change: payroll reads
+ * consecutive entries as intervals, and a back-dated one would make a negative
+ * interval. Returns that last date when `effectiveOn` (null = today IST) is
+ * earlier than it, else null. Backfilled entries have no date and never block.
+ */
+export async function seatDateConflict(
+  run: SeatDateQuery,
+  seats: { seatId: number } | { userId: number },
+  effectiveOn: string | null
+): Promise<string | null> {
+  const rows = await run(
+    `SELECT to_char(max((history->-1->>'effective_on')::date), 'YYYY-MM-DD') AS last
+     FROM centre_positions
+     WHERE ${"seatId" in seats ? "id" : "user_id"} = $1 AND deleted_at IS NULL
+       AND (history->-1->>'effective_on')::date > COALESCE($2::date, ${TODAY_IST_SQL})`,
+    ["seatId" in seats ? seats.seatId : seats.userId, effectiveOn]
+  );
+  return rows[0]?.last ?? null;
+}
+
 // --- Access (user_permission) ---
 
 const PERMISSION_TRACKED_FIELDS = [
@@ -249,6 +275,18 @@ export async function withPermissionHistory<T>(
     .filter((entry) => Object.keys(entry.changes).length > 0);
   await appendPermissionEntries(client, entries, actor, reason);
   return result;
+}
+
+/**
+ * Serialise adds of the same person (any email case) for the rest of the
+ * transaction, so the "does a row exist?" check and the INSERT/re-grant that
+ * follows can't interleave with another admin's add. The unique index on email
+ * is case-sensitive, so it can't do this on its own.
+ */
+export async function lockPermissionEmail(client: PoolClient, email: string): Promise<void> {
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+    `user_permission_email:${email.trim().toLowerCase()}`,
+  ]);
 }
 
 /**
