@@ -637,6 +637,33 @@ describe("getStudentReport", () => {
     expect(chapters[1].subjects[0]).toMatchObject({ passMark: 30, chapters: [expect.objectContaining({ flag: null, score: 100 })] });
   });
 
+  it("leaves the student's retests out of the chapter answers, by name or by flag", async () => {
+    retestIds.mockResolvedValue(new Set(["ch"]));
+    await reportWith([
+      ...TEST_ROWS,
+      // A second sitting of FT B: the same paper again.
+      testRow({ session_id: "b2", hashed_session_id: 18, test_name: "FT B", start_date: "2026-08-20",
+        marks_scored: 200, academic_level: "M1" }),
+    ]);
+    const [chapters] = callsTo("WITH answers AS");
+    expect(chapters.params.sessions).toEqual(["adv", "b", "a"]);
+    expect(chapters.params.hashes).toEqual([14, 12, 11]);
+  });
+
+  it("orders the exams JEE Main, NEET, then JEE Advanced, whatever order the warehouse returns", async () => {
+    warehouse({ students: [ASHA], cutoffs: CUTOFFS, tests: TEST_ROWS, chapters: [...CHAPTER_ROWS].reverse() });
+    const { chapters } = (await mod.getStudentReport("70705", 12, "JNV CoE", "101"))!;
+    expect(chapters.map((e) => e.exam)).toEqual(["JEE Main", "JEE Advanced"]);
+  });
+
+  it("serves the AL cutoff table with each row's year, category trimmed", async () => {
+    warehouse({ cutoffs: CUTOFFS.map((c) => ({ ...c, academic_year: "2026-2027" })) });
+    await expect(mod.getCutoffTable()).resolves.toEqual([
+      { year: "2026-2027", stream: "engineering", category: "Gen", level: "M1", marks: 150 },
+      { year: "2026-2027", stream: "medical", category: "Gen", level: "B1", marks: 400 },
+    ]);
+  });
+
   it("reads cutoffs and PYQ links once across reports", async () => {
     await mod.getStudentReport("70705", 12, "JNV CoE", "101");
     await mod.getStudentReport("70705", 12, "JNV CoE", "102");

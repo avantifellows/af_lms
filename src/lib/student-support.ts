@@ -37,6 +37,7 @@ import {
 } from "./student-support-rules";
 import type {
   ChapterRow,
+  CutoffRow,
   JourneyTest,
   TopicRow,
   TestResult,
@@ -89,7 +90,7 @@ const VIEW_TTL_MS = 15 * 60 * 1000;
 const REFERENCE_TTL_MS = 60 * 60 * 1000;
 const journeyCache = ttlCache<ScoreJourneyData>(VIEW_TTL_MS);
 const reportCache = ttlCache<StudentReportData | null>(VIEW_TTL_MS);
-const cutoffCache = ttlCache<Map<string, number>>(REFERENCE_TTL_MS, 1);
+const cutoffCache = ttlCache<CutoffRow[]>(REFERENCE_TTL_MS, 1);
 const pyqCache = ttlCache<Map<string, string[]>>(REFERENCE_TTL_MS, 1);
 const pct = (part: number, whole: number) => (whole > 0 ? (part / whole) * 100 : null);
 const dateString = (v: unknown) =>
@@ -144,24 +145,36 @@ async function getStudents(
  * Cutoff marks per stream + category + level, for the current year or the
  * latest earlier year that has them (the warehouse's own carry-forward rule).
  */
-function getCutoffs(): Promise<Map<string, number>> {
+async function getCutoffs(): Promise<Map<string, number>> {
+  const map = new Map<string, number>();
+  for (const r of await getCutoffTable()) map.set(cutoffKey(r.stream, r.category, r.level), r.marks);
+  return map;
+}
+
+/** The AL cutoff table the Student support "AL score table" shows: every
+ *  stream + category + level with its cutoff marks and year. */
+export function getCutoffTable(): Promise<CutoffRow[]> {
   return cutoffCache("cutoffs", loadCutoffs);
 }
 
-async function loadCutoffs(): Promise<Map<string, number>> {
+async function loadCutoffs(): Promise<CutoffRow[]> {
   const sql = `
-    SELECT test_stream, category, academic_level, cutoff_marks
+    SELECT academic_year, test_stream, category, academic_level, cutoff_marks
     FROM ${CUTOFF_TABLE}
     WHERE academic_year <= '${CURRENT_ACADEMIC_YEAR}'
       AND exam_name IN ('JEE Mains', 'NEET')
     QUALIFY academic_year = MAX(academic_year) OVER (PARTITION BY test_stream, exam_name)
   `;
   const [rows] = await getBigQueryClient().query({ query: sql });
-  const map = new Map<string, number>();
-  for (const r of rows as { test_stream: string; category: string; academic_level: string; cutoff_marks: number }[]) {
-    map.set(cutoffKey(r.test_stream, r.category, r.academic_level), Number(r.cutoff_marks));
-  }
-  return map;
+  return (
+    rows as { academic_year: string; test_stream: string; category: string; academic_level: string; cutoff_marks: number }[]
+  ).map((r) => ({
+    year: r.academic_year,
+    stream: r.test_stream,
+    category: r.category.trim(),
+    level: r.academic_level,
+    marks: Number(r.cutoff_marks),
+  }));
 }
 
 const cutoffKey = (stream: string, category: string, level: string) =>
@@ -489,6 +502,10 @@ function stats(rows: ChapterRaw[]) {
   };
 }
 
+// The report's exam order, so the Exam choices read the same on every load.
+const EXAM_ORDER = ["JEE Main", "NEET", "JEE Advanced"];
+const examRank = (exam: string) => (EXAM_ORDER.includes(exam) ? EXAM_ORDER.indexOf(exam) : EXAM_ORDER.length);
+
 function shapeChapters(rows: ChapterRaw[], pyq: Map<string, string[]>): ExamChapters[] {
   const exams = new Map<string, Map<string, ChapterRaw[]>>();
   for (const r of rows) {
@@ -497,7 +514,8 @@ function shapeChapters(rows: ChapterRaw[], pyq: Map<string, string[]>): ExamChap
     subjects.set(r.section, [...(subjects.get(r.section) ?? []), r]);
     exams.set(exam, subjects);
   }
-  return [...exams.entries()].map(([exam, subjects]) => ({
+  const ordered = [...exams.entries()].sort(([a], [b]) => examRank(a) - examRank(b) || a.localeCompare(b));
+  return ordered.map(([exam, subjects]) => ({
     exam,
     subjects: [...subjects.entries()]
       .map(([subject, raws]) => {
@@ -759,18 +777,17 @@ async function loadStudentReport(
   const testRows = allTestRows.filter(
     (r) => testInStream(r.test_stream, stream) && (!isFullTest(r) || listed.has(r.session_id))
   );
+  // Retests first: a retest is a paper the student already sat, so its
+  // answers would count the same questions twice in the chapter map.
+  const retests = reportRetests(testRows);
+  for (const id of await getRetestSessionIds(testRows.map((r) => r.session_id))) retests.add(id);
   const sat = new Map<string, number>();
   for (const r of testRows) {
-    if (r.section && r.hashed_session_id !== null && !NOT_COMPETENCY.test(r.test_name)) {
+    if (r.section && r.hashed_session_id !== null && !NOT_COMPETENCY.test(r.test_name) && !retests.has(r.session_id)) {
       sat.set(r.session_id, Number(r.hashed_session_id));
     }
   }
-  const [chapterRows, flagged] = await Promise.all([
-    getChapterRows(uid, stream, [...sat].map(([id, hash]) => ({ id, hash }))),
-    getRetestSessionIds(testRows.map((r) => r.session_id)),
-  ]);
-  const retests = reportRetests(testRows);
-  for (const id of flagged) retests.add(id);
+  const chapterRows = await getChapterRows(uid, stream, [...sat].map(([id, hash]) => ({ id, hash })));
   const sittings = sittingsFromTests(testRows, retests, stream);
   return {
     student: { ...journeyRow(student, sittings, cutoffs), results: {} },

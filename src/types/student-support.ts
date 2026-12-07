@@ -111,6 +111,18 @@ export interface ScoreJourneyData {
   students: ScoreJourneyRow[];
 }
 
+/** One AL cutoff: the marks a student of this category needs on a JEE Main
+ *  (out of 300) or NEET (out of 720) paper for this level. */
+export interface CutoffRow {
+  /** The cutoff's academic year (the latest year at or before this one). */
+  year: string;
+  /** "engineering" (JEE Main) or "medical" (NEET). */
+  stream: string;
+  category: string;
+  level: string;
+  marks: number;
+}
+
 export interface ChapterRow {
   key: string;
   code: string | null;

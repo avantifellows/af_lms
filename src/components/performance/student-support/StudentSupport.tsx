@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Modal } from "@/components/ui/Modal";
+import AlScoreTable from "./AlScoreTable";
 import ScoreJourney from "./ScoreJourney";
 import StudentReport from "./StudentReport";
 
@@ -15,22 +16,22 @@ interface Props {
 
 // The "?" help, one term and its explanation per line.
 const HELP: [string, React.ReactNode][] = [
-  ["Test grade", <>filters the test columns (Latest AL, questions to next AL, score graph, per-test columns). Mode AL, Predicted and AL status are the student&apos;s overall values.</>],
+  ["Test grade", <>filters the test columns (Latest AL, questions to next AL, score graph, per-test columns). Mode AL, Predicted AL and AL status are the student&apos;s overall values.</>],
   ["Mode AL", <>the most frequent level in the student&apos;s last 3 full tests (JEE Advanced papers excluded; a tie goes to the lower level). Retests count as tests.</>],
   ["Stream", <>a student sees only their own stream&apos;s tests (JEE or NEET); one with no stream recorded is read as engineering.</>],
   [
-    "Predicted",
+    "Predicted AL",
     <>
       from grade-10 Maths and Science marks; below 65 in either is M3. It is for JEE Main only, so it is blank for every
       medical (NEET) student. It is also blank wherever grade-10 marks are missing, which today includes every
-      engineering student in several physical-centre programs. With no Predicted, AL status is blank too.
+      engineering student in several physical-centre programs. With no Predicted AL, AL status is blank too.
     </>,
   ],
-  ["AL status", <>Mode better than Predicted is <i>Improving</i>, worse is <i>Sliding</i>, equal is <i>Same</i>.</>],
+  ["AL status", <>Mode AL better than Predicted AL is <i>Improving</i>, worse is <i>Sliding</i>, equal is <i>Same</i>.</>],
   ["Latest AL", <>the level on the student&apos;s newest full test that has one, retests skipped.</>],
   [
     "Questions to next AL",
-    <>extra correct answers (+4 each) the marks on that latest test need to reach the cutoff of the level above the Latest AL, for the student&apos;s category. <i>Top</i> when already at M1 / B1.</>,
+    <>extra correct answers (+4 each) the marks on that latest test need to reach the cutoff of the level above the Latest AL, for the student&apos;s category. <i>Top</i> when already at M1 / B1. The cutoffs are in the <i>AL score table</i>.</>,
   ],
   [
     "Score graph",
@@ -42,13 +43,17 @@ const HELP: [string, React.ReactNode][] = [
   ],
   [
     "Which tests are listed",
-    <>tests dated this academic year (from 1 April) that at least 20% of the students who sat that stream&apos;s tests sat; a student&apos;s report also lists every test they sat themselves.</>,
+    <>tests dated this academic year (from 1 April) that at least 20% of the students who sat that stream&apos;s tests sat; a student&apos;s report also lists every test they sat themselves, all exams, newest first.</>,
   ],
   [
     "Retests",
-    <>a test the student sits again under the same name. Their second sitting is marked <i>R</i> (a column is marked <i>Retest</i> when every sitting in it is one). Retests are shown but not counted in Latest AL, the score graph or the change.</>,
+    <>a test the student sits again under the same name. Their second sitting is marked <i>R</i> (a column is marked <i>Retest</i> when every sitting in it is one). Retests are shown but not counted in Latest AL, the score graph, the change or the chapter competency map.</>,
   ],
-  ["Chapter flags", <>only for 4+ answers scoring below the pass mark: <i>C · Concept gap</i> when accuracy is under 60%; <i>S · Skipping</i> when attempt is under 70% or nothing was attempted.</>],
+  [
+    "Chapter competency",
+    <>the full tests listed in the report and every chapter test of the student&apos;s exams (JEE Main and Advanced, or NEET) they sat, retests, baselines and dummy tests left out. Only questions tagged to a chapter count.</>,
+  ],
+  ["Chapter flags", <>only for 4+ answers scoring below the pass mark: <i>C · Concept gap</i> when accuracy is under 60%; <i>S · Skipping</i> when attempt is under 70% or nothing was attempted. A chapter with under 4 answers is listed under <i>Too few questions</i>.</>],
   ["Rank in centre", <>among everyone at the School, grade and program who sat the test, including students who have since left.</>],
   ["Pass marks", <>score %: JEE Main 35, JEE Advanced 30, NEET Physics/Chemistry 50, Biology 75.</>],
 ];
@@ -62,30 +67,61 @@ const HELP: [string, React.ReactNode][] = [
 function StudentSupportView({ schoolUdise, grade, program, stream, testGrade }: Props) {
   const [student, setStudent] = useState<string | null>(null);
   const [help, setHelp] = useState(false);
+  const [alTable, setAlTable] = useState(false);
   const scope = { schoolUdise, grade, program };
+  const top = useRef<HTMLDivElement>(null);
+  // Where the Score journey was scrolled to when a report was opened.
+  const journeyScroll = useRef(0);
+
+  // A report opens at its top; Back returns to the same place in the list.
+  // The Score journey stays mounted (hidden) under the report, so its data,
+  // filters and sort are still there and the page is the same height.
+  useLayoutEffect(() => {
+    if (student) {
+      const y = top.current ? top.current.getBoundingClientRect().top + window.scrollY : 0;
+      if (window.scrollY > y) window.scrollTo({ top: y });
+    } else {
+      window.scrollTo({ top: journeyScroll.current });
+    }
+  }, [student]);
+
+  const openStudent = (uid: string) => {
+    journeyScroll.current = window.scrollY;
+    setStudent(uid);
+  };
 
   return (
-    <div className="space-y-3">
+    <div ref={top} className="space-y-3">
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-bold uppercase tracking-wide text-text-muted">
           {student ? "Student report" : "Score journey"}
         </h3>
-        <button
-          type="button"
-          onClick={() => setHelp(true)}
-          aria-label="How these numbers are worked out"
-          className="h-7 w-7 rounded-full border border-border text-sm font-bold text-text-muted hover:text-text-primary"
-        >
-          ?
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setAlTable(true)}
+            className="h-7 rounded-full border border-border px-3 text-xs font-semibold text-text-muted hover:text-text-primary"
+          >
+            AL score table
+          </button>
+          <button
+            type="button"
+            onClick={() => setHelp(true)}
+            aria-label="How these numbers are worked out"
+            className="h-7 w-7 rounded-full border border-border text-sm font-bold text-text-muted hover:text-text-primary"
+          >
+            ?
+          </button>
+        </div>
       </div>
 
-      {student ? (
+      {student && (
         // Keyed so a new student starts with a fresh report state.
         <StudentReport key={student} {...scope} uid={student} onBack={() => setStudent(null)} />
-      ) : (
-        <ScoreJourney {...scope} stream={stream} testGrade={testGrade} onOpenStudent={setStudent} />
       )}
+      <div hidden={student !== null}>
+        <ScoreJourney {...scope} stream={stream} testGrade={testGrade} onOpenStudent={openStudent} />
+      </div>
 
       <Modal open={help} onClose={() => setHelp(false)}>
         <div className="max-w-lg space-y-3 rounded-xl bg-bg-card p-5 text-sm">
@@ -104,6 +140,8 @@ function StudentSupportView({ schoolUdise, grade, program, stream, testGrade }: 
           </div>
         </div>
       </Modal>
+
+      {alTable && <AlScoreTable {...scope} onClose={() => setAlTable(false)} />}
     </div>
   );
 }

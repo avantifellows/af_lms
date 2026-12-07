@@ -5,7 +5,17 @@ import StatCard from "@/components/StatCard";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { useJsonFetch } from "../chapter-report/useJsonFetch";
 import { PerformanceNotice } from "../PerformanceStates";
-import { ChangeArrow, LevelChip, STATUS_CLASS, ScoreGraph, StatusChip } from "./chips";
+import {
+  AL_GROUP_CELL,
+  type AlGroup,
+  ChangeArrow,
+  LevelChip,
+  STATUS_CLASS,
+  ScoreGraph,
+  StatusChip,
+  ToNextCell,
+  formatMarks,
+} from "./chips";
 import MentorNotes, { NotesCell } from "./MentorNotes";
 import {
   type GenderFilter,
@@ -26,7 +36,6 @@ import type {
   ScoreJourneyData,
   ScoreJourneyRow,
   ScoreTrend,
-  ToNextLevel,
 } from "@/types/student-support";
 
 interface Props {
@@ -40,19 +49,20 @@ interface Props {
 
 const STATUSES: AlStatus[] = ["Sliding", "Same", "Improving"];
 
-const COLUMNS: { key: SortKey | null; label: string; title?: string; className?: string }[] = [
+const COLUMNS: { key: SortKey | null; label: string; title?: string; className?: string; group?: AlGroup }[] = [
   { key: "name", label: "Student", className: "sticky left-0 z-10 bg-bg-card-alt" },
   { key: null, label: "Gender" },
   { key: null, label: "Stream" },
   { key: null, label: "Category" },
-  { key: "predicted", label: "Predicted" },
-  { key: null, label: "Mode AL" },
+  { key: "predicted", label: "Predicted AL", group: "placed" },
+  { key: null, label: "Mode AL", group: "placed" },
   { key: "status", label: "AL status", title: "Mode AL compared with Predicted AL" },
-  { key: "latestAl", label: "Latest AL", title: "Level on the latest full test (retests skipped)" },
+  { key: "latestAl", label: "Latest AL", title: "Level on the latest full test (retests skipped)", group: "latest" },
   {
     key: "toNext",
     label: "Questions to next AL",
     title: "Extra correct answers (+4 each) needed on the next test to reach the level above the Latest AL",
+    group: "latest",
   },
   { key: null, label: "Mentor notes" },
   { key: "trend", label: "Score graph", title: "Score % in every test, joined test to test; colour = direction over the last 5" },
@@ -68,27 +78,16 @@ function formatDate(iso: string): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
 }
 
-const formatMarks = (v: number) => String(Math.round(v));
-
 function streamLabel(row: ScoreJourneyRow): string {
   if (row.examStream === "engineering") return "Engineering";
   if (row.examStream === "medical") return "Medical";
   return row.stream ?? "—";
 }
 
-function ToNextCell({ value }: { value: ToNextLevel }) {
-  if (value.kind === "top") {
-    return <span className="text-text-muted text-xs" title="Already at the top level on the latest test">Top</span>;
-  }
-  if (value.kind === "none") return <span className="text-text-muted">—</span>;
-  const title =
-    `${value.gap} more marks to ${value.nextLevel} (cutoff ${value.cutoff}). ` +
-    `Latest test ${value.test} = ${formatMarks(value.marks)} marks. Counted at +4 per extra correct answer.`;
-  return (
-    <span className="tabular-nums" title={title}>
-      <b>{value.questions}</b> <span className="text-text-muted text-xs">→ {value.nextLevel}</span>
-    </span>
-  );
+/** A group's tint, with a light border on its outer edges only, so each pair
+ *  of columns reads as one block. */
+function groupClass(group: AlGroup, edge: "first" | "last"): string {
+  return `${AL_GROUP_CELL[group]} ${edge === "first" ? "border-l" : "border-r"}`;
 }
 
 function GraphCell({ trend }: { trend: ScoreTrend | null }) {
@@ -170,16 +169,16 @@ function Row({
       <td className="px-3 py-2">{row.gender ?? "—"}</td>
       <td className="px-3 py-2">{streamLabel(row)}</td>
       <td className="px-3 py-2">{row.category ?? "—"}</td>
-      <td className="px-3 py-2"><LevelChip level={row.predicted} /></td>
-      <td className="px-3 py-2"><LevelChip level={row.mode} /></td>
+      <td className={`px-3 py-2 ${groupClass("placed", "first")}`}><LevelChip level={row.predicted} /></td>
+      <td className={`px-3 py-2 ${groupClass("placed", "last")}`}><LevelChip level={row.mode} /></td>
       <td className="px-3 py-2"><StatusChip status={row.status} /></td>
       <td
-        className="px-3 py-2"
+        className={`px-3 py-2 ${groupClass("latest", "first")}`}
         title={latest ? `${latest.test}${latest.marks !== null ? ` · ${formatMarks(latest.marks)} marks` : ""}` : undefined}
       >
         <LevelChip level={latest?.level ?? null} />
       </td>
-      <td className="px-3 py-2"><ToNextCell value={row.toNext} /></td>
+      <td className={`px-3 py-2 ${groupClass("latest", "last")}`}><ToNextCell value={row.toNext} /></td>
       <td className="px-3 py-2"><NotesCell count={notes} onOpen={onOpenNotes} /></td>
       <td className="px-3 py-2"><GraphCell trend={row.trend} /></td>
       {tests.map((t) => (
@@ -218,8 +217,14 @@ function SectionTable({
         <table className="min-w-full text-sm">
           <thead className="sticky top-0 bg-bg-card-alt text-left text-[11.5px] uppercase tracking-wide text-text-muted">
             <tr>
-              {COLUMNS.map((c) => (
-                <th key={c.label} className={`px-3 py-2 font-semibold ${c.className ?? ""}`} title={c.title}>
+              {COLUMNS.map((c, i) => (
+                <th
+                  key={c.label}
+                  className={`px-3 py-2 font-semibold ${c.className ?? ""} ${
+                    c.group ? groupClass(c.group, COLUMNS[i - 1]?.group === c.group ? "last" : "first") : ""
+                  }`}
+                  title={c.title}
+                >
                   {c.key ? (
                     <button type="button" onClick={() => onSort(c.key)} className="uppercase hover:text-text-primary">
                       {c.label}

@@ -144,7 +144,41 @@ describe("StudentReport", () => {
     expect(focus.getByRole("link", { name: "PYQ 2" })).toHaveAttribute("href", "https://pyq/2");
 
     await userEvent.click(screen.getByRole("button", { name: "Chemistry (0)" }));
-    expect(screen.getByText("No High-priority chapters flagged in Chemistry.")).toBeInTheDocument();
+    expect(screen.getByText("No High or Medium priority chapters flagged in Chemistry.")).toBeInTheDocument();
+  });
+
+  it("fills the focus cards with flagged Medium-priority chapters after the High ones", async () => {
+    const chapters = [
+      chapter({ key: "m1", name: "Rays", priority: "Medium", flag: "S", score: 5 }),
+      chapter({ key: "h1", name: "Heat", priority: "High", flag: "S", score: 20 }),
+      chapter({ key: "m2", name: "Lens", priority: "Medium", flag: "C", score: 30 }),
+      chapter({ key: "l1", name: "Units", priority: "Low", flag: "C", score: 1 }),
+    ];
+    mockFetch({
+      ok: true,
+      body: { ...REPORT, chapters: [{ exam: "JEE Main", subjects: [{ ...REPORT.chapters[0].subjects[0], chapters }] }] },
+    });
+    renderReport();
+    await screen.findByText("Asha");
+    const focus = section("Focus chapters · self-prep plan");
+    expect(focus.getAllByText(/^(Rays|Heat|Lens|Units)$/).map((el) => el.textContent)).toEqual(["Heat", "Lens", "Rays"]);
+  });
+
+  it("lists chapters with under 4 answers under too few questions, not on track", async () => {
+    const chapters = [
+      chapter({ key: "a", name: "Rays", n: 2, score: 0 }),
+      chapter({ key: "b", name: "Heat", n: 8, score: 60 }),
+    ];
+    mockFetch({
+      ok: true,
+      body: { ...REPORT, chapters: [{ exam: "JEE Main", subjects: [{ ...REPORT.chapters[0].subjects[0], chapters }] }] },
+    });
+    renderReport();
+    await screen.findByText("Asha");
+    const map = section("Detailed chapter competency map");
+    expect(map.getByText("On track · 1")).toBeInTheDocument();
+    const few = map.getByText("Too few questions (under 4 answers) · 1").parentElement!;
+    expect(within(few).getByText("Rays")).toBeInTheDocument();
   });
 
   it("maps chapters into needs work and on track, sortable, with their stats", async () => {
@@ -186,36 +220,50 @@ describe("StudentReport", () => {
     expect(map.queryByText("Field lines")).not.toBeInTheDocument();
   });
 
-  it("lists the exam's full tests, absences, change and rank, and opens a test's subjects", async () => {
+  it("lists every exam's full tests newest first, with test and date apart, absences, change and rank", async () => {
     mockFetch({ ok: true, body: REPORT });
     renderReport();
     await screen.findByText("Asha");
-    const history = section("Detailed full test scores · JEE Main");
-    expect(history.getByText("2 of 3 tests sat · average 35%")).toBeInTheDocument();
-    expect(history.queryByText(/NEET FT/)).not.toBeInTheDocument();
+    const history = section("Detailed full test scores");
+    expect(history.getByText("3 of 4 tests sat · average 41.7%")).toBeInTheDocument();
+    const rows = history.getAllByRole("row").slice(1);
+    expect(rows.map((r) => within(r).getAllByRole("cell")[0].textContent)).toEqual([
+      "FT B",
+      "FT C",
+      "FT A· Retest",
+      "NEET FT",
+    ]);
+    expect(within(rows[0]).getAllByRole("cell")[1]).toHaveTextContent("1 Aug 2026");
+    expect(within(rows[3]).getAllByRole("cell")[2]).toHaveTextContent("NEET");
     expect(history.getByText("AB")).toBeInTheDocument();
     expect(history.getByText("+10")).toBeInTheDocument();
     expect(history.getByText("-5")).toHaveClass("text-danger");
     expect(history.getByText("3 / 40")).toBeInTheDocument();
-    // Only the student's own retest is marked.
     expect(history.getAllByText("· Retest")).toHaveLength(1);
-    expect(history.getByText("· Retest").closest("tr")).toHaveTextContent("FT A");
-
-    const testB = history.getByText(/FT B/).closest("tr")!;
-    expect(history.queryByText("Maths")).not.toBeInTheDocument();
-    await userEvent.click(within(testB).getAllByRole("cell")[1]);
-    expect(history.getByText("Maths")).toBeInTheDocument();
-    await userEvent.click(testB);
-    expect(history.queryByText("Maths")).not.toBeInTheDocument();
-    await userEvent.click(within(testB).getByRole("button", { name: /FT B/ }));
-    const maths = history.getByText("Maths").closest("tr")!;
-    expect(within(maths).getByText("4 (+2 partial)")).toBeInTheDocument();
-    expect(within(maths).getByText("50/100")).toBeInTheDocument();
-    await userEvent.click(testB);
-    expect(history.queryByText("Maths")).not.toBeInTheDocument();
   });
 
-  it("switches exam, resetting the subject and the tests shown", async () => {
+  it("switches the scores between overall and a subject with pills", async () => {
+    mockFetch({ ok: true, body: REPORT });
+    renderReport();
+    await screen.findByText("Asha");
+    const history = section("Detailed full test scores");
+    const pills = within(history.getByRole("group", { name: "Scores" })).getAllByRole("button");
+    expect(pills.map((b) => b.textContent)).toEqual(["Overall", "Maths"]);
+    expect(history.getByRole("columnheader", { name: "Rank in centre" })).toBeInTheDocument();
+
+    await userEvent.click(history.getByRole("button", { name: "Maths" }));
+    const testB = history.getByText("FT B").closest("tr")!;
+    expect(within(testB).getByText("4 (+2 partial)")).toBeInTheDocument();
+    expect(within(testB).getByText("50/100")).toBeInTheDocument();
+    // Whole-paper columns only on Overall; a test without the subject shows a dash.
+    expect(history.queryByRole("columnheader", { name: "Rank in centre" })).not.toBeInTheDocument();
+    expect(within(history.getByText("FT A").closest("tr")!).getByText("—")).toBeInTheDocument();
+
+    await userEvent.click(history.getByRole("button", { name: "Overall" }));
+    expect(within(testB).getByText("120/300")).toBeInTheDocument();
+  });
+
+  it("switches exam for the chapters, resetting the subject, and keeps every test", async () => {
     mockFetch({ ok: true, body: REPORT });
     renderReport();
     await screen.findByText("Asha");
@@ -224,9 +272,40 @@ describe("StudentReport", () => {
 
     expect(screen.getByRole("button", { name: "Biology (1)" })).toHaveAttribute("aria-pressed", "true");
     expect(mapChapters()).toEqual(["Cells"]);
-    const history = section("Detailed full test scores · NEET");
-    expect(history.getByText("1 of 1 tests sat · average 55%")).toBeInTheDocument();
-    expect(history.getByText("—/—")).toBeInTheDocument();
+    expect(section("Detailed full test scores").getByText("3 of 4 tests sat · average 41.7%")).toBeInTheDocument();
+  });
+
+  it("opens a medical student's report on NEET and an engineering student's on JEE Main", async () => {
+    const neetFirst = { ...REPORT, chapters: [REPORT.chapters[1], REPORT.chapters[0]] };
+    mockFetch({ ok: true, body: { ...neetFirst, student: { ...REPORT.student, examStream: "engineering" } } });
+    const { unmount } = render(<StudentReport schoolUdise="70705" grade={12} program="JNV CoE" uid="1" onBack={vi.fn()} />);
+    expect(await screen.findByRole("button", { name: "JEE Main (2)" })).toHaveAttribute("aria-pressed", "true");
+    unmount();
+
+    mockFetch({ ok: true, body: { ...REPORT, student: { ...REPORT.student, examStream: "medical" } } });
+    renderReport();
+    expect(await screen.findByRole("button", { name: "NEET (1)" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("groups Predicted AL with Mode AL, and Latest AL with questions to next AL, in the header", async () => {
+    mockFetch({
+      ok: true,
+      body: {
+        ...REPORT,
+        student: {
+          ...REPORT.student,
+          latestAl: { level: "M3", marks: 50, test: "FT B" },
+          toNext: { kind: "count", questions: 4, gap: 13, cutoff: 63, nextLevel: "M2", test: "FT B", marks: 50 },
+        },
+      },
+    });
+    renderReport();
+    await screen.findByText("Asha");
+    const placed = screen.getByText("Predicted AL").parentElement!;
+    expect(placed).toHaveTextContent(/^Predicted AL\s*M1\s*Mode AL\s*M2$/);
+    const latest = screen.getByText("Latest AL").parentElement!;
+    expect(latest).toHaveTextContent(/^Latest AL\s*M3\s*Questions to next AL\s*4 → M2$/);
+    expect(placed.className).not.toEqual(latest.className);
   });
 
   it("shows every test, and no chapters, for a student without chapter data", async () => {
@@ -234,63 +313,9 @@ describe("StudentReport", () => {
     renderReport();
     expect(await screen.findByText("No chapter data for this student yet.")).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Subject" })).not.toBeInTheDocument();
-    expect(section("Detailed full test scores · Other").getByText(/Old FT/)).toBeInTheDocument();
-    // One choice: no exam switch.
     expect(screen.queryByRole("group", { name: "Exam" })).not.toBeInTheDocument();
-  });
-
-  it("opens and closes a test's subjects from the keyboard", async () => {
-    mockFetch({ ok: true, body: REPORT });
-    renderReport();
-    await screen.findByText("Asha");
-    const history = section("Detailed full test scores · JEE Main");
-    const toggle = history.getByRole("button", { name: /FT B/ });
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    toggle.focus();
-    await userEvent.keyboard("{Enter}");
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(history.getByText("Maths")).toBeInTheDocument();
-    await userEvent.keyboard(" ");
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(history.queryByText("Maths")).not.toBeInTheDocument();
-  });
-
-  it("offers every exam the student has tests in, even with no chapter data for it", async () => {
-    mockFetch({
-      ok: true,
-      body: {
-        ...REPORT,
-        chapters: [REPORT.chapters[0]],
-        tests: [
-          test({ sessionId: "adv", name: "Adv FT", exam: "JEE Advanced" }),
-          test({ sessionId: "old", name: "Old FT", exam: null }),
-        ],
-      },
-    });
-    renderReport();
-    await screen.findByText("Asha");
-    expect(screen.getByRole("group", { name: "Exam" })).toBeInTheDocument();
-    expect(section("Detailed full test scores · JEE Main").getByText("No full tests yet.")).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("button", { name: "JEE Advanced" }));
-    expect(screen.getByText("No chapter data for this student yet.")).toBeInTheDocument();
-    expect(screen.queryByRole("group", { name: "Subject" })).not.toBeInTheDocument();
-    expect(section("Detailed full test scores · JEE Advanced").getByText(/Adv FT/)).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("button", { name: "Other" }));
-    expect(section("Detailed full test scores · Other").getByText(/Old FT/)).toBeInTheDocument();
-  });
-
-  it("offers the exams of a student's tests when there is no chapter data at all", async () => {
-    mockFetch({
-      ok: true,
-      body: { ...REPORT, chapters: [], tests: [test({ sessionId: "m", name: "Main FT" }), test({ sessionId: "o", name: "Old FT", exam: null })] },
-    });
-    renderReport();
-    await screen.findByText("No chapter data for this student yet.");
-    const exams = within(screen.getByRole("group", { name: "Exam" })).getAllByRole("button");
-    expect(exams.map((b) => b.textContent)).toEqual(["JEE Main", "Other"]);
-    expect(section("Detailed full test scores · JEE Main").getByText(/Main FT/)).toBeInTheDocument();
+    const row = section("Detailed full test scores").getByText("Old FT").closest("tr")!;
+    expect(row).toHaveTextContent("Other");
   });
 
   it("says so when there are no full tests", async () => {

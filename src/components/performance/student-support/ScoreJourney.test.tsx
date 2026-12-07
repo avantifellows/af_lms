@@ -138,11 +138,18 @@ describe("ScoreJourney", () => {
     const [jee] = screen.getAllByRole("table");
     const headers = within(jee).getAllByRole("columnheader").map((h) => h.textContent);
     expect(headers).toEqual([
-      "Student", "Gender", "Stream", "Category", "Predicted", "Mode AL", "AL status", "Latest AL",
+      "Student", "Gender", "Stream", "Category", "Predicted AL", "Mode AL", "AL status", "Latest AL",
       "Questions to next AL", "Mentor notes", "Score graph",
       // Every test, newest first; no toggle.
       "FT 120 AugRetest · not in AL", "Common FT5 Aug", "FT 11 Jul",
     ]);
+    // Predicted AL + Mode AL share one tint, Latest AL + Questions to next AL another.
+    const cls = (label: string) => within(jee).getByRole("columnheader", { name: new RegExp(`^${label}`) }).className;
+    expect(cls("Predicted AL")).toContain("bg-sky-50");
+    expect(cls("Mode AL")).toContain("bg-sky-50");
+    expect(cls("Latest AL")).toContain("bg-amber-50");
+    expect(cls("Questions to next AL")).toContain("bg-amber-50");
+    expect(cls("AL status")).not.toMatch(/bg-(sky|amber)-50/);
     expect(screen.queryByRole("checkbox", { name: "All tests" })).not.toBeInTheDocument();
 
     const asha = within(rowOf("Asha"));

@@ -278,6 +278,10 @@ export function passMark(exam: string, subject: string): number {
   return 35;
 }
 
+/** A chapter needs this many answers to be flagged or called on track;
+ *  below it the report lists it under "Too few questions". */
+export const MIN_CHAPTER_ANSWERS = 4;
+
 /**
  * C (concept gap) or S (skipping), only for a chapter with at least 4 answers
  * scoring below the pass mark: nothing attempted → S; accuracy under 60 → C;
@@ -287,7 +291,7 @@ export function chapterFlag(
   c: { n: number; attempt: number | null; accuracy: number | null; score: number | null },
   pass: number
 ): ChapterFlag | null {
-  if (c.n < 4 || c.score === null || c.score >= pass) return null;
+  if (c.n < MIN_CHAPTER_ANSWERS || c.score === null || c.score >= pass) return null;
   if (!c.attempt) return "S";
   if (c.accuracy !== null && c.accuracy < 60) return "C";
   if (c.attempt < 70) return "S";
