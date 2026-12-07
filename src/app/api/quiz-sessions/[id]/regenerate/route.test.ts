@@ -261,6 +261,38 @@ describe("POST /api/quiz-sessions/[id]/regenerate", () => {
       expect(body.meta_data.status).toBe("success");
     });
 
+    it("relabels the marking scheme from the rebuilt quiz", async () => {
+      const { POST } = await loadRouteModule();
+      mocks.mockGetServerSession.mockResolvedValue(ADMIN_SESSION);
+      mocks.mockQuery.mockResolvedValue([cmsSessionRow()]);
+      mocks.mockFetch.mockImplementation((input: unknown) => {
+        const url = String(input);
+        if (url === "http://quiz-backend.local/quiz/quiz-abc123") {
+          return Promise.resolve(
+            jsonResponse({
+              question_sets: [
+                { max_questions_allowed_to_attempt: 30, marking_scheme: { correct: 2.5, wrong: -0.83 } },
+              ],
+            })
+          );
+        }
+        if (url.includes("/quiz/")) {
+          return Promise.resolve(jsonResponse({ id: "quiz-abc123", warnings: [] }));
+        }
+        return Promise.resolve(jsonResponse({ id: 42 }));
+      });
+
+      const res = await POST(
+        new Request("http://localhost") as never,
+        routeParams({ id: "42" })
+      );
+
+      expect(res.status).toBe(200);
+      const auditCall = fetchCall("http://db-service.local/session/42");
+      const body = JSON.parse(String((auditCall?.[1] as RequestInit)?.body));
+      expect(body.meta_data.marking_scheme).toBe("2.5,-0.83");
+    });
+
     it("surfaces a 409 structure mismatch verbatim so the operator can act", async () => {
       const { POST } = await loadRouteModule();
       mocks.mockGetServerSession.mockResolvedValue(ADMIN_SESSION);

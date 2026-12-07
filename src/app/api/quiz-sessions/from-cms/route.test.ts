@@ -120,6 +120,45 @@ describe("POST /api/quiz-sessions/from-cms quiz language", () => {
     }
   });
 
+  it("labels the session with the marking scheme the quiz was built with", async () => {
+    const POST = await loadPost();
+    const defaultFetch = fetchMock.getMockImplementation() as (
+      input: RequestInfo | URL,
+      init?: RequestInit
+    ) => Promise<Response>;
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "http://quiz-backend.local/quiz/quiz-1") {
+        return json({
+          question_sets: [
+            { max_questions_allowed_to_attempt: 120, marking_scheme: { correct: 1, wrong: -0.25, skipped: 0 } },
+          ],
+        });
+      }
+      return defaultFetch(input, init);
+    });
+
+    expect((await post(POST, {})).status).toBe(200);
+    expect(bodyOf("db-service.local/session").meta_data.marking_scheme).toBe("1,-0.25");
+  });
+
+  it("falls back to the old label when the built quiz cannot be read back", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const POST = await loadPost();
+    const defaultFetch = fetchMock.getMockImplementation() as (
+      input: RequestInfo | URL,
+      init?: RequestInit
+    ) => Promise<Response>;
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "http://quiz-backend.local/quiz/quiz-1") {
+        return Promise.resolve(new Response("down", { status: 503 }));
+      }
+      return defaultFetch(input, init);
+    });
+
+    expect((await post(POST, {})).status).toBe(200);
+    expect(bodyOf("db-service.local/session").meta_data.marking_scheme).toBe("4,-1");
+  });
+
   it("stores the creator's retest answer on the session", async () => {
     const POST = await loadPost();
 

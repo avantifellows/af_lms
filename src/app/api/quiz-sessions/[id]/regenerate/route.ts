@@ -8,6 +8,7 @@ import {
 import { query } from "@/lib/db";
 import { publishMessage } from "@/lib/sns";
 import { CMS_SOURCE, getCmsTestId } from "@/lib/cms-tests";
+import { fetchQuizMarkingSchemeLabel } from "@/lib/quiz-marking-scheme";
 import {
   dbIstTimestampToUtcIso,
   istWallClockWindowEnd,
@@ -250,6 +251,9 @@ async function regenerateFromCms(
   // A corrected test may change its duration; keep the session's copy in step.
   const quizDuration = quizDurationSeconds(result);
   const warnings = result.warnings ?? [];
+  // A corrected test may also change its marks; relabel from the rebuilt quiz. Left as is
+  // if it cannot be read back.
+  const markingScheme = await fetchQuizMarkingSchemeLabel(QUIZ_BACKEND_URL, quizId);
 
   // Record who regenerated, for the same audit trail legacy kept in meta_data. Best-effort:
   // the quiz itself is already refreshed, so a failure here must not read as a failed
@@ -265,6 +269,7 @@ async function regenerateFromCms(
         ...metaData,
         status: "success",
         ...(quizDuration !== undefined ? { quiz_duration_seconds: quizDuration } : {}),
+        ...(markingScheme ? { marking_scheme: markingScheme } : {}),
         last_regenerated_by: actorEmail,
         last_regenerated_at: utcToISTDate(new Date().toISOString()),
       },

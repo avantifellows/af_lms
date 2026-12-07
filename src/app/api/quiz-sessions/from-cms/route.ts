@@ -6,6 +6,7 @@ import {
 } from "@/lib/quiz-session-access";
 import { istWallClockWindowEnd, utcToISTDate } from "@/lib/quiz-session-time";
 import { quizDurationSeconds } from "@/lib/quiz-duration";
+import { fetchQuizMarkingSchemeLabel } from "@/lib/quiz-marking-scheme";
 import { resolveGradeId } from "@/lib/curriculum-options";
 import {
   CMS_SOURCE,
@@ -308,6 +309,11 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Failed to reach quiz backend" }, { status: 502 });
   }
 
+  // Label the session with the marking scheme the quiz was actually built with (the CMS
+  // marks, which can be fractional, e.g. CLAT +1/-0.25). Only a label: scoring reads the
+  // quiz itself, so if the read-back fails keep the old default rather than fail the session.
+  const markingScheme = (await fetchQuizMarkingSchemeLabel(QUIZ_BACKEND_URL, quizId)) ?? "4,-1";
+
   // 2. Materialize the session row. platform_id/session_id are known up front (unlike the
   // legacy flow, which left them blank for the Lambda to patch), so the session is complete
   // on create and needs no follow-up.
@@ -383,7 +389,7 @@ export async function POST(request: NextRequest) {
       test_type: "assessment",
       is_retest: body.isRetest,
       gurukul_format_type: gurukulFormatType,
-      marking_scheme: "4,-1",
+      marking_scheme: markingScheme,
       // Intentionally null for CMS sessions: optional-attempt limits are encoded
       // structurally in the quiz doc itself (the quiz-backend CMS mapper sets per-
       // question-set attempt limits from section.optional.mandatory_count), so the

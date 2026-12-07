@@ -21,7 +21,7 @@ edges:
     condition: when tracing the request flow across af_lms / quiz-backend / db-service
   - target: patterns/db-service-write.md
     condition: when adding a session or occurrence write
-last_updated: 2026-11-20
+last_updated: 2026-12-07
 ---
 
 # CMS-sourced quiz sessions
@@ -138,6 +138,17 @@ Two consequences to respect:
 - **No re-scoring.** Attempts keep their original scores against the *old* answer key; scoring
   happens only at attempt time. The UI confirms this explicitly before proceeding. Re-scoring is
   unbuilt (Stream 3).
+
+## `meta_data.marking_scheme` is read back from the built quiz
+
+For CMS sessions the marks come from the CMS test (`pos_marks` / `neg_marks`, fractional allowed
+since nex-gen-cms#234), cascaded by quiz-backend's `/quiz/from-cms`. The scorer reads the quiz,
+never this label. The label is still read by people and by BQ `dim_session.session_marking_scheme`,
+so it must not lie. It used to be a hardcoded `"4,-1"`, the same misleading label that made the
+CLAT +1/-0.25 mix-up hard to spot. Create and regenerate now `GET /quiz/{id}` after the build and
+write the scheme from the quiz's question sets (`src/lib/quiz-marking-scheme.ts`). When sets
+differ, the label is the scheme covering the most attemptable questions. If the read-back fails,
+create keeps `"4,-1"` and regenerate leaves the label alone. A label never fails a session.
 
 ## Audit fields
 
