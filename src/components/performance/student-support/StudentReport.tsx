@@ -85,22 +85,29 @@ function FocusCards({ subject }: { subject: SubjectChapters }) {
   );
 }
 
-// One grid for the map's header, chapters and topics, so the priority, score
-// and flag columns line up (prototype layout); rows wrap below md.
+// One grid for the map's header, chapters and topics, so the priority, score,
+// answers and flag columns line up; rows wrap below md.
 const MAP_ROW =
-  "flex flex-wrap items-center gap-x-3 gap-y-1 md:grid md:grid-cols-[4.5rem_minmax(0,1fr)_5.5rem_11rem_10rem]";
+  "flex flex-wrap items-center gap-x-3 gap-y-1 px-3 md:grid md:grid-cols-[minmax(0,1fr)_6rem_10rem_5rem_11rem]";
+
+// Each group's band inside the table: tint and dot.
+const GROUP_STYLE: Record<string, { band: string; dot: string }> = {
+  "Needs work": { band: "bg-danger-bg text-danger", dot: "bg-danger" },
+  "On track": { band: "bg-success-bg text-success", dot: "bg-success" },
+};
+const MUTED_GROUP = { band: "bg-bg-card-alt text-text-muted", dot: "bg-text-muted" };
 
 function TopicLine({ t, pass }: { t: TopicRow; pass: number }) {
   return (
-    <div className={`${MAP_ROW} border-t border-dashed border-border py-1.5 text-xs`}>
-      <span className="min-w-[12rem] flex-1 md:col-start-2 md:col-end-4">{t.name}</span>
-      <ScoreBar value={t.score} pass={pass} />
-      <span><FlagChip flag={t.flag} /></span>
+    <div className={`${MAP_ROW} py-1 text-xs`}>
+      <span className="min-w-[12rem] flex-1 border-l-2 border-border pl-3 md:col-start-1 md:col-end-3 md:ml-5">{t.name}</span>
+      <span className="md:col-start-3"><ScoreBar value={t.score} pass={pass} /></span>
+      <span className="md:col-start-5"><FlagChip flag={t.flag} /></span>
     </div>
   );
 }
 
-/** Flagged topics first; topics on track behind a toggle, as in the prototype. */
+/** Flagged topics first; topics on track behind a toggle. */
 function ChapterTopics({ c, pass }: { c: ChapterRow; pass: number }) {
   const [showOk, setShowOk] = useState(false);
   const flagged = c.topics.filter((t) => t.flag);
@@ -109,7 +116,7 @@ function ChapterTopics({ c, pass }: { c: ChapterRow; pass: number }) {
     <div className="pb-2">
       {(showOk ? c.topics : flagged).map((t) => <TopicLine key={t.code} t={t} pass={pass} />)}
       {onTrack.length > 0 && (
-        <button type="button" onClick={() => setShowOk(!showOk)} className="mt-1 text-xs text-accent hover:underline md:ml-[5.25rem]">
+        <button type="button" onClick={() => setShowOk(!showOk)} className="mt-1 ml-3 text-xs text-accent hover:underline md:ml-11">
           {showOk ? "Hide" : "Show"} {onTrack.length} topic{onTrack.length === 1 ? "" : "s"} on track
         </button>
       )}
@@ -119,19 +126,23 @@ function ChapterTopics({ c, pass }: { c: ChapterRow; pass: number }) {
 
 function ChapterLine({ c, pass }: { c: ChapterRow; pass: number }) {
   return (
-    <details className="group border-t border-border first:border-t-0">
-      <summary className={`${MAP_ROW} cursor-pointer list-none py-2 text-sm`}>
-        <span className="w-16 text-xs text-text-muted tabular-nums md:w-auto">
-          <span className="mr-1 inline-block transition-transform group-open:rotate-90">▸</span>
-          {c.code ?? ""}
+    <details className="group border-t border-border">
+      <summary className={`${MAP_ROW} cursor-pointer list-none py-2 text-sm hover:bg-bg-card-alt`}>
+        <span className="flex min-w-[12rem] flex-1 items-baseline gap-2">
+          <span className="inline-block w-3 text-xs text-text-muted transition-transform group-open:rotate-90">▸</span>
+          <span className="font-medium">{c.name}</span>
+          {c.code && <span className="text-[11px] text-text-muted tabular-nums">{c.code}</span>}
         </span>
-        <span className="min-w-[12rem] flex-1">{c.name}</span>
         <span><PriorityBadge priority={c.priority} /></span>
         <ScoreBar value={c.score} pass={pass} />
+        <span className="text-xs tabular-nums text-text-muted">
+          {c.n}
+          <span className="md:hidden"> answers</span>
+        </span>
         <span><FlagChip flag={c.flag} /></span>
       </summary>
-      <div className="pb-1 text-xs text-text-muted tabular-nums md:pl-[5.25rem]">
-        {c.n} answers · attempt {c.attempt ?? "—"}% · accuracy {c.accuracy ?? "—"}% · {c.tests} tests
+      <div className="px-3 pb-1 text-xs text-text-muted tabular-nums md:pl-11">
+        attempt {c.attempt ?? "—"}% · accuracy {c.accuracy ?? "—"}% · {c.tests} tests
         {c.pyq.length > 0 && <span className="ml-3"><PyqLinks links={c.pyq} /></span>}
       </div>
       <ChapterTopics c={c} pass={pass} />
@@ -139,16 +150,29 @@ function ChapterLine({ c, pass }: { c: ChapterRow; pass: number }) {
   );
 }
 
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex flex-col">
+      <span className="text-[11px] uppercase tracking-wide text-text-muted">{label}</span>
+      <span className="text-base font-bold tabular-nums">{value}</span>
+    </div>
+  );
+}
+
+const pct = (v: number | null) => (v === null ? "—" : `${v}%`);
+
 function ChapterMap({ subject }: { subject: SubjectChapters }) {
   const [sort, setSort] = useState<ChapterSort>("priority");
   const groups = chapterGroups(sortChapters(subject.chapters, sort));
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
-        <span className="text-text-muted tabular-nums">
-          {subject.answers} answers · attempt {subject.attempt ?? "—"}% · accuracy {subject.accuracy ?? "—"}% · pass mark{" "}
-          {subject.passMark}%
-        </span>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="flex flex-wrap gap-x-6 gap-y-2">
+          <Stat label="Answers" value={String(subject.answers)} />
+          <Stat label="Attempt" value={pct(subject.attempt)} />
+          <Stat label="Accuracy" value={pct(subject.accuracy)} />
+          <Stat label="Pass mark" value={`${subject.passMark}%`} />
+        </div>
         <SegmentedControl<ChapterSort>
           label="Sort"
           options={[
@@ -160,24 +184,30 @@ function ChapterMap({ subject }: { subject: SubjectChapters }) {
           onChange={setSort}
         />
       </div>
-      <p className="text-[11px] text-text-muted">Topic-level mapping may have incomplete information.</p>
-      <div className={`${MAP_ROW} hidden border-b border-border pb-1 text-[11px] font-bold uppercase tracking-wide text-text-muted md:grid`}>
-        <span />
-        <span>Chapter</span>
-        <span>Priority</span>
-        <span>Score</span>
-        <span>Flags</span>
+      <div className="overflow-hidden rounded-lg border border-border">
+        <div className={`${MAP_ROW} hidden bg-bg-card-alt py-2 text-[11px] font-bold uppercase tracking-wide text-text-muted md:grid`}>
+          <span className="pl-5">Chapter</span>
+          <span>Priority</span>
+          <span>Score</span>
+          <span>Answers</span>
+          <span>Flag</span>
+        </div>
+        {groups
+          .filter(({ list }, i) => list.length > 0 || i < 2)
+          .map(({ title, list }) => {
+            const style = GROUP_STYLE[title] ?? MUTED_GROUP;
+            return (
+              <div key={title}>
+                <h5 className={`flex items-center gap-2 border-t border-border px-3 py-1.5 text-xs font-bold uppercase tracking-wide ${style.band}`}>
+                  <span aria-hidden className={`h-2 w-2 rounded-full ${style.dot}`} />
+                  {`${title} · ${list.length}`}
+                </h5>
+                {list.map((c) => <ChapterLine key={c.key} c={c} pass={subject.passMark} />)}
+              </div>
+            );
+          })}
       </div>
-      {groups
-        .filter(({ list }, i) => list.length > 0 || i < 2)
-        .map(({ title, list }) => (
-          <div key={title}>
-            <h5 className="mb-1 text-xs font-bold uppercase tracking-wide text-text-muted">
-              {title} · {list.length}
-            </h5>
-            {list.map((c) => <ChapterLine key={c.key} c={c} pass={subject.passMark} />)}
-          </div>
-        ))}
+      <p className="text-[11px] text-text-muted">Topic-level mapping may have incomplete information.</p>
     </div>
   );
 }

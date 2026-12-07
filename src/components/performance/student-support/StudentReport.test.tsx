@@ -186,12 +186,14 @@ describe("StudentReport", () => {
     renderReport();
     await screen.findByText("Asha");
     const map = section("Detailed chapter competency map");
-    expect(map.getByText("24 answers · attempt 75% · accuracy —% · pass mark 35%")).toBeInTheDocument();
+    const stat = (label: string) => map.getAllByText(label)[0].nextElementSibling?.textContent;
+    expect([stat("Attempt"), stat("Accuracy"), stat("Pass mark")]).toEqual(["75%", "—", "35%"]);
+    expect(map.getByText("24")).toBeInTheDocument();
     expect(map.getByText("Needs work · 2")).toBeInTheDocument();
     expect(map.getByText("On track · 1")).toBeInTheDocument();
     // Priority, then weakest.
     expect(mapChapters()).toEqual(["Waves", "Electrostatics", "Optics"]);
-    expect(map.getByText(/8 answers · attempt —% · accuracy 50% · 2 tests/)).toBeInTheDocument();
+    expect(map.getByText(/attempt —% · accuracy 50% · 2 tests/)).toBeInTheDocument();
     expect(map.getByRole("link", { name: "PYQ" })).toHaveAttribute("href", "https://pyq/3");
 
     await userEvent.click(map.getByRole("button", { name: "Chapter order" }));

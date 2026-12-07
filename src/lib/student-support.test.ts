@@ -199,6 +199,30 @@ describe("getScoreJourney", () => {
     expect(byUid["104"]).toMatchObject(engineering);
   });
 
+  it("drops a paper of the other stream from the columns and the student's scores", async () => {
+    warehouse({ students: [{ ...ASHA, uid: "103", stream: "PCB" }, { ...ASHA, uid: "105", stream: "PCB" }], cutoffs: CUTOFFS });
+    cumulative.mockResolvedValue({
+      tests: [
+        { session_id: "pcm", test_name: "AIET PCM", start_date: "2026-07-01", stream: "engineering", course: "JEE Mains" },
+        { session_id: "neet", test_name: "NEET FT", start_date: "2026-07-02", stream: "medical", course: "NEET" },
+      ],
+      students: [
+        {
+          student_id: "103",
+          stream: null,
+          progression: [
+            { session_id: "pcm", academic_level: "Not Qualified", marks_scored: 0, max_marks_possible: 300 },
+            { session_id: "neet", academic_level: "B1", marks_scored: 600, max_marks_possible: 720 },
+          ],
+        },
+        { student_id: "105", stream: null, progression: [{ session_id: "neet", academic_level: "B2", marks_scored: 400, max_marks_possible: 720 }] },
+      ],
+    });
+    const data = await mod.getScoreJourney("70705", 12, "JNV CoE", "medical");
+    expect(data.tests.map((t) => t.sessionId)).toEqual(["neet"]);
+    expect(Object.keys(data.students.find((s) => s.uid === "103")!.results)).toEqual(["neet"]);
+  });
+
   it("orders tests on the same day by session id, whatever order the warehouse returns", async () => {
     const day = "2026-07-01";
     cumulative.mockResolvedValue({

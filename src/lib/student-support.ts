@@ -365,14 +365,20 @@ async function loadScoreJourney(
     getProgressions(udise, grade, program, stream, testGrade),
     getCutoffs(),
   ]);
-  return {
-    tests: progressions.tests,
-    students: students.map((s) => {
-      const p = progressions.byStudent.get(s.uid);
-      const sittings = journeySittings(p?.sittings ?? [], studentExamStream(s.stream));
-      return { ...journeyRow(s, sittings, cutoffs), results: p?.results ?? {} };
-    }),
-  };
+  // A student's scores are only from tests of their own exam stream, as their
+  // levels are; a test nobody sat in their stream (a PCM paper a medical
+  // student took) gets no column.
+  const rows = students.map((s) => {
+    const p = progressions.byStudent.get(s.uid);
+    const stream = studentExamStream(s.stream);
+    const own = new Set(
+      (p?.sittings ?? []).filter((t) => testInStream(t.testStream, stream)).map((t) => t.sessionId)
+    );
+    const results = Object.fromEntries(Object.entries(p?.results ?? {}).filter(([id]) => own.has(id)));
+    return { ...journeyRow(s, journeySittings(p?.sittings ?? [], stream), cutoffs), results };
+  });
+  const shown = new Set(rows.flatMap((r) => Object.keys(r.results)));
+  return { tests: progressions.tests.filter((t) => shown.has(t.sessionId)), students: rows };
 }
 
 interface ChapterRaw {
