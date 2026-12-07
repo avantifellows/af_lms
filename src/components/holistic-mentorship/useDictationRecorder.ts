@@ -150,23 +150,20 @@ function replyText({ status, body }: DictationReply): string | null {
   return ok && typeof body.text === "string" ? body.text : null;
 }
 
-function positivePhaseId(value: unknown): number | null {
+export function positivePhaseId(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : null;
 }
 
-// The Mentor write check refused the clip because the Phase closed (#536) or
-// was replaced (#614) after the form loaded: the form, not the recorder,
-// decides what happens next.
-function phaseRefusalReply({ status, body }: DictationReply):
-  | { kind: "closed" }
-  | { kind: "replaced"; currentPhaseId: number | null }
-  | null {
-  if (status !== 422) return null;
-  if (body?.error === HOLISTIC_PHASE_CLOSED_ERROR) return { kind: "closed" };
-  if (body?.error === HOLISTIC_PHASE_REPLACED_ERROR) {
-    return { kind: "replaced", currentPhaseId: positivePhaseId(body.currentPhaseId) };
-  }
-  return null;
+// The Mentor write check refused the clip because the Phase closed after the
+// form loaded (#536): the form, not the recorder, decides what happens next.
+function phaseClosedReply({ status, body }: DictationReply) {
+  return status === 422 && body?.error === HOLISTIC_PHASE_CLOSED_ERROR;
+}
+
+// The Mentor write check refused the clip because the Phase was replaced (#614).
+function phaseReplacedReply({ status, body }: DictationReply): { currentPhaseId: number | null } | null {
+  if (status !== 422 || body?.error !== HOLISTIC_PHASE_REPLACED_ERROR) return null;
+  return { currentPhaseId: positivePhaseId(body.currentPhaseId) };
 }
 
 function heardNothing({ status, body }: DictationReply) {
@@ -366,17 +363,17 @@ export function useDictationRecorder(options: {
     live.upload = null;
     const reported = remainingAfter(reply);
     if (reported !== null) optionsRef.current.onRemainingSeconds(reported);
-    const refusal = phaseRefusalReply(reply);
-    if (refusal) {
+    const replaced = phaseReplacedReply(reply);
+    if (replaced) {
       setState({ kind: "idle" });
-      if (refusal.kind === "closed") optionsRef.current.onPhaseClosed?.();
-      else optionsRef.current.onPhaseReplaced?.(refusal.currentPhaseId);
+      optionsRef.current.onPhaseReplaced?.(replaced.currentPhaseId);
       return;
     }
     const remaining = reported ?? optionsRef.current.remainingSeconds;
     setState(stateAfterReply(reply, {
       target, clip, stop, limitReached: remaining <= 0, onText: optionsRef.current.onText,
     }));
+    if (phaseClosedReply(reply)) optionsRef.current.onPhaseClosed?.();
   }, []);
 
   const retry = useCallback(() => {

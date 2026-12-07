@@ -2110,9 +2110,17 @@ describe("StudentPhaseWorkspace", () => {
 
       await act(async () => vi.advanceTimersByTimeAsync(5_000));
       expect(fetchMock).toHaveBeenCalledTimes(1);
+      // Tab close / reload still warns while unaccepted text is on screen (m1),
+      // while clicking the notice link or an in-app Phase tab is never blocked.
       const leaving = new Event("beforeunload", { cancelable: true });
       window.dispatchEvent(leaving);
-      expect(leaving.defaultPrevented).toBe(false);
+      expect(leaving.defaultPrevented).toBe(true);
+      const confirmSpy = vi.spyOn(window, "confirm");
+      const link = within(alert).getByRole("link", { name: "open the current Phase" });
+      const linkClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+      link.dispatchEvent(linkClick);
+      expect(linkClick.defaultPrevented).toBe(false);
+      expect(confirmSpy).not.toHaveBeenCalled();
     });
 
     it("links to backHref when currentPhaseId is null on a replaced refusal", async () => {
@@ -2252,6 +2260,286 @@ describe("StudentPhaseWorkspace", () => {
         "/school/SCH001?tab=holistic_mentorship"
       );
       expect(mockRefresh).not.toHaveBeenCalled();
+      const leaving = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(leaving);
+      expect(leaving.defaultPrevented).toBe(true);
+    });
+
+    it("clears the frozen state when navigating to the replacement Phase in the same workspace (m3)", async () => {
+      vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => replacedRefusal(88)));
+      const view = render(<StudentPhaseWorkspace schoolCode="SCH001" academicYear="2026-2027"
+        backHref="/school/SCH001?tab=holistic_mentorship" detail={teacherDetail()} />);
+      vi.useFakeTimers();
+
+      fireEvent.change(screen.getByRole("textbox", { name: "What helped?" }), {
+        target: { value: "Typed on old Phase" },
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(750));
+      expect(screen.getByRole("alert")).toHaveTextContent(REPLACED_ALERT);
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+
+      const nextDetail = teacherDetail();
+      Object.assign(nextDetail.phases[0], { phaseId: 88, title: "New Belonging" });
+      Object.assign(nextDetail.selectedPhase, { phaseId: 88, title: "New Belonging", revision: 1 });
+      view.rerender(<StudentPhaseWorkspace schoolCode="SCH001" academicYear="2026-2027"
+        backHref="/school/SCH001?tab=holistic_mentorship" detail={nextDetail} />);
+
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(screen.getByRole("textbox", { name: "What helped?" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: /Submit Notes/ })).toBeEnabled();
+    });
+
+    describe("in-flight request races after a replaced freeze (M1)", () => {
+      type Deferred = { resolve: (r: Response) => void; reject: (e: Error) => void; promise: Promise<Response> };
+      function deferred(): Deferred {
+        let resolve!: (r: Response) => void;
+        let reject!: (e: Error) => void;
+        const promise = new Promise<Response>((res, rej) => { resolve = res; reject = rej; });
+        return { resolve, reject, promise };
+      }
+
+      function setupConcurrentFetch() {
+        const notesPending: Deferred[] = [];
+        const followUpPending: Deferred[] = [];
+        const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+          if (url.includes("/follow-up-notes")) {
+            const d = deferred();
+            followUpPending.push(d);
+            return d.promise;
+          }
+          if (init?.method === "PATCH") {
+            const d = deferred();
+            notesPending.push(d);
+            return d.promise;
+          }
+          return Promise.resolve(new Response("{}", { status: 404 }));
+        });
+        vi.stubGlobal("fetch", fetchMock);
+        return { notesPending, followUpPending, fetchMock };
+      }
+
+      function startEditAndFollowUp(detailOverrides?: Partial<OpenPhase>) {
+        vi.spyOn(window, "confirm").mockReturnValue(true);
+        const detail = completedTeacherDetail();
+        Object.assign((detail.selectedPhase as OpenPhase).notes!, { challengeCategories: categories });
+        if (detailOverrides) Object.assign(detail.selectedPhase, detailOverrides);
+        render(<StudentPhaseWorkspace schoolCode="SCH001" academicYear="2026-2027"
+          backHref="/school/SCH001?tab=holistic_mentorship" detail={detail} />);
+        fireEvent.click(screen.getByRole("button", { name: /Edit Notes/ }));
+        fireEvent.change(screen.getByRole("textbox", { name: "What helped?" }), {
+          target: { value: "Edited text to keep" },
+        });
+        fireEvent.click(screen.getByRole("button", { name: /Save Changes/ }));
+
+        fireEvent.click(within(followUpSection()).getByRole("button", { name: "Add notes" }));
+        const dialog = screen.getByRole("dialog", { name: "Add follow-up notes" });
+        fireEvent.change(within(dialog).getByRole("textbox", { name: "What solutions did you suggest?" }), {
+          target: { value: "Follow-up text to keep" },
+        });
+        fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+        return dialog;
+      }
+
+      async function startSubmitAndFollowUp() {
+        vi.spyOn(window, "confirm").mockReturnValue(true);
+        const detail = teacherDetail({ ...submittedNotes, state: "draft", firstSubmittedAt: null });
+        Object.assign(detail.selectedPhase, { progress: "completed" });
+        render(<StudentPhaseWorkspace schoolCode="SCH001" academicYear="2026-2027"
+          backHref="/school/SCH001?tab=holistic_mentorship" detail={detail} />);
+        await act(async () => {
+          fireEvent.click(screen.getByRole("button", { name: /Submit Notes/ }));
+        });
+
+        fireEvent.click(within(followUpSection()).getByRole("button", { name: "Add notes" }));
+        const dialog = screen.getByRole("dialog", { name: "Add follow-up notes" });
+        fireEvent.change(within(dialog).getByRole("textbox", { name: "What solutions did you suggest?" }), {
+          target: { value: "Follow-up text to keep" },
+        });
+        fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+        return dialog;
+      }
+
+      it("does not refresh or clear the Follow-up modal when Follow-up 201 arrives after replaced freeze", async () => {
+        const { notesPending, followUpPending } = setupConcurrentFetch();
+        const dialog = startEditAndFollowUp();
+        expect(notesPending).toHaveLength(1);
+        expect(followUpPending).toHaveLength(1);
+
+        await act(async () => { notesPending[0].resolve(replacedRefusal(88)); });
+        expect(screen.getAllByRole("alert")).toHaveLength(1);
+        expect(within(dialog).getByRole("alert")).toHaveTextContent(REPLACED_ALERT);
+        expect(mockRefresh).not.toHaveBeenCalled();
+
+        await act(async () => {
+          followUpPending[0].resolve(new Response(JSON.stringify({ id: 509 }), { status: 201 }));
+        });
+        expect(mockRefresh).not.toHaveBeenCalled();
+        expect(screen.getByRole("dialog")).toBeInTheDocument();
+        expect(within(dialog).getByRole("textbox", { name: "What solutions did you suggest?" }))
+          .toHaveValue("Follow-up text to keep");
+        expect(screen.getByText("Edited text to keep")).toBeInTheDocument();
+        expect(dialog).not.toHaveTextContent(/Could not save/i);
+      });
+
+      it("keeps Notes text and does not refresh a second time when Follow-up 201 arrives before replaced refusal", async () => {
+        const { notesPending, followUpPending } = setupConcurrentFetch();
+        startEditAndFollowUp();
+
+        await act(async () => {
+          followUpPending[0].resolve(new Response(JSON.stringify({ id: 509 }), { status: 201 }));
+        });
+        expect(mockRefresh).toHaveBeenCalledTimes(1);
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+        await act(async () => { notesPending[0].resolve(replacedRefusal(88)); });
+        expect(mockRefresh).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole("alert")).toHaveTextContent(REPLACED_ALERT);
+        expect(screen.getByText("Edited text to keep")).toBeInTheDocument();
+        expect(within(followUpSection()).getByRole("button", { name: "Add notes" })).toBeDisabled();
+      });
+
+      it("keeps maybe-saved warning without refreshing when Follow-up 5xx/no-response arrives after replaced freeze", async () => {
+        const { notesPending, followUpPending } = setupConcurrentFetch();
+        const dialog = startEditAndFollowUp();
+
+        await act(async () => { notesPending[0].resolve(replacedRefusal(88)); });
+        expect(mockRefresh).not.toHaveBeenCalled();
+
+        await act(async () => { followUpPending[0].reject(new TypeError("Failed to fetch")); });
+        expect(mockRefresh).not.toHaveBeenCalled();
+        expect(within(dialog).getByText(
+          "This note may have saved. Check the Follow-up Notes list before trying again."
+        )).toBeInTheDocument();
+        expect(within(dialog).getByRole("alert")).toHaveTextContent(REPLACED_ALERT);
+        expect(screen.getAllByRole("alert")).toHaveLength(1);
+        expect(within(dialog).getByRole("textbox", { name: "What solutions did you suggest?" }))
+          .toHaveValue("Follow-up text to keep");
+        expect(screen.getByText("Edited text to keep")).toBeInTheDocument();
+      });
+
+      it("preserves maybe-saved warning without extra refresh when Follow-up 5xx arrives before replaced refusal", async () => {
+        const { notesPending, followUpPending } = setupConcurrentFetch();
+        const dialog = startEditAndFollowUp();
+
+        await act(async () => {
+          followUpPending[0].resolve(new Response("Bad gateway", { status: 502 }));
+        });
+        expect(mockRefresh).toHaveBeenCalledTimes(1);
+        expect(within(dialog).getByText(
+          "This note may have saved. Check the Follow-up Notes list before trying again."
+        )).toBeInTheDocument();
+
+        await act(async () => { notesPending[0].resolve(replacedRefusal(88)); });
+        expect(mockRefresh).toHaveBeenCalledTimes(1);
+        expect(within(dialog).getByText(
+          "This note may have saved. Check the Follow-up Notes list before trying again."
+        )).toBeInTheDocument();
+        expect(within(dialog).getByRole("alert")).toHaveTextContent(REPLACED_ALERT);
+        expect(screen.getAllByRole("alert")).toHaveLength(1);
+        expect(screen.getByText("Edited text to keep")).toBeInTheDocument();
+      });
+
+      it("does not refresh when Notes Submit 200 arrives after replaced freeze", async () => {
+        const { notesPending, followUpPending } = setupConcurrentFetch();
+        const dialog = await startSubmitAndFollowUp();
+        expect(notesPending).toHaveLength(1);
+        expect(followUpPending).toHaveLength(1);
+
+        await act(async () => { followUpPending[0].resolve(replacedRefusal(88)); });
+        expect(mockRefresh).not.toHaveBeenCalled();
+
+        await act(async () => {
+          notesPending[0].resolve(new Response(JSON.stringify({ revision: 3 }), { status: 200 }));
+        });
+        expect(mockRefresh).not.toHaveBeenCalled();
+        expect(screen.getByText("A weekly plan")).toBeInTheDocument();
+        expect(within(dialog).getByRole("textbox", { name: "What solutions did you suggest?" }))
+          .toHaveValue("Follow-up text to keep");
+        expect(screen.queryByText(/Could not submit/i)).not.toBeInTheDocument();
+      });
+
+      it("freezes Follow-up without extra refresh when Notes Submit 200 arrives before replaced refusal", async () => {
+        const { notesPending, followUpPending } = setupConcurrentFetch();
+        const dialog = await startSubmitAndFollowUp();
+
+        await act(async () => {
+          notesPending[0].resolve(new Response(JSON.stringify({ revision: 3 }), { status: 200 }));
+        });
+        expect(mockRefresh).toHaveBeenCalledTimes(1);
+
+        await act(async () => { followUpPending[0].resolve(replacedRefusal(88)); });
+        expect(mockRefresh).toHaveBeenCalledTimes(1);
+        expect(within(dialog).getByRole("alert")).toHaveTextContent(REPLACED_ALERT);
+        expect(within(dialog).getByRole("textbox", { name: "What solutions did you suggest?" }))
+          .toHaveValue("Follow-up text to keep");
+        expect(screen.queryByRole("button", { name: /Edit Notes/ })).not.toBeInTheDocument();
+        expect(within(followUpSection()).getByRole("button", { name: "Add notes" })).toBeDisabled();
+      });
+
+      it("does not refresh when Edit-notes 200 arrives after replaced freeze", async () => {
+        const { notesPending, followUpPending } = setupConcurrentFetch();
+        const dialog = startEditAndFollowUp();
+
+        await act(async () => { followUpPending[0].resolve(replacedRefusal(88)); });
+        expect(mockRefresh).not.toHaveBeenCalled();
+
+        await act(async () => {
+          notesPending[0].resolve(new Response(JSON.stringify({ revision: 3 }), { status: 200 }));
+        });
+        expect(mockRefresh).not.toHaveBeenCalled();
+        expect(screen.getByText("Edited text to keep")).toBeInTheDocument();
+        expect(within(dialog).getByRole("textbox", { name: "What solutions did you suggest?" }))
+          .toHaveValue("Follow-up text to keep");
+        expect(screen.queryByText(/Could not save Notes/i)).not.toBeInTheDocument();
+      });
+
+      it("freezes Follow-up without extra refresh when Edit-notes 200 arrives before replaced refusal", async () => {
+        const { notesPending, followUpPending } = setupConcurrentFetch();
+        const dialog = startEditAndFollowUp();
+
+        await act(async () => {
+          notesPending[0].resolve(new Response(JSON.stringify({ revision: 3 }), { status: 200 }));
+        });
+        expect(mockRefresh).toHaveBeenCalledTimes(1);
+
+        await act(async () => { followUpPending[0].resolve(replacedRefusal(88)); });
+        expect(mockRefresh).toHaveBeenCalledTimes(1);
+        expect(within(dialog).getByRole("alert")).toHaveTextContent(REPLACED_ALERT);
+        expect(within(dialog).getByRole("textbox", { name: "What solutions did you suggest?" }))
+          .toHaveValue("Follow-up text to keep");
+        expect(screen.queryByRole("button", { name: /Edit Notes/ })).not.toBeInTheDocument();
+        expect(within(followUpSection()).getByRole("button", { name: "Add notes" })).toBeDisabled();
+      });
+
+      it("ignores a late closed refusal in Follow-up or Notes after a replaced freeze without refreshing", async () => {
+        const { notesPending, followUpPending } = setupConcurrentFetch();
+        const dialog = startEditAndFollowUp();
+
+        await act(async () => { notesPending[0].resolve(replacedRefusal(88)); });
+        expect(mockRefresh).not.toHaveBeenCalled();
+
+        await act(async () => {
+          followUpPending[0].resolve(new Response(JSON.stringify({ error: HOLISTIC_PHASE_CLOSED_ERROR }), { status: 422 }));
+        });
+        expect(mockRefresh).not.toHaveBeenCalled();
+        expect(within(dialog).getByRole("alert")).toHaveTextContent(REPLACED_ALERT);
+        expect(dialog).not.toHaveTextContent(/This Phase was closed while you were writing/);
+      });
+
+      it("ignores a late closed refusal in Notes after a Follow-up replaced freeze without refreshing", async () => {
+        const { notesPending, followUpPending } = setupConcurrentFetch();
+        const dialog = startEditAndFollowUp();
+
+        await act(async () => { followUpPending[0].resolve(replacedRefusal(88)); });
+        expect(mockRefresh).not.toHaveBeenCalled();
+
+        await act(async () => {
+          notesPending[0].resolve(new Response(JSON.stringify({ error: HOLISTIC_PHASE_CLOSED_ERROR }), { status: 422 }));
+        });
+        expect(mockRefresh).not.toHaveBeenCalled();
+        expect(within(dialog).getByRole("alert")).toHaveTextContent(REPLACED_ALERT);
+        expect(screen.queryByText(/This Phase was closed while you were writing/)).not.toBeInTheDocument();
+      });
     });
 
     describe("Archived Phases for non-Teacher viewers", () => {
@@ -2358,6 +2646,21 @@ describe("StudentPhaseWorkspace", () => {
         expect(screen.queryByRole("button", { name: "Request Profile regeneration" })).not.toBeInTheDocument();
       });
 
+      it("hides the Regenerate control on an Archived Phase even when the server omits canRegenerateProfile (m2)", () => {
+        render(<StudentPhaseWorkspace schoolCode="SCH001" academicYear="2026-2027"
+          canRegenerateProfile={true}
+          detail={archivedAdminDetail({
+            context: {
+              label: "Student Profile",
+              items: [{ label: "Journey", content: "Thoughtful learner" }],
+            },
+          })} />);
+
+        expect(screen.getByText("Archived Phase - Student Profile context")).toBeInTheDocument();
+        expect(screen.getByText("Thoughtful learner")).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Request Profile regeneration" })).not.toBeInTheDocument();
+      });
+
       it("renders duplicate-title Archived and replacement tabs without React key collisions", () => {
         const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
         const detail = archivedAdminDetail();
@@ -2411,6 +2714,18 @@ describe("StudentPhaseWorkspace", () => {
         expect(screen.getAllByRole("tab")).toHaveLength(1);
         expect(screen.queryByRole("tab", { name: /archived/i })).not.toBeInTheDocument();
         expect(screen.getByRole("tab", { name: "Phase 1 - Belonging - Open" })).toBeInTheDocument();
+      });
+
+      it("never renders an Archived tab or selected Archived panel for a read-only Teacher (m4)", () => {
+        render(<StudentPhaseWorkspace schoolCode="SCH001" academicYear="2026-2027"
+          viewerRole="teacher" detail={archivedAdminDetail()} />);
+
+        expect(screen.getAllByRole("tab")).toHaveLength(1);
+        expect(screen.queryByRole("tab", { name: /archived/i })).not.toBeInTheDocument();
+        expect(screen.getByRole("tab", { name: "Phase 5 - Mental Wellbeing - Open" })).toBeInTheDocument();
+        expect(screen.queryByRole("tabpanel")).not.toBeInTheDocument();
+        expect(screen.queryByText("Check in gently.")).not.toBeInTheDocument();
+        expect(screen.queryByText("Steady progress")).not.toBeInTheDocument();
       });
     });
   });
