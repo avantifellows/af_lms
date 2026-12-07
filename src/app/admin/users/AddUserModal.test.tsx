@@ -496,7 +496,7 @@ describe("AddUserModal — role descriptions", () => {
     await user.selectOptions(roleSelect, "program_manager");
 
     expect(screen.getByText(
-      "Program Managers can conduct school visits, view all visits and the Visit Summary for centres where they hold a PM/SPM/PH seat, view assigned schools, monitor scoped Holistic Mentorship progress, and view AI Test Insights",
+      "Program Managers can conduct school visits, view all visits and the Visit Summary for centres where they hold an APM/PM/SPM/PH seat, view assigned schools, monitor scoped Holistic Mentorship progress, and view AI Test Insights",
     )).toBeInTheDocument();
   });
 

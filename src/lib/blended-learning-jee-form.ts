@@ -16,7 +16,6 @@ import {
 } from "./blended-learning-access";
 import {
   JEE_FORM_EXAM,
-  JEE_PASSWORD_REQUIRED,
   confirmationError,
   jeeFormFlagComment,
   validateJeeForm,
@@ -54,9 +53,9 @@ import { deleteDocumentObjects, presignDocumentPage, uploadDocumentPages, type U
 //   Student's older JEE Mains record of any year is taken over and made the
 //   2027 one, else one is created; never a second) with the session(s)
 //   applied for (`sessions_applied`, as the Exams tab stores them; only on
-//   the record, not on the update) and the exam-portal password
-//   as KMS ciphertext (required while the 2027 record has none, and always
-//   for a record taken over; optional to replace after), the optional
+//   the record, not on the update) and the optional exam-portal password
+//   as KMS ciphertext (blank keeps any saved password on a 2027 record, and
+//   clears an older record's password on takeover), the optional
 //   confirmation PDF
 //   goes to S3 and `lms_student_documents` through the existing document
 //   upload, and the Student's open "JEE Form Filling (Reminder)" Common
@@ -73,11 +72,11 @@ import { deleteDocumentObjects, presignDocumentPage, uploadDocumentPages, type U
 // The legacy plaintext `student_exam_record.application_password` is never
 // selected, read or returned here: every read names its columns, and page
 // data carries only `passwordSaved`. It is only ever cleared: a write that
-// sets a new ciphertext also sends `application_password: null` (as the Exams
-// tab does), and the read-back confirms it is null with an IS NULL test that
-// never selects the value. The DB Service writes never read the response
-// body. The password is decrypted only by the logged reveal
-// (blended-learning-jee-password).
+// sets a new ciphertext, or clears an older record's password on takeover,
+// also sends `application_password: null` (as the Exams tab does), and the
+// read-back confirms it is null with IS NULL tests that never select the
+// values. The DB Service writes never read the response body. The password
+// is decrypted only by the logged reveal (blended-learning-jee-password).
 
 const JEE_CONFIRMATION_DOCUMENT_TYPE = "jee_main_confirmation";
 const CONFIRMATION_URL_TTL_SECONDS = 300; // 5 minutes
@@ -396,8 +395,6 @@ type ExamRecordRow = {
   exam_year: number | null;
   application_number: string | null;
   sessions_applied?: number[] | null;
-  // The record holds a password ciphertext (the ciphertext isn't selected).
-  has_password?: boolean;
 };
 
 // What to send the DB Service so the Student has exactly one "JEE Mains"
@@ -464,16 +461,12 @@ export function planExamRecordWrite(
   return same ? { kind: "none" } : { kind: "patch", id: Number(target.id) };
 }
 
-// The plan, the record it writes (null for a create), whether that record
-// already holds a password ciphertext for this registration, and the number
-// and sessions the Student's JEE Mains 2027 record held before this save
-// (null without one). A record taken over from another year counts as
-// holding no password: its ciphertext is the old registration's, so Filled
-// needs a password, as for a new record, and the new ciphertext replaces it.
+// The plan, the record it writes (null for a create), and the number and
+// sessions the Student's JEE Mains 2027 record held before this save (null
+// without one).
 type ExamRecordTarget = {
   plan: ExamRecordPlan;
   recordId: number | null;
-  passwordSaved: boolean;
   savedNumber: string | null;
   savedSessions: number[] | null;
 };
@@ -488,7 +481,6 @@ function planTarget(rows: ExamRecordRow[], examId: number, plan: ExamRecordPlan)
   return {
     plan,
     recordId: row ? Number(row.id) : null,
-    passwordSaved: Boolean(row?.has_password) && !(plan.kind === "patch" && plan.examYear !== undefined),
     savedNumber: saved?.application_number ?? null,
     savedSessions: saved ? sortedSessions(saved.sessions_applied) : null,
   };
@@ -501,11 +493,10 @@ async function examRecordPlan(
   input: FilledInput
 ): Promise<ExamRecordTarget> {
   const { applicationNumber, sessions } = input;
-  // Named columns only: never the legacy password, and only whether a
-  // ciphertext is there, not the ciphertext.
+  // Named columns only: never the legacy password or ciphertext.
   const { rows } = await client.query<ExamRecordRow>(
     `SELECT ser.id, ser.exam_id, e.name AS exam_name, ser.exam_year, ser.application_number,
-            ser.sessions_applied, (ser.application_password_ciphertext IS NOT NULL) AS has_password
+            ser.sessions_applied
      FROM student_exam_record ser
      LEFT JOIN exam e ON e.id = ser.exam_id
      WHERE ser.student_id = $1
@@ -520,11 +511,13 @@ async function examRecordPlan(
 // tab's `sessions_applied`). `ciphertext` (a new password) rides along with
 // the plan's write; with nothing else to change, it is patched onto the
 // record on its own. It always goes with `application_password: null`,
-// clearing any legacy plaintext as the Exams tab does; a write without a new
-// password (a number or sessions change alone) leaves both password columns
-// as they are, as the Exams tab's "keep" does. Taking over an older record
-// also sends `exam_year`; its other exam details (score, rank, dates) are
-// left as they are, not cleared.
+// clearing any legacy plaintext as the Exams tab does; a create or a 2027
+// patch without a new password leaves both password columns as they are, as
+// the Exams tab's "keep" does. Taking over an older record (`examYear`) also
+// sends `exam_year`, and when no new password is typed clears both password
+// columns (`application_password: null`, `application_password_ciphertext:
+// null`) so the old registration's password isn't kept for 2027; its other
+// exam details (score, rank, dates) are left as they are, not cleared.
 async function applyExamRecordPlan(
   client: PoolClient,
   target: ExamRecordTarget,
@@ -535,8 +528,12 @@ async function applyExamRecordPlan(
 ): Promise<void> {
   const { plan } = target;
   const { applicationNumber, sessions } = input;
-  const password =
+  const clearingTakeover = plan.kind === "patch" && plan.examYear !== undefined && ciphertext === null;
+  const setPassword =
     ciphertext === null ? {} : { application_password: null, application_password_ciphertext: ciphertext };
+  const patchPassword = clearingTakeover
+    ? { application_password: null, application_password_ciphertext: null }
+    : setPassword;
   if (plan.kind === "create") {
     await createExamRecordWithoutPlaintext({
       student_id: studentId,
@@ -544,23 +541,28 @@ async function applyExamRecordPlan(
       exam_year: JEE_FORM_EXAM.examYear,
       application_number: applicationNumber,
       sessions_applied: sessions,
-      ...password,
+      ...setPassword,
     });
   } else if (plan.kind === "patch") {
     await patchExamRecordWithoutPlaintext(plan.id, {
       application_number: applicationNumber,
       ...(plan.examYear === undefined ? {} : { exam_year: plan.examYear }),
       sessions_applied: sessions,
-      ...password,
+      ...patchPassword,
     });
   } else if (plan.kind === "none" && ciphertext !== null && target.recordId !== null) {
-    await patchExamRecordWithoutPlaintext(target.recordId, password);
+    await patchExamRecordWithoutPlaintext(target.recordId, setPassword);
   }
   if (ciphertext !== null) await confirmCiphertextStored(client, studentId, examId, ciphertext);
+  else if (clearingTakeover) await confirmPasswordCleared(client, plan.id, studentId, examId);
 }
 
 class CiphertextNotStored extends Error {
   name = "CiphertextNotStored";
+}
+
+class PasswordNotCleared extends Error {
+  name = "PasswordNotCleared";
 }
 
 // A DB Service that predates `application_password_ciphertext` answers 2xx
@@ -586,6 +588,27 @@ async function confirmCiphertextStored(
     [studentId, examId, JEE_FORM_EXAM.examYear, ciphertext]
   );
   if (rows.length === 0) throw new CiphertextNotStored();
+}
+
+// After taking over an older record without a new password, confirm from
+// Postgres that both password columns are null (IS NULL tests only, never
+// selecting either value).
+async function confirmPasswordCleared(
+  client: PoolClient,
+  recordId: number,
+  studentId: number,
+  examId: number
+): Promise<void> {
+  const { rows } = await client.query<{ id: number | string }>(
+    `SELECT ser.id
+     FROM student_exam_record ser
+     WHERE ser.id = $1 AND ser.student_id = $2 AND ser.exam_id = $3 AND ser.exam_year = $4
+       AND ser.application_password_ciphertext IS NULL
+       AND ser.application_password IS NULL
+     LIMIT 1`,
+    [recordId, studentId, examId, JEE_FORM_EXAM.examYear]
+  );
+  if (rows.length === 0) throw new PasswordNotCleared();
 }
 
 type StoredConfirmation = { documentId: number; pages: UploadedPage[] };
@@ -851,24 +874,13 @@ const NVS_REFUSED: RecordJeeFormResult = {
   error: "Exam registrations are not collected for JNV NVS Students",
 };
 
-// The new password as KMS ciphertext, or null to keep the saved one. A form
-// without a password is refused while the record has none. KMS errors name
-// the key and the IAM user, so only the error's name is logged.
+// The new password as KMS ciphertext, or null when none was typed. KMS errors
+// name the key and the IAM user, so only the error's name is logged.
 async function passwordCiphertext(
   studentId: number,
-  password: string | null,
-  passwordSaved: boolean
+  password: string | null
 ): Promise<{ ok: true; ciphertext: string | null } | { ok: false; result: RecordJeeFormResult }> {
-  if (password === null) {
-    return passwordSaved ? { ok: true, ciphertext: null } : { ok: false, result: invalid({ password: JEE_PASSWORD_REQUIRED }) };
-  }
-  // A safety net: exam registrations are a physical-centre feature, never
-  // collected for a JNV NVS-only Student (as on the Exams tab).
-  // So such a Student can't be recorded as Filled (Not filled still works).
-  // Accepted on review of #507: Blended Learning has no NVS Students. If NVS
-  // Students are ever mapped, don't offer Filled for them or drop the password
-  // requirement.
-  if (await isPmuOnlyStudent(studentId)) return { ok: false, result: NVS_REFUSED };
+  if (password === null) return { ok: true, ciphertext: null };
   try {
     return { ok: true, ciphertext: await encryptExamPassword(password, studentId) };
   } catch (error) {
@@ -881,12 +893,13 @@ async function passwordCiphertext(
 // lms_student_documents) and the student_exam_record upsert with any new
 // password ciphertext, both through the DB Service. They run inside the
 // save's open transaction (its reads use the transaction client), after the
-// locks and before the update is appended. The password is encrypted before
-// anything is written; on failure the stored PDF is withdrawn. A same-form
-// re-save runs this too: with no password or PDF it sends nothing while the
-// record holds the number shown and the same sessions, writes the record
-// again when it was removed (or lost its number) elsewhere, and still answers
-// 409 / 422 when the number now clashes or the record has no password.
+// locks and before the update is appended. A JNV NVS-only Student is refused
+// before any KMS, S3 or DB Service write. Any typed password is encrypted
+// before anything is written; on failure the stored PDF is withdrawn. A
+// same-form re-save runs this too: with no password or PDF it sends nothing
+// while the record holds the number shown and the same sessions, writes the
+// record again when it was removed (or lost its number) elsewhere, and still
+// answers 409 when the number now clashes.
 async function writeApplication(
   client: PoolClient,
   access: BlendedLearningAccess,
@@ -895,9 +908,13 @@ async function writeApplication(
   input: FilledInput,
   file: ConfirmationFile | null
 ): Promise<ExternalWrite> {
+  // Exam registrations are a physical-centre feature, never collected for a
+  // JNV NVS-only Student (as on the Exams tab), so Filled is refused for them
+  // with or without a password (Not filled still works).
+  if (await isPmuOnlyStudent(studentId)) return { ok: false, result: NVS_REFUSED };
   const target = await examRecordPlan(client, studentId, examId, input);
   if (target.plan.kind === "conflict") return { ok: false, result: conflict({ applicationNumber: target.plan.message }) };
-  const secret = await passwordCiphertext(studentId, input.password, target.passwordSaved);
+  const secret = await passwordCiphertext(studentId, input.password);
   if (!secret.ok) return secret;
   let stored: StoredConfirmation | null = null;
   try {
@@ -912,9 +929,8 @@ async function writeApplication(
   }
 }
 
-// Record the Mentee's JEE form status. 403 for read-only and other roles (and
-// for a JNV NVS-only Student's password), 404 out of scope, 422 invalid
-// (including a Filled form without a password while none is saved), 409 an
+// Record the Mentee's JEE form status. 403 for read-only, other roles and
+// Filled on a JNV NVS-only Student, 404 out of scope, 422 invalid, 409 an
 // application number held by another record, 502 when KMS, S3 or the DB
 // Service fails (nothing is recorded then), 503 without a "JEE Mains" exam
 // row. On success `created` is false when the same form was saved again

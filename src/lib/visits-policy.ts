@@ -225,7 +225,7 @@ export function buildVisitScopePredicate(
 
 /**
  * Whether the actor oversees Visits at this School through a visit-manager
- * Centre seat (PM, SPM or PH; #291). Needs a resolved permission — a bare
+ * Centre seat (APM, PM, SPM or PH; #291). Needs a resolved permission — a bare
  * getUserPermission carries no seats and manages nothing.
  */
 export function managesVisitSchool(actor: VisitsActor, schoolCode: string): boolean {
