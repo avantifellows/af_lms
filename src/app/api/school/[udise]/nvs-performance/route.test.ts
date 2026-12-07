@@ -343,7 +343,7 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
     ]);
   });
 
-  it("counts a Paper with no results anywhere two days after it closed as closed with no results, not held", async () => {
+  it("counts a Paper with no results anywhere one day after it closed as closed with no results, not held", async () => {
     yearRows = [resultRow("10", "oct-g11-jee", "overall")];
 
     const body = await (await get()).json();

@@ -282,13 +282,13 @@ export function monthDetailFrom(
 }
 
 /** How long after a Paper closes its results may still be on their way to the warehouse. */
-const RESULTS_WAIT_MS = 2 * 24 * 60 * 60 * 1000;
+const RESULTS_WAIT_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Each Paper's status at `now` (the loader's clock): `results` when a student
  * at this School has a result on it; else `no_attempts` when any of its
  * sessions has results anywhere; else `closed_no_results` when the Paper
- * closed more than two days ago (results land some hours after a Paper
+ * closed more than one day ago (results land 8–9 hours after a Paper
  * closes, so by then nobody anywhere sat it: it was not held); else
  * `awaiting_results`.
  */

@@ -2758,10 +2758,10 @@ describe("a Paper with no results yet", () => {
   const NDA = paper("2026-11", "G11 NDA", 11, "awaiting_results");
   const status = (now: string) => papersWithStatus([NDA], [], [], new Date(now))[0].status;
 
-  it("waits for results for two days after it closes, then counts as closed with no results", () => {
+  it("waits for results for one day after it closes, then counts as closed with no results", () => {
     expect(status("2026-11-14T00:00:00.000Z")).toBe("awaiting_results");
-    expect(status("2026-11-17T00:00:00.000Z")).toBe("awaiting_results");
-    expect(status("2026-11-17T00:00:00.001Z")).toBe("closed_no_results");
+    expect(status("2026-11-16T00:00:00.000Z")).toBe("awaiting_results");
+    expect(status("2026-11-16T00:00:00.001Z")).toBe("closed_no_results");
   });
 
   it("is attempted by nobody here, however long ago it closed, once results exist anywhere", () => {
