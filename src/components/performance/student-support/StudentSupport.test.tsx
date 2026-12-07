@@ -77,12 +77,10 @@ describe("StudentSupport report", () => {
     render(<StudentSupport schoolUdise="70705" grade={12} program="JNV CoE" />);
     // Loading the view doesn't move the page.
     expect(scrollTo).not.toHaveBeenCalled();
-    // Scrolled 900px down the list; the view's top is 500px above the screen (page y 400).
+    // Scrolled 900px down the list: the report opens at the very top of the page.
     Object.defineProperty(window, "scrollY", { configurable: true, value: 900 });
-    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ top: -500 } as DOMRect);
     await userEvent.click(screen.getByRole("button", { name: "Open student" }));
-    expect(scrollTo).toHaveBeenLastCalledWith({ top: 400 });
-    rect.mockRestore();
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 0 });
     // The Score journey stays mounted, hidden, under the report.
     expect(screen.getByText("Score journey table")).not.toBeVisible();
 

@@ -220,21 +220,17 @@ describe("StudentReport", () => {
     expect(map.queryByText("Field lines")).not.toBeInTheDocument();
   });
 
-  it("lists every exam's full tests newest first, with test and date apart, absences, change and rank", async () => {
+  it("lists the chosen exam's full tests newest first, test and date apart, with absences, change and rank", async () => {
     mockFetch({ ok: true, body: REPORT });
     renderReport();
     await screen.findByText("Asha");
-    const history = section("Detailed full test scores");
-    expect(history.getByText("3 of 4 tests sat · average 41.7%")).toBeInTheDocument();
+    const history = section("Detailed full test scores · JEE Main");
+    expect(history.getByText("2 of 3 tests sat · average 35%")).toBeInTheDocument();
     const rows = history.getAllByRole("row").slice(1);
-    expect(rows.map((r) => within(r).getAllByRole("cell")[0].textContent)).toEqual([
-      "FT B",
-      "FT C",
-      "FT A· Retest",
-      "NEET FT",
-    ]);
+    expect(rows.map((r) => within(r).getAllByRole("cell")[0].textContent)).toEqual(["FT B", "FT C", "FT A· Retest"]);
     expect(within(rows[0]).getAllByRole("cell")[1]).toHaveTextContent("1 Aug 2026");
-    expect(within(rows[3]).getAllByRole("cell")[2]).toHaveTextContent("NEET");
+    expect(history.queryByText("NEET FT")).not.toBeInTheDocument();
+    expect(history.queryByRole("columnheader", { name: "Exam" })).not.toBeInTheDocument();
     expect(history.getByText("AB")).toBeInTheDocument();
     expect(history.getByText("+10")).toBeInTheDocument();
     expect(history.getByText("-5")).toHaveClass("text-danger");
@@ -246,7 +242,7 @@ describe("StudentReport", () => {
     mockFetch({ ok: true, body: REPORT });
     renderReport();
     await screen.findByText("Asha");
-    const history = section("Detailed full test scores");
+    const history = section("Detailed full test scores · JEE Main");
     const pills = within(history.getByRole("group", { name: "Scores" })).getAllByRole("button");
     expect(pills.map((b) => b.textContent)).toEqual(["Overall", "Maths"]);
     expect(history.getByRole("columnheader", { name: "Rank in centre" })).toBeInTheDocument();
@@ -263,7 +259,7 @@ describe("StudentReport", () => {
     expect(within(testB).getByText("120/300")).toBeInTheDocument();
   });
 
-  it("switches exam for the chapters, resetting the subject, and keeps every test", async () => {
+  it("switches exam for the chapters and the test scores, resetting the subject", async () => {
     mockFetch({ ok: true, body: REPORT });
     renderReport();
     await screen.findByText("Asha");
@@ -272,7 +268,34 @@ describe("StudentReport", () => {
 
     expect(screen.getByRole("button", { name: "Biology (1)" })).toHaveAttribute("aria-pressed", "true");
     expect(mapChapters()).toEqual(["Cells"]);
-    expect(section("Detailed full test scores").getByText("3 of 4 tests sat · average 41.7%")).toBeInTheDocument();
+    const history = section("Detailed full test scores · NEET");
+    expect(history.getByText("1 of 1 tests sat · average 55%")).toBeInTheDocument();
+    expect(history.getByText("—/—")).toBeInTheDocument();
+  });
+
+  it("offers every exam the student has tests in, even with no chapter data for it", async () => {
+    mockFetch({
+      ok: true,
+      body: {
+        ...REPORT,
+        chapters: [REPORT.chapters[0]],
+        tests: [
+          test({ sessionId: "adv", name: "Adv FT", exam: "JEE Advanced" }),
+          test({ sessionId: "old", name: "Old FT", exam: null }),
+        ],
+      },
+    });
+    renderReport();
+    await screen.findByText("Asha");
+    expect(section("Detailed full test scores · JEE Main").getByText("No full tests yet.")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "JEE Advanced" }));
+    expect(screen.getByText("No chapter data for this student yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Subject" })).not.toBeInTheDocument();
+    expect(section("Detailed full test scores · JEE Advanced").getByText("Adv FT")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Other" }));
+    expect(section("Detailed full test scores · Other").getByText("Old FT")).toBeInTheDocument();
   });
 
   it("opens a medical student's report on NEET and an engineering student's on JEE Main", async () => {
@@ -287,7 +310,7 @@ describe("StudentReport", () => {
     expect(await screen.findByRole("button", { name: "NEET (1)" })).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("groups Predicted AL with Mode AL, and Latest AL with questions to next AL, in the header", async () => {
+  it("groups Predicted AL, Mode AL and AL status, and Latest AL with questions to next AL, in the header", async () => {
     mockFetch({
       ok: true,
       body: {
@@ -302,10 +325,20 @@ describe("StudentReport", () => {
     renderReport();
     await screen.findByText("Asha");
     const placed = screen.getByText("Predicted AL").parentElement!;
-    expect(placed).toHaveTextContent(/^Predicted AL\s*M1\s*Mode AL\s*M2$/);
+    expect(placed).toHaveTextContent(/^Predicted AL\s*M1\s*Mode AL\s*M2\s*Sliding$/);
     const latest = screen.getByText("Latest AL").parentElement!;
     expect(latest).toHaveTextContent(/^Latest AL\s*M3\s*Questions to next AL\s*4 → M2$/);
     expect(placed.className).not.toEqual(latest.className);
+  });
+
+  it("opens the focus chapters and the competency map, and keeps test scores closed", async () => {
+    mockFetch({ ok: true, body: REPORT });
+    renderReport();
+    await screen.findByText("Asha");
+    const details = (title: RegExp) => screen.getByText(title).closest("details")!;
+    expect(details(/^Focus chapters/)).toHaveAttribute("open");
+    expect(details(/^Detailed chapter competency map/)).toHaveAttribute("open");
+    expect(details(/^Detailed full test scores/)).not.toHaveAttribute("open");
   });
 
   it("shows every test, and no chapters, for a student without chapter data", async () => {
@@ -313,9 +346,9 @@ describe("StudentReport", () => {
     renderReport();
     expect(await screen.findByText("No chapter data for this student yet.")).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Subject" })).not.toBeInTheDocument();
+    // One choice: no exam switch.
     expect(screen.queryByRole("group", { name: "Exam" })).not.toBeInTheDocument();
-    const row = section("Detailed full test scores").getByText("Old FT").closest("tr")!;
-    expect(row).toHaveTextContent("Other");
+    expect(section("Detailed full test scores · Other").getByText("Old FT")).toBeInTheDocument();
   });
 
   it("says so when there are no full tests", async () => {

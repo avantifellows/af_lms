@@ -149,19 +149,18 @@ describe("ScoreJourney", () => {
     expect(cls("Mode AL")).toContain("bg-sky-50");
     expect(cls("Latest AL")).toContain("bg-amber-50");
     expect(cls("Questions to next AL")).toContain("bg-amber-50");
-    expect(cls("AL status")).not.toMatch(/bg-(sky|amber)-50/);
-    // Student through AL status stay frozen at the left, side by side; the rest scroll.
+    // AL status joins Predicted AL and Mode AL in blue; the group's border is on its outer edges.
+    expect(cls("AL status")).toContain("bg-sky-50");
+    expect(cls("Predicted AL")).toContain("border-l");
+    expect(cls("Mode AL")).not.toMatch(/border-[lr]/);
+    expect(cls("AL status")).toContain("border-r");
+    // Only the Student column is frozen.
     const th = (label: string) => within(jee).getByRole("columnheader", { name: new RegExp(`^${label}`) });
-    // Student is frozen on a phone too; the others from md up.
-    expect(th("Student")).toHaveClass("sticky");
-    expect(th("Gender")).toHaveClass("md:sticky");
-    expect(th("Gender")).not.toHaveClass("sticky");
-    expect(th("Student").style.left).toBe("0rem");
+    expect(th("Student")).toHaveClass("sticky", "left-0");
     expect(th("Student").style.width).toBe("15rem");
-    expect(th("Gender").style.left).toBe("15rem");
-    expect(th("AL status")).toHaveClass("md:sticky", "border-r");
-    expect(th("AL status").style.left).toBe("48.5rem");
-    expect(th("Latest AL")).not.toHaveClass("md:sticky");
+    for (const label of ["Gender", "Predicted AL", "AL status", "Latest AL"]) {
+      expect(th(label).className).not.toMatch(/sticky/);
+    }
     expect(screen.queryByRole("checkbox", { name: "All tests" })).not.toBeInTheDocument();
 
     const asha = within(rowOf("Asha"));

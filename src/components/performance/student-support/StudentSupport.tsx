@@ -43,7 +43,7 @@ const HELP: [string, React.ReactNode][] = [
   ],
   [
     "Which tests are listed",
-    <>tests dated this academic year (from 1 April) that at least 20% of the students who sat that stream&apos;s tests sat; a student&apos;s report also lists every test they sat themselves, all exams, newest first.</>,
+    <>tests dated this academic year (from 1 April) that at least 20% of the students who sat that stream&apos;s tests sat; a student&apos;s report also lists every test they sat themselves, newest first, under the exam chosen above.</>,
   ],
   [
     "Retests",
@@ -69,11 +69,10 @@ function StudentSupportView({ schoolUdise, grade, program, stream, testGrade }: 
   const [help, setHelp] = useState(false);
   const [alTable, setAlTable] = useState(false);
   const scope = { schoolUdise, grade, program };
-  const top = useRef<HTMLDivElement>(null);
   // Where the Score journey was scrolled to when a report was opened.
   const journeyScroll = useRef(0);
 
-  // A report opens at its top; Back returns to the same place in the list.
+  // A report opens at the top of the page; Back returns to the same place in the list.
   // The Score journey stays mounted (hidden) under the report, so its data,
   // filters and sort are still there and the page is the same height.
   // Only on opening or closing a report, never on first load (the view
@@ -83,8 +82,8 @@ function StudentSupportView({ schoolUdise, grade, program, stream, testGrade }: 
     const before = shown.current;
     shown.current = student;
     if (student && !before) {
-      const y = top.current ? top.current.getBoundingClientRect().top + window.scrollY : 0;
-      if (window.scrollY > y) window.scrollTo({ top: y });
+      // A report always opens at the top of the page.
+      window.scrollTo({ top: 0 });
     } else if (!student && before) {
       window.scrollTo({ top: journeyScroll.current });
     }
@@ -96,7 +95,7 @@ function StudentSupportView({ schoolUdise, grade, program, stream, testGrade }: 
   };
 
   return (
-    <div ref={top} className="space-y-3">
+    <div className="space-y-3">
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-bold uppercase tracking-wide text-text-muted">
           {student ? "Student report" : "Score journey"}

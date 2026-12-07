@@ -51,12 +51,12 @@ const STATUSES: AlStatus[] = ["Sliding", "Same", "Improving"];
 
 const COLUMNS: { key: SortKey | null; label: string; title?: string; group?: AlGroup; width?: number }[] = [
   { key: "name", label: "Student", width: 15 },
-  { key: null, label: "Gender", width: 5.5 },
-  { key: null, label: "Stream", width: 7.5 },
-  { key: null, label: "Category", width: 6.5 },
-  { key: "predicted", label: "Predicted AL", group: "placed", width: 7.5 },
-  { key: null, label: "Mode AL", group: "placed", width: 6.5 },
-  { key: "status", label: "AL status", title: "Mode AL compared with Predicted AL", width: 7.5 },
+  { key: null, label: "Gender" },
+  { key: null, label: "Stream" },
+  { key: null, label: "Category" },
+  { key: "predicted", label: "Predicted AL", group: "placed" },
+  { key: null, label: "Mode AL", group: "placed" },
+  { key: "status", label: "AL status", title: "Mode AL compared with Predicted AL", group: "placed" },
   { key: "latestAl", label: "Latest AL", title: "Level on the latest full test (retests skipped)", group: "latest" },
   {
     key: "toNext",
@@ -84,38 +84,32 @@ function streamLabel(row: ScoreJourneyRow): string {
   return row.stream ?? "—";
 }
 
-/** A group's tint, with a light border on its outer edges only, so each pair
- *  of columns reads as one block. */
-function groupClass(group: AlGroup, edge: "first" | "last"): string {
-  return `${AL_GROUP_CELL[group]} ${edge === "first" ? "border-l" : "border-r"}`;
+/** Column `i`'s group tint, with a light border on the group's outer edges
+ *  only, so the columns of a group read as one block. */
+function groupClass(i: number): string {
+  const group = COLUMNS[i].group;
+  if (!group) return "";
+  const first = COLUMNS[i - 1]?.group !== group;
+  const last = COLUMNS[i + 1]?.group !== group;
+  return `${AL_GROUP_CELL[group]} ${first ? "border-l" : ""} ${last ? "border-r" : ""}`;
 }
 
-/** The columns with a width, Student through AL status, stay frozen at the
- *  left while the rest scroll from md up; on a phone only Student does. */
-const FROZEN = COLUMNS.filter((c) => c.width !== undefined).length;
-
-/** A frozen column's fixed width, its offset from the left, and an opaque
- *  background (`bg`, unless the cell has a group tint) so scrolled cells
- *  don't show through. The last one carries the dividing border. */
+/** The Student column stays frozen at the left, at a fixed width, with an
+ *  opaque background (`bg`) so scrolled cells don't show through. */
 function frozen(i: number, bg: string): { className: string; style?: React.CSSProperties } {
-  const col = COLUMNS[i];
-  if (i >= FROZEN || col.width === undefined) return { className: "" };
-  const left = COLUMNS.slice(0, i).reduce((sum, c) => sum + (c.width ?? 0), 0);
-  const width = `${col.width}rem`;
+  const width = COLUMNS[i].width;
+  if (i !== 0 || width === undefined) return { className: "" };
   return {
-    className: `${i === 0 ? "sticky max-md:border-r max-md:border-border" : "md:sticky"} z-10 ${col.group ? "" : bg} ${
-      i === FROZEN - 1 ? "border-r border-border" : ""
-    }`,
-    style: { left: `${left}rem`, width, minWidth: width, maxWidth: width },
+    className: `sticky left-0 z-10 border-r border-border ${bg}`,
+    style: { width: `${width}rem`, minWidth: `${width}rem`, maxWidth: `${width}rem` },
   };
 }
 
-/** A body cell of column `i`: padding, its group tint and, when frozen, its
- *  width and place. */
-function cellProps(i: number, edge?: "first" | "last"): { className: string; style?: React.CSSProperties } {
-  const col = COLUMNS[i];
+/** A body cell of column `i`: padding, its group tint and, for Student, its
+ *  frozen place. */
+function cellProps(i: number): { className: string; style?: React.CSSProperties } {
   const f = frozen(i, "bg-bg-card");
-  return { className: `px-3 py-2 ${col.group && edge ? groupClass(col.group, edge) : ""} ${f.className}`, style: f.style };
+  return { className: `px-3 py-2 ${groupClass(i)} ${f.className}`, style: f.style };
 }
 
 function GraphCell({ trend }: { trend: ScoreTrend | null }) {
@@ -197,16 +191,16 @@ function Row({
       <td {...cellProps(1)}>{row.gender ?? "—"}</td>
       <td {...cellProps(2)}>{streamLabel(row)}</td>
       <td {...cellProps(3)}>{row.category ?? "—"}</td>
-      <td {...cellProps(4, "first")}><LevelChip level={row.predicted} /></td>
-      <td {...cellProps(5, "last")}><LevelChip level={row.mode} /></td>
+      <td {...cellProps(4)}><LevelChip level={row.predicted} /></td>
+      <td {...cellProps(5)}><LevelChip level={row.mode} /></td>
       <td {...cellProps(6)}><StatusChip status={row.status} /></td>
       <td
-        className={`px-3 py-2 ${groupClass("latest", "first")}`}
+        {...cellProps(7)}
         title={latest ? `${latest.test}${latest.marks !== null ? ` · ${formatMarks(latest.marks)} marks` : ""}` : undefined}
       >
         <LevelChip level={latest?.level ?? null} />
       </td>
-      <td className={`px-3 py-2 ${groupClass("latest", "last")}`}><ToNextCell value={row.toNext} /></td>
+      <td {...cellProps(8)}><ToNextCell value={row.toNext} /></td>
       <td className="px-3 py-2"><NotesCell count={notes} onOpen={onOpenNotes} /></td>
       <td className="px-3 py-2"><GraphCell trend={row.trend} /></td>
       {tests.map((t) => (
@@ -250,9 +244,7 @@ function SectionTable({
                 return (
                   <th
                     key={c.label}
-                    className={`px-3 py-2 font-semibold ${f.className} ${i < FROZEN ? "z-20" : ""} ${
-                      c.group ? groupClass(c.group, COLUMNS[i - 1]?.group === c.group ? "last" : "first") : ""
-                    }`}
+                    className={`px-3 py-2 font-semibold ${f.className} ${i === 0 ? "z-20" : ""} ${groupClass(i)}`}
                     style={f.style}
                     title={c.title}
                   >

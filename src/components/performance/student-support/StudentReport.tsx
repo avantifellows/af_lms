@@ -225,15 +225,14 @@ function TestNameCell({ t }: { t: TestHistoryRow }) {
   );
 }
 
-/** One test: name, date and exam, then the chosen pill's scores. Level,
- *  change and rank are whole-paper figures, shown on Overall only. */
+/** One test: name and date, then the chosen pill's scores. Level, change
+ *  and rank are whole-paper figures, shown on Overall only. */
 function TestRow({ t, pill }: { t: TestHistoryRow; pill: string }) {
   const overall = pill === OVERALL;
   const lead = (
     <>
       <TestNameCell t={t} />
       <td className="px-3 py-2 whitespace-nowrap text-xs text-text-muted tabular-nums">{formatDate(t.date)}</td>
-      <td className="px-3 py-2 whitespace-nowrap text-xs">{t.exam ?? "Other"}</td>
     </>
   );
   if (t.absent || !t.overall) {
@@ -261,8 +260,8 @@ function TestRow({ t, pill }: { t: TestHistoryRow; pill: string }) {
   );
 }
 
-/** Every full test listed for the student, every exam, newest first, with
- *  Overall / subject pills to switch the score columns. */
+/** The chosen exam's full tests, newest first, with Overall / subject pills
+ *  to switch the score columns. */
 function TestHistory({ tests }: { tests: TestHistoryRow[] }) {
   const [pill, setPill] = useState(OVERALL);
   if (!tests.length) return <p className="text-sm text-text-muted">No full tests yet.</p>;
@@ -273,7 +272,6 @@ function TestHistory({ tests }: { tests: TestHistoryRow[] }) {
   const headers = [
     "Test",
     "Date",
-    "Exam",
     ...(overall ? ["Level"] : []),
     "Marks",
     "Correct",
@@ -315,12 +313,24 @@ function TestHistory({ tests }: { tests: TestHistoryRow[] }) {
   );
 }
 
-/** The exams with chapter data, each labelled with its flagged-chapter count. */
-function examChoices(chapters: ExamChapters[]): { exam: string; label: string }[] {
-  return chapters.map((e) => ({
+// Full tests with no exam are listed under this choice.
+const OTHER_EXAM = "Other";
+const examOf = (t: TestHistoryRow) => t.exam ?? OTHER_EXAM;
+
+/**
+ * The exams a student can be shown: those with chapter data (labelled with
+ * their flagged-chapter count), then any other exam they have full tests in,
+ * so every test is reachable under its exam.
+ */
+function examChoices(chapters: ExamChapters[], tests: TestHistoryRow[]): { exam: string; label: string }[] {
+  const choices = chapters.map((e) => ({
     exam: e.exam,
     label: `${e.exam} (${e.subjects.reduce((n, s) => n + s.chapters.filter((c) => c.flag).length, 0)})`,
   }));
+  for (const t of tests) {
+    if (!choices.some((c) => c.exam === examOf(t))) choices.push({ exam: examOf(t), label: examOf(t) });
+  }
+  return choices;
 }
 
 function HeaderGroup({ group, children }: { group: keyof typeof AL_GROUP_CELL; children: React.ReactNode }) {
@@ -341,8 +351,8 @@ function ReportHeader({ student }: { student: StudentReportData["student"] }) {
       <HeaderGroup group="placed">
         <span className="text-xs text-text-muted">Predicted AL</span> <LevelChip level={student.predicted} />
         <span className="text-xs text-text-muted">Mode AL</span> <LevelChip level={student.mode} />
+        <StatusChip status={student.status} />
       </HeaderGroup>
-      <StatusChip status={student.status} />
       <HeaderGroup group="latest">
         <span className="text-xs text-text-muted">Latest AL</span> <LevelChip level={student.latestAl?.level ?? null} />
         <span className="text-xs text-text-muted">Questions to next AL</span> <ToNextCell value={student.toNext} />
@@ -359,7 +369,7 @@ function ChapterSections({ examData, subjectData }: { examData: ExamChapters | u
       <Section title="Focus chapters · self-prep plan" open>
         <FocusCards subject={subjectData} />
       </Section>
-      <Section title="Detailed chapter competency map">
+      <Section title="Detailed chapter competency map" open>
         <ChapterMap key={`${examData.exam}|${subjectData.subject}`} subject={subjectData} />
       </Section>
     </>
@@ -368,7 +378,7 @@ function ChapterSections({ examData, subjectData }: { examData: ExamChapters | u
 
 function ReportBody({ data }: { data: StudentReportData }) {
   const { student, chapters, tests } = data;
-  const choices = examChoices(chapters);
+  const choices = examChoices(chapters, tests);
   const [exam, setExam] = useState<string | undefined>(() =>
     defaultExam(
       choices.map((c) => c.exam),
@@ -376,38 +386,43 @@ function ReportBody({ data }: { data: StudentReportData }) {
     )
   );
   const [subject, setSubject] = useState<string | null>(null);
-  const examData = chapters.find((e) => e.exam === exam) ?? chapters[0];
+  const selected = choices.find((c) => c.exam === exam)?.exam ?? choices[0]?.exam;
+  const examData = chapters.find((e) => e.exam === selected);
   const subjectData = examData?.subjects.find((s) => s.subject === subject) ?? examData?.subjects[0];
+  const examTests = selected ? tests.filter((t) => examOf(t) === selected) : tests;
 
   return (
     <>
       <ReportHeader student={student} />
 
-      {examData && (
+      {(choices.length > 1 || examData) && (
         <div className="flex flex-wrap gap-x-6 gap-y-2">
           {choices.length > 1 && (
             <SegmentedControl
               label="Exam"
               options={choices.map((c) => ({ value: c.exam, label: c.label }))}
-              value={examData.exam}
+              value={selected ?? ""}
               onChange={(v) => { setExam(v); setSubject(null); }}
             />
           )}
-          <SegmentedControl
-            label="Subject"
-            options={examData.subjects.map((s) => ({
-              value: s.subject,
-              label: `${s.subject} (${s.chapters.filter((c) => c.flag).length})`,
-            }))}
-            value={subjectData?.subject ?? ""}
-            onChange={setSubject}
-          />
+          {examData && (
+            <SegmentedControl
+              label="Subject"
+              options={examData.subjects.map((s) => ({
+                value: s.subject,
+                label: `${s.subject} (${s.chapters.filter((c) => c.flag).length})`,
+              }))}
+              value={subjectData?.subject ?? ""}
+              onChange={setSubject}
+            />
+          )}
         </div>
       )}
       <ChapterSections examData={examData} subjectData={subjectData} />
 
-      <Section title="Detailed full test scores">
-        <TestHistory tests={tests} />
+      <Section title={`Detailed full test scores${selected ? ` · ${selected}` : ""}`}>
+        {/* Keyed by exam: a new exam starts on Overall. */}
+        <TestHistory key={selected ?? ""} tests={examTests} />
       </Section>
     </>
   );
