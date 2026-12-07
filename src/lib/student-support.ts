@@ -18,6 +18,7 @@ import { ttlCache } from "./ttl-cache";
 import {
   type JourneySitting,
   academicYearStart,
+  previousAcademicYearStart,
   alStatus,
   byDateThenSession,
   chapterFlag,
@@ -218,6 +219,7 @@ function journeyRow(
 }
 
 const YEAR_START = academicYearStart(CURRENT_ACADEMIC_YEAR);
+const COMPETENCY_START = previousAcademicYearStart(CURRENT_ACADEMIC_YEAR);
 
 /** One levelled-test sitting as the cumulative AL read gives it. */
 interface Sitting {
@@ -777,13 +779,30 @@ async function loadStudentReport(
   const testRows = allTestRows.filter(
     (r) => testInStream(r.test_stream, stream) && (!isFullTest(r) || listed.has(r.session_id))
   );
+  // Chapter competency reaches back a year further than the test lists: every
+  // full or chapter test in the student's stream since COMPETENCY_START (the
+  // warehouse files a student's earlier sittings under this academic year).
+  // Old questions land on chapters through the live question → chapter map.
+  const competencyRows = allTestRows.filter(
+    (r) => testInStream(r.test_stream, stream) && dateString(r.start_date) >= COMPETENCY_START
+  );
+  const lastYearRows = competencyRows.filter((r) => dateString(r.start_date) < YEAR_START);
   // Retests first: a retest is a paper the student already sat, so its
-  // answers would count the same questions twice in the chapter map.
+  // answers would count the same questions twice in the chapter map. Repeats
+  // by name are looked for within each year, so a test name reused across
+  // years is not taken for a retest.
+  const flagged = await getRetestSessionIds([...new Set([...testRows, ...competencyRows].map((r) => r.session_id))]);
   const retests = reportRetests(testRows);
-  for (const id of await getRetestSessionIds(testRows.map((r) => r.session_id))) retests.add(id);
+  for (const id of flagged) retests.add(id);
+  const competencyRetests = new Set([...retests, ...reportRetests(lastYearRows)]);
   const sat = new Map<string, number>();
-  for (const r of testRows) {
-    if (r.section && r.hashed_session_id !== null && !NOT_COMPETENCY.test(r.test_name) && !retests.has(r.session_id)) {
+  for (const r of competencyRows) {
+    if (
+      r.section &&
+      r.hashed_session_id !== null &&
+      !NOT_COMPETENCY.test(r.test_name) &&
+      !competencyRetests.has(r.session_id)
+    ) {
       sat.set(r.session_id, Number(r.hashed_session_id));
     }
   }

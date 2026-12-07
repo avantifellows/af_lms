@@ -51,7 +51,7 @@ const HELP: [string, React.ReactNode][] = [
   ],
   [
     "Chapter competency",
-    <>the full tests listed in the report and every chapter test of the student&apos;s exams (JEE Main and Advanced, or NEET) they sat, retests, baselines and dummy tests left out. Only questions tagged to a chapter count.</>,
+    <>every full test and chapter test of the student&apos;s exams (JEE Main and Advanced, or NEET) they sat since 1 April of last academic year, so grade 12 keeps grade-11 tests; retests, baselines and dummy tests left out. Questions count under their chapter in this year&apos;s chapter mapping; untagged questions are left out, and topic-level mapping may be incomplete.</>,
   ],
   ["Chapter flags", <>only for 4+ answers scoring below the pass mark: <i>C · Concept gap</i> when accuracy is under 60%; <i>S · Skipping</i> when attempt is under 70% or nothing was attempted. A chapter with under 4 answers is listed under <i>Too few questions</i>.</>],
   ["Rank in centre", <>among everyone at the School, grade and program who sat the test, including students who have since left.</>],

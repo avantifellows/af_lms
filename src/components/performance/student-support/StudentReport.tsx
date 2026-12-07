@@ -160,6 +160,7 @@ function ChapterMap({ subject }: { subject: SubjectChapters }) {
           onChange={setSort}
         />
       </div>
+      <p className="text-[11px] text-text-muted">Topic-level mapping may have incomplete information.</p>
       <div className={`${MAP_ROW} hidden border-b border-border pb-1 text-[11px] font-bold uppercase tracking-wide text-text-muted md:grid`}>
         <span />
         <span>Chapter</span>

@@ -152,7 +152,10 @@ describe("ScoreJourney", () => {
     expect(cls("AL status")).not.toMatch(/bg-(sky|amber)-50/);
     // Student through AL status stay frozen at the left, side by side; the rest scroll.
     const th = (label: string) => within(jee).getByRole("columnheader", { name: new RegExp(`^${label}`) });
-    expect(th("Student")).toHaveClass("md:sticky");
+    // Student is frozen on a phone too; the others from md up.
+    expect(th("Student")).toHaveClass("sticky");
+    expect(th("Gender")).toHaveClass("md:sticky");
+    expect(th("Gender")).not.toHaveClass("sticky");
     expect(th("Student").style.left).toBe("0rem");
     expect(th("Student").style.width).toBe("15rem");
     expect(th("Gender").style.left).toBe("15rem");

@@ -69,6 +69,13 @@ export function academicYearStart(year: string): string {
   return `${year.slice(0, 4)}-04-01`;
 }
 
+/** The first day of the academic year before this one ("2026-2027" →
+ *  "2025-04-01"): chapter competency reaches back to here, so a grade-12
+ *  student's map keeps their grade-11 tests. */
+export function previousAcademicYearStart(year: string): string {
+  return `${Number(year.slice(0, 4)) - 1}-04-01`;
+}
+
 /** A session is listed when at least this share of its cohort sat it. */
 const MIN_TAKER_SHARE = 0.2;
 

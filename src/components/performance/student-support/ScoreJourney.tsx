@@ -91,7 +91,7 @@ function groupClass(group: AlGroup, edge: "first" | "last"): string {
 }
 
 /** The columns with a width, Student through AL status, stay frozen at the
- *  left while the rest scroll (from md up; on a phone everything scrolls). */
+ *  left while the rest scroll from md up; on a phone only Student does. */
 const FROZEN = COLUMNS.filter((c) => c.width !== undefined).length;
 
 /** A frozen column's fixed width, its offset from the left, and an opaque
@@ -103,7 +103,9 @@ function frozen(i: number, bg: string): { className: string; style?: React.CSSPr
   const left = COLUMNS.slice(0, i).reduce((sum, c) => sum + (c.width ?? 0), 0);
   const width = `${col.width}rem`;
   return {
-    className: `md:sticky z-10 ${col.group ? "" : bg} ${i === FROZEN - 1 ? "border-r border-border" : ""}`,
+    className: `${i === 0 ? "sticky max-md:border-r max-md:border-border" : "md:sticky"} z-10 ${col.group ? "" : bg} ${
+      i === FROZEN - 1 ? "border-r border-border" : ""
+    }`,
     style: { left: `${left}rem`, width, minWidth: width, maxWidth: width },
   };
 }

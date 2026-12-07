@@ -650,6 +650,24 @@ describe("getStudentReport", () => {
     expect(chapters.params.hashes).toEqual([14, 12, 11]);
   });
 
+  it("counts last academic year's tests in the chapter answers only, not before it, retests looked for per year", async () => {
+    const report = await reportWith([
+      ...TEST_ROWS,
+      // Last year's full test, filed under this year: chapters yes, history no.
+      testRow({ session_id: "old", hashed_session_id: 40, test_name: "FT A", start_date: "2025-11-01" }),
+      // Its retest the same year: left out.
+      testRow({ session_id: "old2", hashed_session_id: 41, test_name: "FT A", start_date: "2025-12-01" }),
+      // A chapter test from two years back: left out.
+      testRow({ session_id: "ch24", hashed_session_id: 42, test_name: "11P01 Units", test_format: "chapter_test",
+        test_stream: null, section: "Physics", start_date: "2024-07-20" }),
+    ]);
+    expect(report.tests.map((t) => t.sessionId)).not.toContain("old");
+    const [chapters] = callsTo("WITH answers AS");
+    // This year's FT A (same name as last year's) still counts.
+    expect(chapters.params.sessions).toEqual(["adv", "b", "a", "ch", "old"]);
+    expect(chapters.params.hashes).toEqual([14, 12, 11, 16, 40]);
+  });
+
   it("orders the exams JEE Main, NEET, then JEE Advanced, whatever order the warehouse returns", async () => {
     warehouse({ students: [ASHA], cutoffs: CUTOFFS, tests: TEST_ROWS, chapters: [...CHAPTER_ROWS].reverse() });
     const { chapters } = (await mod.getStudentReport("70705", 12, "JNV CoE", "101"))!;
