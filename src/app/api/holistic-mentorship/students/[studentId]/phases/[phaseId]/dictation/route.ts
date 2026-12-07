@@ -7,7 +7,11 @@ import {
   type HolisticDictationKind,
 } from "@/lib/holistic-dictation";
 import { HOLISTIC_DICTATION_MAX_CLIP_SECONDS } from "@/lib/holistic-dictation-limits";
-import { authenticatedTarget, authorizeStudentPhase, type RouteParams } from "../student-phase-target";
+import {
+  authorizeStudentPhase,
+  withAuthenticatedStudentPhase,
+  type RouteParams,
+} from "../student-phase-target";
 
 const ACCESS_ACTION = {
   post_session: "notes_draft",
@@ -62,62 +66,17 @@ function validateClip(form: FormData): { ok: true; clip: ValidClip } | { ok: fal
   return { ok: true, clip: { audio, filename: audio.name, durationMs } };
 }
 
-// Dictation (#500): one recorded clip in, everything said out as English text
-// (translated in full when it was not spoken in English). A failed translation
-// fails the clip exactly like a failed transcription. The route only parses,
-// gates and maps; the Holistic Dictation module does the work.
-export async function POST(
-  request: NextRequest,
-  { params }: { params: RouteParams }
-) {
-  const parsed = await authenticatedTarget(request, params);
-  if (!parsed.ok) return parsed.response;
-  const { session, target } = parsed;
-
-  if (!holisticDictationSettings().enabled) {
-    return refuse("Not found", 404);
-  }
-
-  // The kind picks the access action, so it is read before the access check.
+async function readDictationForm(request: NextRequest) {
   const form = await readForm(request);
   const kind = form ? dictationKind(form.get("kind")) : null;
-  if (!form || !kind) return refuse("Invalid request body", 422);
+  return form && kind
+    ? { ok: true as const, form, kind }
+    : { ok: false as const, response: refuse("Invalid request body", 422) };
+}
 
-  const auth = await authorizeStudentPhase(session, ACCESS_ACTION[kind], target);
-  if (!auth.ok) return auth.response;
-  const { access } = auth;
-  const mentorUserId = access.actorUserId!;
-  const schoolId = access.school!.id;
-
-  const refusal = await checkHolisticDictationScope({
-    studentId: target.studentId,
-    phaseId: target.phaseId,
-    schoolId,
-    programId: target.programId,
-    academicYear: target.academicYear,
-    actorUserId: mentorUserId,
-    kind,
-  });
-  if (refusal) {
-    return NextResponse.json(
-      { error: refusal.error, currentPhaseId: refusal.currentPhaseId },
-      { status: refusal.status }
-    );
-  }
-
-  const valid = validateClip(form);
-  if (!valid.ok) return valid.response;
-  const { durationMs, ...clip } = valid.clip;
-
-  const result = await transcribeHolisticDictation({
-    mentorUserId,
-    schoolId,
-    programId: target.programId,
-    kind,
-    clip,
-    durationMs,
-    now: new Date(),
-  });
+function dictationOutcomeResponse(
+  result: Awaited<ReturnType<typeof transcribeHolisticDictation>>,
+) {
   // The refused clip leaves no usage record; remainingSeconds is the Mentor's
   // real time left, so a page with a stale count can correct it.
   if (result.outcome === "daily_limit") {
@@ -132,4 +91,57 @@ export async function POST(
       { status: 502 }
     )
     : NextResponse.json(result);
+}
+
+// Dictation (#500): one recorded clip in, everything said out as English text
+// (translated in full when it was not spoken in English). A failed translation
+// fails the clip exactly like a failed transcription. The route only parses,
+// gates and maps; the Holistic Dictation module does the work.
+export async function POST(request: NextRequest, { params }: { params: RouteParams }) {
+  return withAuthenticatedStudentPhase(request, params, async ({ session, target }) => {
+    if (!holisticDictationSettings().enabled) {
+      return refuse("Not found", 404);
+    }
+
+    // The kind picks the access action, so it is read before the access check.
+    const parsedForm = await readDictationForm(request);
+    if (!parsedForm.ok) return parsedForm.response;
+    const { form, kind } = parsedForm;
+
+    const auth = await authorizeStudentPhase(session, ACCESS_ACTION[kind], target);
+    if (!auth.ok) return auth.response;
+    const mentorUserId = auth.access.actorUserId!;
+    const schoolId = auth.access.school!.id;
+
+    const refusal = await checkHolisticDictationScope({
+      studentId: target.studentId,
+      phaseId: target.phaseId,
+      schoolId,
+      programId: target.programId,
+      academicYear: target.academicYear,
+      actorUserId: mentorUserId,
+      kind,
+    });
+    if (refusal) {
+      return NextResponse.json(
+        { error: refusal.error, currentPhaseId: refusal.currentPhaseId },
+        { status: refusal.status }
+      );
+    }
+
+    const valid = validateClip(form);
+    if (!valid.ok) return valid.response;
+    const { durationMs, ...clip } = valid.clip;
+
+    const result = await transcribeHolisticDictation({
+      mentorUserId,
+      schoolId,
+      programId: target.programId,
+      kind,
+      clip,
+      durationMs,
+      now: new Date(),
+    });
+    return dictationOutcomeResponse(result);
+  });
 }

@@ -14,12 +14,17 @@ import { holisticProgramId, positiveIntegerString } from "../../../../route-help
 // query context parse identically.
 export type RouteParams = Promise<{ studentId: string; phaseId: string }>;
 
-export type StudentPhaseTarget = {
+type StudentPhaseTarget = {
   studentId: number;
   phaseId: number;
   schoolCode: string;
   academicYear: string;
   programId: number;
+};
+
+type AuthenticatedStudentPhase = {
+  session: NonNullable<HolisticMentorshipSession>;
+  target: StudentPhaseTarget;
 };
 
 async function targetFrom(request: NextRequest, params: RouteParams): Promise<StudentPhaseTarget | null> {
@@ -36,25 +41,23 @@ async function targetFrom(request: NextRequest, params: RouteParams): Promise<St
     : null;
 }
 
-export async function authenticatedTarget(request: NextRequest, params: RouteParams) {
+export async function withAuthenticatedStudentPhase(
+  request: NextRequest,
+  params: RouteParams,
+  handler: (context: AuthenticatedStudentPhase) => Promise<NextResponse>,
+): Promise<NextResponse> {
   const session = await getServerSession(authOptions);
   if (!session) {
-    return {
-      ok: false as const,
-      response: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
-    };
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const target = await targetFrom(request, params);
   if (!target) {
-    return {
-      ok: false as const,
-      response: NextResponse.json(
-        { error: "Invalid Student, Phase, School, or Academic Year" },
-        { status: 422 }
-      ),
-    };
+    return NextResponse.json(
+      { error: "Invalid Student, Phase, School, or Academic Year" },
+      { status: 422 }
+    );
   }
-  return { ok: true as const, session, target };
+  return handler({ session, target });
 }
 
 export async function authorizeStudentPhase(

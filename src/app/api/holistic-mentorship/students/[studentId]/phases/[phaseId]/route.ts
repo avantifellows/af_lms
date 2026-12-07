@@ -5,7 +5,11 @@ import { validateHolisticChallengeCategories } from "@/lib/holistic-challenge-ca
 import { saveHolisticNotes } from "@/lib/holistic-notes";
 import { getHolisticStudentPhase } from "@/lib/holistic-student-phase";
 import { positiveInteger, readJsonObject } from "../../../../route-helpers";
-import { authenticatedTarget, authorizeStudentPhase, type RouteParams } from "./student-phase-target";
+import {
+  authorizeStudentPhase,
+  withAuthenticatedStudentPhase,
+  type RouteParams,
+} from "./student-phase-target";
 
 type NotesMode = "draft" | "submit" | "edit";
 
@@ -49,92 +53,96 @@ function currentRevisionTokens(value: Record<string, unknown>, mode: NotesMode) 
     : null;
 }
 
-export async function GET(
-  request: NextRequest,
-  { params }: { params: RouteParams }
-) {
-  const parsed = await authenticatedTarget(request, params);
-  if (!parsed.ok) return parsed.response;
-  const { session, target } = parsed;
+export async function GET(request: NextRequest, { params }: { params: RouteParams }) {
+  return withAuthenticatedStudentPhase(request, params, async ({ session, target }) => {
+    const auth = await authorizeStudentPhase(session, "mapped_student_read", target);
+    if (!auth.ok) return auth.response;
+    const { access } = auth;
 
-  const auth = await authorizeStudentPhase(session, "mapped_student_read", target);
-  if (!auth.ok) return auth.response;
-  const { access } = auth;
-
-  const detail = await getHolisticStudentPhase({
-    studentId: target.studentId,
-    phaseId: target.phaseId,
-    schoolId: access.school!.id,
-    programId: target.programId,
-    academicYear: target.academicYear,
-    actorUserId: access.actorUserId,
-    role: access.permission.role,
-    canEdit: access.canEdit,
+    const detail = await getHolisticStudentPhase({
+      studentId: target.studentId,
+      phaseId: target.phaseId,
+      schoolId: access.school!.id,
+      programId: target.programId,
+      academicYear: target.academicYear,
+      actorUserId: access.actorUserId,
+      role: access.permission.role,
+      canEdit: access.canEdit,
+    });
+    return detail
+      ? NextResponse.json(detail)
+      : NextResponse.json({ error: "Not found" }, { status: 404 });
   });
-  return detail
-    ? NextResponse.json(detail)
-    : NextResponse.json({ error: "Not found" }, { status: 404 });
 }
 
-export async function PATCH(
-  request: NextRequest,
-  { params }: { params: RouteParams }
-) {
-  const parsed = await authenticatedTarget(request, params);
-  if (!parsed.ok) return parsed.response;
-  const { session, target } = parsed;
-
-  const value = await readJsonObject(request);
-  if (!value) {
-    return NextResponse.json({ error: "Invalid request body" }, { status: 422 });
-  }
-  const mode = notesMode(value.action);
-  if (!mode) return NextResponse.json({ error: "Invalid Notes" }, { status: 422 });
-  const auth = await authorizeStudentPhase(
-    session,
-    `notes_${mode}` as "notes_draft" | "notes_submit" | "notes_edit",
-    target,
-  );
-  if (!auth.ok) return auth.response;
-  const { access } = auth;
-
+function parseNotesPayload(value: Record<string, unknown>, mode: NotesMode) {
   const expectedRevision = nonNegativeInteger(value.expected_revision);
   const answers = parseAnswers(value.answers);
   if (expectedRevision === null || !answers || !Array.isArray(value.challenge_categories)) {
-    return NextResponse.json({ error: "Invalid Notes" }, { status: 422 });
+    return { ok: false as const, response: NextResponse.json({ error: "Invalid Notes" }, { status: 422 }) };
   }
   // Submit / Edit notes check both groups in the save, after its token, state
   // and every-answer checks; here every mode rejects unknown or mixed codes.
   const challengeCategories = validateHolisticChallengeCategories(value.challenge_categories, { final: false });
   if (!challengeCategories.ok) {
-    return NextResponse.json({ error: challengeCategories.error }, { status: 422 });
+    return { ok: false as const, response: NextResponse.json({ error: challengeCategories.error }, { status: 422 }) };
   }
   const currentTokens = currentRevisionTokens(value, mode);
   if (!currentTokens) {
-    return NextResponse.json({ error: "Current revisions and confirmation are required" }, { status: 422 });
+    return {
+      ok: false as const,
+      response: NextResponse.json({ error: "Current revisions and confirmation are required" }, { status: 422 }),
+    };
   }
+  return {
+    ok: true as const,
+    payload: {
+      expectedRevision,
+      answers,
+      challengeCategories: challengeCategories.codes,
+      ...currentTokens,
+    },
+  };
+}
 
-  const result = await saveHolisticNotes({
-    mode,
-    studentId: target.studentId,
-    phaseId: target.phaseId,
-    schoolId: access.school!.id,
-    programId: target.programId,
-    academicYear: target.academicYear,
-    actorUserId: access.actorUserId!,
-    expectedRevision,
-    answers,
-    challengeCategories: challengeCategories.codes,
-    ...currentTokens,
+export async function PATCH(request: NextRequest, { params }: { params: RouteParams }) {
+  return withAuthenticatedStudentPhase(request, params, async ({ session, target }) => {
+    const value = await readJsonObject(request);
+    if (!value) {
+      return NextResponse.json({ error: "Invalid request body" }, { status: 422 });
+    }
+    const mode = notesMode(value.action);
+    if (!mode) return NextResponse.json({ error: "Invalid Notes" }, { status: 422 });
+    const auth = await authorizeStudentPhase(
+      session,
+      `notes_${mode}` as "notes_draft" | "notes_submit" | "notes_edit",
+      target,
+    );
+    if (!auth.ok) return auth.response;
+    const { access } = auth;
+
+    const parsedPayload = parseNotesPayload(value, mode);
+    if (!parsedPayload.ok) return parsedPayload.response;
+
+    const result = await saveHolisticNotes({
+      mode,
+      studentId: target.studentId,
+      phaseId: target.phaseId,
+      schoolId: access.school!.id,
+      programId: target.programId,
+      academicYear: target.academicYear,
+      actorUserId: access.actorUserId!,
+      ...parsedPayload.payload,
+    });
+    return result.ok
+      ? NextResponse.json(result)
+      : NextResponse.json(
+          {
+            error: result.error,
+            currentRevision: result.currentRevision,
+            currentPhaseId: result.currentPhaseId,
+          },
+          { status: result.status }
+        );
   });
-  return result.ok
-    ? NextResponse.json(result)
-    : NextResponse.json(
-        {
-          error: result.error,
-          currentRevision: result.currentRevision,
-          currentPhaseId: result.currentPhaseId,
-        },
-        { status: result.status }
-      );
 }
