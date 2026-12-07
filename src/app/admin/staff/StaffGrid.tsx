@@ -219,6 +219,7 @@ export default function StaffGrid({
   const [addSubject, setAddSubject] = useState("");
   const [addCentre, setAddCentre] = useState("");
   const [addCode, setAddCode] = useState("");
+  const [addStartDate, setAddStartDate] = useState("");
 
   const modalRow = useMemo(
     () => (modalKey === null ? null : (rows.find((row) => rowKey(row) === modalKey) ?? null)),
@@ -461,6 +462,7 @@ export default function StaffGrid({
             subject_id: Number(subjectDraft),
             centre_id: Number(createCentreDraft),
             teacher_id: code || undefined,
+            effective_on: seatDateDraft,
           }),
         }),
       { closeOnSuccess: true }
@@ -474,6 +476,7 @@ export default function StaffGrid({
     setAddSubject("");
     setAddCentre("");
     setAddCode("");
+    setAddStartDate(localToday());
     setAddError("");
     setAddOpen(true);
   };
@@ -504,6 +507,7 @@ export default function StaffGrid({
               : Number(addSubject),
           role: addKind === "staff" ? addRole : undefined,
           af_id: addCode.trim() || undefined,
+          effective_on: addStartDate,
         }),
       });
       const data = await response.json().catch(() => ({}));
@@ -577,7 +581,7 @@ export default function StaffGrid({
       fetch(`/api/admin/staff/positions`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ user_id: row.userId, role }),
+        body: JSON.stringify({ user_id: row.userId, role, effective_on: seatDateDraft }),
       })
     );
 
@@ -944,8 +948,34 @@ export default function StaffGrid({
                       ))}
                     </Select>
                   </label>
+                  <label>
+                    <span className="mb-1 block text-xs font-bold uppercase tracking-wide text-text-muted">
+                      Start date
+                    </span>
+                    <Input
+                      type="date"
+                      value={seatDateDraft}
+                      onChange={(event) => setSeatDateDraft(event.target.value)}
+                      aria-label="Start date"
+                    />
+                  </label>
                 </div>
               </div>
+            )}
+
+            {/* One date for every role and centre change below: payroll splits
+                pay by when a change happened, not when it was entered. */}
+            {modalRow.userId !== null && (
+              <label className="mt-5 flex flex-wrap items-center gap-2 text-sm text-text-muted">
+                Role and centre changes below take effect on
+                <Input
+                  type="date"
+                  value={seatDateDraft}
+                  onChange={(event) => setSeatDateDraft(event.target.value)}
+                  aria-label="Change effective date"
+                  className="w-auto"
+                />
+              </label>
             )}
 
             {modalRow.userId !== null &&
@@ -1048,16 +1078,6 @@ export default function StaffGrid({
                 <h4 className="mb-2 text-xs font-bold uppercase tracking-wide text-text-muted">
                   Assigned Centres
                 </h4>
-                <label className="mb-3 flex flex-wrap items-center gap-2 text-sm text-text-muted">
-                  Changes below take effect on
-                  <Input
-                    type="date"
-                    value={seatDateDraft}
-                    onChange={(event) => setSeatDateDraft(event.target.value)}
-                    aria-label="Centre change effective date"
-                    className="w-auto"
-                  />
-                </label>
                 {modalRow.seats.length === 0 ? (
                   <p className="text-sm text-text-muted">No Centre assigned</p>
                 ) : (
@@ -1346,6 +1366,17 @@ export default function StaffGrid({
                 onChange={(event) => setAddCode(event.target.value)}
                 placeholder="AF123"
                 aria-label="AF id"
+              />
+            </label>
+            <label>
+              <span className="mb-1 block text-xs font-bold uppercase tracking-wide text-text-muted">
+                Start date at centre
+              </span>
+              <Input
+                type="date"
+                value={addStartDate}
+                onChange={(event) => setAddStartDate(event.target.value)}
+                aria-label="Start date at centre"
               />
             </label>
           </div>

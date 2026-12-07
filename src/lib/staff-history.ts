@@ -42,6 +42,9 @@ const TODAY_IST_SQL = `(clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date`;
 // --- Effective date (seat changes) ---
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+// Bounds that catch typos (year 0001, 2999) without blocking real backdating.
+const EARLIEST_EFFECTIVE_ON = "2015-01-01";
+const MAX_DAYS_AHEAD = 366;
 
 /**
  * Parse an optional `effective_on` from a request body. Absent/blank means
@@ -57,6 +60,10 @@ export function parseEffectiveOn(
   const parsed = new Date(`${raw}T00:00:00Z`);
   if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== raw) {
     return { ok: false, error: "Effective date must be a real date" };
+  }
+  const latest = new Date(Date.now() + MAX_DAYS_AHEAD * 86_400_000).toISOString().slice(0, 10);
+  if (raw < EARLIEST_EFFECTIVE_ON || raw > latest) {
+    return { ok: false, error: `Effective date must be between ${EARLIEST_EFFECTIVE_ON} and ${latest}` };
   }
   return { ok: true, value: raw };
 }
@@ -114,7 +121,7 @@ export async function appendSeatHistory(
 
 // --- Access (user_permission) ---
 
-export const PERMISSION_TRACKED_FIELDS = [
+const PERMISSION_TRACKED_FIELDS = [
   "email",
   "level",
   "role",
@@ -130,7 +137,7 @@ export const PERMISSION_TRACKED_FIELDS = [
 type PermissionField = (typeof PERMISSION_TRACKED_FIELDS)[number];
 type PermissionSnapshot = { id: number } & Partial<Record<PermissionField, unknown>>;
 
-export type PermissionHistoryAction = "granted" | "updated" | "revoked" | "regranted";
+type PermissionHistoryAction = "granted" | "updated" | "revoked" | "regranted";
 
 export type PermissionSelector =
   | { ids: number[] }
@@ -161,8 +168,10 @@ async function snapshot(
   return new Map(rows.rows.map((row) => [Number(row.id), row]));
 }
 
-function normalise(value: unknown): unknown {
+function normalise(field: PermissionField, value: unknown): unknown {
   if (value instanceof Date) return value.toISOString();
+  // pg returns bigint as a string; store user_id as a number, as seat history does.
+  if (field === "user_id" && value !== null && value !== undefined) return Number(value);
   return value ?? null;
 }
 
@@ -172,8 +181,8 @@ function changedFields(
 ): Record<string, unknown> {
   const changes: Record<string, unknown> = {};
   for (const field of PERMISSION_TRACKED_FIELDS) {
-    const next = normalise(after[field]);
-    if (before && JSON.stringify(normalise(before[field])) === JSON.stringify(next)) continue;
+    const next = normalise(field, after[field]);
+    if (before && JSON.stringify(normalise(field, before[field])) === JSON.stringify(next)) continue;
     changes[field] = next;
   }
   return changes;

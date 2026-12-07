@@ -234,6 +234,19 @@ describe("DELETE /api/admin/users/[id]", () => {
     ).toBe(false);
   });
 
+  it("treats deleting an already-removed user as done, writing nothing", async () => {
+    mockSession.mockResolvedValue(ADMIN_SESSION);
+    mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
+    mockQuery.mockResolvedValueOnce([{ email: "gone@test.com", user_id: 70, revoked: true }]);
+
+    const req = jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" });
+    const res = await DELETE(req as never, params);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ success: true });
+    expect(mockQuery).toHaveBeenCalledTimes(1);
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+  });
+
   it("succeeds when user to delete does not exist", async () => {
     mockSession.mockResolvedValue(ADMIN_SESSION);
     mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
@@ -307,6 +320,22 @@ describe("PATCH /api/admin/users/[id]", () => {
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(json.success).toBe(true);
+  });
+
+  it("returns 404 when the user was removed (revoked rows aren't edited)", async () => {
+    mockSession.mockResolvedValue(ADMIN_SESSION);
+    mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
+    mockQuery.mockImplementation(async (sql: string) =>
+      sql.includes("SET level = COALESCE") ? { rows: [], rowCount: 0 } : []
+    );
+    const req = jsonRequest("http://localhost/api/admin/users/5", {
+      method: "PATCH",
+      body: { level: 2, role: "program_admin", program_ids: [1, 2] },
+    });
+    const res = await PATCH(req as never, params);
+    expect(res.status).toBe(404);
+    expect(String(mockQuery.mock.calls.find(([sql]) => String(sql).includes("SET level = COALESCE"))![0]))
+      .toContain("revoked_at IS NULL");
   });
 
   it("ends Holistic Mappings in the same transaction when a Teacher role changes", async () => {

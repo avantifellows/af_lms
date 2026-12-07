@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import StaffGrid from "./StaffGrid";
+
+// Date inputs default to today in the viewer's timezone.
+const TODAY = new Date().toLocaleDateString("en-CA");
 import type {
   StaffRosterFilters,
   StaffRosterRow,
@@ -393,8 +396,8 @@ describe("StaffGrid", () => {
     renderGrid();
     fireEvent.click(screen.getByLabelText("Edit Asha Teacher"));
     // Defaults to today; the admin backdates the move.
-    const dateInput = screen.getByLabelText("Centre change effective date") as HTMLInputElement;
-    expect(dateInput.value).toBe(new Date().toLocaleDateString("en-CA"));
+    const dateInput = screen.getByLabelText("Change effective date") as HTMLInputElement;
+    expect(dateInput.value).toBe(TODAY);
     fireEvent.change(dateInput, { target: { value: "2026-11-15" } });
     fireEvent.click(
       screen.getByLabelText("Remove Physics assignment at JNV Adilabad - CoE")
@@ -455,7 +458,7 @@ describe("StaffGrid", () => {
         "/api/admin/staff/positions",
         expect.objectContaining({
           method: "PATCH",
-          body: JSON.stringify({ user_id: 80, role: "spm" }),
+          body: JSON.stringify({ user_id: 80, role: "spm", effective_on: TODAY }),
         })
       );
     });
@@ -488,7 +491,7 @@ describe("StaffGrid", () => {
         "/api/admin/staff/positions",
         expect.objectContaining({
           method: "PATCH",
-          body: JSON.stringify({ user_id: 70, role: "chemistry" }),
+          body: JSON.stringify({ user_id: 70, role: "chemistry", effective_on: TODAY }),
         })
       );
     });
@@ -531,7 +534,7 @@ describe("StaffGrid", () => {
         "/api/admin/staff/positions",
         expect.objectContaining({
           method: "PATCH",
-          body: JSON.stringify({ user_id: 70, role: "physics" }),
+          body: JSON.stringify({ user_id: 70, role: "physics", effective_on: TODAY }),
         })
       );
     });
@@ -570,7 +573,7 @@ describe("StaffGrid", () => {
             centre_id: 3,
             role: "physics",
             user_id: 70,
-            effective_on: new Date().toLocaleDateString("en-CA"),
+            effective_on: TODAY,
           }),
         })
       );
@@ -671,6 +674,7 @@ describe("StaffGrid", () => {
             kind: "teacher",
             centre_id: 8,
             subject_id: 4,
+            effective_on: TODAY,
           }),
         })
       );
@@ -714,6 +718,7 @@ describe("StaffGrid", () => {
             email: "apc@avantifellows.org",
             kind: "apc",
             centre_id: 8,
+            effective_on: TODAY,
           }),
         })
       );
@@ -769,6 +774,7 @@ describe("StaffGrid", () => {
             centre_id: 8,
             role: "spm",
             af_id: "AF1014",
+            effective_on: TODAY,
           }),
         })
       );
@@ -835,6 +841,7 @@ describe("StaffGrid", () => {
             subject_id: 4,
             centre_id: 8,
             teacher_id: "AF777",
+            effective_on: TODAY,
           }),
         })
       );

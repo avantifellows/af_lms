@@ -80,7 +80,7 @@ async function updatePermission(
   actor: HistoryActor
 ) {
   const permissionId = Number(updateParams[updateParams.length - 1]);
-  await withPermissionHistory(client, { ids: [permissionId] }, actor, () => client.query(
+  const updated = await withPermissionHistory(client, { ids: [permissionId] }, actor, () => client.query(
     `UPDATE user_permission
      SET level = COALESCE($1, level),
          role = COALESCE($2, role),
@@ -90,11 +90,13 @@ async function updatePermission(
          read_only = COALESCE($6, read_only),
          full_name = $7,
          updated_at = NOW()
-     WHERE id = $8`,
+     WHERE id = $8 AND revoked_at IS NULL`,
     updateParams
   ), "edited in Admin → Users");
+  // A removed (revoked) user isn't edited; re-adding them re-grants the row.
+  if (updated.rowCount === 0) return false;
 
-  if (!userRole || userRole === "teacher" || !Number.isSafeInteger(targetUserId)) return;
+  if (!userRole || userRole === "teacher" || !Number.isSafeInteger(targetUserId)) return true;
 
   await endIneligibleHolisticMappings(
     client,
@@ -102,6 +104,13 @@ async function updatePermission(
     "mentor_role_changed",
     true
   );
+  return true;
+}
+
+function patchResponse(updated: boolean) {
+  return updated
+    ? NextResponse.json({ success: true })
+    : NextResponse.json({ error: "User not found" }, { status: 404 });
 }
 
 type StoredPermission = NonNullable<Awaited<ReturnType<typeof storedPermission>>>;
@@ -250,7 +259,7 @@ async function updatePmuUser(
     return NextResponse.json({ error: resolved.error }, { status: 400 });
   }
   const { row } = resolved;
-  await withTransaction((client) =>
+  const updated = await withTransaction((client) =>
     updatePermission(
       client,
       [row.level, body.role, row.school_codes, row.regions, row.program_ids,
@@ -260,12 +269,12 @@ async function updatePmuUser(
       actor
     )
   );
-  return NextResponse.json({ success: true });
+  return patchResponse(updated);
 }
 
 // Blended Learning rows never carry School scope or Programs.
 async function updateBlendedUser(id: string, body: UserPatchBody, seat: SeatedUser, actor: HistoryActor) {
-  await withTransaction((client) =>
+  const updated = await withTransaction((client) =>
     updatePermission(
       client,
       [BLENDED_ROW.level, body.role, BLENDED_ROW.school_codes, BLENDED_ROW.regions,
@@ -275,7 +284,7 @@ async function updateBlendedUser(id: string, body: UserPatchBody, seat: SeatedUs
       actor
     )
   );
-  return NextResponse.json({ success: true });
+  return patchResponse(updated);
 }
 
 async function updateStandardUser(
@@ -299,11 +308,11 @@ async function updateStandardUser(
     body.full_name ?? null,
     id,
   ];
-  await withTransaction((client) =>
+  const updated = await withTransaction((client) =>
     updatePermission(client, updateParams, userRole, seat.targetUserId, actor)
   );
 
-  return NextResponse.json({ success: true });
+  return patchResponse(updated);
 }
 
 // DELETE /api/admin/users/[id] - Remove a user's access.
@@ -316,9 +325,10 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
   if (!access.ok) return access.response;
 
   // Prevent deleting yourself
-  const userToDelete = await query<{ email: string; user_id: number | null }>(
+  const userToDelete = await query<{ email: string; user_id: number | null; revoked?: boolean }>(
     `SELECT up.email,
-            COALESCE(up.user_id, u.id) AS user_id
+            COALESCE(up.user_id, u.id) AS user_id,
+            up.revoked_at IS NOT NULL AS revoked
      FROM user_permission up
      LEFT JOIN "user" u
        ON up.user_id IS NULL
@@ -334,6 +344,12 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
       { error: "Cannot delete your own account" },
       { status: 400 }
     );
+  }
+
+  // Already removed: nothing to do. (Their user_id may belong to someone
+  // re-added under another row, whose seats must not be touched.)
+  if (userToDelete[0]?.revoked) {
+    return NextResponse.json({ success: true });
   }
 
   // Removing a user also frees their centre seats: soft-delete the person's

@@ -148,7 +148,7 @@ describe("POST /api/admin/users", () => {
   it("creates user with valid role", async () => {
     mockSession.mockResolvedValue(ADMIN_SESSION);
     mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
-    mockQuery.mockResolvedValue([{ id: 10 }]);
+    mockQuery.mockImplementation(async (sql: string) => (sql.includes("LOWER(email)") ? [] : [{ id: 10 }]));
     const req = jsonRequest("http://localhost/api/admin/users", {
       method: "POST",
       body: {
@@ -168,7 +168,7 @@ describe("POST /api/admin/users", () => {
   it("creates a Program 1-wide Holistic Mentorship Admin without a Centre seat", async () => {
     mockSession.mockResolvedValue(ADMIN_SESSION);
     mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
-    mockQuery.mockResolvedValue([{ id: 12 }]);
+    mockQuery.mockImplementation(async (sql: string) => (sql.includes("LOWER(email)") ? [] : [{ id: 12 }]));
     const req = jsonRequest("http://localhost/api/admin/users", {
       method: "POST",
       body: {
@@ -440,7 +440,7 @@ describe("Admin users: revoked rows and change history", () => {
 
   it("POST of a new email inserts and records a granted entry by the acting admin", async () => {
     mockQuery.mockImplementation(async (sql: string) => {
-      if (sql.includes("SELECT id FROM user_permission WHERE email")) return [];
+      if (sql.includes("WHERE LOWER(email) = LOWER($1)")) return [];
       if (sql.includes("INSERT INTO user_permission")) return [{ id: 31 }];
       if (sql.includes("SELECT id, email")) return [{ id: 31, email: "new@test.com", role: "program_admin" }];
       return [];
@@ -453,7 +453,7 @@ describe("Admin users: revoked rows and change history", () => {
     );
     expect(await res.json()).toEqual({ id: 31, success: true });
     const history = mockQuery.mock.calls.find(([sql]) => String(sql).includes("SET history = history ||"));
-    expect(history![1]).toEqual([
+    expect(history?.[1]).toEqual([
       31,
       "admin@avantifellows.org",
       "lms_ui",
@@ -463,13 +463,13 @@ describe("Admin users: revoked rows and change history", () => {
     ]);
   });
 
-  it("POST of a revoked email re-grants the same row (revoked_at cleared) and records it", async () => {
+  it("POST of a removed email, in any case, re-grants the same row (stored email kept) and records it", async () => {
     let revoked = true;
     mockQuery.mockImplementation(async (sql: string) => {
-      if (sql.includes("SELECT id FROM user_permission WHERE email")) return [{ id: 7 }];
-      if (sql.includes("INSERT INTO user_permission")) {
+      if (sql.includes("WHERE LOWER(email) = LOWER($1)")) return [{ id: 7 }];
+      if (sql.includes("revoked_at = NULL")) {
         revoked = false;
-        return [{ id: 7 }];
+        return [];
       }
       if (sql.includes("SELECT id, email")) {
         return [{ id: 7, email: "back@test.com", revoked_at: revoked ? new Date("2026-11-01T00:00:00Z") : null }];
@@ -479,14 +479,18 @@ describe("Admin users: revoked rows and change history", () => {
     const res = await POST(
       jsonRequest("http://localhost/api/admin/users", {
         method: "POST",
-        body: { email: "back@test.com", level: 2, role: "program_admin", program_ids: [1], school_codes: ["70705"] },
+        body: { email: "Back@Test.com", level: 2, role: "program_admin", program_ids: [1], school_codes: ["70705"] },
       }) as never
     );
     expect(await res.json()).toEqual({ id: 7, success: true });
-    const upsert = mockQuery.mock.calls.find(([sql]) => String(sql).includes("INSERT INTO user_permission"));
-    expect(String(upsert![0])).toContain("revoked_at = NULL");
+    expect(mockQuery.mock.calls.some(([sql]) => String(sql).includes("INSERT INTO user_permission"))).toBe(false);
+    const update = mockQuery.mock.calls.find(([sql]) => String(sql).includes("revoked_at = NULL"));
+    const updateParams = update?.[1] as unknown[];
+    expect(updateParams).not.toContain("Back@Test.com");
+    expect(updateParams[updateParams.length - 1]).toBe(7);
     const history = mockQuery.mock.calls.find(([sql]) => String(sql).includes("SET history = history ||"));
-    expect(history![1][3]).toBe("regranted");
-    expect(JSON.parse(String(history![1][4]))).toEqual({ revoked_at: null });
+    const historyParams = history?.[1] as unknown[];
+    expect(historyParams[3]).toBe("regranted");
+    expect(JSON.parse(String(historyParams[4]))).toEqual({ revoked_at: null });
   });
 });

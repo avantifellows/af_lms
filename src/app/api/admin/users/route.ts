@@ -143,43 +143,45 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: ALUMNI_SEATED_ERROR }, { status: 409 });
     }
 
-    // Upsert on email. An existing row (including one revoked by Delete or an
-    // exit) is updated and re-granted in place, so its history carries on.
+    // One row per person, matched case-insensitively (the unique index on email
+    // is case-sensitive). An existing row, including one revoked by Delete or an
+    // exit, is updated and re-granted in place so its history carries on.
     const actor = historyActor(access.email);
+    const params = userWriteParams(body, pmuRow);
     const id = await withTransaction(async (client) => {
-      const existing = await client.query<{ id: number }>(
-        `SELECT id FROM user_permission WHERE email = $1`,
+      const existing = await client.query<{ id: number | string }>(
+        `SELECT id FROM user_permission WHERE LOWER(email) = LOWER($1)
+         ORDER BY (revoked_at IS NULL) DESC, id
+         LIMIT 1`,
         [body.email]
       );
-      const upsert = () =>
-        client.query<{ id: number }>(
-          `INSERT INTO user_permission (email, level, role, school_codes, regions, program_ids, read_only, full_name)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-           ON CONFLICT (email) DO UPDATE SET
-             level = EXCLUDED.level,
-             role = EXCLUDED.role,
-             school_codes = EXCLUDED.school_codes,
-             regions = EXCLUDED.regions,
-             program_ids = EXCLUDED.program_ids,
-             read_only = EXCLUDED.read_only,
-             full_name = EXCLUDED.full_name,
-             revoked_at = NULL,
-             updated_at = NOW()
-           RETURNING id`,
-          userWriteParams(body, pmuRow)
-        );
       if (existing.rows.length > 0) {
-        const result = await withPermissionHistory(
+        const existingId = Number(existing.rows[0].id);
+        await withPermissionHistory(
           client,
-          { ids: [Number(existing.rows[0].id)] },
+          { ids: [existingId] },
           actor,
-          upsert,
+          () =>
+            client.query(
+              `UPDATE user_permission
+               SET level = $1, role = $2, school_codes = $3, regions = $4,
+                   program_ids = $5, read_only = $6, full_name = $7,
+                   revoked_at = NULL, updated_at = NOW()
+               WHERE id = $8`,
+              // The stored email (params[0]) is kept as it is.
+              [...params.slice(1), existingId]
+            ),
           "added in Admin → Users"
         );
-        return Number(result.rows[0].id);
+        return existingId;
       }
-      const result = await upsert();
-      const newId = Number(result.rows[0].id);
+      const inserted = await client.query<{ id: number | string }>(
+        `INSERT INTO user_permission (email, level, role, school_codes, regions, program_ids, read_only, full_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING id`,
+        params
+      );
+      const newId = Number(inserted.rows[0].id);
       await recordPermissionGranted(client, newId, actor, "added in Admin → Users");
       return newId;
     });

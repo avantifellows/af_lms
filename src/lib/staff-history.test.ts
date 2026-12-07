@@ -42,6 +42,12 @@ describe("parseEffectiveOn", () => {
     expect(parseEffectiveOn("2026-02-28")).toEqual({ ok: true, value: "2026-02-28" });
   });
 
+  it("rejects dates outside 2015 to a year ahead", () => {
+    expect(parseEffectiveOn("0001-01-01").ok).toBe(false);
+    expect(parseEffectiveOn("2999-12-31").ok).toBe(false);
+    expect(parseEffectiveOn("2015-01-01").ok).toBe(true);
+  });
+
   it("rejects other formats and impossible dates", () => {
     expect(parseEffectiveOn("28/02/2026").ok).toBe(false);
     expect(parseEffectiveOn("2026-02-30").ok).toBe(false);
@@ -127,7 +133,7 @@ describe("recordPermissionGranted", () => {
     expect(params.slice(0, 4)).toEqual([31, "admin@avantifellows.org", "lms_ui", "granted"]);
     expect(JSON.parse(params[4])).toEqual({
       email: "new@x.org", level: 1, role: "teacher", school_codes: null, regions: null,
-      program_ids: [2], read_only: false, full_name: "New", user_id: "700", revoked_at: null,
+      program_ids: [2], read_only: false, full_name: "New", user_id: 700, revoked_at: null,
     });
     expect(params[5]).toBe("added in Staff Management");
   });

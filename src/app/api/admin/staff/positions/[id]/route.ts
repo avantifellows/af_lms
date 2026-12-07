@@ -5,10 +5,10 @@ import { authOptions } from "@/lib/auth";
 import {
   deletePosition,
   requireStaffAdmin,
-  safeStaffApiError,
   updatePosition,
 } from "@/lib/staff-admin";
 import { historyActor } from "@/lib/staff-history";
+import { staffMutationResponse } from "../../mutation-response";
 
 async function parsePositionId(
   params: Promise<{ id: string }>
@@ -46,13 +46,7 @@ export async function PATCH(
     actor: historyActor(access.email),
     force: request.nextUrl.searchParams.get("force") === "true",
   });
-  if (!result.ok) {
-    return NextResponse.json(safeStaffApiError(result), {
-      status: result.status,
-    });
-  }
-
-  return NextResponse.json({ ok: true });
+  return staffMutationResponse(result);
 }
 
 export async function DELETE(
@@ -76,11 +70,5 @@ export async function DELETE(
     effectiveOn: request.nextUrl.searchParams.get("effective_on"),
     actor: historyActor(access.email),
   });
-  if (!result.ok) {
-    return NextResponse.json(safeStaffApiError(result), {
-      status: result.status,
-    });
-  }
-
-  return NextResponse.json({ ok: true });
+  return staffMutationResponse(result);
 }
