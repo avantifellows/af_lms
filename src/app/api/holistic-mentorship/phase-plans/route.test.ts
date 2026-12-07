@@ -421,4 +421,232 @@ describe("/api/holistic-mentorship/phase-plans", () => {
       7, 21, "definition_updated", null, "hm-admin@example.com",
     ]);
   });
+
+  describe("replacing an Active Phase (#614)", () => {
+    const hmAdmin = {
+      email: "hm-admin@example.com", level: 3, role: "holistic_mentorship_admin",
+      school_codes: null, regions: null, program_ids: [1], read_only: false, user_id: 9,
+    };
+
+    describe("GET replace_impact_phase_id", () => {
+      const url = (phaseId: string) =>
+        `http://localhost/api/holistic-mentorship/phase-plans?program_id=1&replace_impact_phase_id=${phaseId}`;
+
+      it("denies a Program Manager before any count is read", async () => {
+        mockGetServerSession.mockResolvedValue({ user: { email: "pm@example.com" } });
+        mockQuery.mockResolvedValueOnce([{ ...hmAdmin, email: "pm@example.com", role: "program_manager" }]);
+
+        const response = await GET(new NextRequest(url("30")));
+
+        expect(response.status).toBe(403);
+        expect(mockQuery).toHaveBeenCalledTimes(1);
+      });
+
+      it.each(["abc", "0", "-1", ""])("rejects malformed draft id %j", async (phaseId) => {
+        mockGetServerSession.mockResolvedValue({ user: { email: hmAdmin.email } });
+        mockQuery.mockResolvedValueOnce([hmAdmin]);
+
+        const response = await GET(new NextRequest(url(phaseId)));
+
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ error: "Invalid Phase" });
+      });
+
+      it("returns 404 when not a current-year Replacement Draft of the Program", async () => {
+        mockGetServerSession.mockResolvedValue({ user: { email: hmAdmin.email } });
+        mockQuery.mockResolvedValueOnce([hmAdmin]).mockResolvedValueOnce([]);
+
+        const response = await GET(new NextRequest(url("30")));
+
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({ error: "Phase not found" });
+      });
+
+      it("returns the replace impact for a valid Replacement Draft", async () => {
+        mockGetServerSession.mockResolvedValue({ user: { email: hmAdmin.email } });
+        mockQuery
+          .mockResolvedValueOnce([hmAdmin])
+          .mockResolvedValueOnce([{ id: "21", number: "5", title: "Career Clarity", program_name: "JNV CoE" }])
+          .mockResolvedValueOnce([{ submitted_notes: "11", unsubmitted_drafts: "1", follow_up_notes: "8" }]);
+
+        const response = await GET(new NextRequest(url("30")));
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({
+          impact: {
+            programName: "JNV CoE",
+            archiving: {
+              id: 21, number: 5, title: "Career Clarity",
+              submittedNotes: 11, unsubmittedDrafts: 1, followUpNotes: 8,
+            },
+          },
+        });
+      });
+    });
+
+    describe("POST action: prepare_replacement", () => {
+      const post = (body: Record<string, unknown>) =>
+        POST(new NextRequest("http://localhost/api/holistic-mentorship/phase-plans", {
+          method: "POST",
+          body: JSON.stringify({ action: "prepare_replacement", program_id: 1, ...body }),
+        }));
+
+      it("denies a read-only Holistic Mentorship Admin before any write", async () => {
+        mockGetServerSession.mockResolvedValue({ user: { email: hmAdmin.email } });
+        mockQuery.mockResolvedValueOnce([{ ...hmAdmin, read_only: true }]);
+
+        const response = await post({
+          phase_id: 21, expected_revision: 1, title: "Wellbeing",
+          guidance_markdown: "", questions: [{ text: "Q1" }],
+        });
+
+        expect(response.status).toBe(403);
+        expect(mockWithTransaction).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ["missing phase_id", { expected_revision: 1, title: "W", guidance_markdown: "", questions: [{ text: "Q" }] }],
+        ["missing expected_revision", { phase_id: 21, title: "W", guidance_markdown: "", questions: [{ text: "Q" }] }],
+        ["non-array questions", { phase_id: 21, expected_revision: 1, title: "W", guidance_markdown: "", questions: "Q" }],
+        ["missing guidance_markdown", { phase_id: 21, expected_revision: 1, title: "W", questions: [{ text: "Q" }] }],
+      ])("rejects %s before any write", async (_name, body) => {
+        mockGetServerSession.mockResolvedValue({ user: { email: hmAdmin.email } });
+        mockQuery.mockResolvedValueOnce([hmAdmin]);
+
+        const response = await post(body);
+
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ error: "Invalid Replacement Draft" });
+        expect(mockWithTransaction).not.toHaveBeenCalled();
+      });
+
+      it("prepares a Replacement Draft for an Active Phase", async () => {
+        mockGetServerSession.mockResolvedValue({ user: { email: hmAdmin.email } });
+        mockQuery.mockResolvedValueOnce([hmAdmin]);
+        const client = {
+          query: vi.fn()
+            .mockResolvedValueOnce({ rows: [{ id: "7" }] })
+            .mockResolvedValueOnce({ rows: [{
+              id: "21", phase_plan_id: "7", grade_id: "12", position: 2, revision: 3, state: "open",
+              replaces_phase_id: null, guidance_markdown: "G", academic_year: "2026-2027",
+              frozen_at: null, grade: "12", ever_opened: true, used: false, has_waiting_draft: false,
+            }] })
+            .mockResolvedValueOnce({ rows: [] })
+            .mockResolvedValueOnce({ rows: [] })
+            .mockResolvedValueOnce({ rows: [] })
+            .mockResolvedValueOnce({ rows: [{ id: "30" }] })
+            .mockResolvedValue({ rows: [] }),
+        };
+        mockWithTransaction.mockImplementation(async (fn) => fn(client as never));
+
+        const response = await post({
+          phase_id: 21, expected_revision: 3, title: "Wellbeing",
+          guidance_markdown: "", questions: [{ text: "How are you?" }],
+        });
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ ok: true, id: 30, revision: 1 });
+      });
+    });
+
+    describe("PATCH action: replace", () => {
+      const patch = (body: Record<string, unknown>) =>
+        PATCH(new NextRequest("http://localhost/api/holistic-mentorship/phase-plans", {
+          method: "PATCH",
+          body: JSON.stringify({ action: "replace", program_id: 1, ...body }),
+        }));
+
+      it.each([
+        ["missing confirmed", { phase_id: 30, expected_revision: 1, expected_archiving_phase_id: 21 }],
+        ["confirmed false", { phase_id: 30, expected_revision: 1, expected_archiving_phase_id: 21, confirmed: false }],
+        ["missing expected_archiving_phase_id", { phase_id: 30, expected_revision: 1, confirmed: true }],
+        ["non-numeric phase_id", { phase_id: "30", expected_revision: 1, expected_archiving_phase_id: 21, confirmed: true }],
+      ])("rejects %s before any write", async (_name, body) => {
+        mockGetServerSession.mockResolvedValue({ user: { email: hmAdmin.email } });
+        mockQuery.mockResolvedValueOnce([hmAdmin]);
+
+        const response = await patch(body);
+
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ error: "Invalid Phase replacement" });
+        expect(mockWithTransaction).not.toHaveBeenCalled();
+      });
+
+      it("runs replaceHolisticPhase when valid", async () => {
+        mockGetServerSession.mockResolvedValue({ user: { email: hmAdmin.email } });
+        mockQuery.mockResolvedValueOnce([hmAdmin]);
+        const client = {
+          query: vi.fn()
+            .mockResolvedValueOnce({ rows: [{ id: "7" }] })
+            .mockResolvedValueOnce({ rows: [{
+              id: "30", phase_plan_id: "7", grade_id: "12", position: 3, revision: 1, state: "replacement_draft",
+              replaces_phase_id: "21", guidance_markdown: "G", academic_year: "2026-2027",
+              frozen_at: null, grade: "12", ever_opened: false, used: false, has_waiting_draft: false,
+            }] })
+            .mockResolvedValueOnce({ rows: [{ id: "21", phase_plan_id: "7", grade_id: "12", position: 2, state: "open", number: "5" }] })
+            .mockResolvedValueOnce({ rows: [] })
+            .mockResolvedValueOnce({ rows: [{ grade: "12", title: "Wellbeing", guidance_markdown: "G", question_count: "1", valid_question_count: "1" }] })
+            .mockResolvedValueOnce({ rows: [{ revision: 4 }] })
+            .mockResolvedValueOnce({ rows: [{ revision: 2 }] })
+            .mockResolvedValue({ rows: [] }),
+        };
+        mockWithTransaction.mockImplementation(async (fn) => fn(client as never));
+
+        const response = await patch({
+          phase_id: 30, expected_revision: 1, expected_archiving_phase_id: 21, confirmed: true,
+        });
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ ok: true, id: 30, revision: 2 });
+      });
+    });
+
+    describe("PATCH action: undo_replacement", () => {
+      const patch = (body: Record<string, unknown>) =>
+        PATCH(new NextRequest("http://localhost/api/holistic-mentorship/phase-plans", {
+          method: "PATCH",
+          body: JSON.stringify({ action: "undo_replacement", program_id: 1, ...body }),
+        }));
+
+      it.each([
+        ["missing confirmed", { phase_id: 30, expected_revision: 2 }],
+        ["confirmed false", { phase_id: 30, expected_revision: 2, confirmed: false }],
+        ["missing phase_id", { expected_revision: 2, confirmed: true }],
+      ])("rejects %s before any write", async (_name, body) => {
+        mockGetServerSession.mockResolvedValue({ user: { email: hmAdmin.email } });
+        mockQuery.mockResolvedValueOnce([hmAdmin]);
+
+        const response = await patch(body);
+
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ error: "Invalid replacement undo" });
+        expect(mockWithTransaction).not.toHaveBeenCalled();
+      });
+
+      it("runs undoHolisticPhaseReplacement when valid", async () => {
+        mockGetServerSession.mockResolvedValue({ user: { email: hmAdmin.email } });
+        mockQuery.mockResolvedValueOnce([hmAdmin]);
+        const client = {
+          query: vi.fn()
+            .mockResolvedValueOnce({ rows: [{ id: "7" }] })
+            .mockResolvedValueOnce({ rows: [{
+              id: "30", phase_plan_id: "7", grade_id: "12", position: 3, revision: 2, state: "open",
+              replaces_phase_id: "21", guidance_markdown: "G", academic_year: "2026-2027",
+              frozen_at: null, grade: "12", ever_opened: true, used: false, has_waiting_draft: false,
+            }] })
+            .mockResolvedValueOnce({ rows: [] })
+            .mockResolvedValueOnce({ rows: [{ id: "21", state: "archived" }] })
+            .mockResolvedValueOnce({ rows: [{ revision: 3 }] })
+            .mockResolvedValueOnce({ rows: [{ revision: 5 }] })
+            .mockResolvedValue({ rows: [] }),
+        };
+        mockWithTransaction.mockImplementation(async (fn) => fn(client as never));
+
+        const response = await patch({ phase_id: 30, expected_revision: 2, confirmed: true });
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ ok: true, id: 30, revision: 3 });
+      });
+    });
+  });
 });

@@ -2,9 +2,23 @@ import type { PoolClient } from "pg";
 
 import { CURRENT_ACADEMIC_YEAR } from "./constants";
 import { query, withTransaction } from "./db";
-import { HOLISTIC_CLOSING_PHASE_CHANGED_ERROR } from "./holistic-phase-messages";
 import {
-  HOLISTIC_PHASES_PER_GRADE, holisticGradeFullError, holisticPhaseNumberSql, withHolisticPhaseNumbers,
+  HOLISTIC_CLOSING_PHASE_CHANGED_ERROR,
+  HOLISTIC_REPLACE_CONFIRMATION_STALE_ERROR,
+  HOLISTIC_REPLACEMENT_ALREADY_EXISTS_ERROR,
+  HOLISTIC_REPLACEMENT_LOCK_ERROR,
+  HOLISTIC_WAITING_DRAFT_GRADE_ERROR,
+  HOLISTIC_WAITING_DRAFT_LOCK_ERROR,
+  HOLISTIC_WAITING_DRAFT_UNDO_ERROR,
+  holisticReplaceTargetNotActiveError,
+} from "./holistic-phase-messages";
+import {
+  HOLISTIC_PHASES_PER_GRADE,
+  holisticGradeFullError,
+  holisticPhaseInSequenceSql,
+  holisticPhaseNumberSql,
+  withHolisticPhaseNumbers,
+  type HolisticPhaseState,
 } from "./holistic-phase-number";
 
 export type HolisticPhaseQuestion = {
@@ -20,7 +34,10 @@ export type HolisticPhase = {
   grade: 11 | 12;
   title: string;
   position: number;
-  state: "locked" | "open";
+  state: HolisticPhaseState;
+  replacesPhaseId: number | null;
+  archivedAt: string | null;
+  archivedBy: string | null;
   guidanceMarkdown: string;
   revision: number;
   frozen: boolean;
@@ -45,7 +62,10 @@ type PhaseRow = {
   grade: number | string;
   title: string;
   position: number;
-  state: "locked" | "open";
+  state: HolisticPhaseState;
+  replaces_phase_id: number | string | null;
+  archived_at: Date | string | null;
+  archived_by: string | null;
   guidance_markdown: string;
   revision: number;
   frozen_at: string | null;
@@ -104,15 +124,18 @@ type PhaseDefinition = {
 type MutablePhaseRow = {
   id: number | string;
   phase_plan_id: number | string;
+  grade_id: number | string;
   position: number;
   revision: number;
-  state: "locked" | "open";
+  state: HolisticPhaseState;
+  replaces_phase_id: number | string | null;
   guidance_markdown: string;
   academic_year: string;
   frozen_at: string | null;
   grade: number | string;
   ever_opened: boolean;
   used: boolean;
+  has_waiting_draft: boolean;
 };
 
 type ReorderPhaseRow = Pick<
@@ -143,8 +166,38 @@ async function recordPhaseMutation(
   );
 }
 
-// A Grade holds at most HOLISTIC_PHASES_PER_GRADE Phases, so Grade 12's numbers never
-// collide with Grade 11's. Callers hold the Plan row lock.
+async function recordPhaseStateTransition(
+  client: PoolClient,
+  phaseId: number,
+  fromState: HolisticPhaseState,
+  toState: HolisticPhaseState,
+  actor: AuditActor,
+) {
+  await client.query(
+    `INSERT INTO holistic_mentorship_phase_state_transitions
+       (phase_id, from_state, to_state, actor_user_id, actor_email, occurred_at, inserted_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())`,
+    [phaseId, fromState, toState, actor.actorUserId ?? null, actor.actorEmail]
+  );
+}
+
+async function insertPhaseQuestions(
+  client: PoolClient,
+  phaseId: number,
+  questions: { text: string }[],
+) {
+  for (const [index, question] of questions.entries()) {
+    await client.query(
+      `INSERT INTO holistic_mentorship_phase_questions
+         (phase_id, text, position, inserted_at, updated_at)
+       VALUES ($1, $2, $3, NOW(), NOW())`,
+      [phaseId, question.text.trim(), index + 1]
+    );
+  }
+}
+
+// A Grade holds at most HOLISTIC_PHASES_PER_GRADE Phases in the sequence, so Grade 12's
+// numbers never collide with Grade 11's (#516, #614). Callers hold the Plan row lock.
 async function gradeIsFull(
   client: PoolClient,
   phasePlanId: number,
@@ -156,6 +209,7 @@ async function gradeIsFull(
      FROM holistic_mentorship_phases phase
      JOIN grade ON grade.id = phase.grade_id
      WHERE phase.phase_plan_id = $1 AND grade.number = $2
+       AND ${holisticPhaseInSequenceSql("phase")}
        AND ($3::bigint IS NULL OR phase.id <> $3)`,
     [phasePlanId, grade, exceptPhaseId]
   );
@@ -171,6 +225,7 @@ async function overfullGrade(client: PoolClient, phasePlanId: number): Promise<1
      FROM holistic_mentorship_phases phase
      JOIN grade ON grade.id = phase.grade_id
      WHERE phase.phase_plan_id = $1
+       AND ${holisticPhaseInSequenceSql("phase")}
      GROUP BY grade.number
      HAVING COUNT(*) > $2
      ORDER BY grade.number
@@ -191,6 +246,7 @@ async function gradeChangeRenumbersOpenedPhase(
      FROM holistic_mentorship_phases later
      JOIN grade ON grade.id = later.grade_id
      WHERE later.phase_plan_id = $1 AND later.position > $2 AND grade.number = ANY($3::int[])
+       AND ${holisticPhaseInSequenceSql("later")}
        AND (later.state <> 'locked' OR later.frozen_at IS NOT NULL
             OR EXISTS (SELECT 1 FROM holistic_mentorship_phase_state_transitions t
                        WHERE t.phase_id = later.id AND t.to_state = 'open')
@@ -220,6 +276,7 @@ async function bumpPhasesRenumberedByGradeChange(
      FROM grade
      WHERE grade.id = later.grade_id AND later.phase_plan_id = $1 AND later.position > $2
        AND grade.number = ANY($3::int[])
+       AND ${holisticPhaseInSequenceSql("later")}
      RETURNING later.id, later.position`,
     [Number(phase.phase_plan_id), phase.position, [Number(phase.grade), grade]]
   );
@@ -266,16 +323,24 @@ function validateHolisticGuidance(markdown: string): string | null {
   return null;
 }
 
-function validateDefinition(
-  input: Omit<PhaseDefinition, "phaseId" | "expectedRevision" | "actorEmail" | "actorUserId" | "confirmed">
-) {
-  if (![11, 12].includes(input.grade)) return "Grade must be 11 or 12";
+function validatePhaseContent(input: {
+  title: string;
+  guidanceMarkdown: string;
+  questions: { text: string }[];
+}) {
   if (!input.title.trim()) return "Title is required";
   if (input.title.trim().length > 120) return "Title must be 120 characters or fewer";
   if (input.questions.length < 1 || input.questions.some((q) => !q.text.trim())) {
     return "At least one non-empty Question is required";
   }
   return validateHolisticGuidance(input.guidanceMarkdown);
+}
+
+function validateDefinition(
+  input: Omit<PhaseDefinition, "phaseId" | "expectedRevision" | "actorEmail" | "actorUserId" | "confirmed">
+) {
+  if (![11, 12].includes(input.grade)) return "Grade must be 11 or 12";
+  return validatePhaseContent(input);
 }
 
 async function getMutablePhase(
@@ -287,13 +352,16 @@ async function getMutablePhase(
     // The caller already holds the Plan row lock (lockPhasePlanForPhase), so every
     // definition save in one Plan runs one at a time. Grade is a subquery so the
     // shared grade row is not locked.
-    `SELECT p.id, p.phase_plan_id, p.position, p.revision, p.state, p.guidance_markdown,
+    `SELECT p.id, p.phase_plan_id, p.grade_id, p.position, p.revision, p.state,
+            p.replaces_phase_id, p.guidance_markdown,
             plan.academic_year, p.frozen_at,
             (SELECT number FROM grade WHERE grade.id = p.grade_id) AS grade,
             EXISTS (SELECT 1 FROM holistic_mentorship_phase_state_transitions t
                     WHERE t.phase_id = p.id AND t.to_state = 'open') AS ever_opened,
             EXISTS (SELECT 1 FROM holistic_mentorship_post_session_notes n
-                    WHERE n.phase_id = p.id) AS used
+                    WHERE n.phase_id = p.id) AS used,
+            EXISTS (SELECT 1 FROM holistic_mentorship_phases draft
+                    WHERE draft.replaces_phase_id = p.id AND draft.state = 'replacement_draft') AS has_waiting_draft
      FROM holistic_mentorship_phases p
      JOIN holistic_mentorship_phase_plans plan ON plan.id = p.phase_plan_id
      WHERE p.id = $1 AND plan.program_id = $2
@@ -352,19 +420,44 @@ async function validateQuestionOwnership(
 export const HOLISTIC_OPEN_PHASE_GRADE_ERROR =
   "Return this Phase to Locked before changing its Grade";
 
-function validateDefinitionChange(
+function validateDefinitionGradeChange(
   phase: MutablePhaseRow,
-  input: PhaseDefinition
+  grade: 11 | 12,
 ): PhasePlanResult | null {
-  if (phase.frozen_at || phase.used) {
-    return { ok: false, status: 422, error: "Used Phases are frozen" };
+  if (Number(phase.grade) === grade) return null;
+  if (phase.has_waiting_draft) {
+    return { ok: false, status: 422, error: HOLISTIC_WAITING_DRAFT_GRADE_ERROR };
+  }
+  if (phase.replaces_phase_id != null) {
+    return { ok: false, status: 422, error: "A replacement Phase cannot change Grade" };
   }
   // An Open Phase decides which Phase of its Grade is Active. Moving it to the
   // other Grade would close or reopen Phases without the open-order check or
   // the Admin's confirmation (#536).
-  if (phase.state === "open" && Number(phase.grade) !== input.grade) {
-    return { ok: false, status: 422, error: HOLISTIC_OPEN_PHASE_GRADE_ERROR };
+  return phase.state === "open"
+    ? { ok: false, status: 422, error: HOLISTIC_OPEN_PHASE_GRADE_ERROR }
+    : null;
+}
+
+function validateDefinitionChange(
+  phase: MutablePhaseRow,
+  input: PhaseDefinition
+): PhasePlanResult | null {
+  if (phase.state === "archived") {
+    return { ok: false, status: 422, error: "Archived Phases are read-only" };
   }
+  if (phase.frozen_at || phase.used) {
+    return { ok: false, status: 422, error: "Used Phases are frozen" };
+  }
+  // A Replacement Draft keeps its target's Grade and may be saved with empty
+  // Guidance or without ever-opened confirmation even after Undo (#614).
+  if (phase.state === "replacement_draft") {
+    return Number(phase.grade) !== input.grade
+      ? { ok: false, status: 422, error: "A Replacement Draft cannot change Grade" }
+      : null;
+  }
+  const gradeError = validateDefinitionGradeChange(phase, input.grade);
+  if (gradeError) return gradeError;
   if ((phase.state === "open" || phase.ever_opened) && !input.guidanceMarkdown.trim()) {
     return { ok: false, status: 422, error: "Opened Phases require Guidance" };
   }
@@ -414,7 +507,10 @@ async function updatePhaseTransaction(
   if (ownershipError) return ownershipError;
   const updated = await client.query<{ revision: number }>(
     `UPDATE holistic_mentorship_phases
-     SET grade_id = (SELECT id FROM grade WHERE number = $2),
+     SET grade_id = COALESCE(
+           (SELECT id FROM grade WHERE id = grade_id AND number = $2),
+           (SELECT MIN(id) FROM grade WHERE number = $2)
+         ),
          title = $3,
          guidance_markdown = $4, revision = revision + 1, updated_at = NOW()
      WHERE id = $1 AND revision = $5
@@ -450,13 +546,22 @@ export async function getHolisticPhasePlan(
 
   const rows = await query<PhaseRow>(
     `SELECT p.id, p.grade_id, g.number AS grade, p.title, p.position, p.state,
-            p.guidance_markdown, p.revision, p.frozen_at,
+            p.replaces_phase_id, p.guidance_markdown, p.revision, p.frozen_at,
             EXISTS (SELECT 1 FROM holistic_mentorship_phase_state_transitions t
                     WHERE t.phase_id = p.id AND t.to_state = 'open') AS ever_opened,
             EXISTS (SELECT 1 FROM holistic_mentorship_post_session_notes n
-                    WHERE n.phase_id = p.id) AS used
+                    WHERE n.phase_id = p.id) AS used,
+            archived_tx.occurred_at AS archived_at,
+            archived_tx.actor_email AS archived_by
      FROM holistic_mentorship_phases p
      JOIN grade g ON g.id = p.grade_id
+     LEFT JOIN LATERAL (
+       SELECT t.occurred_at, t.actor_email
+       FROM holistic_mentorship_phase_state_transitions t
+       WHERE p.state = 'archived' AND t.phase_id = p.id AND t.to_state = 'archived'
+       ORDER BY t.occurred_at DESC, t.id DESC
+       LIMIT 1
+     ) archived_tx ON TRUE
      WHERE p.phase_plan_id = $1
      ORDER BY p.position`,
     [Number(plans[0].id)]
@@ -493,6 +598,11 @@ export async function getHolisticPhasePlan(
       title: row.title,
       position: row.position,
       state: row.state,
+      replacesPhaseId: row.replaces_phase_id == null ? null : Number(row.replaces_phase_id),
+      archivedAt: row.state === "archived" && row.archived_at
+        ? (row.archived_at instanceof Date ? row.archived_at.toISOString() : String(row.archived_at))
+        : null,
+      archivedBy: row.state === "archived" ? (row.archived_by ?? null) : null,
       guidanceMarkdown: row.guidance_markdown,
       revision: row.revision,
       frozen: row.frozen_at !== null,
@@ -543,12 +653,15 @@ export async function createHolisticPhasePlan(params: {
     const planId = Number(inserted.rows[0].id);
 
     if (sourcePlanId) {
+      // Copy only Phases in the sequence (skipping Archived Phases and Replacement
+      // Drafts), renumber positions from 1, and leave replaces_phase_id empty (#614).
       const copied = await client.query<{ old_id: number | string; new_id: number | string }>(
         `WITH source AS (
-           SELECT p.id AS old_id, p.grade_id, p.title, p.position, p.guidance_markdown
+           SELECT p.id AS old_id, p.grade_id, p.title,
+                  ROW_NUMBER() OVER (ORDER BY p.position)::int AS position,
+                  p.guidance_markdown
            FROM holistic_mentorship_phases p
-           WHERE p.phase_plan_id = $1
-           ORDER BY p.position
+           WHERE p.phase_plan_id = $1 AND ${holisticPhaseInSequenceSql("p")}
          ), inserted AS (
            INSERT INTO holistic_mentorship_phases
              (phase_plan_id, grade_id, title, position, state, guidance_markdown, revision, inserted_at, updated_at)
@@ -617,14 +730,7 @@ export async function addHolisticPhase(params: {
       [params.programId, params.academicYear, params.title.trim(), params.guidanceMarkdown, params.grade]
     );
     const phaseId = Number(inserted.rows[0].id);
-    for (const [index, question] of params.questions.entries()) {
-      await client.query(
-        `INSERT INTO holistic_mentorship_phase_questions
-           (phase_id, text, position, inserted_at, updated_at)
-         VALUES ($1, $2, $3, NOW(), NOW())`,
-        [phaseId, question.text.trim(), index + 1]
-      );
-    }
+    await insertPhaseQuestions(client, phaseId, params.questions);
     await recordPhaseMutation(
       client,
       Number(inserted.rows[0].phase_plan_id),
@@ -685,18 +791,34 @@ async function validateOpenReadiness(
   return guidanceError ? { ok: false, status: 422, error: guidanceError } : null;
 }
 
+function validateLockTransition(phase: MutablePhaseRow): PhasePlanResult | null {
+  if (phase.replaces_phase_id != null) {
+    return { ok: false, status: 422, error: HOLISTIC_REPLACEMENT_LOCK_ERROR };
+  }
+  if (phase.used || phase.frozen_at) {
+    return { ok: false, status: 422, error: "A used Phase cannot return to Locked" };
+  }
+  if (phase.has_waiting_draft) {
+    return { ok: false, status: 422, error: HOLISTIC_WAITING_DRAFT_LOCK_ERROR };
+  }
+  return null;
+}
+
 async function validatePhaseStateChange(
   client: PoolClient,
   phase: MutablePhaseRow,
   input: { phaseId: number; state: "locked" | "open"; expectedClosingPhaseId?: number | null }
 ): Promise<PhasePlanResult | null> {
+  if (phase.state === "archived") {
+    return { ok: false, status: 422, error: "Archived Phases cannot change state" };
+  }
+  if (phase.state === "replacement_draft") {
+    return { ok: false, status: 422, error: "Use Replace to make a Replacement Draft live" };
+  }
   if (phase.state === input.state) {
     return { ok: true, id: input.phaseId, revision: phase.revision };
   }
-  if (input.state === "locked" && (phase.used || phase.frozen_at)) {
-    return { ok: false, status: 422, error: "A used Phase cannot return to Locked" };
-  }
-  if (input.state === "locked") return null;
+  if (input.state === "locked") return validateLockTransition(phase);
   return await validateOpenOrder(client, input.phaseId) ??
     await validateExpectedClosingPhase(client, input.phaseId, input.expectedClosingPhaseId) ??
     validateOpenReadiness(client, input.phaseId);
@@ -784,12 +906,7 @@ async function setPhaseStateTransaction(
     [input.phaseId, input.state, input.expectedRevision]
   );
   if (!updated.rows[0]) return { ok: false, status: 409, error: "Phase changed" };
-  await client.query(
-    `INSERT INTO holistic_mentorship_phase_state_transitions
-       (phase_id, from_state, to_state, actor_user_id, actor_email, occurred_at, inserted_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())`,
-    [input.phaseId, phase.state, input.state, input.actorUserId ?? null, input.actorEmail]
-  );
+  await recordPhaseStateTransition(client, input.phaseId, phase.state, input.state, input);
   return { ok: true, id: input.phaseId, revision: updated.rows[0].revision };
 }
 
@@ -950,6 +1067,67 @@ async function compactLaterPhases(
   }
 }
 
+// Shifts later Phases by +1 (Prepare) or -1 (draft delete) in two statements
+// because hm_phases_plan_position_unique is not deferrable. No revision bump
+// and no reordered audit rows: no visible Phase number changes, and bumping
+// revisions would break open Notes forms in other Phases (#614).
+async function shiftLaterPositionsSilently(
+  client: PoolClient,
+  laterIds: number[],
+  delta: 1 | -1,
+) {
+  if (!laterIds.length) return;
+  await client.query(
+    `UPDATE holistic_mentorship_phases SET position = position + 10000
+     WHERE id = ANY($1::bigint[])`,
+    [laterIds]
+  );
+  await client.query(
+    `UPDATE holistic_mentorship_phases SET position = position - $2
+     WHERE id = ANY($1::bigint[])`,
+    [laterIds, 10000 - delta]
+  );
+}
+
+async function lockLaterPhaseIds(
+  client: PoolClient,
+  phasePlanId: number,
+  position: number,
+): Promise<number[]> {
+  const later = await client.query<{ id: number | string }>(
+    `SELECT id FROM holistic_mentorship_phases
+     WHERE phase_plan_id = $1 AND position > $2
+     ORDER BY position FOR UPDATE`,
+    [phasePlanId, position]
+  );
+  return later.rows.map((row) => Number(row.id));
+}
+
+async function deleteReplacementDraftTransaction(
+  client: PoolClient,
+  phase: MutablePhaseRow,
+  input: DeletePhaseInput,
+): Promise<PhasePlanResult> {
+  if (phase.ever_opened || phase.used || phase.frozen_at) {
+    return { ok: false, status: 422, error: "A Replacement Draft that has been live cannot be deleted" };
+  }
+  const laterIds = await lockLaterPhaseIds(client, Number(phase.phase_plan_id), phase.position);
+  await client.query(`DELETE FROM holistic_mentorship_phase_questions WHERE phase_id = $1`, [input.phaseId]);
+  await recordPhaseMutation(
+    client,
+    Number(phase.phase_plan_id),
+    input.phaseId,
+    "deleted",
+    input
+  );
+  await client.query(
+    `DELETE FROM holistic_mentorship_phases WHERE id = $1 AND revision = $2`,
+    [input.phaseId, input.expectedRevision]
+  );
+  await shiftLaterPositionsSilently(client, laterIds, -1);
+  return { ok: true, id: input.phaseId };
+}
+
 async function deletePhaseTransaction(
   client: PoolClient,
   input: DeletePhaseInput
@@ -962,6 +1140,9 @@ async function deletePhaseTransaction(
   );
   if (checked.error) return checked.error;
   const phase = checked.phase;
+  if (phase.state === "replacement_draft") {
+    return deleteReplacementDraftTransaction(client, phase, input);
+  }
   if (immutablePhase(phase)) {
     return { ok: false, status: 422, error: "Only never-opened, unused Locked Phases can be deleted" };
   }
@@ -1012,6 +1193,7 @@ async function loadReorderPhases(
      FROM holistic_mentorship_phases p
      JOIN holistic_mentorship_phase_plans plan ON plan.id = p.phase_plan_id
      WHERE plan.program_id = $1 AND plan.academic_year = $2
+       AND ${holisticPhaseInSequenceSql("p")}
      ORDER BY p.position FOR UPDATE`,
     [programId, academicYear]
   );
@@ -1149,4 +1331,341 @@ export async function reorderHolisticPhases(input: {
     return { ok: false, status: 422, error: "Invalid Phase order" };
   }
   return withTransaction((client) => reorderPhaseTransaction(client, input));
+}
+
+async function hasLaterOpenPhaseInGrade(
+  client: PoolClient,
+  phasePlanId: number,
+  gradeId: number,
+  position: number,
+): Promise<boolean> {
+  const later = await client.query(
+    `SELECT 1
+     FROM holistic_mentorship_phases later
+     WHERE later.phase_plan_id = $1
+       AND later.grade_id = $2
+       AND later.state = 'open'
+       AND later.position > $3
+     LIMIT 1`,
+    [phasePlanId, gradeId, position]
+  );
+  return later.rows.length > 0;
+}
+
+export type PrepareHolisticPhaseReplacementInput = {
+  programId: number;
+  phaseId: number;
+  expectedRevision: number;
+  title: string;
+  guidanceMarkdown: string;
+  questions: { text: string }[];
+} & AuditActor;
+
+async function prepareReplacementTransaction(
+  client: PoolClient,
+  input: PrepareHolisticPhaseReplacementInput,
+): Promise<PhasePlanResult> {
+  const checked = await checkedPhase(
+    client,
+    input.phaseId,
+    input.expectedRevision,
+    input.programId,
+  );
+  if (checked.error) return checked.error;
+  const target = checked.phase;
+  const planId = Number(target.phase_plan_id);
+  const gradeId = Number(target.grade_id);
+  if (
+    target.state !== "open" ||
+    (await hasLaterOpenPhaseInGrade(client, planId, gradeId, target.position))
+  ) {
+    return { ok: false, status: 422, error: "Only a Grade's Active Phase can be replaced" };
+  }
+  const existing = await client.query(
+    `SELECT 1 FROM holistic_mentorship_phases WHERE replaces_phase_id = $1 LIMIT 1`,
+    [input.phaseId]
+  );
+  if (existing.rows.length > 0) {
+    return { ok: false, status: 409, error: HOLISTIC_REPLACEMENT_ALREADY_EXISTS_ERROR };
+  }
+  const laterIds = await lockLaterPhaseIds(client, planId, target.position);
+  await shiftLaterPositionsSilently(client, laterIds, 1);
+  const inserted = await client.query<{ id: number | string }>(
+    `INSERT INTO holistic_mentorship_phases
+       (phase_plan_id, grade_id, title, position, state, replaces_phase_id,
+        guidance_markdown, revision, inserted_at, updated_at)
+     VALUES ($1, $2, $3, $4, 'replacement_draft', $5, $6, 1, NOW(), NOW())
+     RETURNING id`,
+    [planId, gradeId, input.title.trim(), target.position + 1, input.phaseId, input.guidanceMarkdown]
+  );
+  const draftId = Number(inserted.rows[0].id);
+  await insertPhaseQuestions(client, draftId, input.questions);
+  await recordPhaseMutation(client, planId, draftId, "created", input);
+  return { ok: true, id: draftId, revision: 1 };
+}
+
+export async function prepareHolisticPhaseReplacement(
+  input: PrepareHolisticPhaseReplacementInput,
+): Promise<PhasePlanResult> {
+  const error = validatePhaseContent(input);
+  if (error) return { ok: false, status: 422, error };
+  return withTransaction((client) => prepareReplacementTransaction(client, input));
+}
+
+export type ReplaceHolisticPhaseInput = {
+  programId: number;
+  phaseId: number;
+  expectedRevision: number;
+  expectedArchivingPhaseId: number;
+  confirmed: boolean;
+} & AuditActor;
+
+type ReplacementTargetRow = {
+  id: number | string;
+  phase_plan_id: number | string;
+  grade_id: number | string;
+  position: number;
+  state: HolisticPhaseState;
+  number: number | string;
+};
+
+async function validateReplacementTarget(
+  client: PoolClient,
+  targetId: number,
+  planId: number,
+  expectedArchivingPhaseId: number,
+): Promise<PhasePlanResult | null> {
+  const result = await client.query<ReplacementTargetRow>(
+    `SELECT p.id, p.phase_plan_id, p.grade_id, p.position, p.state,
+            ${holisticPhaseNumberSql("p", "g.number")} AS number
+     FROM holistic_mentorship_phases p
+     JOIN grade g ON g.id = p.grade_id
+     WHERE p.id = $1 AND p.phase_plan_id = $2
+     FOR UPDATE OF p`,
+    [targetId, planId]
+  );
+  const target = result.rows[0];
+  if (
+    !target ||
+    target.state !== "open" ||
+    (await hasLaterOpenPhaseInGrade(client, planId, Number(target.grade_id), target.position))
+  ) {
+    return {
+      ok: false,
+      status: 409,
+      error: holisticReplaceTargetNotActiveError(Number(target?.number ?? 0)),
+    };
+  }
+  if (Number(target.id) !== expectedArchivingPhaseId) {
+    return { ok: false, status: 409, error: HOLISTIC_REPLACE_CONFIRMATION_STALE_ERROR };
+  }
+  return null;
+}
+
+async function replacePhaseTransaction(
+  client: PoolClient,
+  input: ReplaceHolisticPhaseInput,
+): Promise<PhasePlanResult> {
+  const checked = await checkedPhase(
+    client,
+    input.phaseId,
+    input.expectedRevision,
+    input.programId,
+  );
+  if (checked.error) return checked.error;
+  const draft = checked.phase;
+  if (draft.state !== "replacement_draft" || draft.replaces_phase_id == null) {
+    return { ok: false, status: 422, error: "Only a Replacement Draft can replace a Phase" };
+  }
+  const targetId = Number(draft.replaces_phase_id);
+  const targetError = await validateReplacementTarget(
+    client,
+    targetId,
+    Number(draft.phase_plan_id),
+    input.expectedArchivingPhaseId,
+  );
+  if (targetError) return targetError;
+  const readinessError = await validateOpenReadiness(client, input.phaseId);
+  if (readinessError) return readinessError;
+
+  const archived = await client.query<{ revision: number }>(
+    `UPDATE holistic_mentorship_phases
+     SET state = 'archived', revision = revision + 1, updated_at = NOW()
+     WHERE id = $1 AND state = 'open'
+     RETURNING revision`,
+    [targetId]
+  );
+  if (!archived.rows[0]) return { ok: false, status: 409, error: "Phase changed" };
+  const opened = await client.query<{ revision: number }>(
+    `UPDATE holistic_mentorship_phases
+     SET state = 'open', revision = revision + 1, updated_at = NOW()
+     WHERE id = $1 AND revision = $2 AND state = 'replacement_draft'
+     RETURNING revision`,
+    [input.phaseId, input.expectedRevision]
+  );
+  if (!opened.rows[0]) return { ok: false, status: 409, error: "Phase changed" };
+  await recordPhaseStateTransition(client, targetId, "open", "archived", input);
+  await recordPhaseStateTransition(client, input.phaseId, "replacement_draft", "open", input);
+  return { ok: true, id: input.phaseId, revision: opened.rows[0].revision };
+}
+
+export async function replaceHolisticPhase(
+  input: ReplaceHolisticPhaseInput,
+): Promise<PhasePlanResult> {
+  if (!input.confirmed) return { ok: false, status: 422, error: "Confirmation is required" };
+  return withTransaction((client) => replacePhaseTransaction(client, input));
+}
+
+export type UndoHolisticPhaseReplacementInput = {
+  programId: number;
+  phaseId: number;
+  expectedRevision: number;
+  confirmed: boolean;
+} & AuditActor;
+
+async function validateUndoReplacement(
+  client: PoolClient,
+  phase: MutablePhaseRow,
+): Promise<{ replacedId: number; error: null } | { replacedId: null; error: PhasePlanResult }> {
+  const planId = Number(phase.phase_plan_id);
+  if (
+    phase.state !== "open" ||
+    phase.replaces_phase_id == null ||
+    (await hasLaterOpenPhaseInGrade(client, planId, Number(phase.grade_id), phase.position))
+  ) {
+    return { replacedId: null, error: { ok: false, status: 422, error: "Only an Active replacement Phase can be undone" } };
+  }
+  if (phase.used || phase.frozen_at) {
+    return { replacedId: null, error: { ok: false, status: 422, error: "Replacement cannot be undone after Mentor notes exist" } };
+  }
+  if (phase.has_waiting_draft) {
+    return { replacedId: null, error: { ok: false, status: 422, error: HOLISTIC_WAITING_DRAFT_UNDO_ERROR } };
+  }
+  const replacedId = Number(phase.replaces_phase_id);
+  const replaced = await client.query<{ id: number | string; state: HolisticPhaseState }>(
+    `SELECT id, state FROM holistic_mentorship_phases
+     WHERE id = $1 AND phase_plan_id = $2
+     FOR UPDATE`,
+    [replacedId, planId]
+  );
+  if (!replaced.rows[0] || replaced.rows[0].state !== "archived") {
+    return { replacedId: null, error: { ok: false, status: 422, error: "The replaced Phase is no longer Archived" } };
+  }
+  return { replacedId, error: null };
+}
+
+async function undoReplacementTransaction(
+  client: PoolClient,
+  input: UndoHolisticPhaseReplacementInput,
+): Promise<PhasePlanResult> {
+  const checked = await checkedPhase(
+    client,
+    input.phaseId,
+    input.expectedRevision,
+    input.programId,
+  );
+  if (checked.error) return checked.error;
+  const validated = await validateUndoReplacement(client, checked.phase);
+  if (validated.error) return validated.error;
+  const reverted = await client.query<{ revision: number }>(
+    `UPDATE holistic_mentorship_phases
+     SET state = 'replacement_draft', revision = revision + 1, updated_at = NOW()
+     WHERE id = $1 AND revision = $2 AND state = 'open'
+     RETURNING revision`,
+    [input.phaseId, input.expectedRevision]
+  );
+  if (!reverted.rows[0]) return { ok: false, status: 409, error: "Phase changed" };
+  const restored = await client.query<{ revision: number }>(
+    `UPDATE holistic_mentorship_phases
+     SET state = 'open', revision = revision + 1, updated_at = NOW()
+     WHERE id = $1 AND state = 'archived'
+     RETURNING revision`,
+    [validated.replacedId]
+  );
+  if (!restored.rows[0]) return { ok: false, status: 409, error: "Phase changed" };
+  await recordPhaseStateTransition(client, input.phaseId, "open", "replacement_draft", input);
+  await recordPhaseStateTransition(client, validated.replacedId, "archived", "open", input);
+  return { ok: true, id: input.phaseId, revision: reverted.rows[0].revision };
+}
+
+export async function undoHolisticPhaseReplacement(
+  input: UndoHolisticPhaseReplacementInput,
+): Promise<PhasePlanResult> {
+  if (!input.confirmed) return { ok: false, status: 422, error: "Confirmation is required" };
+  return withTransaction((client) => undoReplacementTransaction(client, input));
+}
+
+export type HolisticPhaseReplaceImpact = {
+  programName: string;
+  archiving: {
+    id: number;
+    number: number;
+    title: string;
+    submittedNotes: number;
+    unsubmittedDrafts: number;
+    followUpNotes: number;
+  };
+};
+
+// What an Admin is told before confirming Replace (#614): the Program name,
+// the Phase that will be archived, and counts over every Notes row on that Phase.
+export async function getHolisticPhaseReplaceImpact(
+  programId: number,
+  draftPhaseId: number,
+): Promise<HolisticPhaseReplaceImpact | null> {
+  const [target] = await query<{
+    id: number | string;
+    number: number | string;
+    title: string;
+    program_name: string;
+  }>(
+    `SELECT target.id, ${holisticPhaseNumberSql("target", "target_grade.number")} AS number,
+            target.title, program.name AS program_name
+     FROM holistic_mentorship_phases draft
+     JOIN holistic_mentorship_phase_plans plan ON plan.id = draft.phase_plan_id
+     JOIN program ON program.id = plan.program_id
+     JOIN holistic_mentorship_phases target ON target.id = draft.replaces_phase_id
+     JOIN grade target_grade ON target_grade.id = target.grade_id
+     WHERE draft.id = $1
+       AND plan.program_id = $2
+       AND draft.state = 'replacement_draft'
+       AND plan.academic_year = $3`,
+    [draftPhaseId, programId, CURRENT_ACADEMIC_YEAR]
+  );
+  if (!target) return null;
+
+  const targetId = Number(target.id);
+  const [counts] = await query<{
+    submitted_notes: number | string;
+    unsubmitted_drafts: number | string;
+    follow_up_notes: number | string;
+  }>(
+    `SELECT
+       (SELECT COUNT(DISTINCT notes.student_id)
+        FROM holistic_mentorship_post_session_notes notes
+        WHERE notes.phase_id = $1 AND notes.state = 'submitted') AS submitted_notes,
+       (SELECT COUNT(DISTINCT notes.student_id)
+        FROM holistic_mentorship_post_session_notes notes
+        WHERE notes.phase_id = $1 AND notes.state = 'draft'
+          AND (EXISTS (SELECT 1 FROM holistic_mentorship_post_session_answers answer
+                       WHERE answer.notes_id = notes.id)
+            OR EXISTS (SELECT 1 FROM holistic_mentorship_post_session_note_challenges challenge
+                       WHERE challenge.notes_id = notes.id))) AS unsubmitted_drafts,
+       (SELECT COUNT(*)
+        FROM holistic_mentorship_follow_up_notes follow_up
+        WHERE follow_up.phase_id = $1) AS follow_up_notes`,
+    [targetId]
+  );
+
+  return {
+    programName: target.program_name,
+    archiving: {
+      id: targetId,
+      number: Number(target.number),
+      title: target.title,
+      submittedNotes: Number(counts?.submitted_notes ?? 0),
+      unsubmittedDrafts: Number(counts?.unsubmitted_drafts ?? 0),
+      followUpNotes: Number(counts?.follow_up_notes ?? 0),
+    },
+  };
 }

@@ -6,8 +6,31 @@ vi.mock("@/lib/db", () => ({
 }));
 
 import { query, withTransaction } from "@/lib/db";
-import { HOLISTIC_CLOSING_PHASE_CHANGED_ERROR } from "./holistic-phase-messages";
-import { addHolisticPhase, createHolisticPhasePlan, deleteHolisticPhase, getHolisticPhaseOpenImpact, getHolisticPhasePlan, HOLISTIC_OPEN_PHASE_GRADE_ERROR, reorderHolisticPhases, setHolisticPhaseState, updateHolisticPhase } from "./holistic-phase-plans";
+import {
+  HOLISTIC_CLOSING_PHASE_CHANGED_ERROR,
+  HOLISTIC_REPLACE_CONFIRMATION_STALE_ERROR,
+  HOLISTIC_REPLACEMENT_ALREADY_EXISTS_ERROR,
+  HOLISTIC_REPLACEMENT_LOCK_ERROR,
+  HOLISTIC_WAITING_DRAFT_GRADE_ERROR,
+  HOLISTIC_WAITING_DRAFT_LOCK_ERROR,
+  HOLISTIC_WAITING_DRAFT_UNDO_ERROR,
+  holisticReplaceTargetNotActiveError,
+} from "./holistic-phase-messages";
+import {
+  addHolisticPhase,
+  createHolisticPhasePlan,
+  deleteHolisticPhase,
+  getHolisticPhaseOpenImpact,
+  getHolisticPhasePlan,
+  getHolisticPhaseReplaceImpact,
+  HOLISTIC_OPEN_PHASE_GRADE_ERROR,
+  prepareHolisticPhaseReplacement,
+  reorderHolisticPhases,
+  replaceHolisticPhase,
+  setHolisticPhaseState,
+  undoHolisticPhaseReplacement,
+  updateHolisticPhase,
+} from "./holistic-phase-plans";
 
 const mockQuery = vi.mocked(query);
 const mockWithTransaction = vi.mocked(withTransaction);
@@ -65,7 +88,7 @@ describe("Holistic Phase Plans", () => {
         { id: "41", phase_id: "21", text: "What matters?", position: 1 },
       ]);
 
-    await expect(getHolisticPhasePlan("2026-2027")).resolves.toMatchObject({
+    await expect(getHolisticPhasePlan("2026-2027", 1)).resolves.toMatchObject({
       id: 7,
       programId: 1,
       phases: [
@@ -384,7 +407,7 @@ describe("Holistic Phase Plans", () => {
     };
     mockWithTransaction.mockImplementation(async (fn) => fn(client as never));
 
-    await expect(setHolisticPhaseState({ phaseId: 21, expectedRevision: 2, state: "open", ...actor, confirmed: true }))
+    await expect(setHolisticPhaseState({ programId: 1, phaseId: 21, expectedRevision: 2, state: "open", ...actor, confirmed: true }))
       .resolves.toEqual({ ok: true, id: 21, revision: 3 });
     expect(client.query.mock.calls[5][1]).toEqual([21, "locked", "open", 9, actor.actorEmail]);
   });
@@ -512,7 +535,7 @@ describe("Holistic Phase Plans", () => {
     };
     mockWithTransaction.mockImplementation(async (fn) => fn(client as never));
 
-    await expect(setHolisticPhaseState({ phaseId: 21, expectedRevision: 2, state: "open", ...actor, confirmed: true }))
+    await expect(setHolisticPhaseState({ programId: 1, phaseId: 21, expectedRevision: 2, state: "open", ...actor, confirmed: true }))
       .resolves.toEqual({ ok: false, status: 422, error: "Complete Grade, title, Guidance, and Questions before opening" });
     expect(client.query).toHaveBeenCalledTimes(4);
   });
@@ -530,7 +553,7 @@ describe("Holistic Phase Plans", () => {
     };
     mockWithTransaction.mockImplementation(async (fn) => fn(client as never));
 
-    await expect(setHolisticPhaseState({ phaseId: 21, expectedRevision: 2, state: "open", ...actor, confirmed: true }))
+    await expect(setHolisticPhaseState({ programId: 1, phaseId: 21, expectedRevision: 2, state: "open", ...actor, confirmed: true }))
       .resolves.toEqual({ ok: false, status: 422, error: "Complete Grade, title, Guidance, and Questions before opening" });
   });
 
@@ -540,7 +563,7 @@ describe("Holistic Phase Plans", () => {
       .mockResolvedValueOnce({ rows: [{ id: "21", revision: 3, state: "locked", academic_year: "2026-2027", frozen_at: null, ever_opened: true, used: false }] }) };
     mockWithTransaction.mockImplementation(async (fn) => fn(client as never));
 
-    await expect(deleteHolisticPhase({ phaseId: 21, expectedRevision: 3, ...actor }))
+    await expect(deleteHolisticPhase({ programId: 1, phaseId: 21, expectedRevision: 3, ...actor }))
       .resolves.toEqual({ ok: false, status: 422, error: "Only never-opened, unused Locked Phases can be deleted" });
   });
 
@@ -556,7 +579,7 @@ describe("Holistic Phase Plans", () => {
     };
     mockWithTransaction.mockImplementation(async (fn) => fn(client as never));
 
-    await expect(reorderHolisticPhases({ academicYear: "2026-2027", ...actor, phases: [
+    await expect(reorderHolisticPhases({ programId: 1, academicYear: "2026-2027", ...actor, phases: [
       { id: 22, expectedRevision: 2 }, { id: 21, expectedRevision: 1 },
     ] })).resolves.toEqual({ ok: true });
     expect(String(client.query.mock.calls[0][0])).toContain("FOR UPDATE");
@@ -828,6 +851,416 @@ describe("Holistic Phase Plans", () => {
       expect(String(sql)).not.toContain("LATERAL");
       expect(String(sql)).toContain("holistic_mentorship_privacy_deletions");
       expect(String(sql)).toContain("notes.state IS DISTINCT FROM 'submitted'");
+    });
+  });
+
+  describe("Phase replacement (#614)", () => {
+    it("returns archivedAt, archivedBy and replacesPhaseId with positional numbers in getHolisticPhasePlan", async () => {
+      mockQuery
+        .mockResolvedValueOnce([{ id: "7", program_id: "1", academic_year: "2026-2027" }])
+        .mockResolvedValueOnce([
+          {
+            id: "10", grade_id: "12", grade: "12", title: "Old P4", position: 1, state: "archived",
+            replaces_phase_id: null, archived_at: new Date("2026-12-07T08:00:00.000Z"),
+            archived_by: "hm-admin@example.com", guidance_markdown: "Old", revision: 2,
+            frozen_at: null, ever_opened: true, used: true,
+          },
+          {
+            id: "11", grade_id: "12", grade: "12", title: "New P4", position: 2, state: "open",
+            replaces_phase_id: "10", archived_at: "2026-12-06T00:00:00Z", archived_by: "should-be-cleared",
+            guidance_markdown: "New", revision: 2, frozen_at: null, ever_opened: true, used: false,
+          },
+          {
+            id: "12", grade_id: "12", grade: "12", title: "Draft P4", position: 3, state: "replacement_draft",
+            replaces_phase_id: "11", archived_at: null, archived_by: null,
+            guidance_markdown: "", revision: 1, frozen_at: null, ever_opened: false, used: false,
+          },
+        ])
+        .mockResolvedValueOnce([]);
+
+      const plan = await getHolisticPhasePlan("2026-2027", 1);
+
+      expect(plan?.phases).toMatchObject([
+        {
+          id: 10, number: 4, state: "archived", replacesPhaseId: null, active: false,
+          archivedAt: "2026-12-07T08:00:00.000Z", archivedBy: "hm-admin@example.com",
+        },
+        {
+          id: 11, number: 4, state: "open", replacesPhaseId: 10, active: true,
+          archivedAt: null, archivedBy: null,
+        },
+        {
+          id: 12, number: 4, state: "replacement_draft", replacesPhaseId: 11, active: false,
+          archivedAt: null, archivedBy: null,
+        },
+      ]);
+    });
+
+    it("copies only Phases in the sequence with ROW_NUMBER positions and omits replaces_phase_id", async () => {
+      const client = {
+        query: vi.fn()
+          .mockResolvedValueOnce({ rows: [{ id: "5" }] })
+          .mockResolvedValueOnce({ rows: [] })
+          .mockResolvedValueOnce({ rows: [{ id: "7" }] })
+          .mockResolvedValueOnce({ rows: [{ old_id: "21", new_id: "31" }] })
+          .mockResolvedValue({ rows: [] }),
+      };
+      mockWithTransaction.mockImplementation(async (fn) => fn(client as never));
+
+      await expect(createHolisticPhasePlan({
+        programId: 1,
+        academicYear: "2026-2027",
+        copyFromAcademicYear: "2025-2026",
+        ...actor,
+      })).resolves.toEqual({ ok: true, id: 7 });
+
+      const overfullSql = String(client.query.mock.calls[1][0]);
+      expect(overfullSql).toContain("phase.state IN ('locked', 'open')");
+      const copySql = String(client.query.mock.calls[3][0]);
+      expect(copySql).toContain("p.state IN ('locked', 'open')");
+      expect(copySql).toContain("ROW_NUMBER() OVER (ORDER BY p.position)::int AS position");
+      expect(copySql).not.toContain("replaces_phase_id");
+    });
+
+    it("refuses edits to an Archived Phase even when unused", async () => {
+      const client = {
+        query: vi.fn()
+          .mockResolvedValueOnce(planLock)
+          .mockResolvedValueOnce({ rows: [{
+            id: "21", phase_plan_id: "7", grade_id: "12", position: 1, revision: 2, state: "archived",
+            replaces_phase_id: null, guidance_markdown: "G", academic_year: "2026-2027",
+            frozen_at: null, grade: "12", ever_opened: true, used: false, has_waiting_draft: false,
+          }] }),
+      };
+      mockWithTransaction.mockImplementation(async (fn) => fn(client as never));
+
+      await expect(updateHolisticPhase({
+        programId: 1, phaseId: 21, expectedRevision: 2, ...actor,
+        grade: 12, title: "Edited", guidanceMarkdown: "G", questions: [{ text: "Q" }], confirmed: true,
+      })).resolves.toEqual({ ok: false, status: 422, error: "Archived Phases are read-only" });
+    });
+
+    it("allows saving an undone Replacement Draft with empty Guidance and no confirmation, but refuses Grade change", async () => {
+      const draftRow = {
+        id: "25", phase_plan_id: "7", grade_id: "12", position: 2, revision: 3, state: "replacement_draft",
+        replaces_phase_id: "21", guidance_markdown: "Old", academic_year: "2026-2027",
+        frozen_at: null, grade: "12", ever_opened: true, used: false, has_waiting_draft: false,
+      };
+      const saveClient = {
+        query: vi.fn()
+          .mockResolvedValueOnce(planLock)
+          .mockResolvedValueOnce({ rows: [draftRow] })
+          .mockResolvedValueOnce({ rows: [] })
+          .mockResolvedValueOnce({ rows: [{ revision: 4 }] })
+          .mockResolvedValue({ rows: [] }),
+      };
+      mockWithTransaction.mockImplementation(async (fn) => fn(saveClient as never));
+
+      await expect(updateHolisticPhase({
+        programId: 1, phaseId: 25, expectedRevision: 3, ...actor,
+        grade: 12, title: "Draft title", guidanceMarkdown: "", questions: [{ text: "Q1" }], confirmed: false,
+      })).resolves.toEqual({ ok: true, id: 25, revision: 4 });
+
+      const gradeClient = {
+        query: vi.fn()
+          .mockResolvedValueOnce(planLock)
+          .mockResolvedValueOnce({ rows: [draftRow] }),
+      };
+      mockWithTransaction.mockImplementation(async (fn) => fn(gradeClient as never));
+
+      await expect(updateHolisticPhase({
+        programId: 1, phaseId: 25, expectedRevision: 3, ...actor,
+        grade: 11, title: "Draft title", guidanceMarkdown: "", questions: [{ text: "Q1" }], confirmed: false,
+      })).resolves.toEqual({ ok: false, status: 422, error: "A Replacement Draft cannot change Grade" });
+    });
+
+    it("refuses Grade change and Return to Locked when a Phase has a waiting draft or is a live replacement", async () => {
+      const withDraft = {
+        id: "21", phase_plan_id: "7", grade_id: "12", position: 1, revision: 2, state: "open",
+        replaces_phase_id: null, guidance_markdown: "G", academic_year: "2026-2027",
+        frozen_at: null, grade: "12", ever_opened: true, used: false, has_waiting_draft: true,
+      };
+      const client1 = { query: vi.fn().mockResolvedValueOnce(planLock).mockResolvedValueOnce({ rows: [withDraft] }) };
+      mockWithTransaction.mockImplementation(async (fn) => fn(client1 as never));
+      await expect(updateHolisticPhase({
+        programId: 1, phaseId: 21, expectedRevision: 2, ...actor,
+        grade: 11, title: "T", guidanceMarkdown: "G", questions: [{ text: "Q" }], confirmed: true,
+      })).resolves.toEqual({ ok: false, status: 422, error: HOLISTIC_WAITING_DRAFT_GRADE_ERROR });
+
+      const client2 = { query: vi.fn().mockResolvedValueOnce(planLock).mockResolvedValueOnce({ rows: [withDraft] }) };
+      mockWithTransaction.mockImplementation(async (fn) => fn(client2 as never));
+      await expect(setHolisticPhaseState({
+        programId: 1, phaseId: 21, expectedRevision: 2, state: "locked", ...actor, confirmed: true,
+      })).resolves.toEqual({ ok: false, status: 422, error: HOLISTIC_WAITING_DRAFT_LOCK_ERROR });
+
+      const liveReplacement = { ...withDraft, replaces_phase_id: "10", has_waiting_draft: false };
+      const client3 = { query: vi.fn().mockResolvedValueOnce(planLock).mockResolvedValueOnce({ rows: [liveReplacement] }) };
+      mockWithTransaction.mockImplementation(async (fn) => fn(client3 as never));
+      await expect(setHolisticPhaseState({
+        programId: 1, phaseId: 21, expectedRevision: 2, state: "locked", ...actor, confirmed: true,
+      })).resolves.toEqual({ ok: false, status: 422, error: HOLISTIC_REPLACEMENT_LOCK_ERROR });
+    });
+
+    it("refuses open/locked state changes on Archived Phases and Replacement Drafts", async () => {
+      for (const [state, expected] of [
+        ["archived", "Archived Phases cannot change state"],
+        ["replacement_draft", "Use Replace to make a Replacement Draft live"],
+      ] as const) {
+        const client = {
+          query: vi.fn()
+            .mockResolvedValueOnce(planLock)
+            .mockResolvedValueOnce({ rows: [{
+              id: "21", phase_plan_id: "7", grade_id: "12", position: 1, revision: 2, state,
+              replaces_phase_id: state === "replacement_draft" ? "10" : null,
+              guidance_markdown: "G", academic_year: "2026-2027", frozen_at: null, grade: "12",
+              ever_opened: false, used: false, has_waiting_draft: false,
+            }] }),
+        };
+        mockWithTransaction.mockImplementation(async (fn) => fn(client as never));
+        await expect(setHolisticPhaseState({
+          programId: 1, phaseId: 21, expectedRevision: 2, state: "open", ...actor, confirmed: true,
+        })).resolves.toEqual({ ok: false, status: 422, error: expected });
+      }
+    });
+
+    it("deletes a never-opened Replacement Draft without bumping later revisions or writing reordered audits", async () => {
+      const client = {
+        query: vi.fn()
+          .mockResolvedValueOnce(planLock)
+          .mockResolvedValueOnce({ rows: [{
+            id: "25", phase_plan_id: "7", grade_id: "12", position: 2, revision: 1, state: "replacement_draft",
+            replaces_phase_id: "21", guidance_markdown: "", academic_year: "2026-2027",
+            frozen_at: null, grade: "12", ever_opened: false, used: false, has_waiting_draft: false,
+          }] })
+          .mockResolvedValueOnce({ rows: [{ id: "26" }, { id: "27" }] })
+          .mockResolvedValue({ rows: [] }),
+      };
+      mockWithTransaction.mockImplementation(async (fn) => fn(client as never));
+
+      await expect(deleteHolisticPhase({
+        programId: 1, phaseId: 25, expectedRevision: 1, ...actor,
+      })).resolves.toEqual({ ok: true, id: 25 });
+
+      const audits = client.query.mock.calls
+        .filter(([sql]) => String(sql).includes("phase_mutation_audits"))
+        .map(([, params]) => params);
+      expect(audits).toEqual([[7, 25, "deleted", 9, actor.actorEmail]]);
+      const shiftDown = client.query.mock.calls.find(([sql]) => String(sql).includes("SET position = position - $2"));
+      expect(shiftDown?.[1]).toEqual([[26, 27], 10001]);
+      expect(String(shiftDown?.[0])).not.toContain("revision");
+    });
+
+    it("refuses deleting an undone Replacement Draft", async () => {
+      const client = {
+        query: vi.fn()
+          .mockResolvedValueOnce(planLock)
+          .mockResolvedValueOnce({ rows: [{
+            id: "25", phase_plan_id: "7", grade_id: "12", position: 2, revision: 3, state: "replacement_draft",
+            replaces_phase_id: "21", guidance_markdown: "", academic_year: "2026-2027",
+            frozen_at: null, grade: "12", ever_opened: true, used: false, has_waiting_draft: false,
+          }] }),
+      };
+      mockWithTransaction.mockImplementation(async (fn) => fn(client as never));
+
+      await expect(deleteHolisticPhase({
+        programId: 1, phaseId: 25, expectedRevision: 3, ...actor,
+      })).resolves.toEqual({
+        ok: false, status: 422, error: "A Replacement Draft that has been live cannot be deleted",
+      });
+    });
+
+    it("prepares a Replacement Draft right after the Active Phase without bumping revisions", async () => {
+      const client = {
+        query: vi.fn()
+          .mockResolvedValueOnce(planLock)
+          .mockResolvedValueOnce({ rows: [{
+            id: "21", phase_plan_id: "7", grade_id: "12", position: 2, revision: 4, state: "open",
+            replaces_phase_id: null, guidance_markdown: "G", academic_year: "2026-2027",
+            frozen_at: null, grade: "12", ever_opened: true, used: true, has_waiting_draft: false,
+          }] })
+          .mockResolvedValueOnce({ rows: [] }) // no later open Phase in Grade
+          .mockResolvedValueOnce({ rows: [] }) // no existing replacement
+          .mockResolvedValueOnce({ rows: [{ id: "22" }] }) // later Phases to shift
+          .mockResolvedValueOnce({ rows: [] }) // +10000
+          .mockResolvedValueOnce({ rows: [] }) // -9999
+          .mockResolvedValueOnce({ rows: [{ id: "30" }] }) // insert draft
+          .mockResolvedValue({ rows: [] }),
+      };
+      mockWithTransaction.mockImplementation(async (fn) => fn(client as never));
+
+      await expect(prepareHolisticPhaseReplacement({
+        programId: 1, phaseId: 21, expectedRevision: 4, ...actor,
+        title: "Wellbeing", guidanceMarkdown: "", questions: [{ text: "How are you?" }],
+      })).resolves.toEqual({ ok: true, id: 30, revision: 1 });
+
+      expect(client.query.mock.calls[6][1]).toEqual([[22], 9999]);
+      expect(client.query.mock.calls[7][1]).toEqual([7, 12, "Wellbeing", 3, 21, ""]);
+      const audits = client.query.mock.calls
+        .filter(([sql]) => String(sql).includes("phase_mutation_audits"))
+        .map(([, params]) => params);
+      expect(audits).toEqual([[7, 30, "created", 9, actor.actorEmail]]);
+    });
+
+    it("refuses a second Prepare for the same Active Phase with 409", async () => {
+      const client = {
+        query: vi.fn()
+          .mockResolvedValueOnce(planLock)
+          .mockResolvedValueOnce({ rows: [{
+            id: "21", phase_plan_id: "7", grade_id: "12", position: 2, revision: 4, state: "open",
+            replaces_phase_id: null, guidance_markdown: "G", academic_year: "2026-2027",
+            frozen_at: null, grade: "12", ever_opened: true, used: true, has_waiting_draft: true,
+          }] })
+          .mockResolvedValueOnce({ rows: [] })
+          .mockResolvedValueOnce({ rows: [{ "?column?": 1 }] }),
+      };
+      mockWithTransaction.mockImplementation(async (fn) => fn(client as never));
+
+      await expect(prepareHolisticPhaseReplacement({
+        programId: 1, phaseId: 21, expectedRevision: 4, ...actor,
+        title: "Second", guidanceMarkdown: "", questions: [{ text: "Q" }],
+      })).resolves.toEqual({ ok: false, status: 409, error: HOLISTIC_REPLACEMENT_ALREADY_EXISTS_ERROR });
+    });
+
+    it("replaces an Active Phase atomically, and refuses non-Active targets or stale confirmations with 409", async () => {
+      const draftRow = {
+        id: "30", phase_plan_id: "7", grade_id: "12", position: 3, revision: 1, state: "replacement_draft",
+        replaces_phase_id: "21", guidance_markdown: "G", academic_year: "2026-2027",
+        frozen_at: null, grade: "12", ever_opened: false, used: false, has_waiting_draft: false,
+      };
+      const targetRow = {
+        id: "21", phase_plan_id: "7", grade_id: "12", position: 2, state: "open", number: "5",
+      };
+
+      const notActiveClient = {
+        query: vi.fn()
+          .mockResolvedValueOnce(planLock)
+          .mockResolvedValueOnce({ rows: [draftRow] })
+          .mockResolvedValueOnce({ rows: [targetRow] })
+          .mockResolvedValueOnce({ rows: [{ "?column?": 1 }] }),
+      };
+      mockWithTransaction.mockImplementation(async (fn) => fn(notActiveClient as never));
+      await expect(replaceHolisticPhase({
+        programId: 1, phaseId: 30, expectedRevision: 1, expectedArchivingPhaseId: 21,
+        confirmed: true, ...actor,
+      })).resolves.toEqual({ ok: false, status: 409, error: holisticReplaceTargetNotActiveError(5) });
+
+      const staleClient = {
+        query: vi.fn()
+          .mockResolvedValueOnce(planLock)
+          .mockResolvedValueOnce({ rows: [draftRow] })
+          .mockResolvedValueOnce({ rows: [targetRow] })
+          .mockResolvedValueOnce({ rows: [] }),
+      };
+      mockWithTransaction.mockImplementation(async (fn) => fn(staleClient as never));
+      await expect(replaceHolisticPhase({
+        programId: 1, phaseId: 30, expectedRevision: 1, expectedArchivingPhaseId: 99,
+        confirmed: true, ...actor,
+      })).resolves.toEqual({ ok: false, status: 409, error: HOLISTIC_REPLACE_CONFIRMATION_STALE_ERROR });
+
+      const okClient = {
+        query: vi.fn()
+          .mockResolvedValueOnce(planLock)
+          .mockResolvedValueOnce({ rows: [draftRow] })
+          .mockResolvedValueOnce({ rows: [targetRow] })
+          .mockResolvedValueOnce({ rows: [] })
+          .mockResolvedValueOnce({ rows: [{
+            grade: "12", title: "Wellbeing", guidance_markdown: "Guidance",
+            question_count: "1", valid_question_count: "1",
+          }] })
+          .mockResolvedValueOnce({ rows: [{ revision: 5 }] })
+          .mockResolvedValueOnce({ rows: [{ revision: 2 }] })
+          .mockResolvedValue({ rows: [] }),
+      };
+      mockWithTransaction.mockImplementation(async (fn) => fn(okClient as never));
+      await expect(replaceHolisticPhase({
+        programId: 1, phaseId: 30, expectedRevision: 1, expectedArchivingPhaseId: 21,
+        confirmed: true, ...actor,
+      })).resolves.toEqual({ ok: true, id: 30, revision: 2 });
+
+      const transitions = okClient.query.mock.calls
+        .filter(([sql]) => String(sql).includes("INSERT INTO holistic_mentorship_phase_state_transitions"))
+        .map(([, params]) => params);
+      expect(transitions).toEqual([
+        [21, "open", "archived", 9, actor.actorEmail],
+        [30, "replacement_draft", "open", 9, actor.actorEmail],
+      ]);
+    });
+
+    it("undoes an unused Active replacement, and refuses Undo after notes or with a waiting draft", async () => {
+      const liveReplacement = {
+        id: "30", phase_plan_id: "7", grade_id: "12", position: 3, revision: 2, state: "open",
+        replaces_phase_id: "21", guidance_markdown: "G", academic_year: "2026-2027",
+        frozen_at: null, grade: "12", ever_opened: true, used: false, has_waiting_draft: false,
+      };
+
+      const waitingClient = {
+        query: vi.fn()
+          .mockResolvedValueOnce(planLock)
+          .mockResolvedValueOnce({ rows: [{ ...liveReplacement, has_waiting_draft: true }] })
+          .mockResolvedValueOnce({ rows: [] }),
+      };
+      mockWithTransaction.mockImplementation(async (fn) => fn(waitingClient as never));
+      await expect(undoHolisticPhaseReplacement({
+        programId: 1, phaseId: 30, expectedRevision: 2, confirmed: true, ...actor,
+      })).resolves.toEqual({ ok: false, status: 422, error: HOLISTIC_WAITING_DRAFT_UNDO_ERROR });
+
+      const usedClient = {
+        query: vi.fn()
+          .mockResolvedValueOnce(planLock)
+          .mockResolvedValueOnce({ rows: [{ ...liveReplacement, used: true }] })
+          .mockResolvedValueOnce({ rows: [] }),
+      };
+      mockWithTransaction.mockImplementation(async (fn) => fn(usedClient as never));
+      await expect(undoHolisticPhaseReplacement({
+        programId: 1, phaseId: 30, expectedRevision: 2, confirmed: true, ...actor,
+      })).resolves.toEqual({
+        ok: false, status: 422, error: "Replacement cannot be undone after Mentor notes exist",
+      });
+
+      const okClient = {
+        query: vi.fn()
+          .mockResolvedValueOnce(planLock)
+          .mockResolvedValueOnce({ rows: [liveReplacement] })
+          .mockResolvedValueOnce({ rows: [] })
+          .mockResolvedValueOnce({ rows: [{ id: "21", state: "archived" }] })
+          .mockResolvedValueOnce({ rows: [{ revision: 3 }] })
+          .mockResolvedValueOnce({ rows: [{ revision: 6 }] })
+          .mockResolvedValue({ rows: [] }),
+      };
+      mockWithTransaction.mockImplementation(async (fn) => fn(okClient as never));
+      await expect(undoHolisticPhaseReplacement({
+        programId: 1, phaseId: 30, expectedRevision: 2, confirmed: true, ...actor,
+      })).resolves.toEqual({ ok: true, id: 30, revision: 3 });
+
+      const transitions = okClient.query.mock.calls
+        .filter(([sql]) => String(sql).includes("INSERT INTO holistic_mentorship_phase_state_transitions"))
+        .map(([, params]) => params);
+      expect(transitions).toEqual([
+        [30, "open", "replacement_draft", 9, actor.actorEmail],
+        [21, "archived", "open", 9, actor.actorEmail],
+      ]);
+    });
+
+    it("returns Program name and Notes counts for getHolisticPhaseReplaceImpact, or null when not a draft", async () => {
+      mockQuery.mockResolvedValueOnce([]);
+      await expect(getHolisticPhaseReplaceImpact(1, 30)).resolves.toBeNull();
+      expect(mockQuery.mock.calls[0][1]).toEqual([30, 1, "2026-2027"]);
+
+      mockQuery
+        .mockResolvedValueOnce([{ id: "21", number: "5", title: "Career Clarity", program_name: "JNV CoE" }])
+        .mockResolvedValueOnce([{ submitted_notes: "11", unsubmitted_drafts: "1", follow_up_notes: "8" }]);
+
+      await expect(getHolisticPhaseReplaceImpact(1, 30)).resolves.toEqual({
+        programName: "JNV CoE",
+        archiving: {
+          id: 21,
+          number: 5,
+          title: "Career Clarity",
+          submittedNotes: 11,
+          unsubmittedDrafts: 1,
+          followUpNotes: 8,
+        },
+      });
     });
   });
 });
