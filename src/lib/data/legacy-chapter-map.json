@@ -184,6 +184,7 @@
   {"name": "biodiversity and its conservation", "subject": "Biology", "code": "12B37"},
   {"name": "biological classification", "subject": "Biology", "code": "11B2"},
   {"name": "biomolecules", "subject": "Biology", "code": "11B9"},
+  {"name": "biomolecules", "subject": "Chemistry", "code": "12C29"},
   {"name": "biomolecules and polymer", "subject": "Chemistry", "code": "12C29"},
   {"name": "biomolecules, polymers and chemistry in everyday life", "subject": "Chemistry", "code": "12C29"},
   {"name": "biotechnology - principles and processes", "subject": "Biology", "code": "12B33"},

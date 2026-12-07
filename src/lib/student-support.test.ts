@@ -489,6 +489,12 @@ describe("getStudentReport", () => {
     // legacy map, onto this year's chapter codes.
     expect(chapters.query).toContain("LOWER(TRIM(chapter_name)) AS legacy_chapter");
     expect(chapters.query).toContain("COALESCE(b.chapter_code, l.code)");
+    // Only within the question's own subject.
+    expect(chapters.query).toContain("l.subject = LOWER(a.section)");
+    expect(legacy).toContainEqual({ name: "biomolecules", subject: "Chemistry", code: "12C29" });
+    // One entry per name and subject, so the join can't fan out.
+    const keys = legacy.map((l: { name: string; subject: string }) => `${l.name}|${l.subject}`);
+    expect(new Set(keys).size).toBe(keys.length);
     expect(legacy).toContainEqual({ name: "atomic structure", subject: "Chemistry", code: "11C2" });
     expect(legacy.every((l: { code: string }) => /^1[12][PCMB]\d+$/.test(l.code))).toBe(true);
   });

@@ -63,7 +63,7 @@ const CHAPTER_DIM_TABLE = "`avantifellows.production_dbt_final.dim_chapter`";
 const QUESTION_TOPIC_TABLE = "`avantifellows.production_dbt_final.bridge_question_topic`";
 // Old-CMS chapter name (lower-cased) + subject -> this year's chapter code, for
 // old-CMS questions with no per-question tag: the curated "Legacy Chapter Map"
-// of the AY 2026-27 question tagging (Sep 2026): 416 legacy spellings onto 115
+// of the AY 2026-27 question tagging (Sep 2026): 417 legacy spellings onto 115
 // chapters; names that aren't chapters, like "MOCK PAPERS", are left out.
 const LEGACY_CHAPTERS: { name: string; subject: string; code: string }[] = legacyChapterMap;
 const TOPIC_DIM_TABLE ="`avantifellows.production_dbt_final.dim_topic`";
@@ -465,12 +465,11 @@ async function getChapterRows(
       LEFT JOIN ${QUESTION_CHAPTER_TABLE} b
         ON b.question_source = a.question_source AND b.question_source_id = a.question_source_id
       LEFT JOIN ${CHAPTER_DIM_TABLE} c ON c.pk_chapter_id = b.fk_chapter_id
-      LEFT JOIN legacy_chapters l ON b.question_source IS NULL AND l.name = a.legacy_chapter
-      -- A legacy name in two subjects: the question's own subject wins.
-      QUALIFY ROW_NUMBER() OVER (
-        PARTITION BY a.session_id, a.question_id
-        ORDER BY l.subject = LOWER(a.section) DESC, b.fk_chapter_id
-      ) = 1
+      -- Matched in the question's own subject only, so a Chemistry question
+      -- named "Biomolecules" never lands on the Biology chapter.
+      LEFT JOIN legacy_chapters l
+        ON b.question_source IS NULL AND l.name = a.legacy_chapter AND l.subject = LOWER(a.section)
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY a.session_id, a.question_id ORDER BY b.fk_chapter_id) = 1
     )
     SELECT
       a.test_course,
