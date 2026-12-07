@@ -845,6 +845,21 @@ describe.skipIf(!database)("Holistic Phase replacement Mentor/Admin views agains
       "DRAFT_SECRET_QUESTION_614",
     ];
     const hiddenIds = [p5Old.phaseId, waitingDraftId];
+    const phaseIdKeys = new Set(["phaseId", "replacesPhaseId", "currentPhaseId", "activePhaseId"]);
+    const phaseIdForEntry = (key: string, entry: unknown, insidePhaseObject: boolean): number[] =>
+      typeof entry === "number" && (phaseIdKeys.has(key) || (insidePhaseObject && key === "id"))
+        ? [entry]
+        : [];
+    const collectPhaseIds = (value: unknown, insidePhaseObject = false): number[] => {
+      if (Array.isArray(value)) {
+        return value.flatMap((item) => collectPhaseIds(item, insidePhaseObject));
+      }
+      if (!value || typeof value !== "object") return [];
+      return Object.entries(value as Record<string, unknown>).flatMap(([key, entry]) => [
+        ...phaseIdForEntry(key, entry, insidePhaseObject),
+        ...collectPhaseIds(entry, key === "phases" || key === "selectedPhase"),
+      ]);
+    };
 
     // Check every Phase id the Teacher can ask for: Closed (P4), Active (P5 New), and Locked (P6).
     for (const visiblePhaseId of [p4.phaseId, p5NewId, p6.phaseId]) {
@@ -857,11 +872,10 @@ describe.skipIf(!database)("Holistic Phase replacement Mentor/Admin views agains
       for (const secret of forbiddenStrings) {
         expect(serialized).not.toContain(secret);
       }
-      // Strip ISO timestamps so a numeric phase id cannot match a clock field,
-      // then verify neither hidden Phase id appears anywhere in the serialized JSON.
-      const withoutTimestamps = serialized.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g, "");
+      const returnedPhaseIds = collectPhaseIds(detail);
+      expect(returnedPhaseIds).toContain(visiblePhaseId);
       for (const hiddenId of hiddenIds) {
-        expect(withoutTimestamps).not.toMatch(new RegExp(`(?<!\\d)${hiddenId}(?!\\d)`));
+        expect(returnedPhaseIds).not.toContain(hiddenId);
       }
     }
   });

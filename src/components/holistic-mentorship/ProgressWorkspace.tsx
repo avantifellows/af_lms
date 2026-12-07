@@ -115,21 +115,25 @@ async function readProgressResponse(response: Response): Promise<Payload> {
 function useProgressData(params: URLSearchParams, ready: boolean) {
   const [refresh, setRefresh] = useState(0);
   const [data, setData] = useState(EMPTY);
+  const [loadedQuery, setLoadedQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const queryString = params.toString();
   const load = useCallback(async (signal?: AbortSignal) => {
     setData(EMPTY);
     setLoading(true);
     try {
-      const response = await fetch(`/api/holistic-mentorship/progress?${params}`, { signal });
-      setData(await readProgressResponse(response));
+      const response = await fetch(`/api/holistic-mentorship/progress?${queryString}`, { signal });
+      const loaded = await readProgressResponse(response);
+      setData(loaded);
+      setLoadedQuery(queryString);
       setError("");
     } catch (problem) {
       if (!signal?.aborted && (problem as Error).name !== "AbortError") setError((problem as Error).message);
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
-  }, [params]);
+  }, [queryString]);
 
   useEffect(() => {
     if (!ready) return;
@@ -138,7 +142,7 @@ function useProgressData(params: URLSearchParams, ready: boolean) {
     return () => controller.abort();
   }, [load, ready, refresh]);
 
-  return { data, loading, error, reload: () => setRefresh((value) => value + 1) };
+  return { data, loadedQuery, loading, error, reload: () => setRefresh((value) => value + 1) };
 }
 
 function useProgressExport(params: URLSearchParams, academicYear: string, programId: number) {
@@ -203,6 +207,90 @@ function progressIsFiltered(filters: ProgressFilters) {
   );
 }
 
+function useClearStalePhaseFilter({
+  ready,
+  loading,
+  error,
+  loadedQuery,
+  currentQuery,
+  phase,
+  phases,
+  setFilters,
+  setPage,
+}: {
+  ready: boolean;
+  loading: boolean;
+  error: string;
+  loadedQuery: string;
+  currentQuery: string;
+  phase: string;
+  phases: HolisticProgressPhaseOption[];
+  setFilters: React.Dispatch<React.SetStateAction<ProgressFilters>>;
+  setPage: React.Dispatch<React.SetStateAction<number>>;
+}) {
+  useEffect(() => {
+    const settled = ready && !loading && !error && loadedQuery === currentQuery;
+    if (!settled || !phase) return;
+    if (phases.some((item) => String(item.id) === phase)) return;
+    setFilters((current) => (current.phase === phase ? { ...current, phase: "" } : current));
+    setPage(1);
+  }, [currentQuery, error, loadedQuery, loading, phase, phases, ready, setFilters, setPage]);
+}
+
+function shouldRestoreScroll(ready: boolean, loading: boolean, restored: boolean, savedScroll: number) {
+  return ready && !loading && !restored && savedScroll > 0;
+}
+
+function useStoredProgressView({
+  scope,
+  academicYear,
+  ready,
+  loading,
+  filters,
+  page,
+  setFilters,
+  setPage,
+  setReady,
+}: {
+  scope: string;
+  academicYear: string;
+  ready: boolean;
+  loading: boolean;
+  filters: ProgressFilters;
+  page: number;
+  setFilters: React.Dispatch<React.SetStateAction<ProgressFilters>>;
+  setPage: React.Dispatch<React.SetStateAction<number>>;
+  setReady: React.Dispatch<React.SetStateAction<boolean>>;
+}) {
+  const initialView = useRef({ scope, academicYear });
+  const savedScroll = useRef(0);
+  const scrollRestored = useRef(false);
+
+  useEffect(() => {
+    const stored = storedView(initialView.current.scope, initialView.current.academicYear);
+    savedScroll.current = Number(sessionStorage.getItem(SCROLL_KEY)) || 0;
+    queueMicrotask(() => {
+      setFilters(stored.filters);
+      setPage(stored.page);
+      setReady(true);
+    });
+    const rememberScroll = () => sessionStorage.setItem(SCROLL_KEY, String(window.scrollY));
+    window.addEventListener("scroll", rememberScroll, { passive: true });
+    return () => window.removeEventListener("scroll", rememberScroll);
+  }, [setFilters, setPage, setReady]);
+
+  useEffect(() => {
+    if (!ready) return;
+    sessionStorage.setItem(VIEW_STATE_KEY, JSON.stringify({ filters, page, scope }));
+  }, [filters, page, ready, scope]);
+
+  useEffect(() => {
+    if (!shouldRestoreScroll(ready, loading, scrollRestored.current, savedScroll.current)) return;
+    scrollRestored.current = true;
+    window.scrollTo({ top: savedScroll.current });
+  }, [loading, ready]);
+}
+
 export default function ProgressWorkspace({
   academicYear = CURRENT_ACADEMIC_YEAR,
   programId = PROGRAM_IDS.COE,
@@ -219,49 +307,47 @@ export default function ProgressWorkspace({
     programId,
   );
   const [ready, setReady] = useState(false);
-  const initialView = useRef({ scope, academicYear });
-  const savedScroll = useRef(0);
-  const scrollRestored = useRef(false);
   const params = useMemo(
     () => progressParams(academicYear, programId, filters, page),
     [academicYear, filters, page, programId]
   );
 
-  const { data, loading, error, reload } = useProgressData(params, ready);
+  const { data, loadedQuery, loading, error, reload } = useProgressData(params, ready);
   const { exporting, exportError, exportProgress } = useProgressExport(
     params,
     academicYear,
     programId,
   );
 
+  // If sessionStorage (or a stale view) holds a Phase id the server no longer offers
+  // (e.g. a live replacement undone back to a hidden draft), clear it and reload page 1 (#614).
+  useClearStalePhaseFilter({
+    ready,
+    loading,
+    error,
+    loadedQuery,
+    currentQuery: params.toString(),
+    phase: filters.phase,
+    phases: data.options.phases,
+    setFilters,
+    setPage,
+  });
+
   useEffect(() => {
     if (data.academicYears.length > 0) onAcademicYears?.(data.academicYears);
   }, [data.academicYears, onAcademicYears]);
 
-
-  useEffect(() => {
-    const stored = storedView(initialView.current.scope, initialView.current.academicYear);
-    savedScroll.current = Number(sessionStorage.getItem(SCROLL_KEY)) || 0;
-    queueMicrotask(() => {
-      setFilters(stored.filters);
-      setPage(stored.page);
-      setReady(true);
-    });
-    const rememberScroll = () => sessionStorage.setItem(SCROLL_KEY, String(window.scrollY));
-    window.addEventListener("scroll", rememberScroll, { passive: true });
-    return () => window.removeEventListener("scroll", rememberScroll);
-  }, [setFilters, setPage]);
-
-  useEffect(() => {
-    if (!ready) return;
-    sessionStorage.setItem(VIEW_STATE_KEY, JSON.stringify({ filters, page, scope }));
-  }, [filters, page, ready, scope]);
-
-  useEffect(() => {
-    if (!ready || loading || scrollRestored.current || savedScroll.current <= 0) return;
-    scrollRestored.current = true;
-    window.scrollTo({ top: savedScroll.current });
-  }, [loading, ready]);
+  useStoredProgressView({
+    scope,
+    academicYear,
+    ready,
+    loading,
+    filters,
+    page,
+    setFilters,
+    setPage,
+    setReady,
+  });
 
   const update = (name: ProgressFilterName): FilterChangeHandler => (event) => {
     setFilters((current) => withValidProgress({ ...current, [name]: event.target.value }, academicYear));
@@ -395,6 +481,17 @@ type CountCard = [label: string, value: number | string, accent: string];
 
 const SM_COUNT_COLUMNS: Record<number, string> = { 3: "sm:grid-cols-3", 4: "sm:grid-cols-4", 5: "sm:grid-cols-5" };
 
+function coverageCountCards(shown: HolisticProgressCoverage | null): CountCard[] {
+  if (!shown) {
+    return [["Eligible Students", "—", ""], ["Assigned", "—", ""], ["Unassigned", "—", ""]];
+  }
+  return [
+    ["Eligible Students", shown.eligible, ""],
+    ["Assigned", shown.assigned, ""],
+    ["Unassigned", shown.unassigned, ""],
+  ];
+}
+
 function ProgressCounts({ counts, coverage, mentorSelected, currentYear }: {
   counts: Payload["counts"];
   coverage: HolisticProgressCoverage | null;
@@ -410,13 +507,8 @@ function ProgressCounts({ counts, coverage, mentorSelected, currentYear }: {
   ];
   if (counts.noActivePhase > 0) progress.push(["No active phase", counts.noActivePhase, ""]);
   if (!currentYear) return <CountGroup label="Progress" cards={[["Assigned", counts.total, ""], ...progress]} />;
-  const coverageCards: CountCard[] = [
-    ["Eligible Students", shown?.eligible ?? "—", ""],
-    ["Assigned", shown?.assigned ?? "—", ""],
-    ["Unassigned", shown?.unassigned ?? "—", ""],
-  ];
   return <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,4fr)]">
-    <CountGroup label="Coverage" cards={coverageCards} />
+    <CountGroup label="Coverage" cards={coverageCountCards(shown)} />
     <CountGroup label="Progress" cards={progress} />
   </div>;
 }
@@ -494,6 +586,36 @@ function ProgressFilterPanel({ filters, options, onChange, currentYear }: {
 
 const SORTABLE_COLUMNS: Array<[string, string]> = [["student_name", "Student"], ["school", "School"], ["grade", "Grade"]];
 
+function ariaSortDirection(active: boolean, direction: string): "ascending" | "descending" | undefined {
+  if (!active) return undefined;
+  return direction === "desc" ? "descending" : "ascending";
+}
+
+function SortableColumnHeader({
+  columnKey,
+  label,
+  active,
+  direction,
+  onSort,
+}: {
+  columnKey: string;
+  label: string;
+  active: boolean;
+  direction: string;
+  onSort: (key: string) => void;
+}) {
+  const descending = active && direction === "desc";
+  return <th className="px-3 py-3" aria-sort={ariaSortDirection(active, direction)}>
+    <button type="button" className="inline-flex min-h-9 items-center gap-1 uppercase focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+      onClick={() => onSort(columnKey)}>
+      {label}
+      {descending
+        ? <ArrowDown aria-hidden="true" className="h-3.5 w-3.5" />
+        : <ArrowUp aria-hidden="true" className={`h-3.5 w-3.5 ${active ? "" : "opacity-30"}`} />}
+    </button>
+  </th>;
+}
+
 function ProgressResults({
   rows,
   loading,
@@ -529,16 +651,16 @@ function ProgressResults({
     className="w-full min-w-0 max-w-full overflow-x-auto border-y border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset">
     <table aria-busy={loading} aria-label="Student progress results" className="w-full min-w-[1100px] text-left text-sm">
       <thead className="bg-bg-card-alt text-xs uppercase text-text-muted"><tr>
-        {SORTABLE_COLUMNS.map(([key, label]) => <th key={key} className="px-3 py-3"
-          aria-sort={sort === key ? (direction === "desc" ? "descending" : "ascending") : undefined}>
-          <button type="button" className="inline-flex min-h-9 items-center gap-1 uppercase focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-            onClick={() => onSort(key)}>
-            {label}
-            {sort === key && direction === "desc"
-              ? <ArrowDown aria-hidden="true" className="h-3.5 w-3.5" />
-              : <ArrowUp aria-hidden="true" className={`h-3.5 w-3.5 ${sort === key ? "" : "opacity-30"}`} />}
-          </button>
-        </th>)}
+        {SORTABLE_COLUMNS.map(([key, label]) => (
+          <SortableColumnHeader
+            key={key}
+            columnKey={key}
+            label={label}
+            active={sort === key}
+            direction={direction}
+            onSort={onSort}
+          />
+        ))}
         <th className="px-3 py-3">Mentor</th><th className="px-3 py-3">Phase</th>
         <th className="px-3 py-3">Progress</th><th className="px-3 py-3">Completed on</th>
         <th className="relative px-3 py-3"><span className="sr-only">Actions</span></th>

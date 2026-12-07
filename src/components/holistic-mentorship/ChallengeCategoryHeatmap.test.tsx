@@ -456,4 +456,61 @@ describe("ChallengeCategoryHeatmap", () => {
       "/api/holistic-mentorship/challenge-categories?program_id=1&academic_year=2026-2027&grade=11&phase_id=72",
     ));
   });
+
+  it("adopts updated Phase options from later responses and falls back to default when the selected Phase disappears (#614)", async () => {
+    let phaseReplaced = false;
+    let replacementUndone = false;
+    const fetchMock = stubHeatmap((params) => {
+      const phases = replacementUndone
+        ? [
+            { id: 71, number: 1, title: "Settling in", state: "open" },
+            { id: 72, number: 2, title: "Mid-term check", state: "open" },
+          ]
+        : phaseReplaced
+          ? [
+              { id: 71, number: 1, title: "Settling in", state: "open" },
+              { id: 73, number: 2, title: "Mental Wellbeing", state: "open" },
+              { id: 72, number: 2, title: "Mid-term check", state: "archived" },
+            ]
+          : [
+              { id: 71, number: 1, title: "Settling in", state: "open" },
+              { id: 72, number: 2, title: "Mid-term check", state: "open" },
+            ];
+      const defaultPhaseId = phaseReplaced && !replacementUndone ? 73 : 72;
+      return heatmap({
+        phases,
+        defaultPhaseId,
+        phaseId: params.get("phase_id") ? Number(params.get("phase_id")) : null,
+      });
+    });
+    const user = userEvent.setup();
+
+    render(<ChallengeCategoryHeatmap programId={1} academicYear="2026-2027" />);
+    await screen.findByText("All Schools");
+    expect(screen.getByLabelText("Phase")).toHaveDisplayValue("Phase 2 - Mid-term check");
+
+    // Admin replaces Phase 2 while the page stays open; picking All Phases refreshes the dropdown.
+    phaseReplaced = true;
+    await user.selectOptions(screen.getByLabelText("Phase"), "All Phases");
+    await waitFor(() => expect(phaseOptions()).toEqual([
+      "All Phases",
+      "Phase 1 - Settling in",
+      "Phase 2 - Mental Wellbeing",
+      "Phase 2 (archived) - Mid-term check",
+    ]));
+
+    // Admin then undoes the replacement before the viewer picks the now-removed replacement id 73.
+    replacementUndone = true;
+    await user.selectOptions(screen.getByLabelText("Phase"), "Phase 2 - Mental Wellbeing");
+
+    await waitFor(() => expect(screen.getByLabelText("Phase")).toHaveDisplayValue("Phase 2 - Mid-term check"));
+    expect(phaseOptions()).toEqual([
+      "All Phases",
+      "Phase 1 - Settling in",
+      "Phase 2 - Mid-term check",
+    ]);
+    expect(requested(fetchMock).at(-1)).toBe(
+      "/api/holistic-mentorship/challenge-categories?program_id=1&academic_year=2026-2027&grade=11&phase_id=72",
+    );
+  });
 });

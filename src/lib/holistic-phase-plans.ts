@@ -1495,6 +1495,24 @@ async function validateReplacementTarget(
   return null;
 }
 
+// Thrown inside a multi-UPDATE transaction when a later UPDATE matches no row
+// after an earlier UPDATE already mutated state, so withTransaction rolls back
+// instead of committing a half-applied state change.
+class PhaseStateConflictError extends Error {
+  readonly result: PhasePlanResult = { ok: false, status: 409, error: "Phase changed" };
+}
+
+async function runConflictSafeTransaction(
+  fn: (client: PoolClient) => Promise<PhasePlanResult>,
+): Promise<PhasePlanResult> {
+  try {
+    return await withTransaction(fn);
+  } catch (error) {
+    if (error instanceof PhaseStateConflictError) return error.result;
+    throw error;
+  }
+}
+
 async function replacePhaseTransaction(
   client: PoolClient,
   input: ReplaceHolisticPhaseInput,
@@ -1536,7 +1554,7 @@ async function replacePhaseTransaction(
      RETURNING revision`,
     [input.phaseId, input.expectedRevision]
   );
-  if (!opened.rows[0]) return { ok: false, status: 409, error: "Phase changed" };
+  if (!opened.rows[0]) throw new PhaseStateConflictError();
   await recordPhaseStateTransition(client, targetId, "open", "archived", input);
   await recordPhaseStateTransition(client, input.phaseId, "replacement_draft", "open", input);
   return { ok: true, id: input.phaseId, revision: opened.rows[0].revision };
@@ -1546,7 +1564,7 @@ export async function replaceHolisticPhase(
   input: ReplaceHolisticPhaseInput,
 ): Promise<PhasePlanResult> {
   if (!input.confirmed) return { ok: false, status: 422, error: "Confirmation is required" };
-  return withTransaction((client) => replacePhaseTransaction(client, input));
+  return runConflictSafeTransaction((client) => replacePhaseTransaction(client, input));
 }
 
 export type UndoHolisticPhaseReplacementInput = {
@@ -1627,7 +1645,7 @@ async function undoReplacementTransaction(
      RETURNING revision`,
     [validated.replacedId]
   );
-  if (!restored.rows[0]) return { ok: false, status: 409, error: "Phase changed" };
+  if (!restored.rows[0]) throw new PhaseStateConflictError();
   await recordPhaseStateTransition(client, input.phaseId, "open", "replacement_draft", input);
   await recordPhaseStateTransition(client, validated.replacedId, "archived", "open", input);
   return { ok: true, id: input.phaseId, revision: reverted.rows[0].revision };
@@ -1637,7 +1655,7 @@ export async function undoHolisticPhaseReplacement(
   input: UndoHolisticPhaseReplacementInput,
 ): Promise<PhasePlanResult> {
   if (!input.confirmed) return { ok: false, status: 422, error: "Confirmation is required" };
-  return withTransaction((client) => undoReplacementTransaction(client, input));
+  return runConflictSafeTransaction((client) => undoReplacementTransaction(client, input));
 }
 
 export type HolisticPhaseReplaceImpact = {

@@ -6,7 +6,7 @@ import {
   Archive, ArrowLeft, BookOpen, CloudCheck, CloudOff, EyeOff, History, Lock, Pencil,
   RefreshCw, Save, Send, Sparkles, type LucideIcon,
 } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState } from "react";
 
 import type { HolisticProfileRegeneration, HolisticStudentPhaseDetail } from "@/lib/holistic-student-phase";
 import { PROGRAM_IDS } from "@/lib/constants";
@@ -64,6 +64,8 @@ type NotesEditorProps = {
   onClosedWhileWriting: () => void;
   /** A write was refused because the Phase was replaced (#614); freezes both sections without refreshing. */
   onReplacedWhileWriting: (currentPhaseId: number | null) => void;
+  refresh: PhaseRefreshCoordinator;
+  unacceptedTracker: ReplacedUnacceptedTracker;
   dictation: SharedDictationAvailability;
 };
 type NotesEditorStatus = "idle" | "saving" | "saved" | "failed";
@@ -85,10 +87,146 @@ type BrowserNavigateEvent = Event & {
 type NotesSnapshot = Pick<NotesEditorProps, "notes" | "notesRevision">;
 type NotesRouter = ReturnType<typeof useRouter>;
 type BeforeNotesNavigation = () => boolean | Promise<boolean>;
+type PhaseSection = "notes" | "follow_up";
+type PhaseRefreshState = {
+  busy: Record<PhaseSection, boolean>;
+  owed: boolean;
+};
+type PhaseRefreshCoordinator = {
+  setSectionBusy: (section: PhaseSection, busy: boolean) => void;
+  resetSectionBusy: (section: PhaseSection) => void;
+  isAnySectionBusy: () => boolean;
+  requestRefresh: (caller: PhaseSection) => void;
+  finishSectionAndRefresh: (caller: PhaseSection) => void;
+};
+type ReplacedUnacceptedTracker = {
+  setSectionUnaccepted: (section: PhaseSection, unaccepted: boolean) => void;
+  hasUnaccepted: () => boolean;
+};
 const NOTES_REFRESH_URLS = "holistic-notes-refresh-urls";
 const SUBMIT_BLANK_ANSWER_ERROR = "Answer every Question before submitting";
 const SAVE_BLANK_ANSWER_ERROR = "Answer every Question before saving";
+const REPLACED_LEAVE_CONFIRM =
+  "Leave this page? What you typed here was not saved and will be gone.";
 const PROFILE_STATUS_POLL_MS = 2_000;
+
+function otherPhaseSection(section: PhaseSection): PhaseSection {
+  return section === "notes" ? "follow_up" : "notes";
+}
+
+function anySectionBusy(busy: Record<PhaseSection, boolean>) {
+  return busy.notes || busy.follow_up;
+}
+
+function flushOwedPhaseRefresh(state: PhaseRefreshState, isPhaseReplaced: () => boolean, router: NotesRouter) {
+  if (!state.owed || anySectionBusy(state.busy)) return;
+  state.owed = false;
+  if (!isPhaseReplaced()) router.refresh();
+}
+
+function requestPhaseRefresh(
+  state: PhaseRefreshState,
+  caller: PhaseSection,
+  isPhaseReplaced: () => boolean,
+  router: NotesRouter,
+) {
+  if (isPhaseReplaced()) {
+    state.owed = false;
+    return;
+  }
+  if (state.busy[otherPhaseSection(caller)]) {
+    state.owed = true;
+    return;
+  }
+  state.owed = false;
+  router.refresh();
+}
+
+// One coordinator decides when the page may call router.refresh() (#614).
+// After an Admin replaces a Phase, a refresh redirects the Mentor away, so we
+// never refresh while frozen as replaced or while the other section holds
+// unsaved text or an in-flight write; instead we remember a refresh is owed and
+// flush it once both sections are clean, unless the page froze in the meantime.
+function usePhaseRefreshCoordinator(
+  isPhaseReplaced: () => boolean,
+  phaseKey: string,
+  router: NotesRouter,
+): PhaseRefreshCoordinator {
+  const stateRef = useRef<PhaseRefreshState>({ busy: { notes: false, follow_up: false }, owed: false });
+  const prevPhaseKeyRef = useRef(phaseKey);
+  const routerRef = useRef(router);
+
+  useEffect(() => {
+    routerRef.current = router;
+  });
+
+  useEffect(() => {
+    if (prevPhaseKeyRef.current === phaseKey) return;
+    prevPhaseKeyRef.current = phaseKey;
+    stateRef.current.owed = false;
+  }, [phaseKey]);
+
+  const setSectionBusy = useCallback((section: PhaseSection, busy: boolean) => {
+    stateRef.current.busy[section] = busy;
+    if (!busy) flushOwedPhaseRefresh(stateRef.current, isPhaseReplaced, routerRef.current);
+  }, [isPhaseReplaced]);
+
+  const resetSectionBusy = useCallback((section: PhaseSection) => {
+    stateRef.current.busy[section] = false;
+  }, []);
+
+  const isAnySectionBusy = useCallback(() => anySectionBusy(stateRef.current.busy), []);
+
+  const requestRefresh = useCallback((caller: PhaseSection) => {
+    requestPhaseRefresh(stateRef.current, caller, isPhaseReplaced, routerRef.current);
+  }, [isPhaseReplaced]);
+
+  const finishSectionAndRefresh = useCallback((caller: PhaseSection) => {
+    stateRef.current.busy[caller] = false;
+    requestPhaseRefresh(stateRef.current, caller, isPhaseReplaced, routerRef.current);
+  }, [isPhaseReplaced]);
+
+  return useMemo(() => ({
+    setSectionBusy, resetSectionBusy, isAnySectionBusy, requestRefresh, finishSectionAndRefresh,
+  }), [setSectionBusy, resetSectionBusy, isAnySectionBusy, requestRefresh, finishSectionAndRefresh]);
+}
+
+function useReplacedUnacceptedTracker(phaseKey: string): ReplacedUnacceptedTracker {
+  const unacceptedRef = useRef<Record<PhaseSection, boolean>>({ notes: false, follow_up: false });
+  const prevPhaseKeyRef = useRef(phaseKey);
+
+  useEffect(() => {
+    if (prevPhaseKeyRef.current === phaseKey) return;
+    prevPhaseKeyRef.current = phaseKey;
+    unacceptedRef.current = { notes: false, follow_up: false };
+  }, [phaseKey]);
+
+  const setSectionUnaccepted = useCallback((section: PhaseSection, unaccepted: boolean) => {
+    unacceptedRef.current[section] = unaccepted;
+  }, []);
+
+  const hasUnaccepted = useCallback(() => anySectionBusy(unacceptedRef.current), []);
+
+  return useMemo(() => ({ setSectionUnaccepted, hasUnaccepted }), [setSectionUnaccepted, hasUnaccepted]);
+}
+
+function useSyncSectionBusy(refresh: PhaseRefreshCoordinator, section: PhaseSection, busy: boolean) {
+  useEffect(() => {
+    refresh.setSectionBusy(section, busy);
+  }, [busy, refresh, section]);
+  useEffect(() => () => refresh.resetSectionBusy(section), [refresh, section]);
+}
+
+function useSyncSectionUnaccepted(
+  tracker: ReplacedUnacceptedTracker,
+  section: PhaseSection,
+  unaccepted: boolean,
+) {
+  useEffect(() => {
+    tracker.setSectionUnaccepted(section, unaccepted);
+  }, [section, tracker, unaccepted]);
+  useEffect(() => () => tracker.setSectionUnaccepted(section, false), [section, tracker]);
+}
 
 function browserNavigation() {
   return (window as typeof window & { navigation?: BrowserNavigation }).navigation ?? null;
@@ -344,10 +482,19 @@ function followNavigationAnchor(anchor: HTMLAnchorElement, router: NotesRouter) 
   window.location.assign(target.href);
 }
 
-function useBeforeUnloadWarning(active: boolean) {
+const alwaysGuard = () => true;
+
+function guardedNavigationAnchor(event: MouseEvent, shouldGuard: () => boolean) {
+  return shouldGuard() ? clickedNavigationAnchor(event) : null;
+}
+
+function useBeforeUnloadWarning(active: boolean, shouldWarn: () => boolean = alwaysGuard) {
+  const shouldWarnRef = useRef(shouldWarn);
+  useEffect(() => { shouldWarnRef.current = shouldWarn; });
   useEffect(() => {
     if (!active) return;
     const handleUnload = (event: BeforeUnloadEvent) => {
+      if (!shouldWarnRef.current()) return;
       event.preventDefault();
       event.returnValue = "";
     };
@@ -356,32 +503,35 @@ function useBeforeUnloadWarning(active: boolean) {
   }, [active]);
 }
 
-function useNotesNavigationGuard({ beforeNavigation, guardNeeded, warnBeforeUnload = false, draftEditor, router }: {
+function useNotesNavigationGuard({
+  beforeNavigation, guardNeeded, shouldGuard = alwaysGuard, draftEditor, router,
+}: {
   beforeNavigation: BeforeNotesNavigation;
   guardNeeded: boolean;
-  /** Warn on closing/reloading the tab without blocking in-app links or tabs (#614). */
-  warnBeforeUnload?: boolean;
+  shouldGuard?: () => boolean;
   draftEditor: boolean;
   router: NotesRouter;
 }) {
   const historyGuardInFlight = useRef(false);
   const replayingHistory = useRef(false);
   const guardNeededRef = useRef(guardNeeded);
+  const shouldGuardRef = useRef(shouldGuard);
   const beforeNavigationRef = useRef(beforeNavigation);
   const draftEditorRef = useRef(draftEditor);
 
   useEffect(() => {
     guardNeededRef.current = guardNeeded;
+    shouldGuardRef.current = shouldGuard;
     beforeNavigationRef.current = beforeNavigation;
     draftEditorRef.current = draftEditor;
-  }, [beforeNavigation, draftEditor, guardNeeded]);
+  }, [beforeNavigation, draftEditor, guardNeeded, shouldGuard]);
 
   useEffect(() => {
     const navigation = browserNavigation();
     if (!navigation) return;
     const handleHistoryNavigation = (rawEvent: Event) => {
       const event = rawEvent as BrowserNavigateEvent;
-      const cannotGuard = [replayingHistory.current, !guardNeededRef.current,
+      const cannotGuard = [replayingHistory.current, !guardNeededRef.current, !shouldGuardRef.current(),
         !event.cancelable, !event.destination.key].some(Boolean);
       if (event.navigationType !== "traverse" || cannotGuard) return;
       event.preventDefault();
@@ -419,7 +569,7 @@ function useNotesNavigationGuard({ beforeNavigation, guardNeeded, warnBeforeUnlo
   useEffect(() => {
     if (!guardNeeded) return;
     const handleClick = (event: MouseEvent) => {
-      const anchor = clickedNavigationAnchor(event);
+      const anchor = guardedNavigationAnchor(event, shouldGuardRef.current);
       if (!anchor) return;
       event.preventDefault();
       event.stopPropagation();
@@ -435,7 +585,21 @@ function useNotesNavigationGuard({ beforeNavigation, guardNeeded, warnBeforeUnlo
     };
   }, [beforeNavigation, guardNeeded, router]);
 
-  useBeforeUnloadWarning(guardNeeded || warnBeforeUnload);
+  useBeforeUnloadWarning(guardNeeded, shouldGuard);
+}
+
+// Single page-level leave guard while frozen as replaced (#614): prompts once
+// on any in-app navigation (tabs, back link, notice link, browser Back) and
+// warns on tab close/reload whenever either section holds unaccepted text.
+function useReplacedLeaveGuard(replaced: boolean, hasUnaccepted: () => boolean, router: NotesRouter) {
+  const confirmLeave = useCallback(() => window.confirm(REPLACED_LEAVE_CONFIRM), []);
+  useNotesNavigationGuard({
+    beforeNavigation: confirmLeave,
+    guardNeeded: replaced,
+    shouldGuard: hasUnaccepted,
+    draftEditor: false,
+    router,
+  });
 }
 
 type NotesRefusalKind =
@@ -551,6 +715,25 @@ function useNotesEditorRefs(
 
 type NotesEditorRefs = ReturnType<typeof useNotesEditorRefs>;
 
+function isHydrationReloadBlocked({
+  replaced, localDirty, finalWriting, refs, refresh,
+}: {
+  replaced: boolean;
+  localDirty: boolean;
+  finalWriting: boolean;
+  refs: Pick<NotesEditorRefs, "inFlightRef" | "queuedRef">;
+  refresh: PhaseRefreshCoordinator;
+}) {
+  return [
+    replaced,
+    localDirty,
+    finalWriting,
+    refs.inFlightRef.current !== null,
+    refs.queuedRef.current !== null,
+    refresh.isAnySectionBusy(),
+  ].some(Boolean);
+}
+
 function useNotesHydration({ props, apiUrl, state, refs, localDirty }: {
   props: NotesEditorProps;
   apiUrl: string;
@@ -601,6 +784,9 @@ function useNotesHydration({ props, apiUrl, state, refs, localDirty }: {
   }, [finalWriting, localDirty, props.notes, props.notesRevision]);
 
   const checkPhaseReplaced = useEffectEvent(props.isPhaseReplaced);
+  const reloadBlocked = useEffectEvent(() => isHydrationReloadBlocked({
+    replaced: props.isPhaseReplaced(), localDirty, finalWriting, refs, refresh: props.refresh,
+  }));
   useEffect(() => {
     if (!notesRefreshPending()) return;
     const controller = new AbortController();
@@ -608,7 +794,7 @@ function useNotesHydration({ props, apiUrl, state, refs, localDirty }: {
       .then((response) => {
         if (checkPhaseReplaced()) return null;
         if (response.ok) return response.json();
-        if ([401, 403, 404].includes(response.status)) {
+        if ([401, 403, 404].includes(response.status) && !reloadBlocked()) {
           clearCurrentNotesRefresh();
           window.location.reload();
         }
@@ -767,25 +953,44 @@ function hasUnacceptedNotes({ closedWhileWriting, replacedLocally, phaseReplaced
   return phaseReplaced && (editingSubmitted || notesState === "draft");
 }
 
-function needsReplacedUnloadWarning({ replaced, closedWhileWriting, unacceptedNotes, valueChanged, answers }: {
+function hasDraftContent(value: NotesValue) {
+  return Object.values(value.answers).some(Boolean) || value.challengeCategories.length > 0;
+}
+
+function hasReplacedUnacceptedNotes({
+  replaced, closedWhileWriting, unacceptedNotes, notesState, valueChanged, value,
+}: {
   replaced: boolean;
   closedWhileWriting: boolean;
   unacceptedNotes: boolean;
+  notesState: "draft" | "submitted";
   valueChanged: boolean;
-  answers: Record<number, string>;
+  value: NotesValue;
 }) {
-  if (!replaced || closedWhileWriting || !unacceptedNotes) return false;
-  return valueChanged || Object.values(answers).some(Boolean);
+  if ([!replaced, closedWhileWriting, !unacceptedNotes].some(Boolean)) return false;
+  return notesState === "submitted" ? valueChanged : valueChanged || hasDraftContent(value);
 }
 
-function useNotesFinalWrites({ props, state, refs, mutate, flushDraft, dictation, router }: {
+function isNotesSectionBusy(
+  valueChanged: boolean,
+  state: Pick<NotesEditorState, "finalWriting" | "status">,
+  dictation: DictationRecorder,
+) {
+  return [
+    valueChanged,
+    state.finalWriting,
+    hasLocalNotesWork(false, state.status),
+    dictationHoldsClip(dictation.state),
+  ].some(Boolean);
+}
+
+function useNotesFinalWrites({ props, state, refs, mutate, flushDraft, dictation }: {
   props: NotesEditorProps;
   state: NotesEditorState;
   refs: NotesEditorRefs;
   mutate: ReturnType<typeof useNotesMutation>;
   flushDraft: () => Promise<boolean>;
   dictation: DictationRecorder;
-  router: NotesRouter;
 }) {
   const {
     value, setSavedValue, setNotesState, setEditingSubmitted, setStatus,
@@ -811,6 +1016,28 @@ function useNotesFinalWrites({ props, state, refs, mutate, flushDraft, dictation
     categoryFieldsetsRef.current[missing[0]]?.querySelector("input")?.focus();
     return false;
   };
+  const runFinalWrite = async (
+    action: "submit" | "edit",
+    onSuccess: () => void,
+    fallbackError: string,
+  ) => {
+    dictation.discard();
+    setStatus("saving");
+    setSuccess("");
+    props.refresh.setSectionBusy("notes", true);
+    try {
+      await mutate(action, value, true);
+      savedRef.current = JSON.stringify(value);
+      setSavedValue(value);
+      onSuccess();
+      setStatus("saved");
+      props.refresh.finishSectionAndRefresh("notes");
+    } catch (caught) {
+      failSave(caught, fallbackError);
+    } finally {
+      setFinalWriting(false);
+    }
+  };
   const submit = async () => {
     if (!validateFinalWrite(SUBMIT_BLANK_ANSWER_ERROR)) return;
     setFinalWriting(true);
@@ -820,23 +1047,11 @@ function useNotesFinalWrites({ props, state, refs, mutate, flushDraft, dictation
       setFinalWriting(false);
       return;
     }
-    dictation.discard();
-    setStatus("saving");
-    setSuccess("");
-    try {
-      await mutate("submit", value, true);
-      savedRef.current = JSON.stringify(value);
-      setSavedValue(value);
+    await runFinalWrite("submit", () => {
       setNotesState("submitted");
-      setStatus("saved");
       setSuccess("Notes submitted. Phase completed.");
       props.onNotesSaved(true);
-      if (!props.isPhaseReplaced()) router.refresh();
-    } catch (caught) {
-      failSave(caught, "Could not submit Notes");
-    } finally {
-      setFinalWriting(false);
-    }
+    }, "Could not submit Notes");
   };
   const saveCorrection = async () => {
     if (!validateFinalWrite(SAVE_BLANK_ANSWER_ERROR)) return;
@@ -845,23 +1060,11 @@ function useNotesFinalWrites({ props, state, refs, mutate, flushDraft, dictation
       setFinalWriting(false);
       return;
     }
-    dictation.discard();
-    setStatus("saving");
-    setSuccess("");
-    try {
-      await mutate("edit", value, true);
-      savedRef.current = JSON.stringify(value);
-      setSavedValue(value);
+    await runFinalWrite("edit", () => {
       setEditingSubmitted(false);
-      setStatus("saved");
       setSuccess("Submitted Notes updated.");
       props.onNotesSaved(false);
-      if (!props.isPhaseReplaced()) router.refresh();
-    } catch (caught) {
-      failSave(caught, "Could not save Notes");
-    } finally {
-      setFinalWriting(false);
-    }
+    }, "Could not save Notes");
   };
   return { submit, saveCorrection };
 }
@@ -892,9 +1095,10 @@ function useNotesEditorGuard({
     closedWhileWriting, replacedLocally: state.replacedWhileWriting,
     phaseReplaced: props.phaseReplaced, editingSubmitted, notesState,
   });
-  const warnBeforeUnload = needsReplacedUnloadWarning({
-    replaced, closedWhileWriting, unacceptedNotes, valueChanged, answers: value.answers,
+  const replacedUnaccepted = hasReplacedUnacceptedNotes({
+    replaced, closedWhileWriting, unacceptedNotes, notesState, valueChanged, value,
   });
+  useSyncSectionUnaccepted(props.unacceptedTracker, "notes", replacedUnaccepted);
   const discardSubmittedChanges = useCallback(() => {
     if (!window.confirm("Discard unsaved Notes changes?")) return false;
     setValue(savedValue);
@@ -917,7 +1121,7 @@ function useNotesEditorGuard({
 
   const guardNeeded = notesGuardNeeded(frozenWhileWriting, submittedEditDirty, draftNeedsGuard);
   useNotesNavigationGuard({
-    beforeNavigation, guardNeeded, warnBeforeUnload, draftEditor: canAutosave, router,
+    beforeNavigation, guardNeeded, draftEditor: canAutosave, router,
   });
   return { unacceptedNotes, discardSubmittedChanges, canEdit: canEditSubmittedNotes(editable, notesState) };
 }
@@ -1005,11 +1209,12 @@ function usePostSessionNotesEditor(props: NotesEditorProps) {
     onPhaseClosed: state.markClosedWhileWriting,
     onPhaseReplaced: state.markReplacedWhileWriting,
   });
+  useSyncSectionBusy(props.refresh, "notes", isNotesSectionBusy(valueChanged, state, dictation));
   const handlers = useNotesEditHandlers({
     props, state, valueChanged, discardSubmittedChanges: guard.discardSubmittedChanges, dictation,
   });
   useEffect(() => { updateAnswerRef.current = handlers.updateAnswer; });
-  const finalWrites = useNotesFinalWrites({ props, state, refs, mutate, flushDraft, dictation, router });
+  const finalWrites = useNotesFinalWrites({ props, state, refs, mutate, flushDraft, dictation });
   return { state, refs, replaced, closed, canAutosave, autosaveEnabled, flushDraft, guard, dictation, handlers, finalWrites };
 }
 
@@ -1889,10 +2094,15 @@ function OpenSelectedPhasePanel({
   tabId: string;
   panelId: string;
 }) {
+  const router = useRouter();
   // Post-Session Notes and Follow-up Notes spend the same daily Dictation time.
   const sharedDictation = useSharedDictationAvailability(dictation);
   const { replaced, markReplacedWhileWriting, isPhaseReplaced } = usePhaseReplacedState(phase);
+  const phaseKey = `${phase.phaseId}-${phase.mappingId}`;
+  const refresh = usePhaseRefreshCoordinator(isPhaseReplaced, phaseKey, router);
+  const unacceptedTracker = useReplacedUnacceptedTracker(phaseKey);
   const [followUpModalOpen, setFollowUpModalOpen] = useState(false);
+  useReplacedLeaveGuard(replaced !== null, unacceptedTracker.hasUnaccepted, router);
   const { notesPhase: pinnedNotesPhase, pinNotesDefinition } = useNotesDefinitionPinnedOnRefusal(phase);
   const replacedHref = replaced
     ? replacedPhaseHref({ ...scope, currentPhaseId: replaced.currentPhaseId })
@@ -1913,15 +2123,16 @@ function OpenSelectedPhasePanel({
       <span aria-hidden="true" className="flex-1 border-t border-dashed border-border" />
     </div>
     <PostSessionNotes key={`${notesPhase.phaseId}-${notesPhase.mappingId}-${notesPhase.revision}`}
-      phase={notesPhase} studentId={scope.studentId} readOnly={readOnly}
-      schoolCode={scope.schoolCode} academicYear={scope.academicYear} programId={scope.programId}
+      phase={notesPhase} scope={routeScope} readOnly={readOnly}
       dictation={sharedDictation} phaseReplaced={replaced !== null} isPhaseReplaced={isPhaseReplaced}
       replacedHref={replacedHref} showReplacedAlert={!followUpModalOpen}
+      refresh={refresh} unacceptedTracker={unacceptedTracker}
       onSubmitted={() => onSubmitted(phase.phaseId)} onClosedWhileWriting={pinNotesDefinition}
       onReplacedWhileWriting={markReplacedWhileWriting} />
-    <MentorFollowUpNotes key={`${phase.phaseId}-${phase.mappingId}`} phase={phase}
+    <MentorFollowUpNotes key={phaseKey} phase={phase}
       apiUrl={followUpApiUrl(routeScope)} dictation={sharedDictation} dictationUrl={dictationApiUrl(routeScope)}
       replaced={replaced !== null} isPhaseReplaced={isPhaseReplaced} replacedHref={replacedHref}
+      refresh={refresh} unacceptedTracker={unacceptedTracker}
       onPhaseReplaced={markReplacedWhileWriting} onModalOpenChange={setFollowUpModalOpen} />
   </section>;
 }
@@ -2399,7 +2610,8 @@ function followUpBlockedReason(
 }
 
 function MentorFollowUpNotes({
-  phase, apiUrl, dictation, dictationUrl, replaced, isPhaseReplaced, replacedHref, onPhaseReplaced, onModalOpenChange,
+  phase, apiUrl, dictation, dictationUrl, replaced, isPhaseReplaced, replacedHref, refresh,
+  unacceptedTracker, onPhaseReplaced, onModalOpenChange,
 }: {
   phase: OpenSelectedPhase;
   apiUrl: string;
@@ -2408,6 +2620,8 @@ function MentorFollowUpNotes({
   replaced: boolean;
   isPhaseReplaced: () => boolean;
   replacedHref: string | null;
+  refresh: PhaseRefreshCoordinator;
+  unacceptedTracker: ReplacedUnacceptedTracker;
   onPhaseReplaced: (currentPhaseId: number | null) => void;
   onModalOpenChange: (open: boolean) => void;
 }) {
@@ -2428,6 +2642,7 @@ function MentorFollowUpNotes({
     </div>} />
     <AddFollowUpNoteModal open={open} apiUrl={apiUrl} dictation={dictation} dictationUrl={dictationUrl}
       closed={closed} replaced={replaced} isPhaseReplaced={isPhaseReplaced} replacedHref={replacedHref}
+      refresh={refresh} unacceptedTracker={unacceptedTracker}
       onPhaseClosed={markClosed} onPhaseReplaced={onPhaseReplaced} onClose={() => setOpen(false)} />
   </>;
 }
@@ -2534,6 +2749,8 @@ type AddFollowUpModalProps = {
   replaced: boolean;
   isPhaseReplaced: () => boolean;
   replacedHref: string | null;
+  refresh: PhaseRefreshCoordinator;
+  unacceptedTracker: ReplacedUnacceptedTracker;
   onPhaseClosed: () => void;
   onPhaseReplaced: (currentPhaseId: number | null) => void;
   onClose: () => void;
@@ -2586,6 +2803,14 @@ function useFollowUpFreezeState(
   };
 }
 
+function isFollowUpSectionBusy(open: boolean, hasAnyText: boolean, saving: boolean, recorder: DictationRecorder) {
+  return open && [hasAnyText, saving, dictationHoldsClip(recorder.state)].some(Boolean);
+}
+
+function hasReplacedUnacceptedFollowUp(open: boolean, frozenReplaced: boolean, hasAnyText: boolean) {
+  return [open, frozenReplaced, hasAnyText].every(Boolean);
+}
+
 function useFollowUpModalController(props: AddFollowUpModalProps) {
   const router = useRouter();
   const [draft, setDraft] = useState<FollowUpDraft>(EMPTY_FOLLOW_UP_DRAFT);
@@ -2593,7 +2818,11 @@ function useFollowUpModalController(props: AddFollowUpModalProps) {
   const [saving, setSaving] = useState(false);
   const freeze = useFollowUpFreezeState(props, setError, router);
   const hasAnyText = Object.values(draft).some(Boolean);
-  useBeforeUnloadWarning(props.open && freeze.frozenReplaced && hasAnyText);
+  useSyncSectionUnaccepted(
+    props.unacceptedTracker,
+    "follow_up",
+    hasReplacedUnacceptedFollowUp(props.open, freeze.frozenReplaced, hasAnyText),
+  );
   // The Phase closed or was replaced under this note (its Save or a clip was refused):
   // the text stays read-only for copying, and the recorder is dropped as when the modal closes.
   // Once the page shows the Phase closed (a refresh) the text stays editable, as
@@ -2621,6 +2850,7 @@ function useFollowUpModalController(props: AddFollowUpModalProps) {
     onPhaseReplaced: freeze.replaceForPhase,
   });
   useDictationDroppedWhenClosed(dictationStopped, recorder);
+  useSyncSectionBusy(props.refresh, "follow_up", isFollowUpSectionBusy(props.open, hasAnyText, saving, recorder));
 
   function close() {
     recorder.discard();
@@ -2641,7 +2871,7 @@ function useFollowUpModalController(props: AddFollowUpModalProps) {
     // refreshed list instead of inviting a blind retry that would duplicate it.
     if (outcome.kind === "maybe_saved") {
       setError(FOLLOW_UP_MAYBE_SAVED);
-      if (!props.isPhaseReplaced()) router.refresh();
+      props.refresh.requestRefresh("follow_up");
       return;
     }
     if (outcome.kind === "closed") { freeze.closeForPhase(); return; }
@@ -2651,7 +2881,7 @@ function useFollowUpModalController(props: AddFollowUpModalProps) {
     // open with the typed text and never refresh, which would redirect (#614).
     if (props.isPhaseReplaced()) return;
     close();
-    router.refresh();
+    props.refresh.finishSectionAndRefresh("follow_up");
   }
 
   async function save() {
@@ -2659,6 +2889,7 @@ function useFollowUpModalController(props: AddFollowUpModalProps) {
     recorder.discard();
     setError("");
     setSaving(true);
+    props.refresh.setSectionBusy("follow_up", true);
     const outcome = await postFollowUpNote(props.apiUrl, draft);
     setSaving(false);
     applySaveOutcome(outcome);
@@ -2851,27 +3082,26 @@ function StudentContextBody({ context }: { context: OpenSelectedPhase["context"]
 }
 
 function PostSessionNotes({
-  phase, studentId, readOnly, schoolCode, academicYear, programId, dictation,
-  phaseReplaced, isPhaseReplaced, replacedHref, showReplacedAlert,
-  onSubmitted, onClosedWhileWriting, onReplacedWhileWriting,
+  phase, scope, readOnly, dictation, phaseReplaced, isPhaseReplaced, replacedHref, showReplacedAlert,
+  refresh, unacceptedTracker, onSubmitted, onClosedWhileWriting, onReplacedWhileWriting,
 }: {
   phase: OpenSelectedPhase;
-  studentId: number;
+  scope: DictationRouteScope;
   readOnly: boolean;
-  schoolCode: string;
-  academicYear: string;
-  programId: number;
   dictation: SharedDictationAvailability;
   phaseReplaced: boolean;
   isPhaseReplaced: () => boolean;
   replacedHref: string | null;
   showReplacedAlert: boolean;
+  refresh: PhaseRefreshCoordinator;
+  unacceptedTracker: ReplacedUnacceptedTracker;
   onSubmitted: () => void;
   onClosedWhileWriting: () => void;
   onReplacedWhileWriting: (currentPhaseId: number | null) => void;
 }) {
   const [visibleNotesOverride, setVisibleNotes] = useState<OpenSelectedPhase["notes"] | undefined>();
   const visibleNotes = visibleNotesOverride === undefined ? phase.notes : visibleNotesOverride;
+  const { studentId, schoolCode, academicYear, programId } = scope;
   const apiUrl = `/api/holistic-mentorship/students/${studentId}/phases/${phase.phaseId}?${new URLSearchParams({
     school_code: schoolCode,
     academic_year: academicYear,
@@ -2900,6 +3130,7 @@ function PostSessionNotes({
         editable={!readOnly && phase.canEditNotes} phaseClosed={phase.closed}
         phaseReplaced={phaseReplaced} isPhaseReplaced={isPhaseReplaced}
         replacedHref={replacedHref} showReplacedAlert={showReplacedAlert}
+        refresh={refresh} unacceptedTracker={unacceptedTracker}
         questions={phase.questions} notes={phase.notes} timestampNotes={visibleNotes}
         onNotesSaved={refreshNotesMetadata} onClosedWhileWriting={onClosedWhileWriting}
         onReplacedWhileWriting={onReplacedWhileWriting} dictation={dictation} />

@@ -1283,6 +1283,80 @@ describe("Holistic Phase Plans", () => {
       ]);
     });
 
+    it("rolls back Replace and Undo (returning 409) when the second UPDATE matches no row", async () => {
+      const runWithRollbackCheck = (client: { query: ReturnType<typeof vi.fn> }) => {
+        const outcome = { committed: false, rolledBack: false };
+        mockWithTransaction.mockImplementationOnce(async (fn) => {
+          try {
+            const result = await fn(client as never);
+            outcome.committed = true;
+            return result;
+          } catch (error) {
+            outcome.rolledBack = true;
+            throw error;
+          }
+        });
+        return outcome;
+      };
+
+      const replaceClient = {
+        query: vi.fn()
+          .mockResolvedValueOnce(planLock)
+          .mockResolvedValueOnce({
+            rows: [{
+              id: "30", phase_plan_id: "7", grade_id: "12", position: 3, revision: 1, state: "replacement_draft",
+              replaces_phase_id: "21", guidance_markdown: "Guidance", academic_year: "2026-2027",
+              frozen_at: null, grade: "12", ever_opened: false, used: false, has_waiting_draft: false,
+            }],
+          })
+          .mockResolvedValueOnce({
+            rows: [{ id: "21", phase_plan_id: "7", grade_id: "12", position: 2, state: "open", number: "5" }],
+          })
+          .mockResolvedValueOnce({ rows: [] })
+          .mockResolvedValueOnce({
+            rows: [{
+              grade: "12", title: "Wellbeing", guidance_markdown: "Guidance",
+              question_count: "1", valid_question_count: "1",
+            }],
+          })
+          .mockResolvedValueOnce({ rows: [{ revision: 5 }] }) // 1st UPDATE (archive target) succeeded
+          .mockResolvedValueOnce({ rows: [] }), // 2nd UPDATE (open draft) matched no row
+      };
+      const replaceTx = runWithRollbackCheck(replaceClient);
+      await expect(replaceHolisticPhase({
+        programId: 1, phaseId: 30, expectedRevision: 1, expectedArchivingPhaseId: 21,
+        confirmed: true, ...actor,
+      })).resolves.toEqual({ ok: false, status: 409, error: "Phase changed" });
+      expect(replaceTx).toEqual({ committed: false, rolledBack: true });
+      expect(replaceClient.query.mock.calls.some(([sql]) =>
+        String(sql).includes("INSERT INTO holistic_mentorship_phase_state_transitions"),
+      )).toBe(false);
+
+      const undoClient = {
+        query: vi.fn()
+          .mockResolvedValueOnce(planLock)
+          .mockResolvedValueOnce({
+            rows: [{
+              id: "30", phase_plan_id: "7", grade_id: "12", position: 3, revision: 2, state: "open",
+              replaces_phase_id: "21", guidance_markdown: "G", academic_year: "2026-2027",
+              frozen_at: null, grade: "12", ever_opened: true, used: false, has_waiting_draft: false,
+            }],
+          })
+          .mockResolvedValueOnce({ rows: [] })
+          .mockResolvedValueOnce({ rows: [{ id: "21", state: "archived" }] })
+          .mockResolvedValueOnce({ rows: [{ revision: 3 }] }) // 1st UPDATE (revert replacement) succeeded
+          .mockResolvedValueOnce({ rows: [] }), // 2nd UPDATE (restore archived) matched no row
+      };
+      const undoTx = runWithRollbackCheck(undoClient);
+      await expect(undoHolisticPhaseReplacement({
+        programId: 1, phaseId: 30, expectedRevision: 2, confirmed: true, ...actor,
+      })).resolves.toEqual({ ok: false, status: 409, error: "Phase changed" });
+      expect(undoTx).toEqual({ committed: false, rolledBack: true });
+      expect(undoClient.query.mock.calls.some(([sql]) =>
+        String(sql).includes("INSERT INTO holistic_mentorship_phase_state_transitions"),
+      )).toBe(false);
+    });
+
     it("returns Program name and Notes counts for getHolisticPhaseReplaceImpact, or null when not a draft", async () => {
       mockQuery.mockResolvedValueOnce([]);
       await expect(getHolisticPhaseReplaceImpact(1, 30)).resolves.toBeNull();

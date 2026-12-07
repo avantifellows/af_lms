@@ -37,6 +37,33 @@ async function fetchHeatmap(search: string, signal: AbortSignal): Promise<Heatma
 type PhaseSelection = { scope: string; phaseId: number | null; phases: Heatmap["phases"] };
 type Loaded = { key: string; data: Heatmap | null; error: string };
 
+function nextHeatmapSelection(
+  scope: string,
+  pendingDefault: boolean,
+  currentPhaseId: number | null,
+  data: Heatmap,
+): { selection: PhaseSelection; refetchDefault: boolean } {
+  if (pendingDefault) {
+    return {
+      selection: { scope, phaseId: data.defaultPhaseId, phases: data.phases },
+      refetchDefault: data.defaultPhaseId !== null,
+    };
+  }
+  const stillOffered = currentPhaseId === null ||
+    data.phases.some((phase) => phase.id === currentPhaseId);
+  if (!stillOffered) {
+    const fallback = data.defaultPhaseId !== currentPhaseId ? data.defaultPhaseId : null;
+    return {
+      selection: { scope, phaseId: fallback, phases: data.phases },
+      refetchDefault: true,
+    };
+  }
+  return {
+    selection: { scope, phaseId: currentPhaseId, phases: data.phases },
+    refetchDefault: false,
+  };
+}
+
 // Changing Program, year or Grade (the scope) resets Phase to the new default:
 // the first request for a scope is All Phases, whose response names the default.
 function useHeatmap(programId: number | "all", academicYear: string, grade: 11 | 12) {
@@ -60,10 +87,10 @@ function useHeatmap(programId: number | "all", academicYear: string, grade: 11 |
     const controller = new AbortController();
     fetchHeatmap(search, controller.signal)
       .then((data) => {
-        if (pendingDefault) {
-          setSelection({ scope, phaseId: data.defaultPhaseId, phases: data.phases });
-          if (data.defaultPhaseId !== null) return;
-        }
+        if (controller.signal.aborted) return;
+        const next = nextHeatmapSelection(scope, pendingDefault, phaseId, data);
+        setSelection(next.selection);
+        if (next.refetchDefault) return;
         loadedKey.current = key;
         setLoaded({ key, data, error: "" });
       })
@@ -73,7 +100,7 @@ function useHeatmap(programId: number | "all", academicYear: string, grade: 11 |
         setLoaded({ key, data: null, error: problem.message });
       });
     return () => controller.abort();
-  }, [key, pendingDefault, scope, search]);
+  }, [key, pendingDefault, phaseId, scope, search]);
 
   // An error can end the default-resolving request too; Retry then resolves it again.
   const error = loaded.key === key ? loaded.error : "";

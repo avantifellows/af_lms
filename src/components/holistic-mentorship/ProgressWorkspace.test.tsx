@@ -179,6 +179,35 @@ describe("ProgressWorkspace", () => {
     ]);
   });
 
+  it("clears a stored Phase id the server no longer offers, resets to page 1, and reloads (#614)", async () => {
+    sessionStorage.setItem("holistic-progress-view", JSON.stringify({
+      scope: "1:2026-2027",
+      filters: {
+        school: "", grade: "", mentor: "", phase: "99", progress: "", search: "", sort: "school", direction: "asc",
+      },
+      page: 2,
+    }));
+    const fetchMock = vi.fn((input: string) => Promise.resolve(new Response(JSON.stringify(
+      input.includes("phase_id=99")
+        ? { ...payload, rows: [], counts: { total: 0, pending: 0, completed: 0, skipped: 0, noActivePhase: 0 } }
+        : payload,
+    ), { status: 200, headers: { "content-type": "application/json" } })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<ProgressWorkspace />);
+
+    expect(await screen.findByText("Student One")).toBeInTheDocument();
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "/api/holistic-mentorship/progress?academic_year=2026-2027&program_id=1&page=2&sort=school&direction=asc&phase_id=99",
+      "/api/holistic-mentorship/progress?academic_year=2026-2027&program_id=1&page=1&sort=school&direction=asc",
+    ]);
+    expect(screen.getByLabelText("Phase lens")).toHaveValue("");
+    expect(JSON.parse(sessionStorage.getItem("holistic-progress-view")!)).toMatchObject({
+      page: 1,
+      filters: { phase: "" },
+    });
+  });
+
   it("says Assigned instead of mapped in cards, the Progress filter, and pagination", async () => {
     render(<ProgressWorkspace />);
     await screen.findByText("Student One");

@@ -1446,7 +1446,7 @@ describe("PhasePlanSetup", () => {
       });
     });
 
-    it("hides Undo replacement and Return to Locked on used or Closed live replacements", async () => {
+    it("disables Undo replacement with a reason on a used live replacement and hides it on a Closed one", async () => {
       const user = userEvent.setup();
       const archivedOld = makePhase(30, 5, 12, "Old Phase 5", { state: "archived", everOpened: true });
       const usedLiveReplacement = makePhase(31, 5, 12, "Used Replacement", {
@@ -1461,7 +1461,11 @@ describe("PhasePlanSetup", () => {
       const view = render(<PhasePlanSetup />);
 
       await screen.findByRole("heading", { name: "Phase 5 - Used Replacement" });
-      expect(screen.queryByRole("button", { name: "Undo replacement" })).not.toBeInTheDocument();
+      const undoButton = screen.getByRole("button", { name: "Undo replacement" });
+      expect(undoButton).toBeDisabled();
+      expect(undoButton).toHaveAccessibleDescription(
+        /A Mentor has saved Notes in this Phase, so the replacement can no longer be undone\./,
+      );
       expect(screen.queryByRole("button", { name: "Return to Locked" })).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Prepare a replacement" })).toBeEnabled();
 
@@ -1509,7 +1513,11 @@ describe("PhasePlanSetup", () => {
 
       expect(await screen.findByRole("alert")).toHaveTextContent("Replacement cannot be undone after Mentor notes exist");
       expect(undoFailFetch).toHaveBeenCalledTimes(3);
-      expect(screen.queryByRole("button", { name: "Undo replacement" })).not.toBeInTheDocument();
+      const undoButton = screen.getByRole("button", { name: "Undo replacement" });
+      expect(undoButton).toBeDisabled();
+      expect(undoButton).toHaveAccessibleDescription(
+        /A Mentor has saved Notes in this Phase, so the replacement can no longer be undone\./,
+      );
       expect(screen.getByText("Definition frozen.")).toBeInTheDocument();
       expect(screen.getByLabelText("Title")).toBeDisabled();
     });
@@ -1762,6 +1770,133 @@ describe("PhasePlanSetup", () => {
         expect(screen.queryByRole("button", { name: "Delete draft" })).not.toBeInTheDocument();
         expect(screen.queryByRole("button", { name: /Save/ })).not.toBeInTheDocument();
       }
+    });
+
+    it("stops Replace without publishing when edits are typed while replace impact is pending, and guards Undo and Delete draft", async () => {
+      const user = userEvent.setup();
+      const target = makePhase(30, 5, 12, "Active Phase 5", { state: "open", active: true, everOpened: true });
+      const draft = makePhase(31, 5, 12, "Draft 5", { state: "replacement_draft", replacesPhaseId: 30, revision: 2 });
+      let resolveImpact!: (value: unknown) => void;
+      const pendingImpact = new Promise((resolve) => { resolveImpact = resolve; });
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(planOf([target, draft]))
+        .mockReturnValueOnce(pendingImpact);
+      vi.stubGlobal("fetch", fetchMock);
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      const view = render(<PhasePlanSetup />);
+
+      await user.click(await screen.findByRole("button", { name: /Draft 5/ }));
+      await user.click(screen.getByRole("button", { name: "Replace Phase 5 now" }));
+
+      // Admin types while the impact GET is still in flight; editor stays unlocked.
+      const titleInput = screen.getByLabelText("Title");
+      await user.type(titleInput, " updated");
+      expect(titleInput).toHaveValue("Draft 5 updated");
+
+      await act(async () => {
+        resolveImpact({
+          ok: true,
+          json: async () => ({
+            impact: {
+              programName: "JNV CoE",
+              archiving: { id: 30, number: 5, title: "Active Phase 5", submittedNotes: 2, unsubmittedDrafts: 0, followUpNotes: 0 },
+            },
+          }),
+        });
+      });
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Save or discard your changes before replacing");
+      expect(confirm).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(titleInput).toHaveValue("Draft 5 updated");
+
+      // Delete draft also stops when unsaved edits exist.
+      await user.click(screen.getByRole("button", { name: "Delete draft" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Save or discard your changes before deleting the draft");
+      expect(confirm).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      // Undo replacement stops when unsaved edits exist on a live unused replacement.
+      view.unmount();
+      const archivedOld = makePhase(30, 5, 12, "Old Phase 5", { state: "archived", everOpened: true });
+      const liveReplacement = makePhase(31, 5, 12, "Live Phase 5", {
+        state: "open", replacesPhaseId: 30, active: true, everOpened: true, revision: 3,
+      });
+      const undoFetch = vi.fn().mockResolvedValueOnce(planOf([archivedOld, liveReplacement]));
+      vi.stubGlobal("fetch", undoFetch);
+      render(<PhasePlanSetup />);
+
+      await screen.findByRole("heading", { name: "Phase 5 - Live Phase 5" });
+      await user.type(screen.getByLabelText("Title"), " tweak");
+      await user.click(screen.getByRole("button", { name: "Undo replacement" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Save or discard your changes before undoing the replacement");
+      expect(confirm).not.toHaveBeenCalled();
+      expect(undoFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("reloads the Plan on stale Save draft 409 when the draft went live (editable or read-only) without losing typed text", async () => {
+      const user = userEvent.setup();
+      const target = makePhase(30, 5, 12, "Old Phase 5", { state: "open", active: true, everOpened: true });
+      const draft = makePhase(31, 5, 12, "Draft 5", { state: "replacement_draft", replacesPhaseId: 30, revision: 2 });
+      const archivedOld = makePhase(30, 5, 12, "Old Phase 5", { state: "archived", everOpened: true });
+      const liveEditable = makePhase(31, 5, 12, "Draft 5", {
+        state: "open", replacesPhaseId: 30, active: true, everOpened: true, revision: 3,
+      });
+
+      // (a) Another Admin made the draft live (still unused/editable): reloads Plan, drops draft label,
+      // keeps typed text, and next Save uses fresh revision 3.
+      const editableFetch = vi.fn()
+        .mockResolvedValueOnce(planOf([target, draft]))
+        .mockResolvedValueOnce({ ok: false, status: 409, json: async () => ({ error: "Phase changed", currentRevision: 3 }) })
+        .mockResolvedValueOnce(planOf([archivedOld, liveEditable]))
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, id: 31, revision: 4 }) })
+        .mockResolvedValueOnce(planOf([archivedOld, { ...liveEditable, title: "Draft 5 edited", revision: 4 }]));
+      vi.stubGlobal("fetch", editableFetch);
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+      const view = render(<PhasePlanSetup />);
+
+      await user.click(await screen.findByRole("button", { name: /Draft 5/ }));
+      await user.type(screen.getByLabelText("Title"), " edited");
+      await user.click(screen.getByRole("button", { name: "Save draft" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(/now live and no longer a Replacement Draft/);
+      expect(screen.queryByText(/Replacement draft, not visible to Mentors/)).not.toBeInTheDocument();
+      expect(screen.getByLabelText("Title")).toHaveValue("Draft 5 edited");
+      expect(screen.getByRole("button", { name: "Save Phase" })).toBeEnabled();
+
+      await user.click(screen.getByRole("button", { name: "Save Phase" }));
+      expect(JSON.parse(editableFetch.mock.calls[3][1]?.body as string)).toMatchObject({
+        action: "update", phase_id: 31, expected_revision: 3, confirmed: true, title: "Draft 5 edited",
+      });
+
+      // (b) Another Admin made the draft live AND a Mentor saved Notes (now read-only):
+      // reloads Plan, keeps typed text readable/copyable, disables Save with reason, keeps Discard enabled.
+      view.unmount();
+      const liveUsed = makePhase(31, 5, 12, "Draft 5", {
+        state: "open", replacesPhaseId: 30, active: true, used: true, frozen: true, everOpened: true, revision: 4,
+      });
+      const usedFetch = vi.fn()
+        .mockResolvedValueOnce(planOf([target, draft]))
+        .mockResolvedValueOnce({ ok: false, status: 409, json: async () => ({ error: "Phase changed", currentRevision: 4 }) })
+        .mockResolvedValueOnce(planOf([archivedOld, liveUsed]));
+      vi.stubGlobal("fetch", usedFetch);
+      render(<PhasePlanSetup />);
+
+      await user.click(await screen.findByRole("button", { name: /Draft 5/ }));
+      await user.type(screen.getByLabelText("Title"), " unsaved copy");
+      await user.click(screen.getByRole("button", { name: "Save draft" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(/now live and read-only because a Mentor has saved Notes/);
+      expect(screen.queryByText(/Replacement draft, not visible to Mentors/)).not.toBeInTheDocument();
+      const titleField = screen.getByLabelText("Title");
+      expect(titleField).toHaveValue("Draft 5 unsaved copy");
+      expect(titleField).toBeEnabled();
+      expect(titleField).toHaveAttribute("readonly");
+      const saveButton = screen.getByRole("button", { name: "Save Phase" });
+      expect(saveButton).toBeDisabled();
+      expect(saveButton).toHaveAccessibleDescription(/now live and read-only because a Mentor has saved Notes/);
+      expect(screen.getByRole("button", { name: "Discard" })).toBeEnabled();
     });
   });
 });
