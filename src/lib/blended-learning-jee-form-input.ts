@@ -10,10 +10,11 @@
 // the logged reveal (`/api/blended-learning/students/[id]/jee-form/password`).
 //
 // A Filled form also says which JEE Main session(s) the Student applied for
-// (Session 1, Session 2 or both; at least one). They are stored only on the
-// exam record (`student_exam_record.sessions_applied`), as the Exams tab
-// stores them, and checked against the same allowed values
-// (`canonicalizeSessions`).
+// (at least one). They are stored only on the exam record
+// (`student_exam_record.sessions_applied`), as the Exams tab stores them, and
+// checked against the same allowed values (`canonicalizeSessions`, Session 1
+// and Session 2). Only `JEE_FORM_OFFERED_SESSIONS` are shown as checkboxes on
+// the BL JEE form; saved sessions outside it are still accepted and kept.
 
 import { APPLICATION_PASSWORD_MAX_LENGTH, examSessionsFor } from "./competitive-exams";
 import { canonicalizeSessions } from "./exam-records-payload";
@@ -24,6 +25,12 @@ export type JeeFormStatus = "filled" | "not_filled";
 
 // The sittings a Filled form can name: Session 1 and Session 2.
 export const JEE_FORM_SESSIONS: readonly number[] = examSessionsFor(JEE_FORM_EXAM.examName);
+
+// The sittings offered as checkboxes on the BL JEE form. Session 2 is hidden
+// on the BL JEE form until its registration opens; adding `2` back here turns
+// it on again. Server validation and draft preservation still use
+// `JEE_FORM_SESSIONS` so a saved Session 2 is never refused or lost.
+export const JEE_FORM_OFFERED_SESSIONS: readonly number[] = [1];
 
 // Worded exactly as the program team's sheet. The codes are stored
 // (blended_learning_jee_form_updates.reasons), and the db-service CHECK lists
@@ -161,7 +168,7 @@ function trimmed(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-const JEE_SESSIONS_REQUIRED = "Choose the session the student applied for: Session 1, Session 2 or both.";
+const JEE_SESSIONS_REQUIRED = "Choose the session the student applied for.";
 
 function applicationNumberError(applicationNumber: string): string | null {
   if (!applicationNumber) return "Enter the application number.";

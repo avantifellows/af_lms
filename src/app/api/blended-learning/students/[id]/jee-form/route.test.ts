@@ -985,7 +985,7 @@ describe("POST /api/blended-learning/students/[id]/jee-form: sessions applied", 
     const none = await record("501", [...withSessions(), ["password", TYPED_PASSWORD]]);
     expect(none.status).toBe(422);
     expect(none.body.fieldErrors).toEqual({
-      sessions: "Choose the session the student applied for: Session 1, Session 2 or both.",
+      sessions: "Choose the session the student applied for.",
     });
     for (const bad of ["3", "0", "one", ""]) {
       const res = await record("501", [...withSessions(bad), ["password", TYPED_PASSWORD]]);

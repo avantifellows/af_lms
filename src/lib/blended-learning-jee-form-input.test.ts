@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  JEE_FORM_OFFERED_SESSIONS,
   JEE_FORM_REASONS,
+  JEE_FORM_SESSIONS,
   confirmationError,
   jeeFormFlagComment,
   validateJeeForm,
@@ -62,9 +64,14 @@ describe("validateJeeForm", () => {
     });
   });
 
+  it("offers only Session 1 on the form while keeping both JEE Main sessions valid", () => {
+    expect(JEE_FORM_OFFERED_SESSIONS).toEqual([1]);
+    expect(JEE_FORM_SESSIONS).toEqual([1, 2]);
+  });
+
   it("needs at least one session for Filled, as numbers (the tab) or text (multipart), deduped and sorted", () => {
     const filled = { status: "filled", applicationNumber: "2703" };
-    const required = "Choose the session the student applied for: Session 1, Session 2 or both.";
+    const required = "Choose the session the student applied for.";
     for (const sessions of [undefined, null, []]) {
       expect(validateJeeForm({ ...filled, sessions })).toEqual({ ok: false, fieldErrors: { sessions: required } });
     }

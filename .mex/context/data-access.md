@@ -21,7 +21,7 @@ edges:
     condition: when adding a write that must proxy to the DB Service
   - target: patterns/add-api-route.md
     condition: when adding a route that reads or writes
-last_updated: 2026-12-01
+last_updated: 2026-12-07
 ---
 
 # Data Access
@@ -1028,10 +1028,14 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   "Reminder" line shows Done. A typed password can't be compared with the saved ciphertext, so it
   always counts as a change (201, a new update that keeps the PDF). A failed DB Service/S3 call is
   a 502 and withdraws the stored PDF.
-- **Sessions applied (2026-11-24):** Filled also takes one multipart `sessions` entry per JEE Main
-  session applied for (Session 1 / Session 2 checkboxes in `JeeFormEditor`, worded as the Exams
-  tab's "Sessions applied"; at least one, 422 `fieldErrors.sessions` in the browser and on the
-  server). `validateJeeForm` parses them (text or numbers) through the Exams tab's exported
+- **Sessions applied (2026-11-24; Session 2 hidden 2026-12-07):** Filled also takes one multipart
+  `sessions` entry per JEE Main session applied for (`JeeFormEditor`, worded as the Exams tab's
+  "Sessions applied"; at least one, 422 `fieldErrors.sessions` in the browser and on the server).
+  Since 2026-12-07 `SessionChoices` renders checkboxes only for `JEE_FORM_OFFERED_SESSIONS`
+  (`[1]`, hiding Session 2 until its registration opens; adding `2` back turns it on again), while
+  `draftFrom` keeps every saved session in `JEE_FORM_SESSIONS` (`[1, 2]`) so a saved Session 2 is
+  sent again and preserved on save, and saved displays (row summary, panel, Mentee status line)
+  still show it. `validateJeeForm` parses them (text or numbers) through the Exams tab's exported
   `canonicalizeSessions` (`exam-records-payload.ts`: deduped, sorted, only
   `examSessionsFor("JEE Mains")` = [1, 2]); Not filled ignores them and never touches the record.
   They live only on the JEE Mains 2027 `student_exam_record.sessions_applied` (no column on
