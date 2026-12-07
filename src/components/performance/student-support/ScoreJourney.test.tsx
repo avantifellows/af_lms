@@ -150,6 +150,15 @@ describe("ScoreJourney", () => {
     expect(cls("Latest AL")).toContain("bg-amber-50");
     expect(cls("Questions to next AL")).toContain("bg-amber-50");
     expect(cls("AL status")).not.toMatch(/bg-(sky|amber)-50/);
+    // Student through AL status stay frozen at the left, side by side; the rest scroll.
+    const th = (label: string) => within(jee).getByRole("columnheader", { name: new RegExp(`^${label}`) });
+    expect(th("Student")).toHaveClass("md:sticky");
+    expect(th("Student").style.left).toBe("0rem");
+    expect(th("Student").style.width).toBe("15rem");
+    expect(th("Gender").style.left).toBe("15rem");
+    expect(th("AL status")).toHaveClass("md:sticky", "border-r");
+    expect(th("AL status").style.left).toBe("48.5rem");
+    expect(th("Latest AL")).not.toHaveClass("md:sticky");
     expect(screen.queryByRole("checkbox", { name: "All tests" })).not.toBeInTheDocument();
 
     const asha = within(rowOf("Asha"));

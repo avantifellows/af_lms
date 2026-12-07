@@ -49,14 +49,14 @@ interface Props {
 
 const STATUSES: AlStatus[] = ["Sliding", "Same", "Improving"];
 
-const COLUMNS: { key: SortKey | null; label: string; title?: string; className?: string; group?: AlGroup }[] = [
-  { key: "name", label: "Student", className: "sticky left-0 z-10 bg-bg-card-alt" },
-  { key: null, label: "Gender" },
-  { key: null, label: "Stream" },
-  { key: null, label: "Category" },
-  { key: "predicted", label: "Predicted AL", group: "placed" },
-  { key: null, label: "Mode AL", group: "placed" },
-  { key: "status", label: "AL status", title: "Mode AL compared with Predicted AL" },
+const COLUMNS: { key: SortKey | null; label: string; title?: string; group?: AlGroup; width?: number }[] = [
+  { key: "name", label: "Student", width: 15 },
+  { key: null, label: "Gender", width: 5.5 },
+  { key: null, label: "Stream", width: 7.5 },
+  { key: null, label: "Category", width: 6.5 },
+  { key: "predicted", label: "Predicted AL", group: "placed", width: 7.5 },
+  { key: null, label: "Mode AL", group: "placed", width: 6.5 },
+  { key: "status", label: "AL status", title: "Mode AL compared with Predicted AL", width: 7.5 },
   { key: "latestAl", label: "Latest AL", title: "Level on the latest full test (retests skipped)", group: "latest" },
   {
     key: "toNext",
@@ -88,6 +88,32 @@ function streamLabel(row: ScoreJourneyRow): string {
  *  of columns reads as one block. */
 function groupClass(group: AlGroup, edge: "first" | "last"): string {
   return `${AL_GROUP_CELL[group]} ${edge === "first" ? "border-l" : "border-r"}`;
+}
+
+/** The columns with a width, Student through AL status, stay frozen at the
+ *  left while the rest scroll (from md up; on a phone everything scrolls). */
+const FROZEN = COLUMNS.filter((c) => c.width !== undefined).length;
+
+/** A frozen column's fixed width, its offset from the left, and an opaque
+ *  background (`bg`, unless the cell has a group tint) so scrolled cells
+ *  don't show through. The last one carries the dividing border. */
+function frozen(i: number, bg: string): { className: string; style?: React.CSSProperties } {
+  const col = COLUMNS[i];
+  if (i >= FROZEN || col.width === undefined) return { className: "" };
+  const left = COLUMNS.slice(0, i).reduce((sum, c) => sum + (c.width ?? 0), 0);
+  const width = `${col.width}rem`;
+  return {
+    className: `md:sticky z-10 ${col.group ? "" : bg} ${i === FROZEN - 1 ? "border-r border-border" : ""}`,
+    style: { left: `${left}rem`, width, minWidth: width, maxWidth: width },
+  };
+}
+
+/** A body cell of column `i`: padding, its group tint and, when frozen, its
+ *  width and place. */
+function cellProps(i: number, edge?: "first" | "last"): { className: string; style?: React.CSSProperties } {
+  const col = COLUMNS[i];
+  const f = frozen(i, "bg-bg-card");
+  return { className: `px-3 py-2 ${col.group && edge ? groupClass(col.group, edge) : ""} ${f.className}`, style: f.style };
 }
 
 function GraphCell({ trend }: { trend: ScoreTrend | null }) {
@@ -160,18 +186,18 @@ function Row({
   const latest = row.latestAl;
   return (
     <tr className="border-t border-border hover:bg-bg-card-alt/40">
-      <td className="sticky left-0 z-10 bg-bg-card px-3 py-2">
+      <td {...cellProps(0)}>
         <button type="button" onClick={onOpen} className="text-left font-semibold text-accent hover:underline">
           {row.name}
         </button>
         {row.studentId && <div className="text-xs text-text-muted tabular-nums">{row.studentId}</div>}
       </td>
-      <td className="px-3 py-2">{row.gender ?? "—"}</td>
-      <td className="px-3 py-2">{streamLabel(row)}</td>
-      <td className="px-3 py-2">{row.category ?? "—"}</td>
-      <td className={`px-3 py-2 ${groupClass("placed", "first")}`}><LevelChip level={row.predicted} /></td>
-      <td className={`px-3 py-2 ${groupClass("placed", "last")}`}><LevelChip level={row.mode} /></td>
-      <td className="px-3 py-2"><StatusChip status={row.status} /></td>
+      <td {...cellProps(1)}>{row.gender ?? "—"}</td>
+      <td {...cellProps(2)}>{streamLabel(row)}</td>
+      <td {...cellProps(3)}>{row.category ?? "—"}</td>
+      <td {...cellProps(4, "first")}><LevelChip level={row.predicted} /></td>
+      <td {...cellProps(5, "last")}><LevelChip level={row.mode} /></td>
+      <td {...cellProps(6)}><StatusChip status={row.status} /></td>
       <td
         className={`px-3 py-2 ${groupClass("latest", "first")}`}
         title={latest ? `${latest.test}${latest.marks !== null ? ` · ${formatMarks(latest.marks)} marks` : ""}` : undefined}
@@ -217,24 +243,28 @@ function SectionTable({
         <table className="min-w-full text-sm">
           <thead className="sticky top-0 bg-bg-card-alt text-left text-[11.5px] uppercase tracking-wide text-text-muted">
             <tr>
-              {COLUMNS.map((c, i) => (
-                <th
-                  key={c.label}
-                  className={`px-3 py-2 font-semibold ${c.className ?? ""} ${
-                    c.group ? groupClass(c.group, COLUMNS[i - 1]?.group === c.group ? "last" : "first") : ""
-                  }`}
-                  title={c.title}
-                >
-                  {c.key ? (
-                    <button type="button" onClick={() => onSort(c.key)} className="uppercase hover:text-text-primary">
-                      {c.label}
-                      {sort.key === c.key ? (sort.ascending ? " ▲" : " ▼") : ""}
-                    </button>
-                  ) : (
-                    c.label
-                  )}
-                </th>
-              ))}
+              {COLUMNS.map((c, i) => {
+                const f = frozen(i, "bg-bg-card-alt");
+                return (
+                  <th
+                    key={c.label}
+                    className={`px-3 py-2 font-semibold ${f.className} ${i < FROZEN ? "z-20" : ""} ${
+                      c.group ? groupClass(c.group, COLUMNS[i - 1]?.group === c.group ? "last" : "first") : ""
+                    }`}
+                    style={f.style}
+                    title={c.title}
+                  >
+                    {c.key ? (
+                      <button type="button" onClick={() => onSort(c.key)} className="uppercase hover:text-text-primary">
+                        {c.label}
+                        {sort.key === c.key ? (sort.ascending ? " ▲" : " ▼") : ""}
+                      </button>
+                    ) : (
+                      c.label
+                    )}
+                  </th>
+                );
+              })}
               {tests.map((t) => (
                 <TestHeader key={t.sessionId} test={t} />
               ))}
