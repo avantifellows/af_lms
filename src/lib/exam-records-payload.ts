@@ -24,6 +24,7 @@ export interface CanonicalExamRecordInput {
   application_number: string;
   password: PasswordChange;
   sessions_applied: number[] | null;
+  exam_year: number | null;
 }
 
 interface CanonicalExamRecordsPayload {
@@ -100,6 +101,25 @@ function canonicalizePassword(
   return { ok: true, change: { action: "set", value } };
 }
 
+/**
+ * Type-checks `exam_year` only (null/absent or positive integer). Range checks
+ * happen in the route after `unchanged()` so an untouched row with an older
+ * stored year (e.g. 2025) never blocks saving sibling exams.
+ */
+function canonicalizeExamYear(
+  raw: unknown,
+  examName: string,
+): { ok: true; examYear: number | null } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true, examYear: null };
+  if (!isPositiveInteger(raw)) {
+    return {
+      ok: false,
+      error: `Exam year for ${examName} must be a valid integer`,
+    };
+  }
+  return { ok: true, examYear: raw };
+}
+
 type ExamResult =
   | { ok: true; exam: CanonicalExamRecordInput }
   | { ok: false; error: string };
@@ -122,6 +142,9 @@ function canonicalizeExam(raw: unknown, exam: ExamOption): ExamResult {
   const sessions = canonicalizeSessions(entry.sessions_applied, exam.name);
   if (!sessions.ok) return { ok: false, error: sessions.error };
 
+  const examYear = canonicalizeExamYear(entry.exam_year, exam.name);
+  if (!examYear.ok) return { ok: false, error: examYear.error };
+
   return {
     ok: true,
     exam: {
@@ -130,6 +153,7 @@ function canonicalizeExam(raw: unknown, exam: ExamOption): ExamResult {
       application_number: applicationNumber,
       password: password.change,
       sessions_applied: sessions.sessions,
+      exam_year: examYear.examYear,
     },
   };
 }

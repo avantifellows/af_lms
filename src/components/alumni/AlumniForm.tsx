@@ -9,11 +9,14 @@ import { Badge, Button, Card, FormLabel, Input, Select } from "@/components/ui";
 import HistoryPanel, { HistoryButton, formatDate, restoreVersion, useJourney, type JourneyEntry } from "./AlumniHistory";
 import Initials from "./Initials";
 import ReferencePicker from "./ReferencePicker";
+import ContactFields, { contactErrors } from "./ContactFields";
+import ContactPutBack from "./ContactPutBack";
 import {
   ALUMNI_SECTIONS, ENUMS, PROFILE_GROUPS, isFieldShown, isFieldStale,
   type FieldDef, type SectionDef, type Values,
 } from "@/lib/alumni/fields";
 import { needsConfirm, type Issue } from "@/lib/alumni/checks";
+import { CONTACT_FIELDS, contactFieldId, contactFromProfile, type Contact, type ContactKey } from "@/lib/alumni/contact-fields";
 import { MAX_REMARK_DETAILS, REMARK_OPTIONS, remarkNote, type Remark } from "@/lib/alumni/remarks";
 import { allowedDegrees, isDegreeCompatible } from "@/lib/alumni/compat";
 import {
@@ -33,6 +36,8 @@ interface EntryContext {
   codeNames: Record<string, string>;
   /** The record's version; sent back on save so another person's save isn't overwritten. */
   version: string;
+  /** The phone is the student's login (it can't be changed here). */
+  phoneLocked?: boolean;
 }
 
 interface SavedEntry {
@@ -126,19 +131,32 @@ function useReview(values: Values, context: EntryContext | null) {
 type SaveOutcome =
   | { kind: "saved"; entry: SavedEntry }
   | { kind: "confirm"; warnings: Issue[] }
-  | { kind: "failed"; error: string; fieldErrors: Record<string, string> };
+  | { kind: "failed"; error: string; fieldErrors: Record<string, string>; contactSaved?: Contact };
 
 /** Sends the answers; the server re-checks everything and saves through the DB Service. */
-async function postSave(url: string, values: Values, confirmed: string[], version: string, remark: Remark): Promise<SaveOutcome> {
+async function postSave(
+  url: string,
+  values: Values,
+  confirmed: string[],
+  version: string,
+  remark: Remark,
+  contact: { typed: Contact; before: Contact },
+): Promise<SaveOutcome> {
   try {
     const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ values, confirmed, version, ...(remark.option ? { remark } : {}) }),
+      body: JSON.stringify({
+        values, confirmed, version,
+        ...(Object.keys(contact.typed).length ? { contact: contact.typed, contactBefore: contact.before } : {}),
+        ...(remark.option ? { remark } : {}),
+      }),
     });
     const body = await res.json();
     if (res.status === 409 && body?.warnings) return { kind: "confirm", warnings: body.warnings };
-    if (!res.ok) return { kind: "failed", error: body?.error || "Couldn't save. Try again.", fieldErrors: body?.fieldErrors ?? {} };
+    if (!res.ok) {
+      return { kind: "failed", error: body?.error || "Couldn't save. Try again.", fieldErrors: body?.fieldErrors ?? {}, contactSaved: body?.contactSaved };
+    }
     return { kind: "saved", entry: body as SavedEntry };
   } catch {
     return { kind: "failed", error: "Couldn't save. Check your connection and try again.", fieldErrors: {} };
@@ -245,6 +263,8 @@ function useSaveFlow() {
         return null;
       }
       if (outcome.kind === "failed") {
+        // Close the confirm dialog, or it hides the error.
+        setConfirming(null);
         setErrors(outcome.fieldErrors);
         setFormError(outcome.error);
         return null;
@@ -271,6 +291,7 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
   const { errors, dirty, saving, justSaved, formError, confirming, confirmed } = flow;
   /** This call's remark; starts empty for every call. */
   const [remark, setRemark] = useState<Remark>(NO_REMARK);
+  const contact = useContactEdit(flow.edited);
   const history = useHistoryView(context, version);
   useReportDirty(dirty, onDirtyChange);
 
@@ -295,9 +316,12 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
 
   const submit = async (ids: string[]) => {
     flow.start(ids);
-    const saved = flow.finish(await postSave(url, values, ids, flow.versionFor(context), remark), context);
+    const outcome = await postSave(url, values, ids, flow.versionFor(context), remark, contact.sending(context.profile));
+    contact.after(outcome);
+    const saved = flow.finish(outcome, context);
     if (!saved) return;
     setRemark(NO_REMARK);
+    contact.clear();
     // Reload what's now in the database, as the alumnus (a saved pass-out now is one).
     setRef({ kind: "alumnus", id: saved.alumniId });
     setVersion((v) => v + 1);
@@ -307,7 +331,7 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
 
   const save = () => {
     // Same review the server runs — catch problems without a round trip.
-    const fieldErrors = withRemarkError(review.errors, remark);
+    const fieldErrors = withContactErrors(withRemarkError(review.errors, remark), contact.typed, contact.onRecord(context.profile));
     flow.reviewed(fieldErrors);
     runStep(nextStep({ ...review, errors: fieldErrors }), { fix: scrollToField, confirm: flow.setConfirming, send: () => submit([]) });
   };
@@ -317,6 +341,7 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
     history.select(null);
     flow.reset();
     setRemark(NO_REMARK);
+    contact.clear();
     setVersion((v) => v + 1);
     onSaved?.();
   };
@@ -329,10 +354,19 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
     <div className="space-y-5">
       <FormHeader
         context={context}
-        actions={<HistoryButton count={history.journey ? history.count : null} onClick={history.show} />}
+        actions={<HistoryButton count={history.count} onClick={history.show} />}
       />
 
       <EditNote kind={context.kind} />
+
+      <ContactFields
+        onRecord={contact.onRecord(context.profile)}
+        typed={contact.typed}
+        errors={errors}
+        canEdit={canEdit}
+        phoneLocked={context.phoneLocked}
+        onChange={contact.set}
+      />
 
       <ProfileSummary profile={context.profile} />
 
@@ -512,6 +546,43 @@ function withRemarkError(errors: Record<string, string>, remark: Remark): Record
   return "error" in note ? { ...errors, remark: note.error } : errors;
 }
 
+/** The errors so far, plus the changed contact fields' (a bad phone or email). */
+const withContactErrors = (errors: Record<string, string>, typed: Contact, profile: Values) => ({
+  ...errors, ...contactErrors(typed, profile),
+});
+
+/**
+ * Phone / WhatsApp / email as typed this call (untouched ones aren't in
+ * `typed`). `saved`: values a failed save still wrote (the contact went
+ * through, the rest didn't) — on record now, though the form hasn't reloaded.
+ */
+function useContactEdit(edited: (field: string) => void) {
+  const [typed, setTyped] = useState<Contact>({});
+  const [saved, setSaved] = useState<Contact>({});
+  const onRecord = (profile: Values): Contact => ({ ...contactFromProfile(profile), ...saved });
+  return {
+    typed,
+    onRecord,
+    set(key: ContactKey, value: string) {
+      setTyped((prev) => ({ ...prev, [key]: value }));
+      edited(contactFieldId(key));
+    },
+    /** What a save sends: the typed values, and the ones the person saw (the server checks nobody changed them). */
+    sending: (profile: Values) => ({ typed, before: onRecord(profile) }),
+    /** A failed save that still wrote the contact: take it as on record, so a retry doesn't send it again. */
+    after(outcome: SaveOutcome) {
+      const written = outcome.kind === "failed" ? outcome.contactSaved : undefined;
+      if (!written) return;
+      setSaved((prev) => ({ ...prev, ...written }));
+      setTyped((prev) => Object.fromEntries(Object.entries(prev).filter(([key]) => !(key in written))));
+    },
+    clear() {
+      setTyped({});
+      setSaved({});
+    },
+  };
+}
+
 /** Tells the parent (a popup) when the form gets or loses answers not saved yet. */
 function useReportDirty(dirty: boolean, onDirtyChange: ((dirty: boolean) => void) | undefined) {
   useEffect(() => {
@@ -541,6 +612,19 @@ function VersionView({ context, history, preview, canEdit, unsaved, onRestored }
         unsaved={unsaved}
         onRestored={onRestored}
         onBack={() => history.select(null)}
+        contact={
+          <ContactPutBack
+            notes={preview.notes}
+            alumniId={context.ids.alumniId}
+            alumni={context.alumni}
+            version={context.version}
+            profile={context.profile}
+            phoneLocked={context.phoneLocked}
+            canEdit={canEdit}
+            unsaved={unsaved}
+            onDone={onRestored}
+          />
+        }
       />
       {history.panel}
     </div>
@@ -571,7 +655,8 @@ function useHistoryView(context: EntryContext | null, reloadKey: number) {
     journey,
     preview,
     select,
-    count: journey?.entries.length ?? 0,
+    /** Versions so far, or null while the history loads (or is off). */
+    count: journey ? journey.entries.length : null,
     show: () => setOpen(true),
     panel: open && journey ? <HistoryPanel journey={journey} selectedId={previewId} onSelect={select} onClose={close} /> : null,
   };
@@ -581,7 +666,7 @@ const noop = () => {};
 
 /** One version of the record, read-only, with the fields it changed highlighted; it can be restored from here. */
 function VersionPreview({
-  entry, alumniId, version, canEdit, unsaved, onRestored, onBack,
+  entry, alumniId, version, canEdit, unsaved, onRestored, onBack, contact,
 }: {
   entry: JourneyEntry;
   alumniId: string;
@@ -591,6 +676,8 @@ function VersionPreview({
   unsaved: boolean;
   onRestored: () => void;
   onBack: () => void;
+  /** Put back the contact details this version's note says changed (restore doesn't touch them). */
+  contact?: ReactNode;
 }) {
   const [confirming, setConfirming] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -630,6 +717,7 @@ function VersionPreview({
           ))}
         </ul>
       )}
+      {contact}
       <fieldset disabled className="min-w-0 space-y-5">
         {sections.map((section, i) => (
           <FormSectionBlock
@@ -801,6 +889,10 @@ function ConfirmDialog({ issues, saving, onCancel, onConfirm }: { issues: Issue[
   );
 }
 
+/** The profile, minus the contact fields (editable above it). */
+const CONTACT_PROFILE = new Set(CONTACT_FIELDS.map((f) => f.profile));
+const SUMMARY_GROUPS = PROFILE_GROUPS.map((g) => ({ ...g, fields: g.fields.filter(([column]) => !CONTACT_PROFILE.has(column)) }));
+
 function ProfileSummary({ profile }: { profile: Values }) {
   return (
     <details className="group rounded-xl border border-border bg-bg-card-alt/40">
@@ -809,7 +901,7 @@ function ProfileSummary({ profile }: { profile: Values }) {
         <ChevronDown className="h-4 w-4 text-text-muted transition-transform group-open:rotate-180" aria-hidden />
       </summary>
       <div className="grid gap-4 border-t border-border p-4 sm:grid-cols-3">
-        {PROFILE_GROUPS.map((group) => (
+        {SUMMARY_GROUPS.map((group) => (
           <div key={group.title}>
             <p className="mb-1 text-xs font-bold uppercase tracking-wide text-text-muted">{group.title}</p>
             <dl className="space-y-1 text-xs">
@@ -858,7 +950,7 @@ export function FormSectionBlock({ step, section, values, previous, names, error
             name={names[field.column] ?? ""}
             error={errors[field.column] ?? degree?.mismatch}
             warnings={warnings[field.column]}
-            hint={degree?.hint}
+            hint={degree?.hint ?? field.hint}
             options={degree?.options}
             stale={isFieldStale(section, field, values)}
             highlighted={highlight?.includes(field.column)}
