@@ -767,4 +767,98 @@ describe.skipIf(!database)("Holistic Phase replacement Mentor/Admin views agains
       "Goal setting",
     ]);
   });
+
+  it("leaks no Archived or Replacement Draft content or Phase id anywhere in serialized Teacher responses", async () => {
+    const program = await seedProgram();
+    const p4 = await seedPhase(program, 1, { gradeId: grade12Id, title: "Visible Phase 4", guidance: "Visible G4" });
+    const p5Old = await seedPhase(program, 2, {
+      gradeId: grade12Id,
+      state: "locked",
+      title: "ARCHIVED_SECRET_TITLE_614",
+      guidance: "ARCHIVED_SECRET_GUIDANCE_614",
+    });
+    const p6 = await seedPhase(program, 3, {
+      gradeId: grade12Id,
+      state: "locked",
+      title: "Visible Locked Phase 6",
+      guidance: "Visible Locked G6",
+    });
+    // Give the Archived Phase its own distinctive Question text before opening and submitting.
+    await db.query(
+      "UPDATE holistic_mentorship_phase_questions SET text = 'ARCHIVED_SECRET_QUESTION_614' WHERE id = $1",
+      [p5Old.questionId],
+    );
+
+    const mentee = await seedMentee(program);
+
+    // Submit Notes in P4 while Active, then open P5 Old, submit Notes + Follow-up there, and replace it.
+    expect(await draft(program, mentee, p4.phaseId, "Visible P4 note")).toMatchObject({ ok: true });
+    expect(await finalWrite(program, mentee, p4.phaseId, "submit", 1, "Visible P4 note")).toMatchObject({ ok: true });
+    expect(await plans.setHolisticPhaseState({
+      programId: program.programId, phaseId: p5Old.phaseId, expectedRevision: 1,
+      state: "open", confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toMatchObject({ ok: true, revision: 2 });
+    expect(await draft(program, mentee, p5Old.phaseId, "ARCHIVED_SECRET_NOTE_ANSWER_614")).toMatchObject({ ok: true });
+    expect(await finalWrite(program, mentee, p5Old.phaseId, "submit", 1, "ARCHIVED_SECRET_NOTE_ANSWER_614", 2))
+      .toMatchObject({ ok: true });
+    expect(await followUp(program, mentee, p5Old.phaseId, "ARCHIVED_SECRET_FOLLOWUP_614")).toMatchObject({ ok: true });
+
+    const prepNew = await plans.prepareHolisticPhaseReplacement({
+      programId: program.programId, phaseId: p5Old.phaseId, expectedRevision: 2,
+      title: "Visible Replacement Phase 5", guidanceMarkdown: "Visible Replacement Guidance",
+      questions: [{ text: "Visible Replacement Question" }], actorEmail: ADMIN_EMAIL,
+    });
+    const p5NewId = (prepNew as { ok: true; id: number }).id;
+    expect(await plans.replaceHolisticPhase({
+      programId: program.programId, phaseId: p5NewId, expectedRevision: 1,
+      expectedArchivingPhaseId: p5Old.phaseId, confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: true, id: p5NewId, revision: 2 });
+
+    // Prepare a waiting Replacement Draft with distinctive title, Guidance and Question.
+    const prepDraft = await plans.prepareHolisticPhaseReplacement({
+      programId: program.programId, phaseId: p5NewId, expectedRevision: 2,
+      title: "DRAFT_SECRET_TITLE_614", guidanceMarkdown: "DRAFT_SECRET_GUIDANCE_614",
+      questions: [{ text: "DRAFT_SECRET_QUESTION_614" }], actorEmail: ADMIN_EMAIL,
+    });
+    const waitingDraftId = (prepDraft as { ok: true; id: number }).id;
+
+    // Hidden Phase ids return null for a Teacher.
+    for (const hiddenPhaseId of [p5Old.phaseId, waitingDraftId]) {
+      expect(await readStudentPhase({
+        studentId: mentee.studentId, phaseId: hiddenPhaseId, schoolId, programId: program.programId,
+        academicYear, actorUserId: mentorId, role: "teacher", canEdit: true,
+      })).toBeNull();
+    }
+
+    const forbiddenStrings = [
+      "ARCHIVED_SECRET_TITLE_614",
+      "ARCHIVED_SECRET_GUIDANCE_614",
+      "ARCHIVED_SECRET_QUESTION_614",
+      "ARCHIVED_SECRET_NOTE_ANSWER_614",
+      "ARCHIVED_SECRET_FOLLOWUP_614",
+      "DRAFT_SECRET_TITLE_614",
+      "DRAFT_SECRET_GUIDANCE_614",
+      "DRAFT_SECRET_QUESTION_614",
+    ];
+    const hiddenIds = [p5Old.phaseId, waitingDraftId];
+
+    // Check every Phase id the Teacher can ask for: Closed (P4), Active (P5 New), and Locked (P6).
+    for (const visiblePhaseId of [p4.phaseId, p5NewId, p6.phaseId]) {
+      const detail = await readStudentPhase({
+        studentId: mentee.studentId, phaseId: visiblePhaseId, schoolId, programId: program.programId,
+        academicYear, actorUserId: mentorId, role: "teacher", canEdit: true,
+      });
+      expect(detail).not.toBeNull();
+      const serialized = JSON.stringify(detail);
+      for (const secret of forbiddenStrings) {
+        expect(serialized).not.toContain(secret);
+      }
+      // Strip ISO timestamps so a numeric phase id cannot match a clock field,
+      // then verify neither hidden Phase id appears anywhere in the serialized JSON.
+      const withoutTimestamps = serialized.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g, "");
+      for (const hiddenId of hiddenIds) {
+        expect(withoutTimestamps).not.toMatch(new RegExp(`(?<!\\d)${hiddenId}(?!\\d)`));
+      }
+    }
+  });
 });

@@ -130,8 +130,10 @@ describe("getMentorNotes", () => {
     await expect(getMentorNotes(SESSION, "70705", "Punjab CoE", "101")).resolves.toEqual([]);
     expect(mockAccess).toHaveBeenNthCalledWith(1, SESSION, "roster_view", { schoolCode: "70705", programId: 74 });
     expect(mockAccess).toHaveBeenNthCalledWith(2, SESSION, "mapped_student_read", expect.objectContaining({ programId: 74 }));
-    // Mentor reader excludes Archived and replacement_draft Phases (#614).
-    expect(mockQuery.mock.calls[1][0]).toContain("phase.state IN ('locked', 'open')");
+    // Mentor reader excludes Archived and replacement_draft Phases and omits the (archived) title expression (#614).
+    const sql = mockQuery.mock.calls[1][0].replace(/\s+/g, " ");
+    expect(sql).toContain("phase.state IN ('locked', 'open')");
+    expect(sql).not.toContain("(archived)");
   });
 
   it("answers null for a program that isn't a Holistic Mentorship program", async () => {

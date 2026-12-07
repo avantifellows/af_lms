@@ -1357,6 +1357,115 @@ describe("Holistic Student Phase derivation", () => {
           new Map([[4, "pending"], [41, "pending"]])
         );
       });
+
+      it("replays a chained replacement (A archived by B, B archived by C) and an undo inside a chain", () => {
+        const chainedPlan = [
+          { id: 4, position: 1, state: "open" as const, transitions: [{ toState: "open" as const, occurredAt: "2026-06-01T00:00:00Z" }] },
+          {
+            id: 50, position: 2, state: "archived" as const,
+            transitions: [
+              { toState: "open" as const, occurredAt: "2026-06-10T00:00:00Z" },
+              { toState: "archived" as const, occurredAt: "2026-06-20T00:00:00Z" },
+            ],
+          },
+          {
+            id: 51, position: 3, state: "archived" as const, replacesPhaseId: 50,
+            transitions: [
+              { toState: "open" as const, occurredAt: "2026-06-20T00:00:00Z" },
+              { toState: "archived" as const, occurredAt: "2026-06-30T00:00:00Z" },
+            ],
+          },
+          {
+            id: 52, position: 4, state: "open" as const, replacesPhaseId: 51,
+            transitions: [{ toState: "open" as const, occurredAt: "2026-06-30T00:00:00Z" }],
+          },
+        ];
+
+        // Mapped while A (50) was Active -> P4 skipped; A, B, C pending.
+        expect(deriveHolisticPhaseProgress(chainedPlan, "2026-06-15T00:00:00Z", [])).toEqual(
+          new Map([[4, "skipped"], [50, "pending"], [51, "pending"], [52, "pending"]])
+        );
+        // Mapped while B (51) was Active -> P4 and A skipped; B and C pending.
+        expect(deriveHolisticPhaseProgress(chainedPlan, "2026-06-25T00:00:00Z", [])).toEqual(
+          new Map([[4, "skipped"], [50, "skipped"], [51, "pending"], [52, "pending"]])
+        );
+        // Mapped after C (52) replaced B -> P4, A and B skipped; C pending.
+        expect(deriveHolisticPhaseProgress(chainedPlan, "2026-07-05T00:00:00Z", [])).toEqual(
+          new Map([[4, "skipped"], [50, "skipped"], [51, "skipped"], [52, "pending"]])
+        );
+
+        // Undo C back to replacement_draft restoring B (51): a Student mapped while C
+        // was live (July 5) has P4 and A skipped, while restored B stays pending.
+        const undoneChain = [
+          chainedPlan[0],
+          chainedPlan[1],
+          {
+            id: 51, position: 3, state: "open" as const, replacesPhaseId: 50,
+            transitions: [
+              { toState: "open" as const, occurredAt: "2026-06-20T00:00:00Z" },
+              { toState: "archived" as const, occurredAt: "2026-06-30T00:00:00Z" },
+              { toState: "open" as const, occurredAt: "2026-07-10T00:00:00Z" },
+            ],
+          },
+          {
+            id: 52, position: 4, state: "replacement_draft" as const, replacesPhaseId: 51,
+            transitions: [
+              { toState: "open" as const, occurredAt: "2026-06-30T00:00:00Z" },
+              { toState: "replacement_draft" as const, occurredAt: "2026-07-10T00:00:00Z" },
+            ],
+          },
+        ];
+        expect(deriveHolisticPhaseProgress(undoneChain, "2026-07-05T00:00:00Z", [])).toEqual(
+          new Map([[4, "skipped"], [50, "skipped"], [51, "pending"], [52, "pending"]])
+        );
+      });
+
+      it("breaks same-timestamp transition ties in input (row-id) order", () => {
+        // Two transitions at the exact same second (timestamp(0)):
+        // phase 50 opened then archived at 10:00:00 -> archived wins (not open at 10:00:00).
+        // phase 51 opened at 10:00:00 -> open at 10:00:00, so 4 and 50 are skipped.
+        const sameSecondReplace = [
+          { id: 4, position: 1, state: "open" as const, transitions: [{ toState: "open" as const, occurredAt: "2026-06-01T00:00:00Z" }] },
+          {
+            id: 50, position: 2, state: "archived" as const,
+            transitions: [
+              { toState: "open" as const, occurredAt: "2026-06-10T10:00:00Z" },
+              { toState: "archived" as const, occurredAt: "2026-06-10T10:00:00Z" },
+            ],
+          },
+          {
+            id: 51, position: 3, state: "open" as const, replacesPhaseId: 50,
+            transitions: [{ toState: "open" as const, occurredAt: "2026-06-10T10:00:00Z" }],
+          },
+        ];
+        expect(deriveHolisticPhaseProgress(sameSecondReplace, "2026-06-10T10:00:00Z", [])).toEqual(
+          new Map([[4, "skipped"], [50, "skipped"], [51, "pending"]])
+        );
+
+        // Replace then Undo in the exact same second: phase 50 ends open (pos 2) and
+        // draft 51 ends replacement_draft (not open), so phase 4 is skipped and 50 stays pending.
+        const sameSecondUndo = [
+          { id: 4, position: 1, state: "open" as const, transitions: [{ toState: "open" as const, occurredAt: "2026-06-01T00:00:00Z" }] },
+          {
+            id: 50, position: 2, state: "open" as const,
+            transitions: [
+              { toState: "open" as const, occurredAt: "2026-06-05T00:00:00Z" },
+              { toState: "archived" as const, occurredAt: "2026-06-10T10:00:00Z" },
+              { toState: "open" as const, occurredAt: "2026-06-10T10:00:00Z" },
+            ],
+          },
+          {
+            id: 51, position: 3, state: "replacement_draft" as const, replacesPhaseId: 50,
+            transitions: [
+              { toState: "open" as const, occurredAt: "2026-06-10T10:00:00Z" },
+              { toState: "replacement_draft" as const, occurredAt: "2026-06-10T10:00:00Z" },
+            ],
+          },
+        ];
+        expect(deriveHolisticPhaseProgress(sameSecondUndo, "2026-06-10T10:00:00Z", [])).toEqual(
+          new Map([[4, "skipped"], [50, "pending"], [51, "pending"]])
+        );
+      });
     });
 
     describe("Student Context with Archived Phases", () => {
@@ -1570,9 +1679,19 @@ describe("Holistic Student Phase derivation", () => {
           },
         ]);
 
-        // Archived Guidance flag passed as false for Teacher.
+        // Archived title, Guidance and revision are all masked in SQL when $3 is false (Teacher).
         const phaseCall = mockQuery.mock.calls.find(([sql]) => String(sql).includes("FROM holistic_mentorship_phases phase"));
+        const phaseSql = String(phaseCall?.[0]).replace(/\s+/g, " ");
         expect(phaseCall?.[1]?.[2]).toBe(false);
+        expect(phaseSql).toContain(
+          "CASE WHEN phase.state IN ('locked', 'open') OR ($3::boolean AND phase.state = 'archived') THEN phase.title ELSE '' END AS title"
+        );
+        expect(phaseSql).toContain(
+          "CASE WHEN phase.state = 'open' OR ($3::boolean AND phase.state = 'archived') THEN phase.guidance_markdown ELSE '' END AS guidance_markdown"
+        );
+        expect(phaseSql).toContain(
+          "CASE WHEN phase.state IN ('locked', 'open') OR ($3::boolean AND phase.state = 'archived') THEN phase.revision ELSE 0 END AS revision"
+        );
         // Content queries (Questions, Notes) only pass in-sequence Phase ids [40, 51], never 50 or 52.
         const questionsCall = mockQuery.mock.calls.find(([sql]) => String(sql).includes("FROM holistic_mentorship_phase_questions"));
         const notesCall = mockQuery.mock.calls.find(([sql]) => String(sql).includes("FROM holistic_mentorship_post_session_notes notes"));

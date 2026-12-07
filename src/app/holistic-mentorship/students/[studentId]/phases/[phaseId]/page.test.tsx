@@ -513,6 +513,23 @@ describe("StudentPhasePage", () => {
       expect(mockNotFound).not.toHaveBeenCalled();
     });
 
+    it("redirects a Teacher on a past-year URL to the current Academic Year's Active Phase", async () => {
+      mockSession.mockResolvedValue({ user: { email: "teacher@example.com" } });
+      mockAccess.mockResolvedValue(teacherAccess);
+      mockDetail.mockResolvedValue(null);
+      mockActivePhaseId.mockResolvedValue(88);
+
+      const pastYearProps = {
+        ...props,
+        searchParams: Promise.resolve({ school_code: "SCH001", academic_year: "2025-2026" }),
+      };
+
+      await expect(StudentPhasePage(pastYearProps)).rejects.toThrow(
+        "REDIRECT:/holistic-mentorship/students/41/phases/88?school_code=SCH001&academic_year=2026-2027&program_id=1"
+      );
+      expect(mockActivePhaseId).toHaveBeenCalledWith({ studentId: 41, schoolId: 4, programId: 1 });
+    });
+
     it("redirects a Teacher to the back link when a non-visible Phase has no current Active Phase", async () => {
       mockSession.mockResolvedValue({ user: { email: "teacher@example.com" } });
       mockAccess.mockResolvedValue(teacherAccess);

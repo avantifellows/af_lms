@@ -71,6 +71,12 @@ function phaseVisibilitySql(reader: NotesReader): string {
     : "phase.state <> 'replacement_draft'";
 }
 
+function phaseTitleSql(reader: NotesReader): string {
+  return reader.kind === "mentor"
+    ? "phase.title"
+    : "CASE WHEN phase.state = 'archived' THEN phase.title || ' (archived)' ELSE phase.title END AS title";
+}
+
 /**
  * Note counts per student (keyed by user id, the report's uid) for one grade
  * of the School. Students the viewer may not read are absent, so the page
@@ -163,9 +169,10 @@ export async function getMentorNotes(
   if (!access.ok) return null;
 
   const phaseVisibility = phaseVisibilitySql(reader);
+  const phaseTitle = phaseTitleSql(reader);
   const rows = await query<NoteRow>(
     `SELECT 'n' || notes.id AS id,
-            CASE WHEN phase.state = 'archived' THEN phase.title || ' (archived)' ELSE phase.title END AS title,
+            ${phaseTitle},
             COALESCE(notes.first_submitted_at, notes.last_edited_at)::text AS date,
             NULLIF(TRIM(COALESCE(author.first_name, '') || ' ' || COALESCE(author.last_name, '')), '') AS mentor,
             question.text AS question, answer.answer, question.position

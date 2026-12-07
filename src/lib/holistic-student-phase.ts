@@ -8,6 +8,7 @@ import {
   type HolisticChallengeCategoryCode,
 } from "./holistic-challenge-categories";
 import {
+  holisticPhaseInSequenceSql,
   isHolisticPhaseInSequence,
   withHolisticPhaseNumbers,
   type HolisticPhaseState,
@@ -531,26 +532,30 @@ function isVisiblePhaseState(state: HolisticPhaseState, teacher: boolean): boole
 }
 
 // Loads every Phase of the Plan(s) so numbering and progress replay are identical
-// for every role (#614). Draft titles/Guidance are never loaded, and Archived
-// Guidance is omitted for Teachers so Archived content is never read for them.
+// for every role (#614). Draft content is never loaded, and Archived title,
+// Guidance, and revision are masked in SQL for Teachers so Archived content is
+// never loaded from Postgres for them.
 async function loadPhaseRows(
   academicYears: string[],
   programId: number,
-  includeArchivedGuidance: boolean,
+  includeArchived: boolean,
 ): Promise<PhaseRow[]> {
+  const inSequence = holisticPhaseInSequenceSql("phase");
   return query<PhaseRow>(
     `SELECT phase.id, plan.academic_year, grade.number AS grade,
-            CASE WHEN phase.state = 'replacement_draft' THEN '' ELSE phase.title END AS title,
+            CASE WHEN ${inSequence} OR ($3::boolean AND phase.state = 'archived')
+              THEN phase.title ELSE '' END AS title,
             phase.position, phase.state, phase.replaces_phase_id,
             CASE WHEN phase.state = 'open' OR ($3::boolean AND phase.state = 'archived')
               THEN phase.guidance_markdown ELSE '' END AS guidance_markdown,
-            phase.revision
+            CASE WHEN ${inSequence} OR ($3::boolean AND phase.state = 'archived')
+              THEN phase.revision ELSE 0 END AS revision
      FROM holistic_mentorship_phases phase
      JOIN holistic_mentorship_phase_plans plan ON plan.id = phase.phase_plan_id
      JOIN grade ON grade.id = phase.grade_id
      WHERE plan.program_id = $1 AND plan.academic_year = ANY($2::text[])
      ORDER BY plan.academic_year, phase.position`,
-    [programId, academicYears, includeArchivedGuidance]
+    [programId, academicYears, includeArchived]
   );
 }
 
@@ -983,6 +988,7 @@ function openSelectedPhase(params: OpenSelectedPhaseParams) {
  * Academic Year's Plan (null when not currently mapped or no Phase is Open).
  * Used by the Student Phase page to redirect a Teacher away from any Phase id
  * that is not visible without revealing whether the Phase exists (#614).
+ * Assumes the caller has already verified the viewer's access to this Student.
  */
 export async function getHolisticStudentActivePhaseId(params: {
   studentId: number;
