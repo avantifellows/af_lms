@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { History, X } from "lucide-react";
 import { Badge, type BadgeVariant } from "@/components/ui";
+import { contactChangesInNote } from "@/lib/alumni/contact-fields";
 import type { Values } from "@/lib/alumni/fields";
 
 // An alumnus's history (alumni_journey), like a sheet's version history: a
@@ -174,15 +175,18 @@ export default function HistoryPanel({ journey, selectedId, onSelect, onClose }:
           <p className="px-1 text-sm text-text-muted">No history yet. It starts with the next save.</p>
         )}
         <ol className="space-y-1.5">
-          {journey.entries.map((entry, i) => (
-            <VersionItem
-              key={entry.id}
-              entry={entry}
-              latest={i === 0 && entry.matchesCurrent}
-              selected={i === 0 ? selectedId === null : selectedId === entry.id}
-              onClick={() => onSelect(i === 0 ? null : entry)}
-            />
-          ))}
+          {journey.entries.map((entry, i) => {
+            const opens = opensVersion(entry, i);
+            return (
+              <VersionItem
+                key={entry.id}
+                entry={entry}
+                latest={i === 0 && entry.matchesCurrent}
+                selected={opens ? selectedId === entry.id : selectedId === null}
+                onClick={() => onSelect(opens ? entry : null)}
+              />
+            );
+          })}
         </ol>
       </div>
       <p className="border-t border-border px-4 py-2.5 text-xs text-text-muted">
@@ -191,6 +195,13 @@ export default function HistoryPanel({ journey, selectedId, onSelect, onClose }:
     </aside>
   );
 }
+
+/**
+ * Picking a version opens it, except the newest, which is the current record
+ * (the form) — unless it changed contact details, which can be put back from
+ * the version only.
+ */
+const opensVersion = (entry: JourneyEntry, i: number) => i > 0 || contactChangesInNote(entry.notes).length > 0;
 
 interface ItemProps {
   entry: JourneyEntry;

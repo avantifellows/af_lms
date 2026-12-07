@@ -1,3 +1,5 @@
+import type { ExamAcknowledgement } from "@/lib/exam-acknowledgements";
+
 // The competitive exams the Exams tab offers, and the rules around them. No
 // server-only imports here — the picker, the card and the server validation
 // all read this list, so what a teacher can pick can never drift from what the
@@ -102,6 +104,66 @@ export function examSessionsFor(examName: string): readonly number[] {
   return EXAM_SESSIONS[examName] ?? [];
 }
 
+/**
+ * The latest exam year currently being registered for. Shared by the Exams tab
+ * (default year for new/edited registrations) and the Blended Learning JEE form
+ * (`JEE_FORM_EXAM.examYear`) so the two can never drift.
+ */
+export const LATEST_EXAM_YEAR = 2027 as const;
+
+/** Matches db-service `StudentExamRecord.@earliest_exam_year`. */
+export const DB_EARLIEST_EXAM_YEAR = 1990;
+
+/**
+ * Allowed exam year range for new or changed registrations.
+ * The maximum is capped at `min(LATEST_EXAM_YEAR + 1, current UTC year + 1)`
+ * so the LMS never offers or accepts a year that db-service (`Date.utc_today().year + 1`)
+ * would reject with 422.
+ */
+export function examYearRange(now: Date = new Date()): { min: number; max: number } {
+  const max = Math.min(LATEST_EXAM_YEAR + 1, now.getUTCFullYear() + 1);
+  const min = Math.max(DB_EARLIEST_EXAM_YEAR, Math.min(LATEST_EXAM_YEAR - 1, max));
+  return { min, max };
+}
+
+/** Ordered list of exam years offered in the Exams tab dropdown. */
+export function examYearOptions(now: Date = new Date()): number[] {
+  const { min, max } = examYearRange(now);
+  const years: number[] = [];
+  for (let year = min; year <= max; year += 1) years.push(year);
+  return years;
+}
+
+/** Default year for new rows or legacy NULL-year rows being edited. */
+export function defaultExamYear(now: Date = new Date()): number {
+  return Math.min(LATEST_EXAM_YEAR, examYearRange(now).max);
+}
+
+/** True if `value` is an integer within the LMS selectable exam year range. */
+export function isAllowedExamYear(value: unknown, now: Date = new Date()): value is number {
+  const { min, max } = examYearRange(now);
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= min &&
+    value <= max
+  );
+}
+
+/**
+ * True if `value` is within db-service's accepted bounds (`1990 .. UTC year + 1`).
+ * Used when updating another field on an existing row whose stored year was not changed.
+ */
+export function isDbServiceExamYear(value: unknown, now: Date = new Date()): value is number {
+  const dbMax = now.getUTCFullYear() + 1;
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= DB_EARLIEST_EXAM_YEAR &&
+    value <= dbMax
+  );
+}
+
 /** An exam a teacher can pick, as the `exam` table stores it. */
 export interface ExamOption {
   id: number;
@@ -122,10 +184,18 @@ export interface StudentExamSummary {
   application_number: string | null;
   has_password: boolean;
   sessions_applied: number[] | null;
+  /** `student_exam_record.exam_year`, or null for legacy rows created before year was captured. */
+  exam_year?: number | null;
 }
 
-/** The Exams tab's registration — the same shape as the card's since passwords moved to KMS. */
-export type StudentExamRecord = StudentExamSummary;
+/**
+ * The Exams tab's registration: the card's shape plus its current application
+ * acknowledgements (one per session for JEE Mains, one otherwise). The roster
+ * card doesn't read acknowledgements.
+ */
+export interface StudentExamRecord extends StudentExamSummary {
+  acknowledgements: ExamAcknowledgement[];
+}
 
 export const APPLICATION_NUMBER_MAX_LENGTH = 255;
 export const APPLICATION_PASSWORD_MAX_LENGTH = 255;

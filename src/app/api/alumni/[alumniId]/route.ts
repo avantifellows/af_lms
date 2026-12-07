@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { authorizeAlumnus } from "@/lib/alumni/access";
+import { withContactLock } from "@/lib/alumni/contact";
 import { getAlumnusContext } from "@/lib/alumni/entry";
 import { readSaveBody, respondWithSave } from "@/lib/alumni/save-request";
 
@@ -16,7 +17,7 @@ export async function GET(_request: Request, { params }: Params) {
   const auth = await authorizeAlumnus(alumniId, false);
   if (!auth.ok) return auth.response;
   const context = await getAlumnusContext(alumniId);
-  return context ? NextResponse.json(context) : notFound();
+  return context ? NextResponse.json(await withContactLock(context)) : notFound();
 }
 
 /** Update this alumnus through the DB Service: { values, confirmed? }. */

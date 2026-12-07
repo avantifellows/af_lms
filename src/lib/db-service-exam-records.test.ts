@@ -102,6 +102,45 @@ describe("db-service exam record writes", () => {
 
     await expect(deleteExamRecord(10)).rejects.toThrow("deleteExamRecord failed (422)");
   });
+
+  it("sends optional history_source and history_actor_email on create, update, and delete", async () => {
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ id: 10 }, 201))
+      .mockResolvedValueOnce(jsonResponse({ id: 10 }, 200))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    const history = { source: "exams_tab", actorEmail: "teacher@avantifellows.org" };
+    await createExamRecord({ ...base, exam_year: 2027 }, history);
+    await updateExamRecord(10, { ...base, exam_year: 2027 }, history);
+    await deleteExamRecord(10, history);
+
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toMatchObject({
+      exam_year: 2027,
+      history_source: "exams_tab",
+      history_actor_email: "teacher@avantifellows.org",
+    });
+    expect(JSON.parse(mockFetch.mock.calls[1][1].body)).toMatchObject({
+      exam_year: 2027,
+      history_source: "exams_tab",
+      history_actor_email: "teacher@avantifellows.org",
+    });
+    expect(mockFetch.mock.calls[2][0]).toBe(
+      "http://db/student-exam-record/10?history_source=exams_tab&history_actor_email=teacher%40avantifellows.org",
+    );
+  });
+
+  it("omits history fields when callers do not pass them", async () => {
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ id: 10 }, 201))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    await createExamRecord(base);
+    await deleteExamRecord(10);
+
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body)).not.toHaveProperty("history_source");
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body)).not.toHaveProperty("history_actor_email");
+    expect(mockFetch.mock.calls[1][0]).toBe("http://db/student-exam-record/10");
+  });
 });
 
 describe("plaintext-free exam record writes", () => {

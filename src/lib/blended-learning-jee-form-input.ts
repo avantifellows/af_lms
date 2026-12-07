@@ -16,10 +16,18 @@
 // and Session 2). Only `JEE_FORM_OFFERED_SESSIONS` are shown as checkboxes on
 // the BL JEE form; saved sessions outside it are still accepted and kept.
 
-import { APPLICATION_PASSWORD_MAX_LENGTH, examSessionsFor } from "./competitive-exams";
+import {
+  APPLICATION_PASSWORD_MAX_LENGTH,
+  LATEST_EXAM_YEAR,
+  examSessionsFor,
+} from "./competitive-exams";
 import { canonicalizeSessions } from "./exam-records-payload";
 
-export const JEE_FORM_EXAM = { label: "JEE Main 2027", examName: "JEE Mains", examYear: 2027 } as const;
+export const JEE_FORM_EXAM = {
+  label: `JEE Main ${LATEST_EXAM_YEAR}`,
+  examName: "JEE Mains",
+  examYear: LATEST_EXAM_YEAR,
+} as const;
 
 export type JeeFormStatus = "filled" | "not_filled";
 

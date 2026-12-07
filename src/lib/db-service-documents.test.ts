@@ -3,6 +3,7 @@ import {
   listDocuments,
   createDocument,
   softDeleteDocument,
+  DbServiceConfigError,
   DbServiceError,
 } from "./db-service-documents";
 
@@ -216,5 +217,51 @@ describe("softDeleteDocument", () => {
       name: "DbServiceError",
       status: 404,
     });
+  });
+
+  it("sends optional history params on createDocument body and softDeleteDocument query", async () => {
+    const createMock = mockFetchResponse({ status: 201, jsonBody: { id: 9 } });
+    vi.stubGlobal("fetch", createMock);
+    await createDocument(
+      {
+        student_id: 1,
+        document_type: "exam_acknowledgement",
+        pages: [],
+        metadata: {},
+        student_exam_record_id: 10,
+        exam_session: 1,
+        uploaded_by: "teacher@avantifellows.org",
+      },
+      { source: "exams_tab", actorEmail: "teacher@avantifellows.org" },
+    );
+    expect(JSON.parse(createMock.mock.calls[0][1]!.body as string)).toMatchObject({
+      history_source: "exams_tab",
+      history_actor_email: "teacher@avantifellows.org",
+    });
+
+    const deleteMock = mockFetchResponse({ status: 204 });
+    vi.stubGlobal("fetch", deleteMock);
+    await softDeleteDocument(9, {
+      source: "exams_tab",
+      actorEmail: "teacher@avantifellows.org",
+    });
+    expect(deleteMock.mock.calls[0][0]).toBe(
+      "https://db.test/api/lms-student-document/9?history_source=exams_tab&history_actor_email=teacher%40avantifellows.org",
+    );
+  });
+
+  it("throws DbServiceConfigError when DB_SERVICE_URL or DB_SERVICE_TOKEN is missing", async () => {
+    const prevUrl = process.env.DB_SERVICE_URL;
+    const prevToken = process.env.DB_SERVICE_TOKEN;
+    try {
+      delete process.env.DB_SERVICE_URL;
+      await expect(listDocuments(1)).rejects.toThrow(DbServiceConfigError);
+      process.env.DB_SERVICE_URL = prevUrl;
+      delete process.env.DB_SERVICE_TOKEN;
+      await expect(listDocuments(1)).rejects.toThrow(DbServiceConfigError);
+    } finally {
+      process.env.DB_SERVICE_URL = prevUrl;
+      process.env.DB_SERVICE_TOKEN = prevToken;
+    }
   });
 });

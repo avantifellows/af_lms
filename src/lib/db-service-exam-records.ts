@@ -7,6 +7,7 @@ export interface ExamRecordWrite {
   exam_id: number;
   application_number: string;
   sessions_applied: number[] | null;
+  exam_year?: number | null;
   /**
    * Only ever null: the DB Service still has the legacy plaintext column, and
    * sending null wipes whatever a not-yet-backfilled row holds there.
@@ -18,6 +19,18 @@ export interface ExamRecordWrite {
    */
   application_password_ciphertext?: string | null;
 }
+
+import {
+  historyBodyFields,
+  withHistoryQuery,
+  type DbServiceHistoryContext,
+} from "./db-service-history";
+
+/**
+ * Optional top-level audit metadata sent to the DB Service for
+ * `student_exam_record_history`. Never stored as model fields.
+ */
+export type HistoryContext = DbServiceHistoryContext;
 
 /** Thrown on a non-2xx from the DB Service; carries the upstream body. */
 class DbServiceExamRecordError extends Error {
@@ -101,11 +114,14 @@ function passwordStoredAsSent(
  * another exam would move that row to this exam. The route therefore refuses a
  * duplicate application number before calling this.
  */
-export async function createExamRecord(input: ExamRecordWrite): Promise<void> {
+export async function createExamRecord(
+  input: ExamRecordWrite,
+  history?: HistoryContext,
+): Promise<void> {
   const res = await fetch(`${dbServiceUrl()}/student-exam-record`, {
     method: "POST",
     headers: authHeaders(),
-    body: JSON.stringify(input),
+    body: JSON.stringify({ ...input, ...historyBodyFields(history) }),
   });
   await requireOk(res, "createExamRecord");
   await requirePasswordStored(res, input, "createExamRecord");
@@ -114,11 +130,12 @@ export async function createExamRecord(input: ExamRecordWrite): Promise<void> {
 export async function updateExamRecord(
   id: number,
   input: ExamRecordWrite,
+  history?: HistoryContext,
 ): Promise<void> {
   const res = await fetch(`${dbServiceUrl()}/student-exam-record/${id}`, {
     method: "PATCH",
     headers: authHeaders(),
-    body: JSON.stringify(input),
+    body: JSON.stringify({ ...input, ...historyBodyFields(history) }),
   });
   await requireOk(res, "updateExamRecord");
   await requirePasswordStored(res, input, "updateExamRecord");
@@ -208,11 +225,12 @@ function plaintextFreeBody<T extends object>(input: T, keys: readonly (keyof T)[
 
 export async function createExamRecordWithoutPlaintext(
   input: ExamRecordCreateWithoutPlaintext,
+  history?: HistoryContext,
 ): Promise<void> {
   const res = await fetch(`${dbServiceUrl()}/student-exam-record`, {
     method: "POST",
     headers: authHeaders(),
-    body: JSON.stringify(plaintextFreeBody(input, CREATE_KEYS)),
+    body: JSON.stringify({ ...plaintextFreeBody(input, CREATE_KEYS), ...historyBodyFields(history) }),
   });
   await requireOkWithoutReading(res, "createExamRecordWithoutPlaintext");
 }
@@ -220,19 +238,26 @@ export async function createExamRecordWithoutPlaintext(
 export async function patchExamRecordWithoutPlaintext(
   id: number,
   input: ExamRecordPatchWithoutPlaintext,
+  history?: HistoryContext,
 ): Promise<void> {
   const res = await fetch(`${dbServiceUrl()}/student-exam-record/${id}`, {
     method: "PATCH",
     headers: authHeaders(),
-    body: JSON.stringify(plaintextFreeBody(input, PATCH_KEYS)),
+    body: JSON.stringify({ ...plaintextFreeBody(input, PATCH_KEYS), ...historyBodyFields(history) }),
   });
   await requireOkWithoutReading(res, "patchExamRecordWithoutPlaintext");
 }
 
-export async function deleteExamRecord(id: number): Promise<void> {
-  const res = await fetch(`${dbServiceUrl()}/student-exam-record/${id}`, {
-    method: "DELETE",
-    headers: authHeaders(),
-  });
+export async function deleteExamRecord(
+  id: number,
+  history?: HistoryContext,
+): Promise<void> {
+  const res = await fetch(
+    withHistoryQuery(`${dbServiceUrl()}/student-exam-record/${id}`, history),
+    {
+      method: "DELETE",
+      headers: authHeaders(),
+    },
+  );
   await requireOk(res, "deleteExamRecord");
 }

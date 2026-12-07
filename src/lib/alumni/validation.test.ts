@@ -75,13 +75,39 @@ describe("old records' spellings", () => {
   });
 });
 
+describe("graduation year for every status", () => {
+  it("while studying it's the expected year: future is fine, the course length is still checked, a passed year is asked about", () => {
+    const studying = { ug_status: "Studying", current_status: "Studying", degree_ug: "BTech/BE", start_year_ug: "2024" };
+    expect(errorsOf({ ...studying, year_of_graduation_ug: "2028" }, {})).toEqual({});
+    expect(reviewSave({ ...studying, year_of_graduation_ug: "2028" }, {}, CTX).warnings).toEqual([]);
+    expect(errorsOf({ ...studying, year_of_graduation_ug: "2034" }, {})).toHaveProperty("year_of_graduation_ug"); // 10 years: impossible
+    expect(reviewSave({ ...studying, year_of_graduation_ug: "2029" }, {}, CTX).warnings.map((w) => w.id)).toContain("ug-duration"); // 5: confirm
+    expect(errorsOf({ ...studying, year_of_graduation_ug: "2023" }, {})).toHaveProperty("year_of_graduation_ug"); // before start
+
+    const late = { ...studying, start_year_ug: "2021", year_of_graduation_ug: "2025" };
+    expect(reviewSave(late, {}, CTX).warnings.map((w) => w.id)).toContain("ug-expected-passed");
+  });
+
+  it("once graduated it can't be in the future; after discontinuing only the order is checked", () => {
+    const graduated = { ug_status: "Graduated", current_status: "Seeking Work", degree_ug: "BTech/BE", start_year_ug: "2024", year_of_graduation_ug: "2028" };
+    expect(errorsOf(graduated, {})).toHaveProperty("year_of_graduation_ug");
+    const left = { ...graduated, ug_status: "Discontinued Studies", current_status: "Discontinued Studies", year_of_graduation_ug: "2025" };
+    expect(errorsOf(left, {})).toEqual({});
+    expect(reviewSave(left, {}, CTX).warnings.map((w) => w.id)).not.toContain("ug-duration");
+  });
+});
+
 describe("checks run on what applies after the merge (second review)", () => {
   it("doesn't block a valid edit on a saved value that no longer applies", () => {
-    const previous = { ug_status: "Graduated", degree_ug: "BTech/BE", start_year_ug: "2019", year_of_graduation_ug: "2023" };
-    for (const grad of ["2024", "2018", ""]) {
-      const review = reviewSave({ ...previous, ug_status: "Studying", degree_ug: "BArch", year_of_graduation_ug: grad }, previous, CTX);
+    // PG applies only after UG = Graduated: back to Studying, the saved PG answers no longer apply.
+    const previous = {
+      ug_status: "Graduated", degree_ug: "BTech/BE", start_year_ug: "2019", year_of_graduation_ug: "2023",
+      pg_status: "Studying", degree_pg: "MTech", start_year_pg: "2023",
+    };
+    for (const pgStart of ["2020", "2099", ""]) {
+      const review = reviewSave({ ...previous, ug_status: "Studying", start_year_pg: pgStart }, previous, CTX);
       expect(review.errors).toEqual({});
-      expect(review.values).not.toHaveProperty("year_of_graduation_ug");
+      expect(review.values).not.toHaveProperty("start_year_pg");
     }
   });
 

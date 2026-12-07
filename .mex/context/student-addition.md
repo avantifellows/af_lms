@@ -18,7 +18,7 @@ edges:
     condition: when adding LMS API routes for create or bulk upload
   - target: patterns/db-service-write.md
     condition: when proxying student writes to the DB Service
-last_updated: 2026-11-24
+last_updated: 2026-12-01
 ---
 
 # Student Addition
@@ -186,9 +186,7 @@ module holds the Board Stream rules (PCM → JEE Mains, PCB → NEET, PCMB → b
 decide which blocks *open* — nothing is stored until a teacher fills one in, and any block
 can be removed.
 
-Per exam: application number (required — see the DB Service note below), application
-password and, for an exam that runs more than once a year, the sittings applied for. Only
-JEE Mains has sittings today (`EXAM_SESSIONS`).
+Per exam: **exam year** (`LATEST_EXAM_YEAR = 2027` in `src/lib/competitive-exams.ts`, shared with `JEE_FORM_EXAM.examYear`; selectable range `examYearRange()` capped at `min(LATEST_EXAM_YEAR + 1, UTC year + 1)` to match db-service; required and auto-filled on new rows and when editing legacy NULL-year rows. On save, untouched rows — including NULL or prior-year rows — are skipped; an edited row that keeps its stored year is checked against db-service's bounds (`1990` to UTC year + 1) rather than the LMS selectable range; new rows and rows whose year changed are checked against `examYearRange()`), application number (required — see the DB Service note below), application password and, for an exam that runs more than once a year, the sittings applied for. Only JEE Mains has sittings today (`EXAM_SESSIONS`). One row per exam is kept until multi-year registrations (`af_lms#568`) are built.
 
 **Passwords are KMS-encrypted (2026-11-16, confirmed with Programs).** The LMS encrypts an
 exam-portal password with AWS KMS (`src/lib/exam-password-crypto.ts`, key
@@ -241,6 +239,22 @@ the DB Service migration loses the exam tags rather than the roster.
 Deferred, per the issue: exam results (date, score, percentile, ranks), bulk upload of exam
 details, and the ops sheet's email / contact number / roll number — db-service PR #776 adds
 those columns but the tab does not collect them yet.
+
+### Exam acknowledgements
+
+The confirmation page an exam portal issues once the form is submitted is uploaded on the
+Exams tab, under each saved registration: one slot per stored sitting (JEE Mains Session 1,
+Session 2), otherwise one slot. An unsaved exam, or JEE Mains with no sitting saved, shows
+a hint instead. Physical centres only, like the tab.
+
+- One file per slot (a single photo or PDF; the route 400s on more; empty-MIME files whose bytes start with `%PDF-` are accepted and stored as `application/pdf`). Stored as an `lms_student_documents` row of type `exam_acknowledgement` (`EXAM_ACK_DOCUMENT_TYPE` in `src/lib/exam-acknowledgements.ts`) linked by `student_exam_record_id` + `exam_session` (db-service#889 migrations `20261125120000` + `20261130193832`). Deliberately **not** in `DOCUMENT_TYPES`: both `exam_acknowledgement` and legacy `jee_main_confirmation` (`isExamDocumentType`) are hidden from Documents `GET`, refused on Documents `DELETE` (400), and refused for NVS-only Students (`isPmuOnlyStudent`, 403) on `GET /api/students/[id]/documents/[docId]/page/[n]`.
+- Upload/remove: `POST/DELETE /api/students/[id]/exam-records/[recordId]/acknowledgement` behind `gateExamRecords`; the record must be the Student's, the DELETE's `document_id` this record's current acknowledgement. Upload goes through the shared server-only `storeExamAcknowledgement` (`src/lib/store-exam-acknowledgement.ts`), which sends `history_source` and `history_actor_email` (as do exam-record writes in `src/lib/db-service-exam-records.ts` and deletes via query params). Page bytes go through the existing documents page route (`canAccessStudent`, view only, plus NVS refusal for exam document types). The list sits in Edit Student, so view-only users have no listing yet.
+- Slots follow the **stored** `sessions_applied` (`acknowledgementSlots`), the same rule the DB Service applies, not the exam name — so the two can't disagree.
+- The DB Service owns the cross-row rules, each in one transaction with the record row locked: one current acknowledgement per record and sitting (partial unique index; an upload replaces the old one), and unticking a sitting, moving the record to another exam, changing a set `exam_year` (NULL → a year keeps them), making a real `application_number` change (trimmed, case-insensitive), or deleting the record soft-deletes the acknowledgements that no longer fit and appends to `student_exam_record_history`. The tab warns ("Saving will also remove: …") using the same rule (`willRetireAllAcknowledgements`).
+- Reads (`attachAcknowledgements`, `tryListExamRecordHistory`) fail soft: before the db-service#889 migrations the tab loads its registrations with `acknowledgements_available: false` / `history_available: false` and hides uploads / the History section.
+- Lost-response safety (`storeExamAcknowledgement`): S3 bytes are deleted immediately on a `DbServiceConfigError` (thrown before any request is sent) or a definite 4xx DB Service refusal. On 502/503/504 or a network/timeout error, S3 bytes are kept and logged (db-service may still commit after a row-lock wait). On an unparseable 2xx body or another 5xx (e.g. 500), Postgres is checked by S3 key first and S3 is cleaned up only if no row exists. If the response lacks the expected exam link, the route logs and answers 502 without soft-deleting or deleting S3 (db-service#889's CHECK prevents live unlinked acknowledgements, and soft-deleting after a replace would empty the slot).
+- History: the Exams tab shows a collapsed **History** section (`ExamRecordHistorySection`) piggy-backed on `GET`/`PUT /api/students/[id]/exam-records`, reading `student_exam_record_history` directly via `src/lib/exam-record-history.ts` (newest first, fetching `LIMIT + 1` to cap at 50 and set `history_truncated` accurately, filtering `changes` to the shared allowlist server-side via `sanitizeExamHistoryChanges`, including deleted registrations) and formatting via shared client-safe `src/lib/exam-record-history-format.ts` (IST time, actor email or "Unknown", screen label, known fields only, password redacted as "Password changed", and a cap notice only when `history_truncated` is true).
+- The upload page reading/validation is shared with the Documents upload in `src/lib/document-upload.ts`.
 
 ## Data completeness table (Enrollment tab, #468)
 
