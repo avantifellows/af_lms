@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { HOLISTIC_DICTATION_MAX_RECORDING_SECONDS } from "@/lib/holistic-dictation-limits";
-import { HOLISTIC_PHASE_CLOSED_ERROR } from "@/lib/holistic-phase-messages";
+import {
+  HOLISTIC_PHASE_CLOSED_ERROR,
+  HOLISTIC_PHASE_REPLACED_ERROR,
+} from "@/lib/holistic-phase-messages";
 
 // What the server-rendered Student Phase page tells the client about
 // Dictation (#500). The client never reads the HOLISTIC_DICTATION_* settings.
@@ -103,7 +106,14 @@ type Stop = {
 
 type DictationReply = {
   status: number;
-  body: { outcome?: string; text?: string; remainingSeconds?: number; code?: string; error?: string } | null;
+  body: {
+    outcome?: string;
+    text?: string;
+    remainingSeconds?: number;
+    code?: string;
+    error?: string;
+    currentPhaseId?: number | null;
+  } | null;
 };
 
 async function postClip(
@@ -140,10 +150,23 @@ function replyText({ status, body }: DictationReply): string | null {
   return ok && typeof body.text === "string" ? body.text : null;
 }
 
-// The Mentor write check refused the clip because the Phase closed after the
-// form loaded (#536): the form, not the recorder, decides what happens next.
-function phaseClosedReply({ status, body }: DictationReply) {
-  return status === 422 && body?.error === HOLISTIC_PHASE_CLOSED_ERROR;
+function positivePhaseId(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : null;
+}
+
+// The Mentor write check refused the clip because the Phase closed (#536) or
+// was replaced (#614) after the form loaded: the form, not the recorder,
+// decides what happens next.
+function phaseRefusalReply({ status, body }: DictationReply):
+  | { kind: "closed" }
+  | { kind: "replaced"; currentPhaseId: number | null }
+  | null {
+  if (status !== 422) return null;
+  if (body?.error === HOLISTIC_PHASE_CLOSED_ERROR) return { kind: "closed" };
+  if (body?.error === HOLISTIC_PHASE_REPLACED_ERROR) {
+    return { kind: "replaced", currentPhaseId: positivePhaseId(body.currentPhaseId) };
+  }
+  return null;
 }
 
 function heardNothing({ status, body }: DictationReply) {
@@ -313,6 +336,8 @@ export function useDictationRecorder(options: {
   onText: ApplyDictationText;
   /** The server refused a clip because the Phase closed (#536). The form freezes and drops this recorder. */
   onPhaseClosed?: () => void;
+  /** The server refused a clip because the Phase was replaced (#614). The form freezes without refreshing. */
+  onPhaseReplaced?: (currentPhaseId: number | null) => void;
 }): DictationRecorder {
   const [state, setState] = useState<DictationState>({ kind: "idle" });
   // The latest props, for callbacks that outlive a render. `remainingSeconds`
@@ -341,11 +366,17 @@ export function useDictationRecorder(options: {
     live.upload = null;
     const reported = remainingAfter(reply);
     if (reported !== null) optionsRef.current.onRemainingSeconds(reported);
+    const refusal = phaseRefusalReply(reply);
+    if (refusal) {
+      setState({ kind: "idle" });
+      if (refusal.kind === "closed") optionsRef.current.onPhaseClosed?.();
+      else optionsRef.current.onPhaseReplaced?.(refusal.currentPhaseId);
+      return;
+    }
     const remaining = reported ?? optionsRef.current.remainingSeconds;
     setState(stateAfterReply(reply, {
       target, clip, stop, limitReached: remaining <= 0, onText: optionsRef.current.onText,
     }));
-    if (phaseClosedReply(reply)) optionsRef.current.onPhaseClosed?.();
   }, []);
 
   const retry = useCallback(() => {

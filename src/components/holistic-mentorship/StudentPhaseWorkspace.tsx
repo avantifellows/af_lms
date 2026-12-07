@@ -10,7 +10,10 @@ import { type ReactNode, useCallback, useEffect, useEffectEvent, useId, useRef, 
 
 import type { HolisticProfileRegeneration, HolisticStudentPhaseDetail } from "@/lib/holistic-student-phase";
 import { PROGRAM_IDS } from "@/lib/constants";
-import { HOLISTIC_PHASE_CLOSED_ERROR } from "@/lib/holistic-phase-messages";
+import {
+  HOLISTIC_PHASE_CLOSED_ERROR,
+  HOLISTIC_PHASE_REPLACED_ERROR,
+} from "@/lib/holistic-phase-messages";
 import {
   groupHolisticChallengeCategories, HOLISTIC_CHALLENGE_CATEGORIES, HOLISTIC_CHALLENGE_CATEGORY_GROUPS,
   holisticChallengeCategoryGroupsMessage, placeHolisticChallengeCategories, toggleHolisticChallengeCategory,
@@ -42,6 +45,9 @@ type NotesEditorProps = {
   programId: number;
   editable: boolean;
   phaseClosed: boolean;
+  phaseReplaced: boolean;
+  replacedHref: string | null;
+  showReplacedAlert: boolean;
   questions: Array<{ questionId: number; text: string }>;
   notes: null | {
     state: "draft" | "submitted";
@@ -54,6 +60,8 @@ type NotesEditorProps = {
   onNotesSaved: (submitted: boolean) => void;
   /** A save was refused because the Phase closed; called once, before the page refreshes. */
   onClosedWhileWriting: () => void;
+  /** A write was refused because the Phase was replaced (#614); freezes both sections without refreshing. */
+  onReplacedWhileWriting: (currentPhaseId: number | null) => void;
   dictation: SharedDictationAvailability;
 };
 type NotesEditorStatus = "idle" | "saving" | "saved" | "failed";
@@ -202,8 +210,12 @@ function formatDateTime(value: string) {
   }).format(new Date(value));
 }
 
+function positivePhaseId(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : null;
+}
+
 class NotesRequestError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly currentPhaseId: number | null = null) {
     super(message);
   }
 }
@@ -272,8 +284,18 @@ function useNotesMutation(props: NotesEditorProps, revisionRef: React.MutableRef
         challenge_categories: value.challengeCategories,
       }),
     });
-    const result = await response.json().catch(() => ({})) as { revision?: number; error?: string };
-    if (!response.ok) throw new NotesRequestError(result.error || "Could not save Notes", response.status);
+    const result = await response.json().catch(() => ({})) as {
+      revision?: number;
+      error?: string;
+      currentPhaseId?: number | null;
+    };
+    if (!response.ok) {
+      throw new NotesRequestError(
+        result.error || "Could not save Notes",
+        response.status,
+        positivePhaseId(result.currentPhaseId),
+      );
+    }
     revisionRef.current = result.revision ?? revisionRef.current;
   }, [apiUrl, props.mappingId, props.phaseRevision, props.questions, revisionRef]);
 }
@@ -422,29 +444,44 @@ function useNotesEditorState(props: NotesEditorProps) {
   const [success, setSuccess] = useState("");
   const [conflict, setConflict] = useState(false);
   const [finalWriting, setFinalWriting] = useState(false);
-  // Latched when the server refuses a save because the Phase closed after this
-  // form was loaded. It is set where the save fails, not read back from the
-  // error text, which the next keystroke clears.
+  // Latched when the server refuses a save because the Phase closed (#536) or
+  // was replaced (#614) after this form was loaded. It is set where the save
+  // fails, not read back from the error text, which the next keystroke clears.
   const [closedWhileWriting, setClosedWhileWriting] = useState(false);
+  const [replacedWhileWriting, setReplacedWhileWriting] = useState(false);
   // The same latch, readable at once by callbacks still in flight (a draft save,
   // Submit's flush, a clip's words) before React renders the frozen form.
   const frozenRef = useRef(false);
+  useEffect(() => {
+    if (props.phaseReplaced) frozenRef.current = true;
+  }, [props.phaseReplaced]);
   const freeze = useCallback(() => {
     frozenRef.current = true;
     setClosedWhileWriting(true);
   }, []);
+  const { onReplacedWhileWriting } = props;
+  const freezeReplaced = useCallback((currentPhaseId: number | null) => {
+    frozenRef.current = true;
+    setReplacedWhileWriting(true);
+    onReplacedWhileWriting(currentPhaseId);
+  }, [onReplacedWhileWriting]);
   const failSave = useCallback((caught: unknown, fallback: string) => {
     const refusal = caught instanceof NotesRequestError ? caught : null;
     setStatus("failed");
     setError(refusal?.message ?? fallback);
     setConflict(refusal?.status === 409);
     if (refusal?.message === HOLISTIC_PHASE_CLOSED_ERROR) freeze();
-  }, [freeze]);
+    else if (refusal?.status === 422 && refusal.message === HOLISTIC_PHASE_REPLACED_ERROR) {
+      freezeReplaced(refusal.currentPhaseId);
+    }
+  }, [freeze, freezeReplaced]);
 
   return {
-    // markClosedWhileWriting: Dictation was refused because the Phase closed.
-    // Nothing failed to save, but the form freezes exactly as after a refused save.
-    initialValue, closedWhileWriting, frozenRef, failSave, markClosedWhileWriting: freeze,
+    // markClosedWhileWriting / markReplacedWhileWriting: Dictation was refused
+    // because the Phase closed or was replaced. Nothing failed to save, but the
+    // form freezes exactly as after a refused save.
+    initialValue, closedWhileWriting, replacedWhileWriting, frozenRef, failSave,
+    markClosedWhileWriting: freeze, markReplacedWhileWriting: freezeReplaced,
     initialRevision: initialEditor.revision,
     value, setValue, savedValue, setSavedValue, notesState, setNotesState,
     editingSubmitted, setEditingSubmitted, status, setStatus, error, setError,
@@ -485,10 +522,12 @@ function useNotesHydration({ props, apiUrl, state, refs, localDirty }: {
   const {
     setValue, setSavedValue, setNotesState, setStatus, setEditingSubmitted,
     setError, setValidationError, setMissingCategories, setConflict, finalWriting, notesState, status,
+    closedWhileWriting, replacedWhileWriting,
   } = state;
   const {
     hydratedServerRevisionRef, mutationRevisionRef, savedRef, queuedRef,
   } = refs;
+  const frozen = closedWhileWriting || replacedWhileWriting || props.phaseReplaced;
   const hydrateServerNotes = useEffectEvent((snapshot: NotesSnapshot, authoritative = false) => {
     const serverRevision = snapshot.notes?.revision ?? snapshot.notesRevision;
     const acceptedRevision = Math.max(hydratedServerRevisionRef.current, mutationRevisionRef.current);
@@ -496,7 +535,7 @@ function useNotesHydration({ props, apiUrl, state, refs, localDirty }: {
       serverRevision,
       acceptedRevision,
       authoritative,
-      busy: localDirty || finalWriting,
+      busy: localDirty || finalWriting || frozen,
     });
     if (decision !== true) return decision === null;
     const nextValue = snapshotValue(props.questions, snapshot);
@@ -628,7 +667,12 @@ function useNotesDictation(
   props: NotesEditorProps,
   answers: NotesValue["answers"],
   updateAnswer: (questionId: number, answer: string) => void,
-  phase: { stopped: boolean; frozenRef: React.RefObject<boolean>; onPhaseClosed: () => void }
+  phase: {
+    stopped: boolean;
+    frozenRef: React.RefObject<boolean>;
+    onPhaseClosed: () => void;
+    onPhaseReplaced: (currentPhaseId: number | null) => void;
+  }
 ) {
   const applyDictation = (target: string, text: string) => {
     // Words that arrive once the form is frozen (even before it re-renders) or the
@@ -649,6 +693,7 @@ function useNotesDictation(
     onBusy: props.dictation.onBusy,
     onText: applyDictation,
     onPhaseClosed: phase.onPhaseClosed,
+    onPhaseReplaced: phase.onPhaseReplaced,
   });
   useDictationDroppedWhenClosed(phase.stopped, recorder);
   return recorder;
@@ -684,11 +729,12 @@ function PostSessionNotesEditor(props: NotesEditorProps) {
   const categoryErrorId = `${errorId}-categories`;
   const mutate = useNotesMutation(props, mutationRevisionRef);
   const apiUrl = notesApiUrl(props);
-  // Once the Phase has closed under this form nothing can be saved again: the
-  // form stops being editable, which stops autosave, Retry and the navigation
-  // guard, and what was typed stays on screen, read-only, for the Mentor to copy.
-  const { closedWhileWriting, editable, editing, dictationStopped } =
-    useClosedWhileWriting(state.closedWhileWriting, props, editingSubmitted, router);
+  // Once the Phase has closed or been replaced under this form nothing can be
+  // saved again: the form stops being editable, which stops autosave, Retry and
+  // the navigation guard, and what was typed stays on screen, read-only, to copy.
+  const replaced = state.replacedWhileWriting || props.phaseReplaced;
+  const { closedWhileWriting, frozenWhileWriting, editable, editing, dictationStopped } =
+    useClosedWhileWriting(state.closedWhileWriting, replaced, props, editingSubmitted, router);
   const canAutosave = canAutosaveNotes(editable, notesState);
   const autosaveEnabled = enabledUnlessDisabled(canAutosave, finalWriting);
   useNotesHydration({ props, apiUrl, state, refs, localDirty });
@@ -715,13 +761,13 @@ function PostSessionNotesEditor(props: NotesEditorProps) {
   }, [savedValue, setValue, setConflict, setEditingSubmitted, setError, setMissingCategories, setStatus,
     setSuccess, setValidationError]);
   const beforeNavigation = useCallback((): boolean | Promise<boolean> => {
-    if (closedWhileWriting) return true;
+    if (frozenWhileWriting) return true;
     if (finalWriting) return false;
     if (submittedEditDirty) return discardSubmittedChanges();
     return draftNeedsGuard ? flushDraft() : true;
-  }, [closedWhileWriting, discardSubmittedChanges, draftNeedsGuard, finalWriting, flushDraft, submittedEditDirty]);
+  }, [discardSubmittedChanges, draftNeedsGuard, finalWriting, flushDraft, frozenWhileWriting, submittedEditDirty]);
 
-  const guardNeeded = notesGuardNeeded(closedWhileWriting, submittedEditDirty, draftNeedsGuard);
+  const guardNeeded = notesGuardNeeded(frozenWhileWriting, submittedEditDirty, draftNeedsGuard);
   useNotesNavigationGuard({ beforeNavigation, guardNeeded, draftEditor: canAutosave, router });
 
   const retry = () => {
@@ -753,7 +799,10 @@ function PostSessionNotesEditor(props: NotesEditorProps) {
     setSuccess("");
   };
   const dictation = useNotesDictation(props, value.answers, updateAnswer, {
-    stopped: dictationStopped, frozenRef: state.frozenRef, onPhaseClosed: state.markClosedWhileWriting,
+    stopped: dictationStopped,
+    frozenRef: state.frozenRef,
+    onPhaseClosed: state.markClosedWhileWriting,
+    onPhaseReplaced: state.markReplacedWhileWriting,
   });
   const submit = async () => {
     if (!validateFinalWrite(SUBMIT_BLANK_ANSWER_ERROR)) return;
@@ -835,10 +884,14 @@ function PostSessionNotesEditor(props: NotesEditorProps) {
   };
 
   const showInputs = shouldShowNotesInputs(canAutosave, editing);
+  const unacceptedNotes = closedWhileWriting || state.replacedWhileWriting
+    || (props.phaseReplaced && (editingSubmitted || notesState === "draft"));
+  const showReplacedAlert = state.replacedWhileWriting || (props.phaseReplaced && props.showReplacedAlert);
   return <>
     <NotesHead showInputs={showInputs} completed={notesState === "submitted" && !editing}
       draftMode={canAutosave} status={status} error={error} timestampNotes={props.timestampNotes}
       phaseClosed={props.phaseClosed} closedWhileWriting={closedWhileWriting}
+      unacceptedNotes={unacceptedNotes} showReplacedAlert={showReplacedAlert} replacedHref={props.replacedHref}
       canEdit={canEditSubmittedNotes(editable, notesState)} onEdit={beginCorrection} />
     <NotesEditorContent
       showInputs={showInputs}
@@ -862,12 +915,17 @@ function PostSessionNotesEditor(props: NotesEditorProps) {
   </>;
 }
 
-// Once the server has refused a save because the Phase closed, the form is
-// neither editable nor being edited. The page data is refreshed once so the
-// tabs and the Follow-up section show the Phase as it now is; this editor
-// keeps what was typed, because unsaved local work is never overwritten.
+// Once the server has refused a save because the Phase closed (#536) or was
+// replaced (#614), the form is neither editable nor being edited. In the closed
+// case the page data refreshes once so the tabs and Follow-up section catch up;
+// in the replaced case we do NOT refresh, because the server would redirect and
+// discard what the Mentor typed.
 function useClosedWhileWriting(
-  closed: boolean, props: NotesEditorProps, editingSubmitted: boolean, router: ReturnType<typeof useRouter>
+  closed: boolean,
+  replaced: boolean,
+  props: NotesEditorProps,
+  editingSubmitted: boolean,
+  router: ReturnType<typeof useRouter>
 ) {
   const refreshPage = useEffectEvent(() => {
     // First, so the refreshed data cannot rebuild this editor (see useNotesDefinitionPinnedOnRefusal).
@@ -877,11 +935,15 @@ function useClosedWhileWriting(
   useEffect(() => {
     if (closed) refreshPage();
   }, [closed]);
+  const frozen = closed || replaced;
   return {
-    closedWhileWriting: closed, editable: props.editable && !closed, editing: editingSubmitted && !closed,
+    closedWhileWriting: closed,
+    frozenWhileWriting: frozen,
+    editable: props.editable && !frozen,
+    editing: editingSubmitted && !frozen,
     // The page may show the Phase closed before this form has written anything
     // (a refresh): #536 leaves the form as it is, but Dictation stops there too.
-    dictationStopped: closed || props.phaseClosed,
+    dictationStopped: frozen || props.phaseClosed,
   };
 }
 
@@ -895,9 +957,28 @@ function ClosedWhileWritingAlert() {
   </div>;
 }
 
-function NotesHead({ showInputs, completed, draftMode, status, error, timestampNotes, phaseClosed, closedWhileWriting, canEdit, onEdit }: {
+function ReplacedWhileWritingAlert({ href }: { href: string | null }) {
+  return <div role="alert" className="flex w-full items-start gap-3 rounded-md bg-danger-bg p-3 text-sm text-text-primary">
+    <Archive aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+    <p>
+      <strong>This Phase was replaced while you were writing.</strong>{" "}
+      Nothing more can be saved here. Copy anything you need, then{" "}
+      {href
+        ? <Link href={href} className="font-semibold text-accent underline hover:opacity-80">open the current Phase</Link>
+        : "open the current Phase"}.
+    </p>
+  </div>;
+}
+
+function NotesHead({
+  showInputs, completed, draftMode, status, error, timestampNotes, phaseClosed, closedWhileWriting,
+  unacceptedNotes, showReplacedAlert, replacedHref, canEdit, onEdit,
+}: {
   phaseClosed: boolean;
   closedWhileWriting: boolean;
+  unacceptedNotes: boolean;
+  showReplacedAlert: boolean;
+  replacedHref: string | null;
   showInputs: boolean;
   completed: boolean;
   draftMode: boolean;
@@ -911,14 +992,14 @@ function NotesHead({ showInputs, completed, draftMode, status, error, timestampN
     <div>
       <div className="flex flex-wrap items-center gap-2">
         <h2 id="notes-heading" className="text-base font-bold uppercase text-text-primary">Post-Session Notes</h2>
-        {completed && !closedWhileWriting && <Badge variant="success">Completed</Badge>}
+        {completed && !unacceptedNotes && <Badge variant="success">Completed</Badge>}
       </div>
       {/* After a refusal the text below is what was typed, saved or not: no badge or timestamp vouches for it. */}
       {showInputs
         ? <p className="mt-1 text-sm text-text-muted">
             All answers and a Challenge Category in each group are required before submission.
           </p>
-        : timestampNotes && !closedWhileWriting && <NotesTimestamp notes={timestampNotes} phaseClosed={phaseClosed} />}
+        : timestampNotes && !unacceptedNotes && <NotesTimestamp notes={timestampNotes} phaseClosed={phaseClosed} />}
     </div>
     {draftMode && <NotesSaveState status={status} error={error} />}
     {completed && canEdit && <Button type="button" variant="secondary" className="shrink-0" onClick={onEdit}>
@@ -926,7 +1007,9 @@ function NotesHead({ showInputs, completed, draftMode, status, error, timestampN
       Edit Notes
     </Button>}
   </div>
-  {closedWhileWriting && <ClosedWhileWritingAlert />}</>;
+  {closedWhileWriting
+    ? <ClosedWhileWritingAlert />
+    : showReplacedAlert && <ReplacedWhileWritingAlert href={replacedHref} />}</>;
 }
 
 function NotesSaveState({ status, error }: { status: NotesEditorStatus; error: string }) {
@@ -1188,13 +1271,26 @@ function NotesSaveFailure({ error, showError, canRetry, disabled, onRetry }: {
   </>;
 }
 
-type PhaseStage = "Completed" | "Open" | "Skipped" | "Closed" | "Locked";
+type PhaseStage = "Completed" | "Open" | "Skipped" | "Closed" | "Archived" | "Locked";
 
-// A Closed Phase without submitted Notes can no longer be worked on, so it
-// shows Closed rather than Open or Skipped; Completed stays Completed.
+function isArchivedPhase(phase: PhaseNavigationItem | HolisticStudentPhaseDetail["selectedPhase"]): boolean {
+  return "archived" in phase && phase.archived === true;
+}
+
+function phaseNumberLabel(phase: PhaseNavigationItem | HolisticStudentPhaseDetail["selectedPhase"]): string {
+  return isArchivedPhase(phase) ? `Phase ${phase.number} (archived)` : `Phase ${phase.number}`;
+}
+
+function phaseTabKey(phase: Pick<PhaseNavigationItem, "phaseId" | "number">) {
+  return phase.phaseId ?? `placeholder-${phase.number}`;
+}
+
+// A Closed or Archived Phase without submitted Notes can no longer be worked on,
+// so it shows Closed or Archived rather than Open or Skipped; Completed stays Completed.
 function phaseStage(phase: PhaseNavigationItem): PhaseStage {
   if (phase.phaseId === null || ("locked" in phase && phase.locked)) return "Locked";
   if (phase.progress === "completed") return "Completed";
+  if (isArchivedPhase(phase)) return "Archived";
   if (phase.closed) return "Closed";
   return phase.progress === "skipped" ? "Skipped" : "Open";
 }
@@ -1205,6 +1301,7 @@ function PhaseStatusBadge({ stage }: { stage: PhaseStage }) {
     Open: "info",
     Skipped: "warning",
     Closed: "default",
+    Archived: "default",
     Locked: "default",
   };
   return <Badge variant={variant[stage]} className="mt-1 gap-1 px-2 py-0.5">
@@ -1245,12 +1342,16 @@ export default function StudentPhaseWorkspace({
       source={source} returnQuery={returnQuery} backHref={backHref}
       canRegenerateProfile={canRegenerateProfile} viewerRole={viewerRole} />;
   }
-  const phases = detail.phases.map((phase) =>
-    phase.phaseId !== null && "locked" in phase && !phase.locked && completedPhaseIds.has(phase.phaseId)
-      ? { ...phase, progress: "completed" as const, draftSaved: false }
-      : phase
-  );
-  const selected = selectedOpenPhase(detail);
+  // Teachers never receive Archived Phases from the server; defend here too (#614).
+  const phases = detail.phases
+    .filter((phase) => !isArchivedPhase(phase))
+    .map((phase) =>
+      phase.phaseId !== null && "locked" in phase && !phase.locked && completedPhaseIds.has(phase.phaseId)
+        ? { ...phase, progress: "completed" as const, draftSaved: false }
+        : phase
+    );
+  const selectedArchived = isArchivedPhase(detail.selectedPhase);
+  const selected = selectedArchived ? null : selectedOpenPhase(detail);
   const visibleSelected = selected && completedPhaseIds.has(selected.phaseId)
     ? { ...selected, progress: "completed" as const, draftSaved: false }
     : selected;
@@ -1263,12 +1364,14 @@ export default function StudentPhaseWorkspace({
         returnQuery={returnQuery} />
       <InactivePhasePanels studentId={detail.student.id} phases={phases}
         selectedPhaseId={detail.selectedPhase.phaseId} />
-      <SelectedPhaseContent phase={visibleSelected} studentId={detail.student.id}
+      {!selectedArchived && <SelectedPhaseContent phase={visibleSelected} studentId={detail.student.id}
         selectedPhase={detail.selectedPhase}
-        activePhaseNumber={activePhaseNumberOf(detail.phases)}
+        activePhaseNumber={activePhaseNumberOf(phases)}
         readOnly={detail.readOnly} schoolCode={schoolCode}
-        academicYear={academicYear} programId={programId} dictation={dictation}
-        onSubmitted={(phaseId) => setCompletedPhaseIds((current) => new Set(current).add(phaseId))} />
+        academicYear={academicYear} programId={programId}
+        source={source} returnQuery={returnQuery} backHref={backHref}
+        dictation={dictation}
+        onSubmitted={(phaseId) => setCompletedPhaseIds((current) => new Set(current).add(phaseId))} />}
     </div>
   );
 }
@@ -1285,21 +1388,27 @@ function AdminReadOnlyWorkspace({ detail, schoolCode, academicYear, programId, s
   canRegenerateProfile: boolean;
   viewerRole: string;
 }) {
+  // Even a read-only Teacher never sees Archived Phases (#614).
+  const isTeacher = viewerRole === "teacher";
+  const phases = isTeacher
+    ? detail.phases.filter((phase) => !isArchivedPhase(phase))
+    : detail.phases;
+  const hideSelected = isTeacher && isArchivedPhase(detail.selectedPhase);
   return (
     <div className="space-y-6">
       <AdminStudentHeader student={detail.student} source={source}
         backHref={backHref} viewerRole={viewerRole} />
-      <InactivePhasePanels studentId={detail.student.id} phases={detail.phases}
+      <InactivePhasePanels studentId={detail.student.id} phases={phases}
         selectedPhaseId={detail.selectedPhase.phaseId} />
       <Card elevation="sm" className="overflow-hidden">
-        <PhaseNavigation readOnly studentId={detail.student.id} phases={detail.phases}
+        <PhaseNavigation readOnly studentId={detail.student.id} phases={phases}
           selectedPhaseId={detail.selectedPhase.phaseId} schoolCode={schoolCode}
           academicYear={academicYear} programId={programId} source={source}
           returnQuery={returnQuery} />
-        <AdminSelectedPhase phase={selectedOpenPhase(detail)} selectedPhase={detail.selectedPhase}
+        {!hideSelected && <AdminSelectedPhase phase={selectedOpenPhase(detail)} selectedPhase={detail.selectedPhase}
           studentId={detail.student.id} schoolCode={schoolCode}
           academicYear={academicYear} programId={programId}
-          canRegenerateProfile={canRegenerateProfile} />
+          canRegenerateProfile={canRegenerateProfile} />}
       </Card>
     </div>
   );
@@ -1401,7 +1510,7 @@ function PhaseNavigation({ studentId, phases, selectedPhaseId, schoolCode, acade
   };
   return <nav role="tablist" aria-label="Holistic Phases" onKeyDown={onKeyDown}
     className="flex overflow-x-auto border-b border-border">
-    {phases.map((phase) => <PhaseTab key={`${phase.number}-${phase.title}`} phase={phase}
+    {phases.map((phase) => <PhaseTab key={phaseTabKey(phase)} phase={phase}
       current={phase.phaseId === selectedPhaseId} studentId={studentId}
       link={{ schoolCode, academicYear, programId, source, returnQuery }} admin={readOnly} />)}
   </nav>;
@@ -1412,6 +1521,7 @@ const ADMIN_PHASE_STAGE_TEXT: Record<PhaseStage, string> = {
   Open: "text-info",
   Skipped: "text-warning-text",
   Closed: "text-text-muted",
+  Archived: "text-text-muted",
   Locked: "text-text-muted",
 };
 
@@ -1451,6 +1561,7 @@ function LockedPhaseTab({ phase, studentId, admin }: PhaseTabProps) {
 function OpenPhaseTab({ phase, current, studentId, link, admin }:
   PhaseTabProps & { phase: PhaseNavigationItem & { phaseId: number } }) {
   const stage = phaseStage(phase);
+  const label = phaseNumberLabel(phase);
   const className = admin
     ? `border-b-2 ${current ? "border-accent" : "border-transparent hover:bg-hover-bg"}`
     : `border-b-[3px] ${current
@@ -1459,11 +1570,11 @@ function OpenPhaseTab({ phase, current, studentId, link, admin }:
   return <Link href={holisticStudentPhaseHref({ ...link, studentId, phaseId: phase.phaseId })}
     id={phaseTabId(studentId, phase)} role="tab" aria-selected={current} tabIndex={current ? 0 : -1}
     aria-controls={phasePanelId(studentId, phase)}
-    aria-label={`Phase ${phase.number} - ${phase.title} - ${stage}`}
+    aria-label={`${label} - ${phase.title} - ${stage}`}
     className={`min-h-[70px] min-w-[9.5rem] flex-1 shrink-0 px-3 py-2 text-left ${className}`}>
     <span className={`block text-sm ${admin ? "font-semibold" : "font-bold"} ${
       admin ? (current ? "text-text-primary" : "text-text-muted") : ""
-    }`}>Phase {phase.number}</span>
+    }`}>{label}</span>
     {admin
       ? <span className={`mt-1 block text-xs font-medium ${ADMIN_PHASE_STAGE_TEXT[stage]}`}>{stage}</span>
       : <PhaseStatusBadge stage={stage} />}
@@ -1482,8 +1593,32 @@ function LockedPhasePanel({ studentId, selectedPhase, bordered = false }: {
   </p>;
 }
 
+function replacedPhaseHref(params: {
+  currentPhaseId: number | null;
+  studentId: number;
+  schoolCode: string;
+  academicYear: string;
+  programId: number;
+  source?: HolisticStudentPhaseSource;
+  returnQuery?: string;
+  backHref?: string;
+}): string | null {
+  if (params.currentPhaseId !== null) {
+    return holisticStudentPhaseHref({
+      studentId: params.studentId,
+      phaseId: params.currentPhaseId,
+      schoolCode: params.schoolCode,
+      academicYear: params.academicYear,
+      programId: params.programId,
+      source: params.source,
+      returnQuery: params.returnQuery,
+    });
+  }
+  return params.backHref ?? null;
+}
+
 function SelectedPhaseContent({ phase, selectedPhase, activePhaseNumber, studentId, readOnly, schoolCode, academicYear,
-  programId, dictation, onSubmitted }: {
+  programId, source, returnQuery, backHref, dictation, onSubmitted }: {
   activePhaseNumber: number | null;
   phase: OpenSelectedPhase | null;
   selectedPhase: HolisticStudentPhaseDetail["selectedPhase"];
@@ -1492,16 +1627,46 @@ function SelectedPhaseContent({ phase, selectedPhase, activePhaseNumber, student
   schoolCode: string;
   academicYear: string;
   programId: number;
+  source?: HolisticStudentPhaseSource;
+  returnQuery?: string;
+  backHref?: string;
   dictation: DictationAvailability;
   onSubmitted: (phaseId: number) => void;
 }) {
   const [mobilePanel, setMobilePanel] = useState<"context" | "guidance">("context");
   // Post-Session Notes and Follow-up Notes spend the same daily Dictation time.
   const sharedDictation = useSharedDictationAvailability(dictation);
+  // Lifted above both sections (#614): unlike Closed, a replaced refusal must
+  // not refresh the page, so one refusal freezes both Post-Session and Follow-up.
+  const [replacedState, setReplacedState] = useState<{
+    phaseId: number;
+    mappingId: number | null;
+    currentPhaseId: number | null;
+  } | null>(null);
+  const [followUpModalOpen, setFollowUpModalOpen] = useState(false);
   const tabId = phaseTabId(studentId, selectedPhase);
   const panelId = phasePanelId(studentId, selectedPhase);
   const { notesPhase: pinnedNotesPhase, pinNotesDefinition } = useNotesDefinitionPinnedOnRefusal(phase);
+  const markReplacedWhileWriting = useCallback((currentPhaseId: number | null) => {
+    if (!phase) return;
+    setReplacedState({ phaseId: phase.phaseId, mappingId: phase.mappingId, currentPhaseId });
+  }, [phase]);
   if (!phase) return <LockedPhasePanel bordered studentId={studentId} selectedPhase={selectedPhase} />;
+  const replaced = replacedState?.phaseId === phase.phaseId && replacedState.mappingId === phase.mappingId
+    ? replacedState
+    : null;
+  const replacedHref = replaced
+    ? replacedPhaseHref({
+        currentPhaseId: replaced.currentPhaseId,
+        studentId,
+        schoolCode,
+        academicYear,
+        programId,
+        source,
+        returnQuery,
+        backHref,
+      })
+    : null;
   const notesPhase = pinnedNotesPhase ?? phase;
   return <section id={panelId} role="tabpanel" aria-labelledby={tabId} tabIndex={0}
     className="space-y-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
@@ -1537,11 +1702,15 @@ function SelectedPhaseContent({ phase, selectedPhase, activePhaseNumber, student
     <PostSessionNotes key={`${notesPhase.phaseId}-${notesPhase.mappingId}-${notesPhase.revision}`}
       phase={notesPhase} studentId={studentId} readOnly={readOnly}
       schoolCode={schoolCode} academicYear={academicYear} programId={programId} dictation={sharedDictation}
-      onSubmitted={() => onSubmitted(phase.phaseId)} onClosedWhileWriting={pinNotesDefinition} />
+      phaseReplaced={replaced !== null} replacedHref={replacedHref} showReplacedAlert={!followUpModalOpen}
+      onSubmitted={() => onSubmitted(phase.phaseId)} onClosedWhileWriting={pinNotesDefinition}
+      onReplacedWhileWriting={markReplacedWhileWriting} />
     <MentorFollowUpNotes key={`${phase.phaseId}-${phase.mappingId}`} phase={phase} apiUrl={`/api/holistic-mentorship/students/${studentId}/phases/${phase.phaseId}/follow-up-notes?${new URLSearchParams(
       { school_code: schoolCode, academic_year: academicYear, program_id: String(programId) }
     )}`} dictation={sharedDictation} dictationUrl={dictationApiUrl(
-      { studentId, phaseId: phase.phaseId, schoolCode, academicYear, programId })} />
+      { studentId, phaseId: phase.phaseId, schoolCode, academicYear, programId })}
+      replaced={replaced !== null} replacedHref={replacedHref}
+      onPhaseReplaced={markReplacedWhileWriting} onModalOpenChange={setFollowUpModalOpen} />
   </section>;
 }
 
@@ -1597,6 +1766,16 @@ function PreparationSwitch({ mobilePanel, onSelect }: {
   </div>;
 }
 
+function ArchivedPhaseNotice() {
+  return <div role="note" className="flex items-start gap-3 rounded-md bg-info-bg p-3 text-sm text-text-secondary">
+    <Archive aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-text-muted" />
+    <p>
+      <strong className="text-text-primary">This Phase is archived.</strong>{" "}
+      It was replaced by a newer Phase, and Mentors no longer see it.
+    </p>
+  </div>;
+}
+
 function AdminSelectedPhase({ phase, selectedPhase, studentId, schoolCode, academicYear, programId,
   canRegenerateProfile }: {
   phase: OpenSelectedPhase | null;
@@ -1614,6 +1793,7 @@ function AdminSelectedPhase({ phase, selectedPhase, studentId, schoolCode, acade
   return <section id={panelId} role="tabpanel" aria-labelledby={tabId} tabIndex={0}
     className="space-y-5 p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:p-5">
     <AdminPhaseContextHead phase={phase} />
+    {isArchivedPhase(phase) && <ArchivedPhaseNotice />}
     <PreparationSwitch mobilePanel={mobilePanel} onSelect={setMobilePanel} />
     <div className="grid gap-4 lg:grid-cols-2">
       <Card elevation="sm"
@@ -1622,7 +1802,7 @@ function AdminSelectedPhase({ phase, selectedPhase, studentId, schoolCode, acade
           <h3 className="text-base font-semibold text-text-primary">Student Context</h3>
           <AdminContextSourceBadge context={phase.context} />
         </div>
-        {canRegenerateProfile && contextSourceIsProfile(phase.context) && <AdminProfileRegeneration
+        {canRegenerateProfile && phase.context.canRegenerateProfile !== false && contextSourceIsProfile(phase.context) && <AdminProfileRegeneration
           studentId={studentId} schoolCode={schoolCode} academicYear={academicYear} programId={programId}
           initial={phase.context.regeneration ?? null}
         />}
@@ -1651,18 +1831,20 @@ function contextSourceIsProfile(context: OpenSelectedPhase["context"]) {
 function AdminPhaseContextHead({ phase }: {
   phase: OpenSelectedPhase;
 }) {
+  const archived = isArchivedPhase(phase);
   const profileSource = contextSourceIsProfile(phase.context);
   const progressLabel = phase.progress === "completed" ? "Completed"
     : phase.progress === "skipped" ? "Skipped" : "Pending";
+  const availability = archived ? "Archived" : phase.closed ? "Closed" : "Active";
   return <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
     <div>
       <h2 id="phase-heading" className="text-xl font-semibold text-text-primary">
-        Phase {phase.number} - {phase.title}
+        {phaseNumberLabel(phase)} - {phase.title}
       </h2>
       <p className="mt-0.5 text-sm text-text-muted">
         {profileSource
-          ? `${phase.closed ? "Closed Phase - " : ""}Student Profile context`
-          : `${phase.closed ? "Closed" : "Active"} Phase - ${progressLabel}`}
+          ? `${archived ? "Archived Phase - " : phase.closed ? "Closed Phase - " : ""}Student Profile context`
+          : `${availability} Phase - ${progressLabel}`}
       </p>
     </div>
   </div>;
@@ -1889,22 +2071,39 @@ function AdminContextBlocks({ context }: { context: OpenSelectedPhase["context"]
   </div>;
 }
 
+function AdminArchivedQuestions({ questions }: { questions: OpenSelectedPhase["questions"] }) {
+  return <div className="mt-4 space-y-2">
+    <h4 className="text-sm font-semibold text-text-primary">Questions</h4>
+    <ol className="list-decimal space-y-1 pl-5 text-sm text-text-secondary">
+      {questions.map((question) => <li key={question.questionId}>{question.text}</li>)}
+    </ol>
+  </div>;
+}
+
 function AdminNotesPanel({ phase }: { phase: OpenSelectedPhase }) {
   const submitted = phase.notes?.state === "submitted" ? phase.notes : null;
+  const archived = isArchivedPhase(phase);
   return <Card elevation="sm" className="p-4 sm:p-5">
     <h3 className="text-base font-semibold text-text-primary">Post-Session Notes</h3>
     <p className="mt-1 text-sm text-text-muted">
       Submitted Notes are visible here. Draft answers are never shown to Admins.
     </p>
     {submitted
-      ? <AdminSubmittedNotes notes={submitted} questions={phase.questions} closed={phase.closed} />
-      : phase.closed
-        ? <AdminInfoAlert icon={Lock} title="Closed without Notes">
-            This Phase closed before the Mentor submitted Notes. Notes can no longer be added to it.
-          </AdminInfoAlert>
-        : <AdminInfoAlert icon={EyeOff} title="Pending">
-            Submitted Notes will appear here after the Mentor completes this Phase.
-          </AdminInfoAlert>}
+      ? <AdminSubmittedNotes notes={submitted} questions={phase.questions} closed={phase.closed} archived={archived} />
+      : archived
+        ? <>
+            <AdminInfoAlert icon={Archive} title="Archived without Notes">
+              This Phase was archived before the Mentor submitted Notes. Notes can no longer be added to it.
+            </AdminInfoAlert>
+            {phase.questions.length > 0 && <AdminArchivedQuestions questions={phase.questions} />}
+          </>
+        : phase.closed
+          ? <AdminInfoAlert icon={Lock} title="Closed without Notes">
+              This Phase closed before the Mentor submitted Notes. Notes can no longer be added to it.
+            </AdminInfoAlert>
+          : <AdminInfoAlert icon={EyeOff} title="Pending">
+              Submitted Notes will appear here after the Mentor completes this Phase.
+            </AdminInfoAlert>}
   </Card>;
 }
 
@@ -1924,14 +2123,24 @@ const FOLLOW_UP_ANSWER_TOO_LONG =
 const FOLLOW_UP_MAYBE_SAVED =
   "This note may have saved. Check the Follow-up Notes list before trying again.";
 
-function MentorFollowUpNotes({ phase, apiUrl, dictation, dictationUrl }: {
+function MentorFollowUpNotes({
+  phase, apiUrl, dictation, dictationUrl, replaced, replacedHref, onPhaseReplaced, onModalOpenChange,
+}: {
   phase: OpenSelectedPhase;
   apiUrl: string;
   dictation: SharedDictationAvailability;
   dictationUrl: string;
+  replaced: boolean;
+  replacedHref: string | null;
+  onPhaseReplaced: (currentPhaseId: number | null) => void;
+  onModalOpenChange: (open: boolean) => void;
 }) {
   const hintId = useId();
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    onModalOpenChange(open);
+    return () => onModalOpenChange(false);
+  }, [onModalOpenChange, open]);
   // Latched when the pop-up learns the Phase closed, so a closed and reopened
   // pop-up takes no new note or clip before the refreshed page arrives. It holds
   // only for the page data in hand at the refusal: every server render brings a
@@ -1943,8 +2152,9 @@ function MentorFollowUpNotes({ phase, apiUrl, dictation, dictationUrl }: {
   useEffect(() => { serverDataRef.current = serverData; });
   const [closedWithData, setClosedWithData] = useState<typeof serverData | null>(null);
   const closed = phase.closed || closedWithData === serverData;
-  // A Closed Phase takes no new Follow-up Notes, even with submitted Notes.
-  const blocked = closed ? "This Phase is closed"
+  // A Closed or Replaced Phase takes no new Follow-up Notes, even with submitted Notes.
+  const blocked = replaced ? "This Phase was replaced"
+    : closed ? "This Phase is closed"
     : phase.progress === "completed" ? null : "Submit Post-Session Notes first";
   const canAdd = blocked === null;
   return <>
@@ -1954,7 +2164,9 @@ function MentorFollowUpNotes({ phase, apiUrl, dictation, dictationUrl }: {
         aria-describedby={canAdd ? undefined : hintId} onClick={() => setOpen(true)}>Add notes</Button>
     </div>} />
     <AddFollowUpNoteModal open={open} apiUrl={apiUrl} dictation={dictation} dictationUrl={dictationUrl}
-      closed={closed} onPhaseClosed={() => setClosedWithData(serverDataRef.current)} onClose={() => setOpen(false)} />
+      closed={closed} replaced={replaced} replacedHref={replacedHref}
+      onPhaseClosed={() => setClosedWithData(serverDataRef.current)}
+      onPhaseReplaced={onPhaseReplaced} onClose={() => setOpen(false)} />
   </>;
 }
 
@@ -1965,14 +2177,21 @@ const FOLLOW_UP_PHASE_CLOSED =
 // agrees, when it holds a clip) or leaving the page drops any recording and
 // ignores a transcription still in flight. Save waits until the recording's
 // words have arrived, and asks before dropping a failed clip.
-function AddFollowUpNoteModal({ open, apiUrl, dictation, dictationUrl, closed, onPhaseClosed, onClose }: {
+function AddFollowUpNoteModal({
+  open, apiUrl, dictation, dictationUrl, closed, replaced, replacedHref,
+  onPhaseClosed, onPhaseReplaced, onClose,
+}: {
   open: boolean;
   apiUrl: string;
   dictation: SharedDictationAvailability;
   dictationUrl: string;
   /** The page knows the Phase is closed (refreshed data, or this pop-up's own refusal). */
   closed: boolean;
+  /** Either section on the page was refused because the Phase was replaced (#614). */
+  replaced: boolean;
+  replacedHref: string | null;
   onPhaseClosed: () => void;
+  onPhaseReplaced: (currentPhaseId: number | null) => void;
   onClose: () => void;
 }) {
   const router = useRouter();
@@ -1981,15 +2200,27 @@ function AddFollowUpNoteModal({ open, apiUrl, dictation, dictationUrl, closed, o
   const [draft, setDraft] = useState<FollowUpDraft>(EMPTY_FOLLOW_UP_DRAFT);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  // The Phase closed while this note was being written: nothing can be saved,
-  // the text stays here read-only so the Mentor can copy it.
+  // The Phase closed or was replaced while this note was being written: nothing
+  // can be saved, and the text stays here read-only so the Mentor can copy it.
   const [phaseClosed, setPhaseClosed] = useState(false);
+  const [phaseReplaced, setPhaseReplaced] = useState(false);
+  const frozenRef = useRef(false);
+  useEffect(() => {
+    if (closed || replaced) frozenRef.current = true;
+  }, [closed, replaced]);
+  const frozenReplaced = phaseReplaced || replaced;
   const hasAnswer = Object.values(draft).some((answer) => answer.trim());
   const isTooLong = (answer: string) => answer.length > HOLISTIC_ANSWER_MAX_LENGTH;
   const hasTooLongAnswer = Object.values(draft).some(isTooLong);
+  // The Phase closed or was replaced under this note (its Save or a clip was refused):
+  // the text stays read-only for copying, and the recorder is dropped as when the modal closes.
+  // Once the page shows the Phase closed (a refresh) the text stays editable, as
+  // before, and Save is answered by the server, but no recording goes on.
+  const dictationStopped = phaseClosed || closed || frozenReplaced;
   // The words land at the end of the box as it is when they arrive, through
   // the same setDraft path typing uses.
   const applyDictation = (target: string, text: string) => {
+    if (dictationStopped || frozenRef.current) return null;
     const key = target as HolisticFollowUpQuestionKey;
     const appended = appendDictation(draft[key], text);
     if (!appended.ok) return DICTATION_TOO_LONG;
@@ -2005,29 +2236,35 @@ function AddFollowUpNoteModal({ open, apiUrl, dictation, dictationUrl, closed, o
     onBusy: dictation.onBusy,
     onText: applyDictation,
     onPhaseClosed: () => closeForPhase(),
+    onPhaseReplaced: (currentPhaseId) => replaceForPhase(currentPhaseId),
   });
-  // The Phase closed under this note (its Save or a clip was refused): the text
-  // stays read-only for copying, and the recorder is dropped as when the modal closes.
-  // Once the page shows the Phase closed (a refresh) the text stays editable, as
-  // before, and Save is answered by the server, but no recording goes on.
-  const dictationStopped = phaseClosed || closed;
   useDictationDroppedWhenClosed(dictationStopped, recorder);
   // A saved Follow-up Note can't be edited, so a clip's words would be lost for good.
   const dictating = dictationBusy(recorder.state);
   const saveHintId = dictationSaveHintId(recorder, `${fieldId}-dictating`);
 
   function closeForPhase() {
+    frozenRef.current = true;
     setError(FOLLOW_UP_PHASE_CLOSED);
     setPhaseClosed(true);
     onPhaseClosed();
     router.refresh();
   }
 
+  function replaceForPhase(currentPhaseId: number | null) {
+    frozenRef.current = true;
+    setError("");
+    setPhaseReplaced(true);
+    onPhaseReplaced(currentPhaseId);
+  }
+
   function close() {
     recorder.discard();
+    frozenRef.current = false;
     setDraft(EMPTY_FOLLOW_UP_DRAFT);
     setError("");
     setPhaseClosed(false);
+    setPhaseReplaced(false);
     onClose();
   }
 
@@ -2048,7 +2285,10 @@ function AddFollowUpNoteModal({ open, apiUrl, dictation, dictationUrl, closed, o
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ answers: draft }),
     }).catch(() => null);
-    const result = await response?.json().catch(() => ({})) as { error?: string } | undefined;
+    const result = await response?.json().catch(() => ({})) as {
+      error?: string;
+      currentPhaseId?: number | null;
+    } | undefined;
     setSaving(false);
     // No response (or a 5xx) means the note may have committed; show the
     // refreshed list instead of inviting a blind retry that would duplicate it.
@@ -2059,6 +2299,10 @@ function AddFollowUpNoteModal({ open, apiUrl, dictation, dictationUrl, closed, o
     }
     if (result?.error === HOLISTIC_PHASE_CLOSED_ERROR) {
       closeForPhase();
+      return;
+    }
+    if (response.status === 422 && result?.error === HOLISTIC_PHASE_REPLACED_ERROR) {
+      replaceForPhase(positivePhaseId(result.currentPhaseId));
       return;
     }
     if (!response.ok) {
@@ -2080,7 +2324,7 @@ function AddFollowUpNoteModal({ open, apiUrl, dictation, dictationUrl, closed, o
           <label htmlFor={`${fieldId}-${key}`} className="text-sm font-semibold text-text-primary">{text}</label>
           {/* readOnly, not disabled, so text stays selectable while a save is in flight. */}
           <textarea id={`${fieldId}-${key}`} rows={3}
-            value={draft[key]} readOnly={saving || phaseClosed} aria-invalid={tooLong || undefined}
+            value={draft[key]} readOnly={saving || phaseClosed || frozenReplaced} aria-invalid={tooLong || undefined}
             aria-describedby={describedBy(tooLong && `${fieldId}-${key}-error`,
               showsAnswerCounter(draft[key]) && counterId)}
             onChange={(event) => setDraft((current) => ({ ...current, [key]: event.target.value }))}
@@ -2097,11 +2341,13 @@ function AddFollowUpNoteModal({ open, apiUrl, dictation, dictationUrl, closed, o
         </div>;
       })}
     </div>
-    {error && <p role="alert" className="mt-4 text-sm text-danger">{error}</p>}
+    {frozenReplaced
+      ? <div className="mt-4"><ReplacedWhileWritingAlert href={replacedHref} /></div>
+      : error && <p role="alert" className="mt-4 text-sm text-danger">{error}</p>}
     <div className="mt-5 flex items-center justify-end gap-2">
       <DictationSaveHint id={saveHintId} />
       <Button type="button" variant="secondary" onClick={requestClose}>Cancel</Button>
-      <Button type="button" disabled={!hasAnswer || hasTooLongAnswer || saving || phaseClosed || dictating}
+      <Button type="button" disabled={!hasAnswer || hasTooLongAnswer || saving || phaseClosed || frozenReplaced || dictating}
         aria-describedby={saveHintId} onClick={() => void save()}>
         Save
       </Button>
@@ -2145,10 +2391,11 @@ function FollowUpNoteCard({ note }: { note: OpenSelectedPhase["followUpNotes"][n
   </article>;
 }
 
-function AdminSubmittedNotes({ notes, questions, closed }: {
+function AdminSubmittedNotes({ notes, questions, closed, archived = false }: {
   notes: NonNullable<OpenSelectedPhase["notes"]>;
   questions: OpenSelectedPhase["questions"];
   closed: boolean;
+  archived?: boolean;
 }) {
   const questionText = new Map(questions.map((question) => [question.questionId, question.text]));
   const submittedAt = notes.firstSubmittedAt ?? notes.lastEditedAt;
@@ -2168,13 +2415,17 @@ function AdminSubmittedNotes({ notes, questions, closed }: {
       </div>)}
       <SubmittedChallengeCategories codes={notes.challengeCategories ?? []} headingLevel={4} />
     </div>
-    {closed
-      ? <AdminInfoAlert icon={Lock} title="Closed Phase">
-          Notes in a Closed Phase cannot be changed, by the Mentor or anyone else.
+    {archived
+      ? <AdminInfoAlert icon={Archive} title="Archived Phase">
+          Notes in an Archived Phase cannot be changed, by the Mentor or anyone else.
         </AdminInfoAlert>
-      : <AdminInfoAlert icon={Lock} title="Read-only for Admins">
-          Only the author while currently assigned can edit submitted Notes.
-        </AdminInfoAlert>}
+      : closed
+        ? <AdminInfoAlert icon={Lock} title="Closed Phase">
+            Notes in a Closed Phase cannot be changed, by the Mentor or anyone else.
+          </AdminInfoAlert>
+        : <AdminInfoAlert icon={Lock} title="Read-only for Admins">
+            Only the author while currently assigned can edit submitted Notes.
+          </AdminInfoAlert>}
   </>;
 }
 
@@ -2244,8 +2495,11 @@ function StudentContextBody({ context }: { context: OpenSelectedPhase["context"]
   </div>;
 }
 
-function PostSessionNotes({ phase, studentId, readOnly, schoolCode, academicYear, programId, dictation,
-  onSubmitted, onClosedWhileWriting }: {
+function PostSessionNotes({
+  phase, studentId, readOnly, schoolCode, academicYear, programId, dictation,
+  phaseReplaced, replacedHref, showReplacedAlert,
+  onSubmitted, onClosedWhileWriting, onReplacedWhileWriting,
+}: {
   phase: OpenSelectedPhase;
   studentId: number;
   readOnly: boolean;
@@ -2253,8 +2507,12 @@ function PostSessionNotes({ phase, studentId, readOnly, schoolCode, academicYear
   academicYear: string;
   programId: number;
   dictation: SharedDictationAvailability;
+  phaseReplaced: boolean;
+  replacedHref: string | null;
+  showReplacedAlert: boolean;
   onSubmitted: () => void;
   onClosedWhileWriting: () => void;
+  onReplacedWhileWriting: (currentPhaseId: number | null) => void;
 }) {
   const [visibleNotesOverride, setVisibleNotes] = useState<OpenSelectedPhase["notes"] | undefined>();
   const visibleNotes = visibleNotesOverride === undefined ? phase.notes : visibleNotesOverride;
@@ -2283,8 +2541,10 @@ function PostSessionNotes({ phase, studentId, readOnly, schoolCode, academicYear
         mappingId={phase.mappingId!} notesRevision={phase.notesRevision} schoolCode={schoolCode}
         academicYear={academicYear} programId={programId}
         editable={!readOnly && phase.canEditNotes} phaseClosed={phase.closed}
+        phaseReplaced={phaseReplaced} replacedHref={replacedHref} showReplacedAlert={showReplacedAlert}
         questions={phase.questions} notes={phase.notes} timestampNotes={visibleNotes}
-        onNotesSaved={refreshNotesMetadata} onClosedWhileWriting={onClosedWhileWriting} dictation={dictation} />
+        onNotesSaved={refreshNotesMetadata} onClosedWhileWriting={onClosedWhileWriting}
+        onReplacedWhileWriting={onReplacedWhileWriting} dictation={dictation} />
     </Card>
   </section>;
 }

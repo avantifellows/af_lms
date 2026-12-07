@@ -10,11 +10,15 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush, refresh: mockRefresh }),
 }));
 
-import { HOLISTIC_PHASE_CLOSED_ERROR } from "@/lib/holistic-phase-messages";
+import {
+  HOLISTIC_PHASE_CLOSED_ERROR,
+  HOLISTIC_PHASE_REPLACED_ERROR,
+} from "@/lib/holistic-phase-messages";
 import type { HolisticStudentPhaseDetail } from "@/lib/holistic-student-phase";
 import StudentPhaseWorkspace from "./StudentPhaseWorkspace";
 
-type OpenPhase = Extract<HolisticStudentPhaseDetail["selectedPhase"], { guidanceMarkdown: string }>;
+type OpenPhase = Extract<HolisticStudentPhaseDetail["selectedPhase"], { guidanceMarkdown: string; archived?: false }>;
+type ArchivedPhase = Extract<HolisticStudentPhaseDetail["selectedPhase"], { guidanceMarkdown: string; archived: true }>;
 
 function stubBrowserNavigation() {
   const navigation = new EventTarget() as EventTarget & {
@@ -1431,7 +1435,8 @@ describe("StudentPhaseWorkspace", () => {
     // The Mentor is on Phase 1, which closed when Phase 2 opened for the Grade.
     function closedTeacherDetail(notes: OpenPhase["notes"], progress: "completed" | "pending" | "skipped") {
       const detail = teacherDetail(notes);
-      const closedPhase = { ...detail.phases[0], active: false, closed: true, progress, draftSaved: notes?.state === "draft" };
+      const firstPhase = detail.phases[0] as Extract<HolisticStudentPhaseDetail["phases"][number], { locked: false; archived?: false }>;
+      const closedPhase = { ...firstPhase, active: false, closed: true, progress, draftSaved: notes?.state === "draft" };
       detail.phases = [
         closedPhase,
         { phaseId: 74, number: 2, title: "Follow up", locked: false, active: true, closed: false, progress: "pending", draftSaved: false, grade: 11, academicYear: "2026-2027" },
@@ -2047,6 +2052,366 @@ describe("StudentPhaseWorkspace", () => {
 
       expect(within(followUpSection()).queryByRole("button", { name: "Add notes" })).not.toBeInTheDocument();
       expect(followUpSection().querySelectorAll("article")).toHaveLength(2);
+    });
+  });
+
+  describe("Replaced Phases (#614)", () => {
+    const REPLACED_ALERT =
+      "This Phase was replaced while you were writing. Nothing more can be saved here. Copy anything you need, then open the current Phase.";
+    const categories = ["academic.exam_related" as const, "non_academic.time_management" as const];
+    const submittedNotes = {
+      state: "submitted" as const,
+      revision: 2,
+      authorName: "Nila Sen",
+      firstSubmittedAt: "2026-07-05T00:00:00Z",
+      lastEditedAt: "2026-07-06T00:00:00Z",
+      answers: [{ questionId: 91, question: "What helped?", answer: "A weekly plan" }],
+      challengeCategories: categories,
+    };
+
+    const replacedRefusal = (currentPhaseId: number | null = 88) => new Response(
+      JSON.stringify({ error: HOLISTIC_PHASE_REPLACED_ERROR, currentPhaseId }),
+      { status: 422 }
+    );
+
+    const followUpSection = () => screen.getByRole("region", { name: "Follow-up Notes" });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it("freezes Post-Session Notes on draft autosave without refreshing and links to currentPhaseId", async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => replacedRefusal(88));
+      vi.stubGlobal("fetch", fetchMock);
+      render(<StudentPhaseWorkspace schoolCode="SCH001" academicYear="2026-2027" programId={2}
+        backHref="/school/SCH001?tab=holistic_mentorship" detail={teacherDetail()} />);
+      vi.useFakeTimers();
+
+      fireEvent.change(screen.getByRole("textbox", { name: "What helped?" }), {
+        target: { value: "Typed before replace" },
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(750));
+
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent(REPLACED_ALERT);
+      expect(within(alert).getByRole("link", { name: "open the current Phase" })).toHaveAttribute(
+        "href",
+        "/holistic-mentorship/students/41/phases/88?school_code=SCH001&academic_year=2026-2027&program_id=2"
+      );
+      expect(mockRefresh).not.toHaveBeenCalled();
+      expect(screen.getByText("Typed before replace")).toBeInTheDocument();
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Submit Notes/ })).not.toBeInTheDocument();
+      expect(within(followUpSection()).getByRole("button", { name: "Add notes" })).toBeDisabled();
+      expect(within(followUpSection()).getByRole("button", { name: "Add notes" }))
+        .toHaveAccessibleDescription("This Phase was replaced");
+
+      await act(async () => vi.advanceTimersByTimeAsync(5_000));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const leaving = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(leaving);
+      expect(leaving.defaultPrevented).toBe(false);
+    });
+
+    it("links to backHref when currentPhaseId is null on a replaced refusal", async () => {
+      vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => replacedRefusal(null)));
+      render(<StudentPhaseWorkspace schoolCode="SCH001" academicYear="2026-2027"
+        backHref="/school/SCH001?tab=holistic_mentorship" detail={teacherDetail()} />);
+      vi.useFakeTimers();
+
+      fireEvent.change(screen.getByRole("textbox", { name: "What helped?" }), {
+        target: { value: "Typed when no Active Phase exists" },
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(750));
+
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent(REPLACED_ALERT);
+      expect(within(alert).getByRole("link", { name: "open the current Phase" })).toHaveAttribute(
+        "href",
+        "/school/SCH001?tab=holistic_mentorship"
+      );
+      expect(mockRefresh).not.toHaveBeenCalled();
+    });
+
+    it("freezes Submit on replaced refusal without marking Completed or refreshing", async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => replacedRefusal(88));
+      vi.stubGlobal("fetch", fetchMock);
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+      render(<StudentPhaseWorkspace schoolCode="SCH001" academicYear="2026-2027"
+        backHref="/school/SCH001?tab=holistic_mentorship" detail={teacherDetail({
+          ...submittedNotes, state: "draft", firstSubmittedAt: null,
+        })} />);
+
+      fireEvent.click(screen.getByRole("button", { name: /Submit Notes/ }));
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(REPLACED_ALERT);
+      expect(within(alert).getByRole("link", { name: "open the current Phase" })).toHaveAttribute(
+        "href",
+        "/holistic-mentorship/students/41/phases/88?school_code=SCH001&academic_year=2026-2027&program_id=1"
+      );
+      expect(mockRefresh).not.toHaveBeenCalled();
+      expect(screen.getByText("A weekly plan")).toBeInTheDocument();
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Submit Notes/ })).not.toBeInTheDocument();
+      const notesPanel = screen.getByRole("region", { name: "Post-Session Notes" });
+      expect(within(notesPanel).queryByText("Completed")).not.toBeInTheDocument();
+      expect(within(followUpSection()).getByRole("button", { name: "Add notes" })).toBeDisabled();
+    });
+
+    it("freezes Edit-notes Save Changes on replaced refusal, hides Completed/Submitted, and disables Follow-up Add notes", async () => {
+      vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => replacedRefusal(90)));
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+      const detail = completedTeacherDetail();
+      Object.assign((detail.selectedPhase as OpenPhase).notes!, { challengeCategories: categories });
+      render(<StudentPhaseWorkspace schoolCode="SCH001" academicYear="2026-2027"
+        backHref="/school/SCH001?tab=holistic_mentorship" detail={detail} />);
+      expect(within(followUpSection()).getByRole("button", { name: "Add notes" })).toBeEnabled();
+
+      fireEvent.click(screen.getByRole("button", { name: /Edit Notes/ }));
+      fireEvent.change(screen.getByRole("textbox", { name: "What helped?" }), {
+        target: { value: "Edited after replacement" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /Save Changes/ }));
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(REPLACED_ALERT);
+      expect(within(alert).getByRole("link", { name: "open the current Phase" })).toHaveAttribute(
+        "href",
+        "/holistic-mentorship/students/41/phases/90?school_code=SCH001&academic_year=2026-2027&program_id=1"
+      );
+      expect(mockRefresh).not.toHaveBeenCalled();
+      expect(screen.getByText("Edited after replacement")).toBeInTheDocument();
+      const notesPanel = screen.getByRole("region", { name: "Post-Session Notes" });
+      expect(within(notesPanel).queryByText("Completed")).not.toBeInTheDocument();
+      expect(screen.queryByText(/Submitted by/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Edit Notes/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      const addNotes = within(followUpSection()).getByRole("button", { name: "Add notes" });
+      expect(addNotes).toBeDisabled();
+      expect(addNotes).toHaveAccessibleDescription("This Phase was replaced");
+    });
+
+    it("freezes the Follow-up modal and Post-Session Edit Notes on Follow-up save replaced refusal without refreshing", async () => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(replacedRefusal(88)));
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+      render(<StudentPhaseWorkspace schoolCode="SCH001" academicYear="2026-2027" programId={2}
+        backHref="/school/SCH001?tab=holistic_mentorship" detail={completedTeacherDetail(followUpNotes)} />);
+      expect(screen.getByRole("button", { name: /Edit Notes/ })).toBeInTheDocument();
+
+      fireEvent.click(within(followUpSection()).getByRole("button", { name: "Add notes" }));
+      const dialog = screen.getByRole("dialog", { name: "Add follow-up notes" });
+      const solutions = within(dialog).getByRole("textbox", { name: "What solutions did you suggest?" });
+      fireEvent.change(solutions, { target: { value: "Follow-up typed before replace" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+      const alert = await within(dialog).findByRole("alert");
+      expect(alert).toHaveTextContent(REPLACED_ALERT);
+      expect(within(alert).getByRole("link", { name: "open the current Phase" })).toHaveAttribute(
+        "href",
+        "/holistic-mentorship/students/41/phases/88?school_code=SCH001&academic_year=2026-2027&program_id=2"
+      );
+      expect(mockRefresh).not.toHaveBeenCalled();
+      expect(solutions).toHaveValue("Follow-up typed before replace");
+      expect(solutions).toHaveAttribute("readonly");
+      expect(within(dialog).getByRole("button", { name: "Save" })).toBeDisabled();
+      // Both sections on the page are frozen: Edit Notes is gone and Add notes is disabled.
+      expect(screen.queryByRole("button", { name: /Edit Notes/ })).not.toBeInTheDocument();
+      const addNotes = within(followUpSection()).getByRole("button", { name: "Add notes" });
+      expect(addNotes).toBeDisabled();
+      expect(addNotes).toHaveAccessibleDescription("This Phase was replaced");
+
+      // Closing the modal keeps Add notes disabled and surfaces the link on the page.
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(within(followUpSection()).getByRole("button", { name: "Add notes" })).toBeDisabled();
+      expect(screen.queryByRole("button", { name: /Edit Notes/ })).not.toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "open the current Phase" })).toHaveAttribute(
+        "href",
+        "/holistic-mentorship/students/41/phases/88?school_code=SCH001&academic_year=2026-2027&program_id=2"
+      );
+    });
+
+    it("falls back to backHref in the Follow-up modal when currentPhaseId is null", async () => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(replacedRefusal(null)));
+      render(<StudentPhaseWorkspace schoolCode="SCH001" academicYear="2026-2027"
+        backHref="/school/SCH001?tab=holistic_mentorship" detail={completedTeacherDetail()} />);
+
+      fireEvent.click(within(followUpSection()).getByRole("button", { name: "Add notes" }));
+      const dialog = screen.getByRole("dialog", { name: "Add follow-up notes" });
+      fireEvent.change(within(dialog).getByRole("textbox", { name: "What solutions did you suggest?" }), {
+        target: { value: "Follow-up when no Active Phase exists" },
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+      const alert = await within(dialog).findByRole("alert");
+      expect(within(alert).getByRole("link", { name: "open the current Phase" })).toHaveAttribute(
+        "href",
+        "/school/SCH001?tab=holistic_mentorship"
+      );
+      expect(mockRefresh).not.toHaveBeenCalled();
+    });
+
+    describe("Archived Phases for non-Teacher viewers", () => {
+      function archivedAdminDetail(overrides: Partial<ArchivedPhase> = {}): HolisticStudentPhaseDetail {
+        const archivedTab = {
+          phaseId: 70, number: 5, title: "Strategic Preparation", locked: false as const,
+          archived: true as const, active: false as const, closed: false as const,
+          progress: "completed" as const, draftSaved: false, grade: 12 as const, academicYear: "2026-2027",
+        };
+        const liveTab = {
+          phaseId: 80, number: 5, title: "Mental Wellbeing", locked: false as const,
+          archived: false as const, active: true, closed: false,
+          progress: "pending" as const, draftSaved: false, grade: 12 as const, academicYear: "2026-2027",
+        };
+        return {
+          student: { id: 41, name: "Meera Singh", externalStudentId: "S41", grade: 12 },
+          phases: [archivedTab, liveTab],
+          selectedPhase: {
+            ...archivedTab,
+            revision: 3,
+            mappingId: 300,
+            notesRevision: 2,
+            canEditNotes: false,
+            guidanceMarkdown: "## Archived guide\nCheck in gently.",
+            context: {
+              label: "From Phase 4 - Study Rhythm",
+              items: [{ label: "What helped?", content: "Daily review" }],
+              lastUpdatedAt: "2026-07-01T00:00:00Z",
+            },
+            questions: [{ questionId: 91, text: "How is exam prep going?", position: 1 }],
+            notes: {
+              state: "submitted",
+              revision: 2,
+              authorName: "Divya Menon",
+              firstSubmittedAt: "2026-07-14T09:48:00Z",
+              lastEditedAt: "2026-07-14T09:48:00Z",
+              answers: [{ questionId: 91, question: "How is exam prep going?", answer: "Steady progress" }],
+              challengeCategories: categories,
+            },
+            followUpNotes,
+            ...overrides,
+          },
+          readOnly: true,
+        };
+      }
+
+      it("renders the Archived tab and read-only panel with Archived wording and no edit controls", () => {
+        render(<StudentPhaseWorkspace schoolCode="SCH001" academicYear="2026-2027"
+          detail={archivedAdminDetail()} />);
+
+        const tabs = screen.getAllByRole("tab");
+        expect(tabs.map((tab) => tab.textContent)).toEqual(["Phase 5 (archived)Completed", "Phase 5Open"]);
+        expect(screen.getByRole("tab", { name: "Phase 5 (archived) - Strategic Preparation - Completed" }))
+          .toHaveAttribute("aria-selected", "true");
+        expect(screen.getByRole("heading", { name: "Phase 5 (archived) - Strategic Preparation" }))
+          .toBeInTheDocument();
+        expect(screen.getByText("Archived Phase - Completed")).toBeInTheDocument();
+        expect(screen.getByRole("note")).toHaveTextContent(
+          "This Phase is archived. It was replaced by a newer Phase, and Mentors no longer see it."
+        );
+        expect(screen.getByText("Check in gently.")).toBeInTheDocument();
+        expect(screen.getByText("How is exam prep going?")).toBeInTheDocument();
+        expect(screen.getByText("Steady progress")).toBeInTheDocument();
+        expect(screen.getByText("Archived Phase")).toBeInTheDocument();
+        expect(screen.getByText("Notes in an Archived Phase cannot be changed, by the Mentor or anyone else."))
+          .toBeInTheDocument();
+        expect(screen.queryByText(/Closed Phase/)).not.toBeInTheDocument();
+        expect(within(followUpSection()).getAllByRole("article")).toHaveLength(2);
+        expect(within(followUpSection()).queryByRole("button", { name: "Add notes" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: /Edit Notes/ })).not.toBeInTheDocument();
+        expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      });
+
+      it("shows Archived stage and Archived without Notes with read-only Questions when unsubmitted", () => {
+        const detail = archivedAdminDetail({ progress: "pending", notes: null, followUpNotes: [] });
+        Object.assign(detail.phases[0], { progress: "pending" });
+        render(<StudentPhaseWorkspace schoolCode="SCH001" academicYear="2026-2027" detail={detail} />);
+
+        expect(screen.getByRole("tab", { name: "Phase 5 (archived) - Strategic Preparation - Archived" }))
+          .toHaveTextContent("Phase 5 (archived)Archived");
+        expect(screen.getByText("Archived Phase - Pending")).toBeInTheDocument();
+        expect(screen.getByText("Archived without Notes")).toBeInTheDocument();
+        expect(screen.getByText(
+          "This Phase was archived before the Mentor submitted Notes. Notes can no longer be added to it."
+        )).toBeInTheDocument();
+        expect(screen.getByText("How is exam prep going?")).toBeInTheDocument();
+        expect(screen.queryByText(/Closed without Notes/)).not.toBeInTheDocument();
+        expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      });
+
+      it("hides the Regenerate control on an Archived entry-Grade first Phase with Student Profile context", () => {
+        render(<StudentPhaseWorkspace schoolCode="SCH001" academicYear="2026-2027"
+          canRegenerateProfile={true}
+          detail={archivedAdminDetail({
+            context: {
+              label: "Student Profile",
+              items: [{ label: "Journey", content: "Thoughtful learner" }],
+              canRegenerateProfile: false,
+            },
+          })} />);
+
+        expect(screen.getByText("Archived Phase - Student Profile context")).toBeInTheDocument();
+        expect(screen.getByText("Thoughtful learner")).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Request Profile regeneration" })).not.toBeInTheDocument();
+      });
+
+      it("renders duplicate-title Archived and replacement tabs without React key collisions", () => {
+        const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+        const detail = archivedAdminDetail();
+        // Replacement kept the exact same Phase number and title.
+        detail.phases = [
+          {
+            phaseId: 70, number: 5, title: "Strategic Preparation", locked: false,
+            archived: true, active: false, closed: false,
+            progress: "completed", draftSaved: false, grade: 12, academicYear: "2026-2027",
+          },
+          {
+            phaseId: 80, number: 5, title: "Strategic Preparation", locked: false,
+            archived: false, active: true, closed: false,
+            progress: "pending", draftSaved: false, grade: 12, academicYear: "2026-2027",
+          },
+        ];
+
+        render(<StudentPhaseWorkspace schoolCode="SCH001" academicYear="2026-2027" detail={detail} />);
+
+        const tabs = screen.getAllByRole("tab");
+        expect(tabs).toHaveLength(2);
+        expect(tabs[0]).toHaveAttribute("id", "holistic-phase-tab-41-70");
+        expect(tabs[1]).toHaveAttribute("id", "holistic-phase-tab-41-80");
+        expect(tabs[0]).toHaveAttribute(
+          "href",
+          "/holistic-mentorship/students/41/phases/70?school_code=SCH001&academic_year=2026-2027&program_id=1"
+        );
+        expect(tabs[1]).toHaveAttribute(
+          "href",
+          "/holistic-mentorship/students/41/phases/80?school_code=SCH001&academic_year=2026-2027&program_id=1"
+        );
+        const keyWarnings = errorSpy.mock.calls.filter((args) =>
+          args.some((arg) => typeof arg === "string" && arg.includes("same key"))
+        );
+        expect(keyWarnings).toEqual([]);
+      });
+
+      it("never renders an Archived tab or panel for a Teacher even if present in data", () => {
+        const detail = teacherDetail();
+        detail.phases = [
+          {
+            phaseId: 70, number: 1, title: "Old Belonging", locked: false,
+            archived: true, active: false, closed: false,
+            progress: "completed", draftSaved: false, grade: 11, academicYear: "2026-2027",
+          },
+          ...detail.phases,
+        ];
+        render(<StudentPhaseWorkspace schoolCode="SCH001" academicYear="2026-2027"
+          viewerRole="teacher" detail={detail} />);
+
+        expect(screen.getAllByRole("tab")).toHaveLength(1);
+        expect(screen.queryByRole("tab", { name: /archived/i })).not.toBeInTheDocument();
+        expect(screen.getByRole("tab", { name: "Phase 1 - Belonging - Open" })).toBeInTheDocument();
+      });
     });
   });
 });
