@@ -204,7 +204,7 @@ async function getSchools(
 }
 
 // The Visits a user sees on the dashboard: their own, plus every Visit at the
-// Schools of their visit-manager Centre seats (PM/SPM/PH, #291). Recent Visits
+// Schools of their visit-manager Centre seats (APM/PM/SPM/PH, #291). Recent Visits
 // and Total Visits share this predicate so the list can never disagree with the
 // total. Ownership is the trimmed, case-folded email (visits-policy's rule).
 function visibleVisitPredicate(email: string, permission: DashboardPermission) {

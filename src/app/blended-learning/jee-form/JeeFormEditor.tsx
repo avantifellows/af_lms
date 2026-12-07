@@ -9,6 +9,7 @@ import {
   JEE_APPLICATION_NUMBER_MAX_LENGTH,
   JEE_FORM_DETAILS_MAX_LENGTH,
   JEE_FORM_EXAM,
+  JEE_FORM_OFFERED_SESSIONS,
   JEE_FORM_REASONS,
   JEE_FORM_SESSIONS,
   JEE_FORM_STATUS_LABEL,
@@ -25,14 +26,14 @@ import { FieldError, GrowingTextarea, LABEL_CLASSES, Optional, SegmentedChoice }
 import { JeePasswordField } from "./JeePassword";
 
 // The JEE form's Filled / Not filled form, opened in a JEE Form tab row.
-// Filled takes the application number, the session(s) applied for (Session
-// 1, Session 2 or both, as on the Exams tab; pre-filled from the exam
-// record), the exam-portal password (required until one is saved, then
-// optional to replace) and, optionally, the
-// confirmation page PDF, and ticks the "JEE Form Filling (Reminder)" Action
-// Item; Not filled takes one or more reasons (details required for Other) and
-// flags the program team. The password is write-only: it is posted, never
-// prefilled, and dropped with the draft.
+// Filled takes the application number, the session(s) applied for (currently
+// only `JEE_FORM_OFFERED_SESSIONS` are shown as checkboxes while any other
+// saved session in `JEE_FORM_SESSIONS` is kept in the draft and sent again on
+// save; pre-filled from the exam record) and, optionally, the exam-portal
+// password and the confirmation page PDF, and ticks the "JEE Form Filling
+// (Reminder)" Action Item; Not filled takes one or more reasons (details
+// required for Other) and flags the program team. The password is write-only:
+// it is posted, never prefilled, and dropped with the draft.
 
 const STATUS_OPTIONS = (Object.keys(JEE_FORM_STATUS_LABEL) as JeeFormStatus[]).map((value) => ({
   value,
@@ -90,6 +91,8 @@ type FieldsProps = {
 };
 
 // "Sessions applied", worded and laid out as on the Exams tab; at least one.
+// Renders only `JEE_FORM_OFFERED_SESSIONS`; any other saved session in
+// `JEE_FORM_SESSIONS` stays in `draft.sessions` so it is preserved on save.
 function SessionChoices({ draft, change, fieldErrors }: FieldsProps) {
   function toggle(session: number) {
     const sessions = draft.sessions.includes(session)
@@ -101,7 +104,7 @@ function SessionChoices({ draft, change, fieldErrors }: FieldsProps) {
     <fieldset className="min-w-0" aria-invalid={Boolean(fieldErrors.sessions)}>
       <legend className={LABEL_CLASSES}>Sessions applied</legend>
       <div className="flex flex-wrap gap-x-6">
-        {JEE_FORM_SESSIONS.map((session) => (
+        {JEE_FORM_OFFERED_SESSIONS.map((session) => (
           <label key={session} className="flex min-h-11 cursor-pointer items-center gap-3 text-sm text-text-primary">
             <input
               type="checkbox"
@@ -248,8 +251,8 @@ function NotFilledFields({ draft, change, fieldErrors }: FieldsProps) {
   );
 }
 
-function clientErrors(draft: Draft, passwordSaved: boolean): JeeFormFieldErrors | null {
-  const validated = validateJeeForm(draft, { requirePassword: !passwordSaved });
+function clientErrors(draft: Draft): JeeFormFieldErrors | null {
+  const validated = validateJeeForm(draft);
   const errors: JeeFormFieldErrors = validated.ok ? {} : { ...validated.fieldErrors };
   if (draft.status === "filled" && draft.confirmation) {
     const error = confirmationError(draft.confirmation);
@@ -349,7 +352,7 @@ export function JeeFormEditor({
 
   async function save(event: FormEvent) {
     event.preventDefault();
-    const errors = clientErrors(draft, passwordSaved);
+    const errors = clientErrors(draft);
     if (errors) {
       setFieldErrors(errors);
       return;

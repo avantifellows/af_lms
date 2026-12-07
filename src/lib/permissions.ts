@@ -196,7 +196,7 @@ export interface ResolvedScope {
   // their seat implies even when program_ids is empty. "all" for level-3 admins.
   programs: Set<number> | "all";
   // Schools of the active centres where the person holds a visit-manager seat
-  // (VISIT_MANAGER_SEAT_ROLES: PM, SPM, PH). They read every Visit at these
+  // (VISIT_MANAGER_SEAT_ROLES: APM, PM, SPM, PH). They read every Visit at these
   // Schools, whoever made it (#291). Absent means none; level-3 admins already
   // read every Visit through their role.
   visitManagedSchools?: Set<string>;

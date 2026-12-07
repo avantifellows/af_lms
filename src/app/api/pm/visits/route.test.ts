@@ -152,7 +152,7 @@ describe("GET /api/pm/visits", () => {
     expect(queryText).not.toContain("COALESCE(s.region, '') = ANY(");
   });
 
-  // #291: a PM/SPM/PH Centre seat makes every Visit at that Centre's School
+  // #291: an APM/PM/SPM/PH Centre seat makes every Visit at that Centre's School
   // readable, whoever made it.
   it("adds every Visit at a PM's visit-manager Centre Schools", async () => {
     mockSession.mockResolvedValue(PM_SESSION);
