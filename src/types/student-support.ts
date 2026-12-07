@@ -106,7 +106,8 @@ export interface TestResult {
 
 export interface ScoreJourneyData {
   /** Levelled major tests in date order, after the test-grade filter: only
-   *  the sessions `listedSessions` keeps (this year, ≥ 20% of the cohort). */
+   *  the sessions `listedSessions` keeps (this year, ≥ 20% of the cohort) that
+   *  some student sat in their own exam stream. */
   tests: JourneyTest[];
   students: ScoreJourneyRow[];
 }

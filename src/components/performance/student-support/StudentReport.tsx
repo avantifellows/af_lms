@@ -87,7 +87,7 @@ function FocusCards({ subject }: { subject: SubjectChapters }) {
 
 // The look the competency map and the test scores share: a bordered frame,
 // a grey header row, and a stats + control bar above.
-const TABLE_FRAME = "overflow-x-auto rounded-lg border border-border";
+const TABLE_FRAME = "overflow-x-auto rounded-lg border border-border bg-bg-card";
 const TABLE_HEAD = "bg-bg-card-alt text-left text-[11px] font-bold uppercase tracking-wide text-text-muted";
 const TOOLBAR = "flex flex-wrap items-end justify-between gap-3";
 
@@ -133,7 +133,7 @@ function ChapterTopics({ c, pass }: { c: ChapterRow; pass: number }) {
 function ChapterLine({ c, pass }: { c: ChapterRow; pass: number }) {
   return (
     <details className="group border-t border-border">
-      <summary className={`${MAP_ROW} cursor-pointer list-none py-2 text-sm hover:bg-bg-card-alt`}>
+      <summary className={`${MAP_ROW} cursor-pointer list-none py-2 text-sm hover:bg-bg-card-alt/50`}>
         <span className="flex min-w-[12rem] flex-1 items-baseline gap-2">
           <span className="inline-block w-3 text-xs text-text-muted transition-transform group-open:rotate-90">▸</span>
           <span className="font-medium">{c.name}</span>
@@ -144,6 +144,7 @@ function ChapterLine({ c, pass }: { c: ChapterRow; pass: number }) {
         <span className="text-xs tabular-nums text-text-muted">
           {c.n}
           <span className="md:hidden"> questions</span>
+          <span className="sr-only max-md:hidden"> questions</span>
         </span>
         <span><FlagChip flag={c.flag} /></span>
       </summary>
