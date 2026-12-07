@@ -194,6 +194,12 @@ describe("plaintext-free exam record writes", () => {
       application_password_ciphertext: "Q0lQSEVS",
     });
     await patchExamRecordWithoutPlaintext(77, { application_password: null, application_password_ciphertext: "Q0lQSEVS" });
+    await patchExamRecordWithoutPlaintext(55, {
+      application_number: "2703",
+      exam_year: 2027,
+      application_password: null,
+      application_password_ciphertext: null,
+    });
 
     expect(mockFetch.mock.calls.map(([, init]) => init.body)).toEqual([
       JSON.stringify({
@@ -205,6 +211,12 @@ describe("plaintext-free exam record writes", () => {
         application_password_ciphertext: "Q0lQSEVS",
       }),
       JSON.stringify({ application_password: null, application_password_ciphertext: "Q0lQSEVS" }),
+      JSON.stringify({
+        application_number: "2703",
+        exam_year: 2027,
+        application_password: null,
+        application_password_ciphertext: null,
+      }),
     ]);
   });
 
