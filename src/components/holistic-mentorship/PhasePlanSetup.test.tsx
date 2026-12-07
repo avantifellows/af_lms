@@ -3,7 +3,17 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import PhasePlanSetup from "./PhasePlanSetup";
-import { HOLISTIC_CLOSING_PHASE_CHANGED_ERROR } from "@/lib/holistic-phase-messages";
+import {
+  HOLISTIC_CLOSING_PHASE_CHANGED_ERROR,
+  HOLISTIC_REPLACE_CONFIRMATION_STALE_ERROR,
+  HOLISTIC_UNDONE_DRAFT_GRADE_ERROR,
+  HOLISTIC_UNDONE_DRAFT_LOCK_ERROR,
+  HOLISTIC_UNDONE_DRAFT_UNDO_ERROR,
+  HOLISTIC_WAITING_DRAFT_GRADE_ERROR,
+  HOLISTIC_WAITING_DRAFT_LOCK_ERROR,
+  HOLISTIC_WAITING_DRAFT_UNDO_ERROR,
+  holisticReplaceTargetNotActiveError,
+} from "@/lib/holistic-phase-messages";
 
 describe("PhasePlanSetup", () => {
   beforeEach(() => {
@@ -894,6 +904,568 @@ describe("PhasePlanSetup", () => {
 
       expect(await screen.findByRole("alert")).toHaveTextContent("Grade 11 already has 3 Phases");
       expect(screen.getByLabelText("Title")).toHaveValue("Late addition");
+    });
+  });
+
+  // Issue #614: replace a Grade's Active Phase with a new one and archive the old.
+  describe("Phase replacement (#614)", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    type PhaseOverrides = {
+      state?: "locked" | "open" | "replacement_draft" | "archived";
+      replacesPhaseId?: number | null;
+      archivedAt?: string | null;
+      archivedBy?: string | null;
+      active?: boolean;
+      used?: boolean;
+      frozen?: boolean;
+      everOpened?: boolean;
+      guidanceMarkdown?: string;
+      revision?: number;
+      questions?: Array<{ id?: number; text: string }>;
+    };
+
+    const makePhase = (
+      id: number,
+      number: number,
+      grade: 11 | 12,
+      title: string,
+      overrides: PhaseOverrides = {},
+    ) => ({
+      id,
+      number,
+      grade,
+      title,
+      state: "locked" as const,
+      replacesPhaseId: null,
+      archivedAt: null,
+      archivedBy: null,
+      guidanceMarkdown: "Guidance",
+      revision: 1,
+      frozen: false,
+      everOpened: false,
+      used: false,
+      active: false,
+      questions: [{ id: id * 10, text: "Question" }],
+      ...overrides,
+    });
+
+    const planOf = (phases: ReturnType<typeof makePhase>[], editable = true) => ({
+      ok: true,
+      json: async () => ({ plan: { id: 7, academicYear: "2026-2027", editable, phases } }),
+    });
+
+    it("renders draft under its target, Archived under its heading, prefers in-sequence selection, and keeps Archived read-only", async () => {
+      const user = userEvent.setup();
+      // Archived Phase leads the Plan array to prove initial selection prefers in-sequence Phases.
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(planOf([
+        makePhase(10, 4, 12, "Old Phase 4", {
+          state: "archived",
+          archivedAt: "2026-12-07T10:30:00.000Z",
+          archivedBy: "admin@avantifellows.org",
+          everOpened: true,
+        }),
+        makePhase(11, 4, 12, "New Phase 4", {
+          state: "open",
+          replacesPhaseId: 10,
+          active: true,
+          everOpened: true,
+        }),
+        makePhase(12, 4, 12, "Draft for Phase 4", {
+          state: "replacement_draft",
+          replacesPhaseId: 11,
+        }),
+        makePhase(21, 1, 11, "Grade 11 Active", {
+          state: "open",
+          active: true,
+          everOpened: true,
+        }),
+      ])));
+      render(<PhasePlanSetup />);
+
+      // Initial selection prefers Grade 11 in-sequence Phase over leading Archived Phase.
+      expect(await screen.findByRole("heading", { name: "Phase 1 - Grade 11 Active" })).toBeInTheDocument();
+
+      // Grade 12 list has live Phase 4, its Replacement Draft directly under it, and Archived under "Archived".
+      const grade12Region = screen.getByRole("region", { name: "Grade 12 Phases" });
+      expect(within(grade12Region).getByRole("heading", { name: "Archived" })).toBeInTheDocument();
+      const grade12Buttons = within(grade12Region).getAllByRole("button").map((button) => button.textContent);
+      expect(grade12Buttons[0]).toContain("New Phase 4");
+      expect(grade12Buttons[0]).toContain("Active");
+      expect(grade12Buttons[1]).toContain("Draft for Phase 4");
+      expect(grade12Buttons[1]).toContain("Replacement draft, not visible to Mentors");
+      expect(grade12Buttons[2]).toContain("Old Phase 4");
+      expect(grade12Buttons[2]).toContain("Archived");
+      expect(grade12Buttons[2]).toContain("Archived by admin@avantifellows.org");
+
+      // Only 1 in-sequence Phase in each Grade, so Add Phase is enabled despite extra Archived/draft rows.
+      expect(screen.getByRole("button", { name: "Add Phase" })).toBeEnabled();
+
+      // Selecting the Archived Phase (even when unused/unfrozen) is read-only with no actions and never says Closed or Locked.
+      await user.click(within(grade12Region).getByRole("button", { name: /Old Phase 4/ }));
+      expect(screen.getByRole("heading", { name: "Phase 4 (archived) - Old Phase 4" })).toBeInTheDocument();
+      expect(screen.getByText("Grade 12 - Archived")).toBeInTheDocument();
+      expect(screen.getByText("Archived Phase.")).toBeInTheDocument();
+      expect(within(screen.getByRole("article")).getByText(/Archived by admin@avantifellows\.org/)).toBeInTheDocument();
+      expect(screen.getByLabelText("Title")).toBeDisabled();
+      expect(screen.getByLabelText("Guidance Markdown")).toHaveAttribute("readonly");
+      expect(screen.getByLabelText("Question 1")).toBeDisabled();
+      expect(screen.queryByRole("button", { name: "Open Phase" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Return to Locked" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Undo replacement" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Prepare a replacement" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Delete/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Save/ })).not.toBeInTheDocument();
+      expect(screen.queryByText("Closed for Mentors.")).not.toBeInTheDocument();
+    });
+
+    it("prepares a replacement on a used Active Phase and saves via prepare_replacement", async () => {
+      const user = userEvent.setup();
+      const activePhase = makePhase(30, 5, 12, "Strategic Preparation", {
+        state: "open",
+        active: true,
+        used: true,
+        frozen: true,
+        everOpened: true,
+        revision: 3,
+      });
+      const createdDraft = makePhase(31, 5, 12, "Mental Wellbeing", {
+        state: "replacement_draft",
+        replacesPhaseId: 30,
+        guidanceMarkdown: "Wellbeing guidance",
+        questions: [{ id: 310, text: "How are you feeling?" }],
+      });
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(planOf([activePhase]))
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, id: 31, revision: 1 }) })
+        .mockResolvedValueOnce(planOf([activePhase, createdDraft]));
+      vi.stubGlobal("fetch", fetchMock);
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      render(<PhasePlanSetup />);
+
+      await screen.findByRole("heading", { name: "Phase 5 - Strategic Preparation" });
+      await user.click(screen.getByRole("button", { name: "Prepare a replacement" }));
+
+      // Nothing stored yet; editor is in unsaved-replacement mode with Grade locked to Grade 12.
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("heading", { name: "New Replacement Draft for Phase 5" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Grade 11" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Grade 12" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Grade 12" })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByText("Grade is fixed to the Phase being replaced.")).toBeInTheDocument();
+
+      await user.type(screen.getByLabelText("Title"), "Mental Wellbeing");
+      await user.type(screen.getByLabelText("Guidance Markdown"), "Wellbeing guidance");
+      await user.type(screen.getByLabelText("Question 1"), "How are you feeling?");
+      await user.click(screen.getByRole("button", { name: "Save draft" }));
+
+      expect(confirm).not.toHaveBeenCalled();
+      expect(fetchMock.mock.calls[1][1]).toMatchObject({ method: "POST" });
+      expect(JSON.parse(fetchMock.mock.calls[1][1]?.body as string)).toEqual({
+        action: "prepare_replacement",
+        program_id: 1,
+        phase_id: 30,
+        expected_revision: 3,
+        title: "Mental Wellbeing",
+        guidance_markdown: "Wellbeing guidance",
+        questions: [{ text: "How are you feeling?" }],
+      });
+      expect(await screen.findByRole("heading", { name: "Phase 5 - Mental Wellbeing" })).toBeInTheDocument();
+    });
+
+    it("edits a saved undone draft without the previously-opened prompt and disables Delete draft", async () => {
+      const user = userEvent.setup();
+      const target = makePhase(30, 5, 12, "Old Phase 5", {
+        state: "open",
+        active: true,
+        everOpened: true,
+      });
+      const undoneDraft = makePhase(31, 5, 12, "Undone Draft", {
+        state: "replacement_draft",
+        replacesPhaseId: 30,
+        everOpened: true,
+        revision: 4,
+      });
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(planOf([target, undoneDraft]))
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, id: 31, revision: 5 }) })
+        .mockResolvedValueOnce(planOf([target, { ...undoneDraft, title: "Undone Draft!", revision: 5 }]));
+      vi.stubGlobal("fetch", fetchMock);
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      render(<PhasePlanSetup />);
+
+      await user.click(await screen.findByRole("button", { name: /Undone Draft/ }));
+
+      // Undone draft cannot be deleted and says why.
+      const deleteButton = screen.getByRole("button", { name: "Delete draft" });
+      expect(deleteButton).toBeDisabled();
+      expect(deleteButton).toHaveAccessibleDescription(/was live before and cannot be deleted/);
+
+      // Editing disables Replace while dirty, and saving never triggers the previously-opened confirmation.
+      await user.type(screen.getByLabelText("Title"), "!");
+      const replaceButton = screen.getByRole("button", { name: "Replace Phase 5 now" });
+      expect(replaceButton).toBeDisabled();
+      expect(replaceButton).toHaveAccessibleDescription(/Save or discard your changes/);
+
+      await user.click(screen.getByRole("button", { name: "Save draft" }));
+
+      expect(confirm).not.toHaveBeenCalled();
+      expect(JSON.parse(fetchMock.mock.calls[1][1]?.body as string)).toMatchObject({
+        action: "update",
+        phase_id: 31,
+        expected_revision: 4,
+        confirmed: false,
+        grade: 12,
+        title: "Undone Draft!",
+      });
+    });
+
+    it("deletes a never-live Replacement Draft with confirmation naming it and returns selection to sequence", async () => {
+      const user = userEvent.setup();
+      const target = makePhase(30, 5, 12, "Active Phase 5", { state: "open", active: true, everOpened: true });
+      const draft = makePhase(31, 5, 12, "Fresh Draft", { state: "replacement_draft", replacesPhaseId: 30, revision: 2 });
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(planOf([target, draft]))
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, id: 31 }) })
+        .mockResolvedValueOnce(planOf([target]));
+      vi.stubGlobal("fetch", fetchMock);
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      render(<PhasePlanSetup />);
+
+      await user.click(await screen.findByRole("button", { name: /Fresh Draft/ }));
+      await user.click(screen.getByRole("button", { name: "Delete draft" }));
+
+      expect(confirm).toHaveBeenCalledWith("Delete this Replacement Draft for Phase 5?");
+      expect(fetchMock.mock.calls[1][1]).toMatchObject({ method: "DELETE" });
+      expect(JSON.parse(fetchMock.mock.calls[1][1]?.body as string)).toEqual({
+        phase_id: 31,
+        expected_revision: 2,
+        program_id: 1,
+      });
+      expect(await screen.findByRole("heading", { name: "Phase 5 - Active Phase 5" })).toBeInTheDocument();
+    });
+
+    it("fetches impact, confirms with Program and counts, and sends replace request", async () => {
+      const user = userEvent.setup();
+      const target = makePhase(30, 5, 12, "Strategic Preparation", { state: "open", active: true, used: true, everOpened: true });
+      const draft = makePhase(31, 5, 12, "Mental Wellbeing", { state: "replacement_draft", replacesPhaseId: 30, revision: 2 });
+      const afterReplace = [
+        makePhase(30, 5, 12, "Strategic Preparation", {
+          state: "archived", archivedAt: "2026-12-07T11:00:00.000Z", archivedBy: "admin@avantifellows.org", used: true, everOpened: true,
+        }),
+        makePhase(31, 5, 12, "Mental Wellbeing", {
+          state: "open", replacesPhaseId: 30, active: true, everOpened: true, revision: 3,
+        }),
+      ];
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(planOf([target, draft]))
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            impact: {
+              programName: "JNV CoE",
+              archiving: {
+                id: 30,
+                number: 5,
+                title: "Strategic Preparation",
+                submittedNotes: 11,
+                unsubmittedDrafts: 1,
+                followUpNotes: 8,
+              },
+            },
+          }),
+        })
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, id: 31, revision: 3 }) })
+        .mockResolvedValueOnce(planOf(afterReplace));
+      vi.stubGlobal("fetch", fetchMock);
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      render(<PhasePlanSetup />);
+
+      await user.click(await screen.findByRole("button", { name: /Mental Wellbeing/ }));
+      await user.click(screen.getByRole("button", { name: "Replace Phase 5 now" }));
+
+      expect(fetchMock.mock.calls[1][0]).toBe(
+        "/api/holistic-mentorship/phase-plans?program_id=1&replace_impact_phase_id=31"
+      );
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining("JNV CoE"));
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Phase 5 - Strategic Preparation"));
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining("11 Students with submitted Notes"));
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining("1 unsubmitted draft"));
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining("8 Follow-up Notes"));
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Mentors will no longer see any of it"));
+      expect(JSON.parse(fetchMock.mock.calls[2][1]?.body as string)).toEqual({
+        action: "replace",
+        program_id: 1,
+        phase_id: 31,
+        expected_revision: 2,
+        expected_archiving_phase_id: 30,
+        confirmed: true,
+      });
+      // After reload, the now-live replacement shows Undo replacement, never Return to Locked.
+      expect(await screen.findByRole("button", { name: "Undo replacement" })).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "Return to Locked" })).not.toBeInTheDocument();
+    });
+
+    it("disables Replace on a draft whose target is no longer Active and explains why", async () => {
+      const user = userEvent.setup();
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(planOf([
+        makePhase(30, 5, 12, "Closed Phase 5", { state: "open", active: false, everOpened: true }),
+        makePhase(31, 5, 12, "Orphaned Draft", { state: "replacement_draft", replacesPhaseId: 30 }),
+        makePhase(32, 6, 12, "Active Phase 6", { state: "open", active: true, everOpened: true }),
+      ])));
+      render(<PhasePlanSetup />);
+
+      await user.click(await screen.findByRole("button", { name: /Orphaned Draft/ }));
+
+      const replaceButton = screen.getByRole("button", { name: "Replace Phase 5 now" });
+      expect(replaceButton).toBeDisabled();
+      expect(replaceButton).toHaveAccessibleDescription(/Phase 5 is no longer the Active Phase for Grade 12/);
+    });
+
+    it("reloads the Plan on stale-confirmation and target-no-longer-Active 409 answers from replace", async () => {
+      const user = userEvent.setup();
+      const target = makePhase(30, 5, 12, "Phase 5", { state: "open", active: true, everOpened: true });
+      const draft = makePhase(31, 5, 12, "Draft 5", { state: "replacement_draft", replacesPhaseId: 30, revision: 2 });
+      const impact = {
+        ok: true,
+        json: async () => ({
+          impact: {
+            programName: "JNV CoE",
+            archiving: { id: 30, number: 5, title: "Phase 5", submittedNotes: 0, unsubmittedDrafts: 0, followUpNotes: 0 },
+          },
+        }),
+      };
+
+      const staleFetch = vi.fn()
+        .mockResolvedValueOnce(planOf([target, draft]))
+        .mockResolvedValueOnce(impact)
+        .mockResolvedValueOnce({ ok: false, status: 409, json: async () => ({ error: HOLISTIC_REPLACE_CONFIRMATION_STALE_ERROR }) })
+        .mockResolvedValueOnce(planOf([target, draft]));
+      vi.stubGlobal("fetch", staleFetch);
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+      const view = render(<PhasePlanSetup />);
+
+      await user.click(await screen.findByRole("button", { name: /Draft 5/ }));
+      await user.click(screen.getByRole("button", { name: "Replace Phase 5 now" }));
+
+      expect(await screen.findByText(HOLISTIC_REPLACE_CONFIRMATION_STALE_ERROR)).toBeInTheDocument();
+      expect(screen.queryByText(/Reload to review revision/)).not.toBeInTheDocument();
+      expect(staleFetch).toHaveBeenCalledTimes(4);
+
+      view.unmount();
+
+      const targetClosedError = holisticReplaceTargetNotActiveError(5);
+      const closedTargetPlan = [
+        makePhase(30, 5, 12, "Phase 5", { state: "open", active: false, everOpened: true }),
+        draft,
+        makePhase(32, 6, 12, "Phase 6", { state: "open", active: true, everOpened: true }),
+      ];
+      const notActiveFetch = vi.fn()
+        .mockResolvedValueOnce(planOf([target, draft]))
+        .mockResolvedValueOnce(impact)
+        .mockResolvedValueOnce({ ok: false, status: 409, json: async () => ({ error: targetClosedError }) })
+        .mockResolvedValueOnce(planOf(closedTargetPlan));
+      vi.stubGlobal("fetch", notActiveFetch);
+      render(<PhasePlanSetup />);
+
+      await user.click(await screen.findByRole("button", { name: /Draft 5/ }));
+      await user.click(screen.getByRole("button", { name: "Replace Phase 5 now" }));
+
+      expect(await screen.findByText(targetClosedError)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Replace Phase 5 now" })).toBeDisabled();
+    });
+
+    it("undoes a live unused replacement and disables Undo while a draft waits on it", async () => {
+      const user = userEvent.setup();
+      const archivedOld = makePhase(30, 5, 12, "Original Phase 5", { state: "archived", everOpened: true });
+      const liveReplacement = makePhase(31, 5, 12, "Mental Wellbeing", {
+        state: "open",
+        replacesPhaseId: 30,
+        active: true,
+        everOpened: true,
+        revision: 3,
+      });
+      const waitingDraft = makePhase(32, 5, 12, "Second Draft", {
+        state: "replacement_draft",
+        replacesPhaseId: 31,
+      });
+
+      // With a waiting draft: Undo is disabled with reason, Prepare is hidden, Grade is locked with waiting-draft reason.
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(planOf([archivedOld, liveReplacement, waitingDraft])));
+      const view = render(<PhasePlanSetup />);
+
+      await screen.findByRole("heading", { name: "Phase 5 - Mental Wellbeing" });
+      const disabledUndo = screen.getByRole("button", { name: "Undo replacement" });
+      expect(disabledUndo).toBeDisabled();
+      expect(disabledUndo).toHaveAccessibleDescription(new RegExp(HOLISTIC_WAITING_DRAFT_UNDO_ERROR));
+      expect(screen.queryByRole("button", { name: "Return to Locked" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Prepare a replacement" })).not.toBeInTheDocument();
+      expect(screen.getByText(HOLISTIC_WAITING_DRAFT_GRADE_ERROR)).toBeInTheDocument();
+
+      // With an undone waiting draft: shows the undone-draft refusal message.
+      view.unmount();
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(planOf([
+        archivedOld,
+        liveReplacement,
+        { ...waitingDraft, everOpened: true },
+      ])));
+      const view2 = render(<PhasePlanSetup />);
+      await screen.findByRole("heading", { name: "Phase 5 - Mental Wellbeing" });
+      expect(screen.getByRole("button", { name: "Undo replacement" })).toHaveAccessibleDescription(
+        new RegExp(HOLISTIC_UNDONE_DRAFT_UNDO_ERROR),
+      );
+      expect(screen.getByText(HOLISTIC_UNDONE_DRAFT_GRADE_ERROR)).toBeInTheDocument();
+
+      // Without a waiting draft: Undo confirms and sends undo_replacement, then selects the restored Active Phase.
+      view2.unmount();
+      const restoredOld = makePhase(30, 5, 12, "Original Phase 5", { state: "open", active: true, everOpened: true, revision: 4 });
+      const revertedDraft = makePhase(31, 5, 12, "Mental Wellbeing", { state: "replacement_draft", replacesPhaseId: 30, everOpened: true, revision: 4 });
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(planOf([archivedOld, liveReplacement]))
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, id: 31, revision: 4 }) })
+        .mockResolvedValueOnce(planOf([restoredOld, revertedDraft]));
+      vi.stubGlobal("fetch", fetchMock);
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      render(<PhasePlanSetup />);
+
+      await screen.findByRole("heading", { name: "Phase 5 - Mental Wellbeing" });
+      expect(screen.getByText("A replacement Phase cannot change Grade.")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Undo replacement" }));
+
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Original Phase 5"));
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining("become the Active Phase"));
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Notes"));
+      expect(JSON.parse(fetchMock.mock.calls[1][1]?.body as string)).toEqual({
+        action: "undo_replacement",
+        program_id: 1,
+        phase_id: 31,
+        expected_revision: 3,
+        confirmed: true,
+      });
+      expect(await screen.findByRole("heading", { name: "Phase 5 - Original Phase 5" })).toBeInTheDocument();
+    });
+
+    it("disables Return to Locked and Grade with reason when a regular Phase has a waiting draft", async () => {
+      const target = makePhase(30, 5, 12, "Active Phase 5", { state: "open", active: true, everOpened: true });
+      const draft = makePhase(31, 5, 12, "Waiting Draft", { state: "replacement_draft", replacesPhaseId: 30 });
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(planOf([target, draft])));
+      const view = render(<PhasePlanSetup />);
+
+      await screen.findByRole("heading", { name: "Phase 5 - Active Phase 5" });
+      const lockButton = screen.getByRole("button", { name: "Return to Locked" });
+      expect(lockButton).toBeDisabled();
+      expect(lockButton).toHaveAccessibleDescription(new RegExp(HOLISTIC_WAITING_DRAFT_LOCK_ERROR));
+      expect(screen.getByText(HOLISTIC_WAITING_DRAFT_GRADE_ERROR)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Prepare a replacement" })).not.toBeInTheDocument();
+
+      view.unmount();
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(planOf([target, { ...draft, everOpened: true }])));
+      render(<PhasePlanSetup />);
+      await screen.findByRole("heading", { name: "Phase 5 - Active Phase 5" });
+      expect(screen.getByRole("button", { name: "Return to Locked" })).toHaveAccessibleDescription(
+        new RegExp(HOLISTIC_UNDONE_DRAFT_LOCK_ERROR),
+      );
+      expect(screen.getByText(HOLISTIC_UNDONE_DRAFT_GRADE_ERROR)).toBeInTheDocument();
+    });
+
+    it("excludes Archived Phases and Replacement Drafts from the reorder request body", async () => {
+      const user = userEvent.setup();
+      const phases = [
+        makePhase(10, 4, 12, "Archived 4", { state: "archived", everOpened: true }),
+        makePhase(11, 4, 12, "Live 4", { state: "open", replacesPhaseId: 10, active: true, everOpened: true }),
+        makePhase(12, 4, 12, "Draft 4", { state: "replacement_draft", replacesPhaseId: 11 }),
+        makePhase(21, 5, 12, "Locked 5"),
+        makePhase(22, 6, 12, "Locked 6"),
+      ];
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(planOf(phases))
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true }) })
+        .mockResolvedValueOnce(planOf(phases));
+      vi.stubGlobal("fetch", fetchMock);
+      render(<PhasePlanSetup />);
+
+      await user.click(await screen.findByRole("button", { name: /Locked 6/ }));
+      await user.click(screen.getByRole("button", { name: "Move Phase 6 up" }));
+
+      expect(JSON.parse(fetchMock.mock.calls[1][1]?.body as string)).toEqual({
+        action: "reorder",
+        academic_year: "2026-2027",
+        program_id: 1,
+        phases: [
+          { id: 11, expected_revision: 1 },
+          { id: 22, expected_revision: 1 },
+          { id: 21, expected_revision: 1 },
+        ],
+      });
+    });
+
+    it("hides Undo replacement on a used live replacement while still offering Prepare a replacement", async () => {
+      const archivedOld = makePhase(30, 5, 12, "Old Phase 5", { state: "archived", everOpened: true });
+      const usedLiveReplacement = makePhase(31, 5, 12, "Used Replacement", {
+        state: "open",
+        replacesPhaseId: 30,
+        active: true,
+        used: true,
+        frozen: true,
+        everOpened: true,
+      });
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(planOf([archivedOld, usedLiveReplacement])));
+      render(<PhasePlanSetup />);
+
+      await screen.findByRole("heading", { name: "Phase 5 - Used Replacement" });
+      expect(screen.queryByRole("button", { name: "Undo replacement" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Return to Locked" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Prepare a replacement" })).toBeEnabled();
+    });
+
+    it("handles impact fetch failure, Undo 422 refusal, and Discard from unsaved replacement", async () => {
+      const user = userEvent.setup();
+      const target = makePhase(30, 5, 12, "Active Phase 5", { state: "open", active: true, everOpened: true });
+      const draft = makePhase(31, 5, 12, "Draft 5", { state: "replacement_draft", replacesPhaseId: 30, revision: 2 });
+      const impactFailFetch = vi.fn()
+        .mockResolvedValueOnce(planOf([target, draft]))
+        .mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({ error: "boom" }) });
+      vi.stubGlobal("fetch", impactFailFetch);
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      const view = render(<PhasePlanSetup />);
+
+      await user.click(await screen.findByRole("button", { name: /Draft 5/ }));
+      await user.click(screen.getByRole("button", { name: "Replace Phase 5 now" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Could not check the Phase being replaced. Please try again.");
+      expect(confirm).not.toHaveBeenCalled();
+      expect(impactFailFetch).toHaveBeenCalledTimes(2);
+
+      // Undo 422 refusal shows the server message and does not reload.
+      view.unmount();
+      const archivedOld = makePhase(30, 5, 12, "Old Phase 5", { state: "archived", everOpened: true });
+      const liveReplacement = makePhase(31, 5, 12, "New Phase 5", {
+        state: "open", replacesPhaseId: 30, active: true, everOpened: true, revision: 3,
+      });
+      const undoFailFetch = vi.fn()
+        .mockResolvedValueOnce(planOf([archivedOld, liveReplacement]))
+        .mockResolvedValueOnce({
+          ok: false, status: 422, json: async () => ({ error: "Replacement cannot be undone after Mentor notes exist" }),
+        });
+      vi.stubGlobal("fetch", undoFailFetch);
+      const view2 = render(<PhasePlanSetup />);
+
+      await screen.findByRole("heading", { name: "Phase 5 - New Phase 5" });
+      await user.click(screen.getByRole("button", { name: "Undo replacement" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Replacement cannot be undone after Mentor notes exist");
+      expect(undoFailFetch).toHaveBeenCalledTimes(2);
+
+      // Discard from unsaved replacement returns to the target Phase.
+      view2.unmount();
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(planOf([target])));
+      render(<PhasePlanSetup />);
+
+      await screen.findByRole("heading", { name: "Phase 5 - Active Phase 5" });
+      await user.click(screen.getByRole("button", { name: "Prepare a replacement" }));
+      expect(screen.getByRole("heading", { name: "New Replacement Draft for Phase 5" })).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Discard" }));
+      expect(screen.getByRole("heading", { name: "Phase 5 - Active Phase 5" })).toBeInTheDocument();
     });
   });
 });

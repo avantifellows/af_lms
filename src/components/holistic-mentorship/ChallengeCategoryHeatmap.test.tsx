@@ -426,4 +426,34 @@ describe("ChallengeCategoryHeatmap", () => {
 
     await waitFor(() => expect(onAcademicYears).toHaveBeenCalledWith(["2026-2027", "2025-2026"]));
   });
+
+  it("labels Archived Phases after in-sequence ones without changing the default-Phase flow (#614)", async () => {
+    const phasesWithArchived = [
+      { id: 71, number: 1, title: "Settling in", state: "open" },
+      { id: 73, number: 2, title: "Mental Wellbeing", state: "open" },
+      { id: 72, number: 2, title: "Mid-term check", state: "archived" },
+    ];
+    const fetchMock = stubHeatmap((params) => heatmap({
+      phases: phasesWithArchived,
+      defaultPhaseId: 73,
+      phaseId: params.get("phase_id") ? Number(params.get("phase_id")) : null,
+    }));
+    const user = userEvent.setup();
+
+    render(<ChallengeCategoryHeatmap programId={1} academicYear="2026-2027" />);
+
+    await waitFor(() => expect(screen.getByLabelText("Phase")).toBeEnabled());
+    expect(screen.getByLabelText("Phase")).toHaveDisplayValue("Phase 2 - Mental Wellbeing");
+    expect(phaseOptions()).toEqual([
+      "All Phases",
+      "Phase 1 - Settling in",
+      "Phase 2 - Mental Wellbeing",
+      "Phase 2 (archived) - Mid-term check",
+    ]);
+
+    await user.selectOptions(screen.getByLabelText("Phase"), "Phase 2 (archived) - Mid-term check");
+    await waitFor(() => expect(requested(fetchMock).at(-1)).toBe(
+      "/api/holistic-mentorship/challenge-categories?program_id=1&academic_year=2026-2027&grade=11&phase_id=72",
+    ));
+  });
 });

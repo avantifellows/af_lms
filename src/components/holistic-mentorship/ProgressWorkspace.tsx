@@ -10,6 +10,7 @@ import { downloadFile } from "@/lib/file-download";
 import type {
   HolisticAssignedProgressRow,
   HolisticProgressCoverage,
+  HolisticProgressPhaseOption,
   HolisticProgressRow,
   HolisticUnassignedProgressRow,
 } from "@/types/holistic-progress";
@@ -18,7 +19,7 @@ type Row = HolisticProgressRow;
 type Options = {
   schools: Array<{ code: string; name: string }>;
   mentors: Array<{ userId: number; name: string }>;
-  phases: Array<{ id: number; number: number; title: string; grade: 11 | 12; state: string }>;
+  phases: HolisticProgressPhaseOption[];
 };
 type Payload = {
   rows: Row[];
@@ -461,7 +462,11 @@ function ProgressFilterPanel({ filters, options, onChange, currentYear }: {
       Phase
       <select aria-label="Phase lens" className={FILTER_CONTROL} value={filters.phase} onChange={onChange("phase")}>
         <option value="">Active Phase for each Grade</option>
-        {options.phases.map((item) => <option key={item.id} value={item.id}>Phase {item.number}: {item.title} (Grade {item.grade})</option>)}
+        {options.phases.map((item) => <option key={item.id} value={item.id}>
+          {item.state === "archived"
+            ? `Phase ${item.number} (archived): ${item.title} (Grade ${item.grade})`
+            : `Phase ${item.number}: ${item.title} (Grade ${item.grade})`}
+        </option>)}
       </select>
     </label>
     <label className={FILTER_LABEL}>
@@ -676,8 +681,11 @@ function ProgressRow({ row, academicYear, programId, showStudentLinks }: {
 
 function PhaseCell({ row }: { row: HolisticAssignedProgressRow }) {
   if (row.phaseNumber === null) return <p className="font-semibold text-text-primary">No active phase</p>;
+  const phaseLabel = row.phaseState === "archived"
+    ? `Phase ${row.phaseNumber} (archived)`
+    : `Phase ${row.phaseNumber}`;
   return <>
-    <p className="font-semibold text-text-primary">Phase {row.phaseNumber}: {row.phaseTitle}</p>
+    <p className="font-semibold text-text-primary">{phaseLabel}: {row.phaseTitle}</p>
     <p className={`text-[11px] font-bold ${row.phaseState === "active" ? "text-accent" : "text-text-muted"}`}>
       {row.phaseState ? `${row.phaseState[0].toUpperCase()}${row.phaseState.slice(1)}` : ""}
     </p>

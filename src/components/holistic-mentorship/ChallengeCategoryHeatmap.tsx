@@ -142,7 +142,9 @@ function HeatmapFilters({ grade, phaseId, phases, disabled, onGradeChange, onPha
         onChange={(event) => onPhaseChange(event.target.value ? Number(event.target.value) : null)}>
         <option value="">All Phases</option>
         {phases.map((phase) => <option key={phase.id} value={phase.id}>
-          Phase {phase.number} - {phase.title}
+          {phase.state === "archived"
+            ? `Phase ${phase.number} (archived) - ${phase.title}`
+            : `Phase ${phase.number} - ${phase.title}`}
         </option>)}
       </Select>
     </label>

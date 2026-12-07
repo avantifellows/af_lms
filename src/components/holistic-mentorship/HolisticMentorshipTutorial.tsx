@@ -16,6 +16,20 @@ import {
 type Audience = "teacher" | "admin";
 type StepLayout = "notes" | "prepare" | "split";
 
+type GuideMediaItem = {
+  src: string;
+  alt: string;
+  label: string;
+  width: number;
+  height: number;
+  highlights?: Array<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  }>;
+};
+
 type GuideStep = {
   number: string;
   nav: string;
@@ -23,20 +37,8 @@ type GuideStep = {
   title: string;
   summary: string;
   instructions: ReactNode;
-  media: {
-    src: string;
-    alt: string;
-    label: string;
-    width: number;
-    height: number;
-    highlights?: Array<{
-      left: number;
-      top: number;
-      width: number;
-      height: number;
-    }>;
-  };
-  secondaryMedia?: GuideStep["media"];
+  media?: GuideMediaItem;
+  secondaryMedia?: GuideMediaItem;
   callout?: ReactNode;
   layout?: StepLayout;
 };
@@ -337,6 +339,46 @@ const adminSteps: GuideStep[] = [
   },
   {
     number: "04",
+    nav: "Replace phase",
+    label: "Swap an active phase",
+    title: "Replace a Phase",
+    summary: "Prepare a hidden replacement draft, check what will be archived, and make it live when ready.",
+    instructions: (
+      <>
+        <ol>
+          <li>
+            Open <strong>Phase Setup</strong> and select the grade&apos;s active phase.
+          </li>
+          <li>
+            Choose <strong>Prepare a replacement</strong>, add the new title, Phase Guidance,
+            and Post-Session Questions, and select <strong>Save draft</strong>. Nothing is stored
+            until you save, and mentors cannot see the draft.
+          </li>
+          <li>
+            Check and edit the saved draft as often as needed. Save all changes before replacing.
+          </li>
+          <li>
+            Choose <strong>Replace Phase N now</strong> (using that phase&apos;s number), review the
+            program name and note counts being archived, and confirm.
+          </li>
+        </ol>
+        <GuideCallout tone="warning" title="What mentors and admins see afterwards">
+          The new phase goes live with the same phase number and mentors start fresh there. The old
+          phase is archived: mentors no longer see it anywhere, while admins and read-only program
+          roles can still read its submitted notes and follow-up notes in{" "}
+          <strong>Students &amp; Progress</strong>, the student view, and the Challenge Category
+          heatmap.
+        </GuideCallout>
+        <GuideCallout title="Undo window">
+          If you replaced a phase by mistake, choose <strong>Undo replacement</strong> on the new
+          phase before any mentor saves notes in it. Once a mentor saves anything, the replacement
+          is final.
+        </GuideCallout>
+      </>
+    ),
+  },
+  {
+    number: "05",
     nav: "Track progress",
     label: "Monitor the program",
     title: "Review students and progress",
@@ -363,7 +405,7 @@ const adminSteps: GuideStep[] = [
     },
   },
   {
-    number: "05",
+    number: "06",
     nav: "Review notes",
     label: "Read submitted work",
     title: "Open a student in read-only view",
@@ -402,6 +444,7 @@ const teacherHelp = [
   ["Student is missing", "Ask your Program Manager to check the student's school, grade, and Academic Year."],
   ["No active phase", "Ask the Mentorship Admin (Rahul or Nitin) to open the phase for that grade."],
   ["Phase shows Closed", "A newer phase is active for that grade. You can read the notes in a closed phase, but notes can be added or changed only in the active phase."],
+  ["My Phase changed / the Phase I was writing in is gone", "The Mentorship Admin replaced that grade's active phase with a new one. If you were writing notes when it changed, copy anything you need from the screen and open the current phase using the link shown or from My Mentees."],
 ] as const;
 
 const adminHelp = [
@@ -439,7 +482,7 @@ function GuideCallout({
   );
 }
 
-function GuideMedia({ media }: { media: GuideStep["media"] }) {
+function GuideMedia({ media }: { media: GuideMediaItem }) {
   return (
     <figure className="min-w-0 overflow-hidden rounded-md border border-border bg-bg-card shadow-sm">
       <figcaption className="flex min-h-11 items-center justify-between gap-3 border-b border-border bg-bg-card-alt px-4 text-xs font-bold text-text-secondary">
@@ -497,6 +540,15 @@ function StepBody({ step }: { step: GuideStep }) {
       {step.instructions}
     </div>
   );
+
+  if (!step.media) {
+    return (
+      <div className="max-w-3xl space-y-5">
+        {instructions}
+        {step.callout}
+      </div>
+    );
+  }
 
   if (step.layout === "prepare") {
     return (
@@ -617,9 +669,9 @@ export default function HolisticMentorshipTutorial({ audience }: { audience: Aud
           className="mx-auto max-w-7xl overflow-x-auto px-4 py-3 sm:px-6 lg:px-8"
         >
           <strong className="block text-xs font-extrabold uppercase text-text-muted">
-            Follow these 5 steps
+            Follow these {steps.length} steps
           </strong>
-          <div className="mt-2 flex min-w-[760px] items-center gap-2">
+          <div className="mt-2 flex min-w-[840px] items-center gap-2">
             {steps.map((item, index) => (
               <button
                 key={item.number}

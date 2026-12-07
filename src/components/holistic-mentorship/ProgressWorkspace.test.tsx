@@ -136,6 +136,49 @@ describe("ProgressWorkspace", () => {
     expect(within(row).getByRole("link", { name: /Open Student One/ })).toBeInTheDocument();
   });
 
+  it("labels Archived Phases in the Phase filter and Phase cell while keeping Open Student available (#614)", async () => {
+    const archivedPayload = {
+      ...payload,
+      rows: [{
+        ...payload.rows[0],
+        phaseId: 68,
+        phaseNumber: 5,
+        phaseTitle: "Strategic Preparation",
+        phaseState: "archived",
+        progress: "completed",
+      }],
+      options: {
+        ...payload.options,
+        phases: [
+          { id: 70, number: 2, title: "Check-in", grade: 11, state: "open" },
+          { id: 71, number: 5, title: "Mental Wellbeing", grade: 12, state: "open" },
+          { id: 68, number: 5, title: "Strategic Preparation", grade: 12, state: "archived" },
+        ],
+      },
+    };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify(archivedPayload), {
+      status: 200, headers: { "content-type": "application/json" },
+    })));
+    render(<ProgressWorkspace />);
+
+    const row = (await screen.findByText("Student One")).closest("tr")!;
+    expect(within(row).getByText("Phase 5 (archived): Strategic Preparation")).toBeInTheDocument();
+    expect(within(row).getByText("Archived")).toBeInTheDocument();
+    expect(within(row).getByRole("link", { name: "Open Student One" })).toHaveAttribute(
+      "href",
+      "/holistic-mentorship/students/41/phases/68?school_code=SCH001&academic_year=2026-2027&program_id=1&source=progress",
+    );
+
+    const phaseOptions = Array.from(screen.getByLabelText("Phase lens").querySelectorAll("option"))
+      .map((option) => option.textContent);
+    expect(phaseOptions).toEqual([
+      "Active Phase for each Grade",
+      "Phase 2: Check-in (Grade 11)",
+      "Phase 5: Mental Wellbeing (Grade 12)",
+      "Phase 5 (archived): Strategic Preparation (Grade 12)",
+    ]);
+  });
+
   it("says Assigned instead of mapped in cards, the Progress filter, and pagination", async () => {
     render(<ProgressWorkspace />);
     await screen.findByText("Student One");
