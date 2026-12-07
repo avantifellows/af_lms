@@ -362,7 +362,10 @@ describe("Holistic progress", () => {
       "2026-2027",
     ]);
     const sql = String(mockQuery.mock.calls[0][0]);
-    expect(sql).toContain("MIN(mapping.started_at) OVER (PARTITION BY mapping.student_id) AS first_started_at");
+    expect(sql).toContain("student_first_mapping AS");
+    expect(sql).toContain("SELECT mapping.student_id, MIN(mapping.started_at) AS first_started_at");
+    expect(sql).toContain("GROUP BY mapping.student_id");
+    expect(sql).toContain("JOIN student_first_mapping first_mapping ON first_mapping.student_id = mapping.student_id");
     expect(sql).toContain("AND transition.occurred_at <= mapped.first_started_at");
     expect(sql).toContain("WHERE ($2 <> $11 OR (");
     expect(sql).toContain("mapping.ended_at IS NULL");

@@ -25,17 +25,21 @@ let db: typeof import("./db");
 let plans: typeof import("./holistic-phase-plans");
 let progress: typeof import("./holistic-progress");
 let heatmapMod: typeof import("./holistic-challenge-category-heatmap");
+let studentPhaseMod: typeof import("./holistic-student-phase");
 let mentorId: number;
 let grade11Id: number;
 let grade12Id: number;
 
-type ProgramFixture = {
-  programId: number;
-  planId: number;
+type SchoolFixture = {
   schoolId: number;
   schoolCode: string;
   schoolName: string;
   schoolGroupId: number;
+};
+
+type ProgramFixture = SchoolFixture & {
+  programId: number;
+  planId: number;
   batchGroupId: number;
 };
 
@@ -109,6 +113,51 @@ async function seedProgram(label: string, year = academicYear): Promise<ProgramF
   });
 }
 
+async function addSchoolToProgram(programId: number, label: string): Promise<SchoolFixture> {
+  const tag = randomUUID().slice(0, 8);
+  const schoolCode = `R614_${tag}`.toUpperCase();
+  const schoolName = `Issue614 ${label} ${tag}`;
+  return db.withTransaction(async (client) => {
+    const schoolId = await insertId(
+      client,
+      "INSERT INTO school (name, code, inserted_at, updated_at) VALUES ($1, $2, now(), now()) RETURNING id",
+      [schoolName, schoolCode],
+    );
+    const schoolGroupId = await insertId(
+      client,
+      `INSERT INTO "group" (type, child_id, inserted_at, updated_at)
+       VALUES ('school', $1, now(), now()) RETURNING id`,
+      [schoolId],
+    );
+    await client.query(
+      `INSERT INTO centres (name, school_id, program_id, is_physical, is_active)
+       VALUES ($1, $2, $3, true, true)`,
+      [`Issue614 ${label} ${tag}`, schoolId, programId],
+    );
+    return { schoolId, schoolCode, schoolName, schoolGroupId };
+  });
+}
+
+async function seedMapping(
+  studentId: number,
+  schoolId: number,
+  programId: number,
+  startedAt: string,
+  endedAt: string | null = null,
+  year = academicYear,
+) {
+  await db.query(
+    `INSERT INTO holistic_mentorship_mentor_mentee_mappings
+       (student_id, mentor_user_id, school_id, program_id, academic_year, started_at, assignment_source,
+        ended_at, end_source, end_reason)
+     VALUES ($1, $2, $3, $4, $5, $6::timestamp, 'issue614_reporting_test',
+             $7::timestamp,
+             CASE WHEN $7::timestamp IS NULL THEN NULL ELSE 'af_lms_admin' END,
+             CASE WHEN $7::timestamp IS NULL THEN NULL ELSE 'Synthetic transfer' END)`,
+    [studentId, mentorId, schoolId, programId, year, startedAt, endedAt],
+  );
+}
+
 async function seedPhase(
   planId: number,
   position: number,
@@ -152,10 +201,12 @@ async function seedStudent(
     mapped?: boolean;
     startedAt?: string;
     endedAt?: string | null;
+    school?: SchoolFixture;
   },
 ): Promise<number> {
   const year = options.year ?? academicYear;
   const gradeId = options.gradeId ?? grade12Id;
+  const school = options.school ?? program;
   return db.withTransaction(async (client) => {
     const userId = await insertId(
       client,
@@ -169,7 +220,7 @@ async function seedStudent(
        VALUES ($1, $2, now(), now()) RETURNING id`,
       [userId, `EXT-${randomUUID().slice(0, 6).toUpperCase()}`],
     );
-    for (const groupId of [program.schoolGroupId, program.batchGroupId]) {
+    for (const groupId of [school.schoolGroupId, program.batchGroupId]) {
       await client.query("INSERT INTO group_user (user_id, group_id) VALUES ($1, $2)", [userId, groupId]);
     }
     await client.query(
@@ -190,7 +241,7 @@ async function seedStudent(
         [
           studentId,
           mentorId,
-          program.schoolId,
+          school.schoolId,
           program.programId,
           year,
           options.startedAt ?? null,
@@ -328,6 +379,7 @@ describe.skipIf(!database)("Holistic Phase replacement reporting against disposa
     plans = await import("./holistic-phase-plans");
     progress = await import("./holistic-progress");
     heatmapMod = await import("./holistic-challenge-category-heatmap");
+    studentPhaseMod = await import("./holistic-student-phase");
     const [connection] = await db.query<{ name: string; address: string }>(
       "SELECT current_database() AS name, host(inet_server_addr()) AS address",
     );
@@ -619,26 +671,65 @@ describe.skipIf(!database)("Holistic Phase replacement reporting against disposa
       startedAt: "2026-07-03 12:00:00",
     });
 
-    const statusesFor = async (programId: number, phaseId: number) => {
-      const result = await progress.listHolisticProgress(progressFilters(programId, { phaseId }), admin);
-      return Object.fromEntries(result.rows.map((row) => [row.studentId, row.progress]));
+    const expectSqlAndJsProgressMatch = async (
+      program: ProgramFixture,
+      phaseId: number,
+      expectedByStudent: Record<number, "pending" | "skipped">,
+      { teacherVisible }: { teacherVisible: boolean },
+    ) => {
+      const result = await progress.listHolisticProgress(
+        progressFilters(program.programId, { phaseId }),
+        admin,
+      );
+      expect(Object.fromEntries(result.rows.map((row) => [row.studentId, row.progress]))).toEqual(
+        expectedByStudent,
+      );
+      for (const [studentIdKey, expectedProgress] of Object.entries(expectedByStudent)) {
+        const studentId = Number(studentIdKey);
+        const adminDetail = await studentPhaseMod.getHolisticStudentPhase({
+          studentId,
+          phaseId,
+          schoolId: program.schoolId,
+          programId: program.programId,
+          academicYear,
+          role: "admin",
+          canEdit: false,
+        });
+        expect(adminDetail?.selectedPhase).toMatchObject({ locked: false, progress: expectedProgress });
+
+        const teacherDetail = await studentPhaseMod.getHolisticStudentPhase({
+          studentId,
+          phaseId,
+          schoolId: program.schoolId,
+          programId: program.programId,
+          academicYear,
+          actorUserId: mentorId,
+          role: "teacher",
+          canEdit: true,
+        });
+        if (teacherVisible) {
+          expect(teacherDetail?.selectedPhase).toMatchObject({ locked: false, progress: expectedProgress });
+        } else {
+          expect(teacherDetail).toBeNull();
+        }
+      }
     };
 
-    expect(await statusesFor(liveProgram.programId, p4)).toEqual({
+    await expectSqlAndJsProgressMatch(liveProgram, p4, {
       [studentA]: "pending",
       [studentB]: "skipped",
       [studentC]: "skipped",
-    });
-    expect(await statusesFor(liveProgram.programId, oldP5)).toEqual({
+    }, { teacherVisible: true });
+    await expectSqlAndJsProgressMatch(liveProgram, oldP5, {
       [studentA]: "pending",
       [studentB]: "pending",
       [studentC]: "skipped",
-    });
-    expect(await statusesFor(liveProgram.programId, draftP5.draftId)).toEqual({
+    }, { teacherVisible: false });
+    await expectSqlAndJsProgressMatch(liveProgram, draftP5.draftId, {
       [studentA]: "pending",
       [studentB]: "pending",
       [studentC]: "pending",
-    });
+    }, { teacherVisible: true });
 
     // Timeline (d): mapped while a replacement was live that was later undone.
     const undoProgram = await seedProgram("ReplayUndone");
@@ -673,7 +764,8 @@ describe.skipIf(!database)("Holistic Phase replacement reporting against disposa
     });
 
     // Phase before the replaced position stays Skipped; restored Phase 5 stays Pending (and Active).
-    expect(await statusesFor(undoProgram.programId, uP4)).toEqual({ [studentD]: "skipped" });
+    await expectSqlAndJsProgressMatch(undoProgram, uP4, { [studentD]: "skipped" }, { teacherVisible: true });
+    await expectSqlAndJsProgressMatch(undoProgram, uOldP5, { [studentD]: "pending" }, { teacherVisible: true });
     const restoredDefault = await progress.listHolisticProgress(progressFilters(undoProgram.programId), admin);
     expect(restoredDefault.rows).toEqual([
       expect.objectContaining({
@@ -684,6 +776,59 @@ describe.skipIf(!database)("Holistic Phase replacement reporting against disposa
         progress: "pending",
       }),
     ]);
+
+    // Review M1: chained replacement timeline (B -> C -> D, waiting draft E, interleaved Grade 11 Phase).
+    const chainProgram = await seedProgram("ReplayChained");
+    const cP4 = await seedPhase(chainProgram.planId, 1, { gradeId: grade12Id, title: "P4" });
+    const cPhaseB = await seedPhase(chainProgram.planId, 2, { gradeId: grade12Id, title: "Phase 5 B" });
+    const cG11Mid = await seedPhase(chainProgram.planId, 3, { gradeId: grade11Id, title: "G11 Interleaved" });
+
+    await openPhase(chainProgram.programId, cP4);
+    await setTransitionTime(cP4, "open", "2026-07-01 10:00:00");
+    const bRev = await openPhase(chainProgram.programId, cPhaseB);
+    await setTransitionTime(cPhaseB, "open", "2026-07-02 10:00:00");
+
+    // Grade 11 Phase opened in between must not affect Grade 12 replay.
+    await openPhase(chainProgram.programId, cG11Mid);
+    await setTransitionTime(cG11Mid, "open", "2026-07-04 10:00:00");
+
+    const draftC = await prepareReplacement(chainProgram.programId, cPhaseB, bRev, "Phase 5 C");
+    const cRev = await goLiveReplacement(chainProgram.programId, draftC.draftId, draftC.draftRevision, cPhaseB);
+    await setTransitionTime(cPhaseB, "archived", "2026-07-05 10:00:00");
+    await setTransitionTime(draftC.draftId, "open", "2026-07-05 10:00:00");
+
+    const draftD = await prepareReplacement(chainProgram.programId, draftC.draftId, cRev, "Phase 5 D");
+    const dRev = await goLiveReplacement(chainProgram.programId, draftD.draftId, draftD.draftRevision, draftC.draftId);
+    await setTransitionTime(draftC.draftId, "archived", "2026-07-07 10:00:00");
+    await setTransitionTime(draftD.draftId, "open", "2026-07-07 10:00:00");
+
+    // Never-live draft waiting on D must not shift replay.
+    await prepareReplacement(chainProgram.programId, draftD.draftId, dRev, "Phase 5 E Draft");
+
+    const mB = await seedStudent(chainProgram, { name: "M Mapped While B Live", startedAt: "2026-07-03 12:00:00" });
+    const mC = await seedStudent(chainProgram, { name: "M Mapped While C Live", startedAt: "2026-07-06 12:00:00" });
+    const mD = await seedStudent(chainProgram, { name: "M Mapped While D Live", startedAt: "2026-07-08 12:00:00" });
+
+    await expectSqlAndJsProgressMatch(chainProgram, cP4, {
+      [mB]: "skipped",
+      [mC]: "skipped",
+      [mD]: "skipped",
+    }, { teacherVisible: true });
+    await expectSqlAndJsProgressMatch(chainProgram, cPhaseB, {
+      [mB]: "pending",
+      [mC]: "skipped",
+      [mD]: "skipped",
+    }, { teacherVisible: false });
+    await expectSqlAndJsProgressMatch(chainProgram, draftC.draftId, {
+      [mB]: "pending",
+      [mC]: "pending",
+      [mD]: "skipped",
+    }, { teacherVisible: false });
+    await expectSqlAndJsProgressMatch(chainProgram, draftD.draftId, {
+      [mB]: "pending",
+      [mC]: "pending",
+      [mD]: "pending",
+    }, { teacherVisible: true });
   });
 
   it("excludes Archived Notes from heatmap All Phases (single and All Programs) and includes them when Archived is picked", async () => {
@@ -776,6 +921,196 @@ describe.skipIf(!database)("Holistic Phase replacement reporting against disposa
       "non_academic.financial": 0,
       "non_academic.wellness": 0,
       "non_academic.emotional_social": 0,
+    });
+  });
+
+  // Review M3: Skipped/Pending must use the Student's first Mapping across the whole Program and year,
+  // before School scope or School filter, matching `getHolisticStudentPhase`.
+  it("keeps Archived Phase Pending after a cross-School transfer when filtered or scoped to the new School", async () => {
+    const program = await seedProgram("TransferSchoolX");
+    const schoolY = await addSchoolToProgram(program.programId, "TransferSchoolY");
+    const p4 = await seedPhase(program.planId, 1, { gradeId: grade12Id, title: "P4" });
+    const oldP5 = await seedPhase(program.planId, 2, { gradeId: grade12Id, title: "Old P5" });
+
+    await openPhase(program.programId, p4);
+    await setTransitionTime(p4, "open", "2026-07-01 10:00:00");
+    const oldP5Rev = await openPhase(program.programId, oldP5);
+    await setTransitionTime(oldP5, "open", "2026-07-02 10:00:00");
+
+    const draftP5 = await prepareReplacement(program.programId, oldP5, oldP5Rev, "New P5");
+    await goLiveReplacement(program.programId, draftP5.draftId, draftP5.draftRevision, oldP5);
+    await setTransitionTime(oldP5, "archived", "2026-07-05 10:00:00");
+    await setTransitionTime(draftP5.draftId, "open", "2026-07-05 10:00:00");
+
+    // Student currently enrolled and actively mapped at School Y after the replacement,
+    // with an ended earlier Mapping at School X while Old P5 was Active.
+    const transferredId = await seedStudent(program, {
+      name: "Transferred Mentee",
+      school: schoolY,
+      mapped: false,
+    });
+    await seedMapping(transferredId, program.schoolId, program.programId, "2026-07-03 12:00:00", "2026-07-06 10:00:00");
+    await seedMapping(transferredId, schoolY.schoolId, program.programId, "2026-07-06 12:00:00", null);
+
+    const pmSchoolY: UserPermission = {
+      email: `issue614-pm-y-${suffix}@example.test`,
+      level: 1,
+      role: "program_manager",
+      school_codes: [schoolY.schoolCode],
+      program_ids: [program.programId],
+    };
+
+    const studentPage = await studentPhaseMod.getHolisticStudentPhase({
+      studentId: transferredId,
+      phaseId: oldP5,
+      schoolId: schoolY.schoolId,
+      programId: program.programId,
+      academicYear,
+      role: "admin",
+      canEdit: false,
+    });
+    expect(studentPage?.selectedPhase).toMatchObject({ locked: false, archived: true, progress: "pending" });
+
+    const adminFilteredY = await progress.listHolisticProgress(
+      progressFilters(program.programId, { phaseId: oldP5, schoolCode: schoolY.schoolCode }),
+      admin,
+    );
+    expect(adminFilteredY.rows).toEqual([
+      expect.objectContaining({
+        studentId: transferredId,
+        schoolCode: schoolY.schoolCode,
+        phaseId: oldP5,
+        phaseState: "archived",
+        progress: "pending",
+      }),
+    ]);
+
+    const pmScopedY = await progress.listHolisticProgress(
+      progressFilters(program.programId, { phaseId: oldP5 }),
+      pmSchoolY,
+    );
+    expect(pmScopedY.rows).toEqual([
+      expect.objectContaining({
+        studentId: transferredId,
+        schoolCode: schoolY.schoolCode,
+        phaseId: oldP5,
+        phaseState: "archived",
+        progress: "pending",
+      }),
+    ]);
+  });
+
+  // Review M2: School-code scoped Program Manager reads Archived Phase in Students & Progress (and CSV)
+  // and in the Challenge Category Heatmap (picked Archived Phase and All Phases).
+  it("scopes Archived Phase rows, CSV, and heatmap counts to a Program Manager's Schools", async () => {
+    const program = await seedProgram("ScopedSchoolA");
+    const schoolB = await addSchoolToProgram(program.programId, "ScopedSchoolB");
+    const p4 = await seedPhase(program.planId, 1, { gradeId: grade12Id, title: "P4" });
+    const oldP5 = await seedPhase(program.planId, 2, { gradeId: grade12Id, title: "Old P5" });
+
+    await openPhase(program.programId, p4);
+    await setTransitionTime(p4, "open", "2026-07-01 10:00:00");
+    const oldP5Rev = await openPhase(program.programId, oldP5);
+    await setTransitionTime(oldP5, "open", "2026-07-02 10:00:00");
+
+    // In-scope School A: aDone mapped while Old P5 was Active; aPost mapped after Replace.
+    const aDone = await seedStudent(program, { name: "A Done", startedAt: "2026-07-02 12:00:00" });
+    await seedNotes(aDone, p4, "submitted", ["academic.subject_concept", "non_academic.time_management"]);
+    await seedNotes(aDone, oldP5, "submitted", ["academic.exam_related", "non_academic.financial"]);
+
+    // Out-of-scope School B: bDone has Notes in P4, Old P5, and New P5.
+    const bDone = await seedStudent(program, {
+      name: "B Done",
+      school: schoolB,
+      startedAt: "2026-07-02 12:00:00",
+    });
+    await seedNotes(bDone, p4, "submitted", ["academic.backlogs_workload", "non_academic.wellness"]);
+    await seedNotes(bDone, oldP5, "submitted", ["academic.other", "non_academic.emotional_social"]);
+
+    const draftP5 = await prepareReplacement(program.programId, oldP5, oldP5Rev, "New P5");
+    await goLiveReplacement(program.programId, draftP5.draftId, draftP5.draftRevision, oldP5);
+    await setTransitionTime(oldP5, "archived", "2026-07-03 10:00:00");
+    await setTransitionTime(draftP5.draftId, "open", "2026-07-03 10:00:00");
+
+    const aPost = await seedStudent(program, { name: "A Post Replace", startedAt: "2026-07-04 12:00:00" });
+    await seedNotes(aPost, draftP5.draftId, "submitted", ["academic.test_preparation", "non_academic.adjustment"]);
+    await seedNotes(bDone, draftP5.draftId, "submitted", ["academic.other", "non_academic.career_uncertainty"]);
+
+    const pmSchoolA: UserPermission = {
+      email: `issue614-pm-a-${suffix}@example.test`,
+      level: 1,
+      role: "program_manager",
+      school_codes: [program.schoolCode],
+      program_ids: [program.programId],
+    };
+
+    // Students & Progress (Archived Phase): restricted to School A, availability archived, CSV labelled.
+    const pmProgress = await progress.listHolisticProgress(
+      progressFilters(program.programId, { phaseId: oldP5 }),
+      pmSchoolA,
+    );
+    expect(pmProgress.counts).toEqual({ total: 2, pending: 0, completed: 1, skipped: 1, noActivePhase: 0 });
+    expect(pmProgress.rows.map((row) =>
+      row.progress === "unassigned"
+        ? null
+        : {
+            studentId: row.studentId,
+            schoolCode: row.schoolCode,
+            phaseId: row.phaseId,
+            phaseState: row.phaseState,
+            progress: row.progress,
+          },
+    )).toEqual([
+      { studentId: aDone, schoolCode: program.schoolCode, phaseId: oldP5, phaseState: "archived", progress: "completed" },
+      { studentId: aPost, schoolCode: program.schoolCode, phaseId: oldP5, phaseState: "archived", progress: "skipped" },
+    ]);
+
+    const pmCsv = progress.formatHolisticProgressCsv(academicYear, program.programId, pmProgress.rows);
+    expect(pmCsv).toContain(",Phase 5 (archived),Old P5,archived,completed,");
+    expect(pmCsv).toContain(",Phase 5 (archived),Old P5,archived,skipped,");
+    expect(pmCsv).not.toContain(schoolB.schoolCode);
+    expect(pmCsv).not.toContain("B Done");
+
+    // Heatmap (picked Archived Phase): only School A's Archived Notes.
+    const pmHeatmapArchived = await heatmapMod.getHolisticChallengeCategoryHeatmap(
+      { programIds: [program.programId], allPrograms: false, academicYear, grade: 12, phaseId: oldP5 },
+      pmSchoolA,
+    );
+    expect(pmHeatmapArchived?.schools.map(({ id, studentCount }) => ({ id, studentCount }))).toEqual([
+      { id: program.schoolId, studentCount: 1 },
+    ]);
+    expect(pmHeatmapArchived?.total).toMatchObject({
+      studentCount: 1,
+      counts: {
+        "academic.exam_related": 1,
+        "non_academic.financial": 1,
+        "academic.other": 0,
+        "non_academic.emotional_social": 0,
+      },
+    });
+
+    // Heatmap ("All Phases"): only School A's in-sequence Notes (P4 + New P5), no Archived or School B Notes.
+    const pmHeatmapAll = await heatmapMod.getHolisticChallengeCategoryHeatmap(
+      { programIds: [program.programId], allPrograms: false, academicYear, grade: 12, phaseId: null },
+      pmSchoolA,
+    );
+    expect(pmHeatmapAll?.schools.map(({ id, studentCount }) => ({ id, studentCount }))).toEqual([
+      { id: program.schoolId, studentCount: 2 },
+    ]);
+    expect(pmHeatmapAll?.total).toMatchObject({
+      studentCount: 2,
+      counts: {
+        "academic.subject_concept": 1,
+        "academic.test_preparation": 1,
+        "non_academic.time_management": 1,
+        "non_academic.adjustment": 1,
+        "academic.exam_related": 0,
+        "non_academic.financial": 0,
+        "academic.backlogs_workload": 0,
+        "academic.other": 0,
+        "non_academic.wellness": 0,
+        "non_academic.career_uncertainty": 0,
+      },
     });
   });
 });

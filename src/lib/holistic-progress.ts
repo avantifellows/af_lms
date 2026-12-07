@@ -375,6 +375,13 @@ async function listAssignedMentees(
        WHERE mapping.program_id = $1 AND mapping.academic_year = $2
          ${schoolScopeSql}
          AND ($4::text IS NULL OR mapping_school.code = $4)
+     ), student_first_mapping AS (
+       -- First Mapping across the whole Program and year, before School scope or filter,
+       -- matching holistic-student-phase.ts so Skipped/Pending never depends on School (#614).
+       SELECT mapping.student_id, MIN(mapping.started_at) AS first_started_at
+       FROM holistic_mentorship_mentor_mentee_mappings mapping
+       WHERE mapping.program_id = $1 AND mapping.academic_year = $2
+       GROUP BY mapping.student_id
      ), current_roster_snapshot AS MATERIALIZED (
        -- The Centre membership view is expensive when expanded per Mapping.
        -- Resolve this Program/year once for both eligibility and Grade lookup.
@@ -383,9 +390,9 @@ async function listAssignedMentees(
        WHERE program_id = $1 AND academic_year = $2
          AND grade IN (11, 12) AND $2 = $11
      ), mapping_history AS (
-       SELECT mapping.*,
-              MIN(mapping.started_at) OVER (PARTITION BY mapping.student_id) AS first_started_at
+       SELECT mapping.*, first_mapping.first_started_at
        FROM scoped_mappings mapping
+       JOIN student_first_mapping first_mapping ON first_mapping.student_id = mapping.student_id
      ), mapped AS (
        SELECT DISTINCT ON (mapping.student_id)
               mapping.student_id, mapping.school_id, mapping.mentor_user_id,

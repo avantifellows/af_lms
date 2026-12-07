@@ -177,17 +177,23 @@ describe("getHolisticChallengeCategoryHeatmap", () => {
 
   // Issue #614: All Phases excludes Archived/drafts, Phase list uses shared numbering and puts Archived last.
   describe("Phase replacement (#614)", () => {
-    const chainedGrade12Phases = [
+    const chainedGrade12PhasesWithDraft = [
       { id: "20", position: 2, title: "G12 A", state: "open" },
       { id: "21", position: 3, title: "G12 B first 5", state: "archived" },
       { id: "22", position: 4, title: "G12 C second 5", state: "archived" },
       { id: "23", position: 5, title: "G12 D live 5", state: "open" },
+      { id: "25", position: 6, title: "G12 E draft", state: "replacement_draft" },
       { id: "24", position: 8, title: "G12 F", state: "locked" },
     ];
+    const mockPhaseQuery = async (sql: string) => {
+      if (sql.includes("WITH heatmap_phases")) return gridRows as never;
+      return (sql.includes("phase.state <> 'replacement_draft'")
+        ? chainedGrade12PhasesWithDraft.filter(({ state }) => state !== "replacement_draft")
+        : chainedGrade12PhasesWithDraft) as never;
+    };
 
     it("restricts All Phases to in-sequence Phases, orders Archived last, and numbers via shared rule", async () => {
-      mockQuery.mockImplementation(async (sql: string) =>
-        (sql.includes("WITH heatmap_phases") ? gridRows : chainedGrade12Phases) as never);
+      mockQuery.mockImplementation(mockPhaseQuery);
 
       const heatmap = await getHolisticChallengeCategoryHeatmap(filters({ grade: 12 }), admin);
 
@@ -206,8 +212,7 @@ describe("getHolisticChallengeCategoryHeatmap", () => {
     });
 
     it("accepts an Archived Phase id and passes it to the aggregation query", async () => {
-      mockQuery.mockImplementation(async (sql: string) =>
-        (sql.includes("WITH heatmap_phases") ? gridRows : chainedGrade12Phases) as never);
+      mockQuery.mockImplementation(mockPhaseQuery);
 
       const heatmap = await getHolisticChallengeCategoryHeatmap(filters({ grade: 12, phaseId: 21 }), admin);
 
@@ -215,9 +220,8 @@ describe("getHolisticChallengeCategoryHeatmap", () => {
       expect(gridCall()![1]).toEqual([[1], "2026-2027", 12, 21]);
     });
 
-    it("rejects a Replacement Draft id (omitted from heatmapPhases) without running the aggregation", async () => {
-      mockQuery.mockImplementation(async (sql: string) =>
-        (sql.includes("WITH heatmap_phases") ? gridRows : chainedGrade12Phases) as never);
+    it("rejects a Replacement Draft id because the SQL query filters out replacement_draft", async () => {
+      mockQuery.mockImplementation(mockPhaseQuery);
 
       await expect(
         getHolisticChallengeCategoryHeatmap(filters({ grade: 12, phaseId: 25 }), admin),
