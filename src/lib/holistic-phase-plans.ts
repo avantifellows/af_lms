@@ -7,6 +7,9 @@ import {
   HOLISTIC_REPLACE_CONFIRMATION_STALE_ERROR,
   HOLISTIC_REPLACEMENT_ALREADY_EXISTS_ERROR,
   HOLISTIC_REPLACEMENT_LOCK_ERROR,
+  HOLISTIC_UNDONE_DRAFT_GRADE_ERROR,
+  HOLISTIC_UNDONE_DRAFT_LOCK_ERROR,
+  HOLISTIC_UNDONE_DRAFT_UNDO_ERROR,
   HOLISTIC_WAITING_DRAFT_GRADE_ERROR,
   HOLISTIC_WAITING_DRAFT_LOCK_ERROR,
   HOLISTIC_WAITING_DRAFT_UNDO_ERROR,
@@ -136,6 +139,7 @@ type MutablePhaseRow = {
   ever_opened: boolean;
   used: boolean;
   has_waiting_draft: boolean;
+  has_undone_waiting_draft: boolean;
 };
 
 type ReorderPhaseRow = Pick<
@@ -263,7 +267,9 @@ async function gradeChangeRenumbersOpenedPhase(
 // revision moves too, as it does after a delete or a reorder, so an Admin acting
 // on a page that still shows the old number gets "Phase changed". Each of them
 // also gets a "reordered" audit row in Plan order, after the changed Phase's own
-// row, as the later Phases do after a delete.
+// row, as the later Phases do after a delete. The in-sequence filter stays as a
+// defensive guard: gradeChangeRenumbersOpenedPhase blocks any later opened Phase
+// today, so non-sequence rows should never be reached, nor ever bumped (#614).
 async function bumpPhasesRenumberedByGradeChange(
   client: PoolClient,
   phase: MutablePhaseRow,
@@ -361,7 +367,14 @@ async function getMutablePhase(
             EXISTS (SELECT 1 FROM holistic_mentorship_post_session_notes n
                     WHERE n.phase_id = p.id) AS used,
             EXISTS (SELECT 1 FROM holistic_mentorship_phases draft
-                    WHERE draft.replaces_phase_id = p.id AND draft.state = 'replacement_draft') AS has_waiting_draft
+                    WHERE draft.replaces_phase_id = p.id AND draft.state = 'replacement_draft') AS has_waiting_draft,
+            EXISTS (SELECT 1 FROM holistic_mentorship_phases draft
+                    WHERE draft.replaces_phase_id = p.id AND draft.state = 'replacement_draft'
+                      AND (draft.frozen_at IS NOT NULL
+                           OR EXISTS (SELECT 1 FROM holistic_mentorship_phase_state_transitions t
+                                      WHERE t.phase_id = draft.id AND t.to_state = 'open')
+                           OR EXISTS (SELECT 1 FROM holistic_mentorship_post_session_notes n
+                                      WHERE n.phase_id = draft.id))) AS has_undone_waiting_draft
      FROM holistic_mentorship_phases p
      JOIN holistic_mentorship_phase_plans plan ON plan.id = p.phase_plan_id
      WHERE p.id = $1 AND plan.program_id = $2
@@ -426,7 +439,13 @@ function validateDefinitionGradeChange(
 ): PhasePlanResult | null {
   if (Number(phase.grade) === grade) return null;
   if (phase.has_waiting_draft) {
-    return { ok: false, status: 422, error: HOLISTIC_WAITING_DRAFT_GRADE_ERROR };
+    return {
+      ok: false,
+      status: 422,
+      error: phase.has_undone_waiting_draft
+        ? HOLISTIC_UNDONE_DRAFT_GRADE_ERROR
+        : HOLISTIC_WAITING_DRAFT_GRADE_ERROR,
+    };
   }
   if (phase.replaces_phase_id != null) {
     return { ok: false, status: 422, error: "A replacement Phase cannot change Grade" };
@@ -506,15 +525,19 @@ async function updatePhaseTransaction(
   const ownershipError = await validateQuestionOwnership(client, input.phaseId, input.questions);
   if (ownershipError) return ownershipError;
   const updated = await client.query<{ revision: number }>(
-    `UPDATE holistic_mentorship_phases
+    // Keep the Phase's current grade_id when its Grade is unchanged and fall back
+    // to MIN(id) on a Grade change, so disposable test DBs with duplicate grade
+    // rows for the same number never fail a scalar subquery; identical when
+    // grade.number is unique.
+    `UPDATE holistic_mentorship_phases p
      SET grade_id = COALESCE(
-           (SELECT id FROM grade WHERE id = grade_id AND number = $2),
-           (SELECT MIN(id) FROM grade WHERE number = $2)
+           (SELECT g.id FROM grade g WHERE g.id = p.grade_id AND g.number = $2),
+           (SELECT MIN(g.id) FROM grade g WHERE g.number = $2)
          ),
          title = $3,
-         guidance_markdown = $4, revision = revision + 1, updated_at = NOW()
-     WHERE id = $1 AND revision = $5
-     RETURNING revision`,
+         guidance_markdown = $4, revision = p.revision + 1, updated_at = NOW()
+     WHERE p.id = $1 AND p.revision = $5
+     RETURNING p.revision`,
     [input.phaseId, input.grade, input.title.trim(), input.guidanceMarkdown, input.expectedRevision]
   );
   if (!updated.rows[0]) return { ok: false, status: 409, error: "Phase changed" };
@@ -718,14 +741,17 @@ export async function addHolisticPhase(params: {
       return { ok: false, status: 422, error: holisticGradeFullError(params.grade) };
     }
     const inserted = await client.query<{ id: number | string; phase_plan_id: number | string }>(
+      // Pick MIN(g.id) so disposable test DBs with duplicate grade rows for the
+      // same number insert one Phase instead of colliding on position; identical
+      // when grade.number is unique.
       `INSERT INTO holistic_mentorship_phases
          (phase_plan_id, grade_id, title, position, state, guidance_markdown, revision, inserted_at, updated_at)
-       SELECT plan.id, grade.id, $3,
+       SELECT plan.id, (SELECT MIN(g.id) FROM grade g WHERE g.number = $5), $3,
               COALESCE((SELECT MAX(position) + 1 FROM holistic_mentorship_phases WHERE phase_plan_id = plan.id), 1),
               'locked', $4, 1, NOW(), NOW()
        FROM holistic_mentorship_phase_plans plan
-       JOIN grade ON grade.number = $5
        WHERE plan.program_id = $1 AND plan.academic_year = $2
+         AND EXISTS (SELECT 1 FROM grade g WHERE g.number = $5)
        RETURNING id, phase_plan_id`,
       [params.programId, params.academicYear, params.title.trim(), params.guidanceMarkdown, params.grade]
     );
@@ -799,7 +825,13 @@ function validateLockTransition(phase: MutablePhaseRow): PhasePlanResult | null 
     return { ok: false, status: 422, error: "A used Phase cannot return to Locked" };
   }
   if (phase.has_waiting_draft) {
-    return { ok: false, status: 422, error: HOLISTIC_WAITING_DRAFT_LOCK_ERROR };
+    return {
+      ok: false,
+      status: 422,
+      error: phase.has_undone_waiting_draft
+        ? HOLISTIC_UNDONE_DRAFT_LOCK_ERROR
+        : HOLISTIC_WAITING_DRAFT_LOCK_ERROR,
+    };
   }
   return null;
 }
@@ -1539,7 +1571,16 @@ async function validateUndoReplacement(
     return { replacedId: null, error: { ok: false, status: 422, error: "Replacement cannot be undone after Mentor notes exist" } };
   }
   if (phase.has_waiting_draft) {
-    return { replacedId: null, error: { ok: false, status: 422, error: HOLISTIC_WAITING_DRAFT_UNDO_ERROR } };
+    return {
+      replacedId: null,
+      error: {
+        ok: false,
+        status: 422,
+        error: phase.has_undone_waiting_draft
+          ? HOLISTIC_UNDONE_DRAFT_UNDO_ERROR
+          : HOLISTIC_WAITING_DRAFT_UNDO_ERROR,
+      },
+    };
   }
   const replacedId = Number(phase.replaces_phase_id);
   const replaced = await client.query<{ id: number | string; state: HolisticPhaseState }>(

@@ -11,6 +11,9 @@ import {
   HOLISTIC_REPLACE_CONFIRMATION_STALE_ERROR,
   HOLISTIC_REPLACEMENT_ALREADY_EXISTS_ERROR,
   HOLISTIC_REPLACEMENT_LOCK_ERROR,
+  HOLISTIC_UNDONE_DRAFT_GRADE_ERROR,
+  HOLISTIC_UNDONE_DRAFT_LOCK_ERROR,
+  HOLISTIC_UNDONE_DRAFT_UNDO_ERROR,
   HOLISTIC_WAITING_DRAFT_GRADE_ERROR,
   HOLISTIC_WAITING_DRAFT_LOCK_ERROR,
   HOLISTIC_WAITING_DRAFT_UNDO_ERROR,
@@ -999,6 +1002,22 @@ describe("Holistic Phase Plans", () => {
       await expect(setHolisticPhaseState({
         programId: 1, phaseId: 21, expectedRevision: 2, state: "locked", ...actor, confirmed: true,
       })).resolves.toEqual({ ok: false, status: 422, error: HOLISTIC_REPLACEMENT_LOCK_ERROR });
+
+      // When the waiting draft was live before (undone), it cannot be deleted, so
+      // the refusal says so instead of telling the Admin to delete it (#614).
+      const withUndoneDraft = { ...withDraft, has_undone_waiting_draft: true };
+      const client4 = { query: vi.fn().mockResolvedValueOnce(planLock).mockResolvedValueOnce({ rows: [withUndoneDraft] }) };
+      mockWithTransaction.mockImplementation(async (fn) => fn(client4 as never));
+      await expect(updateHolisticPhase({
+        programId: 1, phaseId: 21, expectedRevision: 2, ...actor,
+        grade: 11, title: "T", guidanceMarkdown: "G", questions: [{ text: "Q" }], confirmed: true,
+      })).resolves.toEqual({ ok: false, status: 422, error: HOLISTIC_UNDONE_DRAFT_GRADE_ERROR });
+
+      const client5 = { query: vi.fn().mockResolvedValueOnce(planLock).mockResolvedValueOnce({ rows: [withUndoneDraft] }) };
+      mockWithTransaction.mockImplementation(async (fn) => fn(client5 as never));
+      await expect(setHolisticPhaseState({
+        programId: 1, phaseId: 21, expectedRevision: 2, state: "locked", ...actor, confirmed: true,
+      })).resolves.toEqual({ ok: false, status: 422, error: HOLISTIC_UNDONE_DRAFT_LOCK_ERROR });
     });
 
     it("refuses open/locked state changes on Archived Phases and Replacement Drafts", async () => {
@@ -1196,13 +1215,36 @@ describe("Holistic Phase Plans", () => {
       const waitingClient = {
         query: vi.fn()
           .mockResolvedValueOnce(planLock)
-          .mockResolvedValueOnce({ rows: [{ ...liveReplacement, has_waiting_draft: true }] })
+          .mockResolvedValueOnce({ rows: [{ ...liveReplacement, has_waiting_draft: true, has_undone_waiting_draft: false }] })
           .mockResolvedValueOnce({ rows: [] }),
       };
       mockWithTransaction.mockImplementation(async (fn) => fn(waitingClient as never));
       await expect(undoHolisticPhaseReplacement({
         programId: 1, phaseId: 30, expectedRevision: 2, confirmed: true, ...actor,
       })).resolves.toEqual({ ok: false, status: 422, error: HOLISTIC_WAITING_DRAFT_UNDO_ERROR });
+
+      const undoneWaitingClient = {
+        query: vi.fn()
+          .mockResolvedValueOnce(planLock)
+          .mockResolvedValueOnce({ rows: [{ ...liveReplacement, has_waiting_draft: true, has_undone_waiting_draft: true }] })
+          .mockResolvedValueOnce({ rows: [] }),
+      };
+      mockWithTransaction.mockImplementation(async (fn) => fn(undoneWaitingClient as never));
+      await expect(undoHolisticPhaseReplacement({
+        programId: 1, phaseId: 30, expectedRevision: 2, confirmed: true, ...actor,
+      })).resolves.toEqual({ ok: false, status: 422, error: HOLISTIC_UNDONE_DRAFT_UNDO_ERROR });
+
+      const notArchivedClient = {
+        query: vi.fn()
+          .mockResolvedValueOnce(planLock)
+          .mockResolvedValueOnce({ rows: [liveReplacement] })
+          .mockResolvedValueOnce({ rows: [] })
+          .mockResolvedValueOnce({ rows: [{ id: "21", state: "open" }] }),
+      };
+      mockWithTransaction.mockImplementation(async (fn) => fn(notArchivedClient as never));
+      await expect(undoHolisticPhaseReplacement({
+        programId: 1, phaseId: 30, expectedRevision: 2, confirmed: true, ...actor,
+      })).resolves.toEqual({ ok: false, status: 422, error: "The replaced Phase is no longer Archived" });
 
       const usedClient = {
         query: vi.fn()

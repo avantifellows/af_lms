@@ -8,6 +8,9 @@ import {
   HOLISTIC_REPLACE_CONFIRMATION_STALE_ERROR,
   HOLISTIC_REPLACEMENT_ALREADY_EXISTS_ERROR,
   HOLISTIC_REPLACEMENT_LOCK_ERROR,
+  HOLISTIC_UNDONE_DRAFT_GRADE_ERROR,
+  HOLISTIC_UNDONE_DRAFT_LOCK_ERROR,
+  HOLISTIC_UNDONE_DRAFT_UNDO_ERROR,
   HOLISTIC_WAITING_DRAFT_GRADE_ERROR,
   HOLISTIC_WAITING_DRAFT_LOCK_ERROR,
   HOLISTIC_WAITING_DRAFT_UNDO_ERROR,
@@ -750,5 +753,181 @@ describe.skipIf(!database)("Holistic Phase replacement against disposable Postgr
       "SELECT 1 FROM holistic_mentorship_post_session_notes WHERE phase_id = $1", [draftId],
     );
     expect(newNotes).toHaveLength(0);
+  });
+
+  it("explains that an undone waiting draft cannot be deleted instead of telling the Admin to delete it", async () => {
+    const program = await seedProgram();
+    const pA = await seedPhase(program.planId, 1, { gradeId: grade12Id, state: "open", title: "Phase A" });
+
+    // Never-live draft -> tells the Admin to delete it.
+    const prepB = await plans.prepareHolisticPhaseReplacement({
+      programId: program.programId, phaseId: pA.phaseId, expectedRevision: 1,
+      title: "Phase B", guidanceMarkdown: "Ready B", questions: [{ text: "Q" }], actorEmail: ADMIN_EMAIL,
+    });
+    const pBId = (prepB as { ok: true; id: number }).id;
+
+    expect(await plans.setHolisticPhaseState({
+      programId: program.programId, phaseId: pA.phaseId, expectedRevision: 1,
+      state: "locked", confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: false, status: 422, error: HOLISTIC_WAITING_DRAFT_LOCK_ERROR });
+
+    // Replace A with B, then Undo -> B is now an undone waiting draft on A (unused).
+    expect(await plans.replaceHolisticPhase({
+      programId: program.programId, phaseId: pBId, expectedRevision: 1,
+      expectedArchivingPhaseId: pA.phaseId, confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: true, id: pBId, revision: 2 });
+    expect(await plans.undoHolisticPhaseReplacement({
+      programId: program.programId, phaseId: pBId, expectedRevision: 2,
+      confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: true, id: pBId, revision: 3 });
+
+    expect(await plans.setHolisticPhaseState({
+      programId: program.programId, phaseId: pA.phaseId, expectedRevision: 3,
+      state: "locked", confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: false, status: 422, error: HOLISTIC_UNDONE_DRAFT_LOCK_ERROR });
+
+    expect(await plans.updateHolisticPhase({
+      programId: program.programId, phaseId: pA.phaseId, expectedRevision: 3,
+      grade: 11, title: "Phase A", guidanceMarkdown: "G", questions: [{ text: "Q" }],
+      confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: false, status: 422, error: HOLISTIC_UNDONE_DRAFT_GRADE_ERROR });
+
+    // Chain A -> B -> C, then Undo C -> C is an undone waiting draft on B, so Undo B
+    // gets the undone-draft message rather than telling the Admin to delete C.
+    expect(await plans.replaceHolisticPhase({
+      programId: program.programId, phaseId: pBId, expectedRevision: 3,
+      expectedArchivingPhaseId: pA.phaseId, confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: true, id: pBId, revision: 4 });
+
+    const prepC = await plans.prepareHolisticPhaseReplacement({
+      programId: program.programId, phaseId: pBId, expectedRevision: 4,
+      title: "Phase C", guidanceMarkdown: "Ready C", questions: [{ text: "Q" }], actorEmail: ADMIN_EMAIL,
+    });
+    const pCId = (prepC as { ok: true; id: number }).id;
+
+    // Before C goes live, Undo B gets the normal delete-first message.
+    expect(await plans.undoHolisticPhaseReplacement({
+      programId: program.programId, phaseId: pBId, expectedRevision: 4,
+      confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: false, status: 422, error: HOLISTIC_WAITING_DRAFT_UNDO_ERROR });
+
+    expect(await plans.replaceHolisticPhase({
+      programId: program.programId, phaseId: pCId, expectedRevision: 1,
+      expectedArchivingPhaseId: pBId, confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: true, id: pCId, revision: 2 });
+    expect(await plans.undoHolisticPhaseReplacement({
+      programId: program.programId, phaseId: pCId, expectedRevision: 2,
+      confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: true, id: pCId, revision: 3 });
+
+    expect(await plans.undoHolisticPhaseReplacement({
+      programId: program.programId, phaseId: pBId, expectedRevision: 6,
+      confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: false, status: 422, error: HOLISTIC_UNDONE_DRAFT_UNDO_ERROR });
+  });
+
+  it("counts only Phases in the sequence toward the 3-per-Grade limit", async () => {
+    const program = await seedProgram();
+    await seedPhase(program.planId, 1, { gradeId: grade12Id, state: "open", title: "P4" });
+    const p5 = await seedPhase(program.planId, 2, { gradeId: grade12Id, state: "open", title: "P5 old" });
+
+    // Replace P5 and prepare a second draft so Grade 12 holds 4 rows total
+    // (2 in-sequence + 1 archived + 1 replacement_draft).
+    const prep1 = await plans.prepareHolisticPhaseReplacement({
+      programId: program.programId, phaseId: p5.phaseId, expectedRevision: 1,
+      title: "P5 live", guidanceMarkdown: "Ready", questions: [{ text: "Q" }], actorEmail: ADMIN_EMAIL,
+    });
+    const p5LiveId = (prep1 as { ok: true; id: number }).id;
+    expect(await plans.replaceHolisticPhase({
+      programId: program.programId, phaseId: p5LiveId, expectedRevision: 1,
+      expectedArchivingPhaseId: p5.phaseId, confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: true, id: p5LiveId, revision: 2 });
+
+    await plans.prepareHolisticPhaseReplacement({
+      programId: program.programId, phaseId: p5LiveId, expectedRevision: 2,
+      title: "P5 waiting draft", guidanceMarkdown: "Ready", questions: [{ text: "Q" }], actorEmail: ADMIN_EMAIL,
+    });
+
+    // Adding a 3rd in-sequence Grade 12 Phase succeeds (Phase 6).
+    const addedThird = await plans.addHolisticPhase({
+      programId: program.programId, academicYear, grade: 12, title: "P6",
+      guidanceMarkdown: "", questions: [{ text: "Q" }], actorEmail: ADMIN_EMAIL,
+    });
+    expect(addedThird).toMatchObject({ ok: true, revision: 1 });
+
+    // Adding a 4th in-sequence Grade 12 Phase is refused.
+    expect(await plans.addHolisticPhase({
+      programId: program.programId, academicYear, grade: 12, title: "P7",
+      guidanceMarkdown: "", questions: [{ text: "Q" }], actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: false, status: 422, error: "Grade 12 already has 3 Phases" });
+  });
+
+  it("returns null from getHolisticPhaseReplaceImpact for non-draft states (even with replaces_phase_id set) and for prior-year drafts", async () => {
+    const program = await seedProgram();
+    const p4 = await seedPhase(program.planId, 1, { gradeId: grade12Id, state: "open", title: "P4" });
+    const locked = await seedPhase(program.planId, 2, { gradeId: grade12Id, state: "locked", title: "P5" });
+
+    // Live replacement (open, with replaces_phase_id set) and archived replacement
+    // (archived, with replaces_phase_id set) must both return null.
+    const prep1 = await plans.prepareHolisticPhaseReplacement({
+      programId: program.programId, phaseId: p4.phaseId, expectedRevision: 1,
+      title: "P4 v2", guidanceMarkdown: "Ready", questions: [{ text: "Q" }], actorEmail: ADMIN_EMAIL,
+    });
+    const v2Id = (prep1 as { ok: true; id: number }).id;
+    expect(await plans.replaceHolisticPhase({
+      programId: program.programId, phaseId: v2Id, expectedRevision: 1,
+      expectedArchivingPhaseId: p4.phaseId, confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: true, id: v2Id, revision: 2 });
+
+    expect(await plans.getHolisticPhaseReplaceImpact(program.programId, v2Id)).toBeNull();
+    expect(await plans.getHolisticPhaseReplaceImpact(program.programId, locked.phaseId)).toBeNull();
+
+    const prep2 = await plans.prepareHolisticPhaseReplacement({
+      programId: program.programId, phaseId: v2Id, expectedRevision: 2,
+      title: "P4 v3", guidanceMarkdown: "Ready", questions: [{ text: "Q" }], actorEmail: ADMIN_EMAIL,
+    });
+    const v3Id = (prep2 as { ok: true; id: number }).id;
+    expect(await plans.replaceHolisticPhase({
+      programId: program.programId, phaseId: v3Id, expectedRevision: 1,
+      expectedArchivingPhaseId: v2Id, confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: true, id: v3Id, revision: 2 });
+
+    // v2Id is now archived with replaces_phase_id still pointing at p4.
+    expect(await plans.getHolisticPhaseReplaceImpact(program.programId, v2Id)).toBeNull();
+
+    // A replacement_draft in a prior-year Plan must also return null.
+    const [priorPlan] = await db.query<{ id: string }>(
+      "INSERT INTO holistic_mentorship_phase_plans (program_id, academic_year) VALUES ($1, $2) RETURNING id",
+      [program.programId, priorAcademicYear],
+    );
+    const priorTarget = await seedPhase(Number(priorPlan.id), 1, {
+      gradeId: grade12Id, state: "open", title: "Prior P4",
+    });
+    const priorDraft = await seedPhase(Number(priorPlan.id), 2, {
+      gradeId: grade12Id, state: "replacement_draft", title: "Prior Draft", replacesPhaseId: priorTarget.phaseId,
+    });
+    expect(await plans.getHolisticPhaseReplaceImpact(program.programId, priorDraft.phaseId)).toBeNull();
+  });
+
+  it("refuses Undo when the Phase it points at is not archived", async () => {
+    const program = await seedProgram();
+    const target = await seedPhase(program.planId, 1, { gradeId: grade12Id, state: "open", title: "Still open" });
+    const replacement = await seedPhase(program.planId, 2, {
+      gradeId: grade12Id, state: "open", title: "Live replacement", replacesPhaseId: target.phaseId,
+    });
+
+    expect(await plans.undoHolisticPhaseReplacement({
+      programId: program.programId, phaseId: replacement.phaseId, expectedRevision: 1,
+      confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: false, status: 422, error: "The replaced Phase is no longer Archived" });
+
+    const states = await db.query<{ id: string; state: string }>(
+      "SELECT id, state FROM holistic_mentorship_phases WHERE id = ANY($1::bigint[]) ORDER BY position",
+      [[target.phaseId, replacement.phaseId]],
+    );
+    expect(states).toEqual([
+      { id: String(target.phaseId), state: "open" },
+      { id: String(replacement.phaseId), state: "open" },
+    ]);
   });
 });

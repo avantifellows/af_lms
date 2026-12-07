@@ -43,5 +43,16 @@ export const HOLISTIC_WAITING_DRAFT_GRADE_ERROR =
 export const HOLISTIC_WAITING_DRAFT_UNDO_ERROR =
   "Delete the waiting Replacement Draft first";
 
+// Returned (422) when the waiting Replacement Draft was live before (undone)
+// and therefore cannot be deleted (#614).
+export const HOLISTIC_UNDONE_DRAFT_LOCK_ERROR =
+  "A Replacement Draft that was live before is waiting on this Phase and cannot be deleted, so this Phase cannot return to Locked";
+
+export const HOLISTIC_UNDONE_DRAFT_UNDO_ERROR =
+  "A Replacement Draft that was live before is waiting on this Phase and cannot be deleted, so this replacement cannot be undone";
+
+export const HOLISTIC_UNDONE_DRAFT_GRADE_ERROR =
+  "A Replacement Draft that was live before is waiting on this Phase and cannot be deleted, so this Phase's Grade cannot be changed";
+
 export const HOLISTIC_REPLACEMENT_LOCK_ERROR =
   "A replacement Phase cannot return to Locked; use Undo replacement instead";
