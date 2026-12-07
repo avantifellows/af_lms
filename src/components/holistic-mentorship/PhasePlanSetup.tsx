@@ -359,6 +359,10 @@ function resolveLoadedDraft(
   return keep ? draftFromPhase(keep) : null;
 }
 
+function isStaleDraftUpdate(payload: Record<string, unknown>, status: number, isDraft: boolean) {
+  return isDraft && payload.action === "update" && (status === 409 || status === 404);
+}
+
 function stateConflictForFailure(
   method: string,
   payload: Record<string, unknown>,
@@ -651,7 +655,7 @@ export default function PhasePlanSetup({
       await handlePrepareRefusal(status, errorText);
       return;
     }
-    if (payload.action === "update" && status === 409 && isDraft) {
+    if (isStaleDraftUpdate(payload, status, isDraft)) {
       await handleStaleDraftSave(Number(payload.phase_id), errorText);
       return;
     }
@@ -1195,12 +1199,15 @@ function PhaseEditor({ draft, plan, selectedPhase, definitionReadOnly, busy, onC
   </article>;
 }
 
+function unsavedEditorTitle(draft: Draft): string {
+  if (draft.copyOnlyReason) return "Deleted Replacement Draft";
+  return draft.preparingReplacementFor
+    ? `New Replacement Draft for Phase ${draft.preparingReplacementFor.number}`
+    : "New Phase";
+}
+
 function phaseEditorTitle(phase: Phase | undefined, draft: Draft): string {
-  if (!phase) {
-    return draft.preparingReplacementFor
-      ? `New Replacement Draft for Phase ${draft.preparingReplacementFor.number}`
-      : "New Phase";
-  }
+  if (!phase) return unsavedEditorTitle(draft);
   const suffix = phase.state === "archived" ? " (archived)" : "";
   return `Phase ${phase.number}${suffix} - ${phase.title || "Untitled Phase"}`;
 }

@@ -91,12 +91,14 @@ type PhaseSection = "notes" | "follow_up";
 type PhaseRefreshState = {
   busy: Record<PhaseSection, boolean>;
   owed: boolean;
+  probeInFlight: boolean;
+  generation: number;
 };
 type PhaseRefreshCoordinator = {
   setSectionBusy: (section: PhaseSection, busy: boolean) => void;
   resetSectionBusy: (section: PhaseSection) => void;
   isAnySectionBusy: () => boolean;
-  requestRefresh: (caller: PhaseSection) => void;
+  requestRefresh: () => void;
   finishSectionAndRefresh: (caller: PhaseSection) => void;
 };
 type ReplacedUnacceptedTracker = {
@@ -110,10 +112,6 @@ const REPLACED_LEAVE_CONFIRM =
   "Leave this page? What you typed here was not saved and will be gone.";
 const PROFILE_STATUS_POLL_MS = 2_000;
 
-function otherPhaseSection(section: PhaseSection): PhaseSection {
-  return section === "notes" ? "follow_up" : "notes";
-}
-
 function anySectionBusy(busy: Record<PhaseSection, boolean>) {
   return busy.notes || busy.follow_up;
 }
@@ -121,12 +119,14 @@ function anySectionBusy(busy: Record<PhaseSection, boolean>) {
 function flushOwedPhaseRefresh(state: PhaseRefreshState, isPhaseReplaced: () => boolean, router: NotesRouter) {
   if (!state.owed || anySectionBusy(state.busy)) return;
   state.owed = false;
+  state.probeInFlight = false;
+  state.generation += 1;
   if (!isPhaseReplaced()) router.refresh();
 }
 
-function requestPhaseRefresh(
+function applyProbeRefresh(
   state: PhaseRefreshState,
-  caller: PhaseSection,
+  phaseStillOpen: boolean,
   isPhaseReplaced: () => boolean,
   router: NotesRouter,
 ) {
@@ -134,25 +134,77 @@ function requestPhaseRefresh(
     state.owed = false;
     return;
   }
-  if (state.busy[otherPhaseSection(caller)]) {
-    state.owed = true;
-    return;
-  }
+  if (!phaseStillOpen || !state.owed) return;
   state.owed = false;
   router.refresh();
 }
 
+function finishPhaseRefreshProbe(
+  state: PhaseRefreshState,
+  probeGen: number,
+  phaseStillOpen: boolean,
+  isPhaseReplaced: () => boolean,
+  router: NotesRouter,
+) {
+  if (state.generation !== probeGen) return;
+  state.probeInFlight = false;
+  applyProbeRefresh(state, phaseStillOpen, isPhaseReplaced, router);
+}
+
+function startPhaseRefreshProbe(
+  state: PhaseRefreshState,
+  phaseApiUrl: string,
+  isPhaseReplaced: () => boolean,
+  routerRef: React.RefObject<NotesRouter>,
+) {
+  if (state.probeInFlight) return;
+  state.probeInFlight = true;
+  const probeGen = state.generation;
+  void fetch(phaseApiUrl, { cache: "no-store" })
+    .then((response) => finishPhaseRefreshProbe(state, probeGen, response.status === 200, isPhaseReplaced, routerRef.current))
+    .catch(() => finishPhaseRefreshProbe(state, probeGen, false, isPhaseReplaced, routerRef.current));
+}
+
+function requestPhaseRefresh(
+  state: PhaseRefreshState,
+  phaseApiUrl: string,
+  isPhaseReplaced: () => boolean,
+  routerRef: React.RefObject<NotesRouter>,
+) {
+  if (isPhaseReplaced()) {
+    state.owed = false;
+    state.probeInFlight = false;
+    state.generation += 1;
+    return;
+  }
+  if (anySectionBusy(state.busy)) {
+    state.owed = true;
+    startPhaseRefreshProbe(state, phaseApiUrl, isPhaseReplaced, routerRef);
+    return;
+  }
+  state.owed = false;
+  state.probeInFlight = false;
+  state.generation += 1;
+  routerRef.current.refresh();
+}
+
 // One coordinator decides when the page may call router.refresh() (#614).
-// After an Admin replaces a Phase, a refresh redirects the Mentor away, so we
-// never refresh while frozen as replaced or while the other section holds
-// unsaved text or an in-flight write; instead we remember a refresh is owed and
-// flush it once both sections are clean, unless the page froze in the meantime.
+// After an Admin replaces a Phase, a refresh redirects the Mentor away, so when
+// either section holds unsaved text or an in-flight write we probe the Phase
+// JSON route first: 200 refreshes immediately (ordinary use); 401/403/404 or
+// failure keeps the refresh owed until both sections are clean, unless frozen.
 function usePhaseRefreshCoordinator(
   isPhaseReplaced: () => boolean,
   phaseKey: string,
+  phaseApiUrl: string,
   router: NotesRouter,
 ): PhaseRefreshCoordinator {
-  const stateRef = useRef<PhaseRefreshState>({ busy: { notes: false, follow_up: false }, owed: false });
+  const stateRef = useRef<PhaseRefreshState>({
+    busy: { notes: false, follow_up: false },
+    owed: false,
+    probeInFlight: false,
+    generation: 0,
+  });
   const prevPhaseKeyRef = useRef(phaseKey);
   const routerRef = useRef(router);
 
@@ -164,7 +216,17 @@ function usePhaseRefreshCoordinator(
     if (prevPhaseKeyRef.current === phaseKey) return;
     prevPhaseKeyRef.current = phaseKey;
     stateRef.current.owed = false;
+    stateRef.current.probeInFlight = false;
+    stateRef.current.generation += 1;
   }, [phaseKey]);
+
+  useEffect(() => {
+    const state = stateRef.current;
+    return () => {
+      state.probeInFlight = false;
+      state.generation += 1;
+    };
+  }, []);
 
   const setSectionBusy = useCallback((section: PhaseSection, busy: boolean) => {
     stateRef.current.busy[section] = busy;
@@ -177,14 +239,14 @@ function usePhaseRefreshCoordinator(
 
   const isAnySectionBusy = useCallback(() => anySectionBusy(stateRef.current.busy), []);
 
-  const requestRefresh = useCallback((caller: PhaseSection) => {
-    requestPhaseRefresh(stateRef.current, caller, isPhaseReplaced, routerRef.current);
-  }, [isPhaseReplaced]);
+  const requestRefresh = useCallback(() => {
+    requestPhaseRefresh(stateRef.current, phaseApiUrl, isPhaseReplaced, routerRef);
+  }, [isPhaseReplaced, phaseApiUrl]);
 
   const finishSectionAndRefresh = useCallback((caller: PhaseSection) => {
     stateRef.current.busy[caller] = false;
-    requestPhaseRefresh(stateRef.current, caller, isPhaseReplaced, routerRef.current);
-  }, [isPhaseReplaced]);
+    requestPhaseRefresh(stateRef.current, phaseApiUrl, isPhaseReplaced, routerRef);
+  }, [isPhaseReplaced, phaseApiUrl]);
 
   return useMemo(() => ({
     setSectionBusy, resetSectionBusy, isAnySectionBusy, requestRefresh, finishSectionAndRefresh,
@@ -356,7 +418,7 @@ class NotesRequestError extends Error {
   }
 }
 
-function notesApiUrl(props: NotesEditorProps) {
+function notesApiUrl(props: DictationRouteScope) {
   return `/api/holistic-mentorship/students/${props.studentId}/phases/${props.phaseId}?${new URLSearchParams({
     school_code: props.schoolCode,
     academic_year: props.academicYear,
@@ -953,22 +1015,18 @@ function hasUnacceptedNotes({ closedWhileWriting, replacedLocally, phaseReplaced
   return phaseReplaced && (editingSubmitted || notesState === "draft");
 }
 
-function hasDraftContent(value: NotesValue) {
-  return Object.values(value.answers).some(Boolean) || value.challengeCategories.length > 0;
-}
-
+// Only prompt on leave after a replaced freeze when what is on screen differs
+// from what the server last accepted (#614); a saved draft with no new typing
+// (or a refused dictation clip alone) has no unaccepted text to lose.
 function hasReplacedUnacceptedNotes({
-  replaced, closedWhileWriting, unacceptedNotes, notesState, valueChanged, value,
+  replaced, closedWhileWriting, unacceptedNotes, valueChanged,
 }: {
   replaced: boolean;
   closedWhileWriting: boolean;
   unacceptedNotes: boolean;
-  notesState: "draft" | "submitted";
   valueChanged: boolean;
-  value: NotesValue;
 }) {
-  if ([!replaced, closedWhileWriting, !unacceptedNotes].some(Boolean)) return false;
-  return notesState === "submitted" ? valueChanged : valueChanged || hasDraftContent(value);
+  return [replaced, !closedWhileWriting, unacceptedNotes, valueChanged].every(Boolean);
 }
 
 function isNotesSectionBusy(
@@ -1086,7 +1144,7 @@ function useNotesEditorGuard({
   flushDraft: () => Promise<boolean>;
 }) {
   const {
-    value, setValue, savedValue, notesState, editingSubmitted, setEditingSubmitted,
+    setValue, savedValue, notesState, editingSubmitted, setEditingSubmitted,
     status, setStatus, setError, setValidationError, setMissingCategories, setSuccess, setConflict, finalWriting,
   } = state;
   const submittedEditDirty = editing && valueChanged;
@@ -1096,7 +1154,7 @@ function useNotesEditorGuard({
     phaseReplaced: props.phaseReplaced, editingSubmitted, notesState,
   });
   const replacedUnaccepted = hasReplacedUnacceptedNotes({
-    replaced, closedWhileWriting, unacceptedNotes, notesState, valueChanged, value,
+    replaced, closedWhileWriting, unacceptedNotes, valueChanged,
   });
   useSyncSectionUnaccepted(props.unacceptedTracker, "notes", replacedUnaccepted);
   const discardSubmittedChanges = useCallback(() => {
@@ -2099,7 +2157,11 @@ function OpenSelectedPhasePanel({
   const sharedDictation = useSharedDictationAvailability(dictation);
   const { replaced, markReplacedWhileWriting, isPhaseReplaced } = usePhaseReplacedState(phase);
   const phaseKey = `${phase.phaseId}-${phase.mappingId}`;
-  const refresh = usePhaseRefreshCoordinator(isPhaseReplaced, phaseKey, router);
+  const routeScope = {
+    studentId: scope.studentId, phaseId: phase.phaseId,
+    schoolCode: scope.schoolCode, academicYear: scope.academicYear, programId: scope.programId,
+  };
+  const refresh = usePhaseRefreshCoordinator(isPhaseReplaced, phaseKey, notesApiUrl(routeScope), router);
   const unacceptedTracker = useReplacedUnacceptedTracker(phaseKey);
   const [followUpModalOpen, setFollowUpModalOpen] = useState(false);
   useReplacedLeaveGuard(replaced !== null, unacceptedTracker.hasUnaccepted, router);
@@ -2107,10 +2169,6 @@ function OpenSelectedPhasePanel({
   const replacedHref = replaced
     ? replacedPhaseHref({ ...scope, currentPhaseId: replaced.currentPhaseId })
     : null;
-  const routeScope = {
-    studentId: scope.studentId, phaseId: phase.phaseId,
-    schoolCode: scope.schoolCode, academicYear: scope.academicYear, programId: scope.programId,
-  };
   const notesPhase = pinnedNotesPhase ?? phase;
   return <section id={panelId} role="tabpanel" aria-labelledby={tabId} tabIndex={0}
     className="space-y-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
@@ -2871,7 +2929,7 @@ function useFollowUpModalController(props: AddFollowUpModalProps) {
     // refreshed list instead of inviting a blind retry that would duplicate it.
     if (outcome.kind === "maybe_saved") {
       setError(FOLLOW_UP_MAYBE_SAVED);
-      props.refresh.requestRefresh("follow_up");
+      props.refresh.requestRefresh();
       return;
     }
     if (outcome.kind === "closed") { freeze.closeForPhase(); return; }

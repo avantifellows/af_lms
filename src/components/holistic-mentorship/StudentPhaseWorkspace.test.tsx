@@ -1895,8 +1895,18 @@ describe("StudentPhaseWorkspace", () => {
     });
 
     it.each([
-      ["the request gets no response", () => vi.fn().mockRejectedValue(new TypeError("Failed to fetch"))],
-      ["the server answers 502", () => vi.fn().mockResolvedValue(new Response("Bad gateway", { status: 502 }))],
+      [
+        "the request gets no response",
+        () => vi.fn()
+          .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+          .mockResolvedValueOnce(new Response("{}", { status: 200 })),
+      ],
+      [
+        "the server answers 502",
+        () => vi.fn()
+          .mockResolvedValueOnce(new Response("Bad gateway", { status: 502 }))
+          .mockResolvedValueOnce(new Response("{}", { status: 200 })),
+      ],
     ])("refreshes the list and warns before a retry when %s", async (_label, fetchMock) => {
       vi.stubGlobal("fetch", fetchMock());
       render(<StudentPhaseWorkspace schoolCode="SCH001" academicYear="2026-2027" detail={completedTeacherDetail()} />);
@@ -1908,7 +1918,7 @@ describe("StudentPhaseWorkspace", () => {
 
       expect(await within(dialog).findByRole("alert"))
         .toHaveTextContent("This note may have saved. Check the Follow-up Notes list before trying again.");
-      expect(mockRefresh).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(mockRefresh).toHaveBeenCalledTimes(1));
       expect(textbox).toHaveValue("Exam stress");
     });
 
@@ -2676,6 +2686,199 @@ describe("StudentPhaseWorkspace", () => {
       });
     });
 
+    describe("probe-then-refresh while a section is busy (P2/P3)", () => {
+      type Deferred = { resolve: (r: Response) => void; reject: (e: Error) => void; promise: Promise<Response> };
+
+      function deferred(): Deferred {
+        let resolve!: (r: Response) => void;
+        let reject!: (e: Error) => void;
+        const promise = new Promise<Response>((res, rej) => { resolve = res; reject = rej; });
+        return { resolve, reject, promise };
+      }
+
+      function setupProbeFetch() {
+        const notesPending: Deferred[] = [];
+        const followUpPending: Deferred[] = [];
+        const probePending: Deferred[] = [];
+        const probeInits: Array<RequestInit | undefined> = [];
+        const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+          if (url.includes("/follow-up-notes")) {
+            const d = deferred();
+            followUpPending.push(d);
+            return d.promise;
+          }
+          if (init?.method === "PATCH") {
+            const d = deferred();
+            notesPending.push(d);
+            return d.promise;
+          }
+          const d = deferred();
+          probePending.push(d);
+          probeInits.push(init);
+          return d.promise;
+        });
+        vi.stubGlobal("fetch", fetchMock);
+        return { notesPending, followUpPending, probePending, probeInits, fetchMock };
+      }
+
+      function renderCompletedWithCategories() {
+        vi.spyOn(window, "confirm").mockReturnValue(true);
+        const detail = completedTeacherDetail();
+        Object.assign((detail.selectedPhase as OpenPhase).notes!, { challengeCategories: categories });
+        render(<StudentPhaseWorkspace schoolCode="SCH001" academicYear="2026-2027"
+          backHref="/school/SCH001?tab=holistic_mentorship" detail={detail} />);
+      }
+
+      it("probes the Phase on Follow-up 201 while Edit Notes is dirty and refreshes immediately on 200 without duplicating on discard", async () => {
+        const { followUpPending, probePending, probeInits } = setupProbeFetch();
+        renderCompletedWithCategories();
+
+        fireEvent.click(screen.getByRole("button", { name: /Edit Notes/ }));
+        fireEvent.change(screen.getByRole("textbox", { name: "What helped?" }), {
+          target: { value: "Unsaved edit kept across refresh" },
+        });
+        fireEvent.click(within(followUpSection()).getByRole("button", { name: "Add notes" }));
+        const dialog = screen.getByRole("dialog", { name: "Add follow-up notes" });
+        fireEvent.change(within(dialog).getByRole("textbox", { name: "What solutions did you suggest?" }), {
+          target: { value: "Ordinary follow-up" },
+        });
+        fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+        await act(async () => {
+          followUpPending[0].resolve(new Response(JSON.stringify({ id: 520 }), { status: 201 }));
+        });
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        expect(probePending).toHaveLength(1);
+        expect(probeInits[0]?.cache).toBe("no-store");
+        expect(mockRefresh).not.toHaveBeenCalled();
+
+        await act(async () => { probePending[0].resolve(new Response("{}", { status: 200 })); });
+        expect(mockRefresh).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole("textbox", { name: "What helped?" }))
+          .toHaveValue("Unsaved edit kept across refresh");
+
+        // Refresh was already flushed by the 200 probe: discarding Edit Notes does not refresh again.
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        expect(mockRefresh).toHaveBeenCalledTimes(1);
+      });
+
+      it("does not refresh when a probe answers 200 after the page froze as replaced while the probe was in flight", async () => {
+        const { notesPending, followUpPending, probePending } = setupProbeFetch();
+        renderCompletedWithCategories();
+
+        fireEvent.click(screen.getByRole("button", { name: /Edit Notes/ }));
+        fireEvent.change(screen.getByRole("textbox", { name: "What helped?" }), {
+          target: { value: "Edited text" },
+        });
+        fireEvent.click(screen.getByRole("button", { name: /Save Changes/ }));
+
+        fireEvent.click(within(followUpSection()).getByRole("button", { name: "Add notes" }));
+        const dialog = screen.getByRole("dialog", { name: "Add follow-up notes" });
+        fireEvent.change(within(dialog).getByRole("textbox", { name: "What solutions did you suggest?" }), {
+          target: { value: "Quick follow-up" },
+        });
+        fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+        await act(async () => {
+          followUpPending[0].resolve(new Response(JSON.stringify({ id: 521 }), { status: 201 }));
+        });
+        expect(probePending).toHaveLength(1);
+
+        // Page freezes as replaced before the probe returns.
+        await act(async () => { notesPending[0].resolve(replacedRefusal(88)); });
+        expect(screen.getByRole("alert")).toHaveTextContent(REPLACED_ALERT);
+
+        await act(async () => { probePending[0].resolve(new Response("{}", { status: 200 })); });
+        expect(mockRefresh).not.toHaveBeenCalled();
+      });
+
+      it("does not refresh a second time when an in-flight probe answers 200 after the busy section already became clean", async () => {
+        const { followUpPending, probePending } = setupProbeFetch();
+        renderCompletedWithCategories();
+
+        fireEvent.click(screen.getByRole("button", { name: /Edit Notes/ }));
+        fireEvent.change(screen.getByRole("textbox", { name: "What helped?" }), {
+          target: { value: "Edit to discard while probe is in flight" },
+        });
+        fireEvent.click(within(followUpSection()).getByRole("button", { name: "Add notes" }));
+        const dialog = screen.getByRole("dialog", { name: "Add follow-up notes" });
+        fireEvent.change(within(dialog).getByRole("textbox", { name: "What solutions did you suggest?" }), {
+          target: { value: "Follow-up" },
+        });
+        fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+        await act(async () => {
+          followUpPending[0].resolve(new Response(JSON.stringify({ id: 522 }), { status: 201 }));
+        });
+        expect(probePending).toHaveLength(1);
+        expect(mockRefresh).not.toHaveBeenCalled();
+
+        // Discard Edit Notes while the probe is still pending -> flushes the owed refresh once.
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        expect(mockRefresh).toHaveBeenCalledTimes(1);
+
+        // Late 200 from the in-flight probe must not trigger a second refresh.
+        await act(async () => { probePending[0].resolve(new Response("{}", { status: 200 })); });
+        expect(mockRefresh).toHaveBeenCalledTimes(1);
+      });
+
+      it("keeps only one probe in flight when multiple deferred refreshes are requested", async () => {
+        const { followUpPending, probePending } = setupProbeFetch();
+        renderCompletedWithCategories();
+
+        fireEvent.click(within(followUpSection()).getByRole("button", { name: "Add notes" }));
+        const dialog = screen.getByRole("dialog", { name: "Add follow-up notes" });
+        fireEvent.change(within(dialog).getByRole("textbox", { name: "What solutions did you suggest?" }), {
+          target: { value: "Follow-up in modal" },
+        });
+        fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+        // First Follow-up 502 starts probe #1.
+        await act(async () => {
+          followUpPending[0].resolve(new Response("Bad gateway", { status: 502 }));
+        });
+        expect(probePending).toHaveLength(1);
+
+        // A second deferred refresh while probe #1 is still in flight must not start a second probe.
+        fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+        await act(async () => {
+          followUpPending[1].resolve(new Response("Bad gateway", { status: 502 }));
+        });
+        expect(probePending).toHaveLength(1);
+
+        await act(async () => { probePending[0].resolve(new Response("{}", { status: 200 })); });
+        expect(mockRefresh).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([
+        ["answers 404 (Phase replaced)", (d: Deferred) => d.resolve(new Response("{}", { status: 404 }))],
+        ["fails over the network", (d: Deferred) => d.reject(new TypeError("Failed to fetch"))],
+      ])("defers Follow-up maybe-saved refresh even with clean Notes when the probe %s", async (_label, finishProbe) => {
+        const { followUpPending, probePending } = setupProbeFetch();
+        renderCompletedWithCategories();
+
+        fireEvent.click(within(followUpSection()).getByRole("button", { name: "Add notes" }));
+        const dialog = screen.getByRole("dialog", { name: "Add follow-up notes" });
+        fireEvent.change(within(dialog).getByRole("textbox", { name: "What solutions did you suggest?" }), {
+          target: { value: "Keep this follow-up text safe" },
+        });
+        fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+        await act(async () => {
+          followUpPending[0].resolve(new Response("Bad gateway", { status: 502 }));
+        });
+        expect(within(dialog).getByRole("alert"))
+          .toHaveTextContent("This note may have saved. Check the Follow-up Notes list before trying again.");
+        expect(probePending).toHaveLength(1);
+        expect(mockRefresh).not.toHaveBeenCalled();
+
+        await act(async () => { finishProbe(probePending[0]); });
+        expect(mockRefresh).not.toHaveBeenCalled();
+        expect(within(dialog).getByRole("textbox", { name: "What solutions did you suggest?" }))
+          .toHaveValue("Keep this follow-up text safe");
+      });
+    });
+
     describe("background hydration 404 after Replace (P2)", () => {
       function stubLocationReload() {
         const reload = vi.fn();
@@ -2775,42 +2978,64 @@ describe("StudentPhaseWorkspace", () => {
         await freezeDraftWithText();
         const confirm = vi.spyOn(window, "confirm");
 
-        // Phase tab: cancel stays, accept navigates.
-        confirm.mockReturnValueOnce(false).mockReturnValueOnce(true);
+        // Phase tab: cancel stays, accept navigates, prompting exactly once per click.
+        confirm.mockClear().mockReturnValueOnce(false);
         const tab = screen.getByRole("tab", { name: /Phase 1/ });
         fireEvent.click(tab);
-        expect(confirm).toHaveBeenLastCalledWith(LEAVE_CONFIRM);
+        expect(confirm).toHaveBeenCalledExactlyOnceWith(LEAVE_CONFIRM);
         expect(mockPush).not.toHaveBeenCalled();
 
+        confirm.mockClear().mockReturnValueOnce(true);
         fireEvent.click(tab);
+        expect(confirm).toHaveBeenCalledExactlyOnceWith(LEAVE_CONFIRM);
         await waitFor(() => expect(mockPush).toHaveBeenCalledWith(
           "/holistic-mentorship/students/41/phases/70?school_code=SCH001&academic_year=2026-2027&program_id=1"
         ));
         mockPush.mockClear();
 
-        // Back link: cancel stays, accept navigates.
-        confirm.mockReturnValueOnce(false).mockReturnValueOnce(true);
+        // Back link: cancel stays, accept navigates, prompting exactly once per click.
+        confirm.mockClear().mockReturnValueOnce(false);
         const back = screen.getByRole("link", { name: "Back to Holistic Mentorship" });
         fireEvent.click(back);
-        expect(confirm).toHaveBeenLastCalledWith(LEAVE_CONFIRM);
+        expect(confirm).toHaveBeenCalledExactlyOnceWith(LEAVE_CONFIRM);
         expect(mockPush).not.toHaveBeenCalled();
 
+        confirm.mockClear().mockReturnValueOnce(true);
         fireEvent.click(back);
+        expect(confirm).toHaveBeenCalledExactlyOnceWith(LEAVE_CONFIRM);
         await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/school/SCH001?tab=holistic_mentorship"));
         mockPush.mockClear();
 
-        // Browser Back: cancel stays, accept traverses.
-        confirm.mockReturnValueOnce(false).mockReturnValueOnce(true);
+        // Notice link: cancel stays, accept navigates, prompting exactly once per click.
+        confirm.mockClear().mockReturnValueOnce(false);
+        const noticeLink = within(screen.getByRole("alert")).getByRole("link", { name: "open the current Phase" });
+        fireEvent.click(noticeLink);
+        expect(confirm).toHaveBeenCalledExactlyOnceWith(LEAVE_CONFIRM);
+        expect(mockPush).not.toHaveBeenCalled();
+
+        confirm.mockClear().mockReturnValueOnce(true);
+        fireEvent.click(noticeLink);
+        expect(confirm).toHaveBeenCalledExactlyOnceWith(LEAVE_CONFIRM);
+        await waitFor(() => expect(mockPush).toHaveBeenCalledWith(
+          "/holistic-mentorship/students/41/phases/88?school_code=SCH001&academic_year=2026-2027&program_id=1"
+        ));
+        mockPush.mockClear();
+
+        // Browser Back: cancel stays, accept traverses, prompting exactly once per attempt.
+        confirm.mockClear().mockReturnValueOnce(false);
         await act(async () => {
           dispatchTraverse(navigation, "prev-entry");
           await Promise.resolve();
         });
+        expect(confirm).toHaveBeenCalledExactlyOnceWith(LEAVE_CONFIRM);
         expect(navigation.traverseTo).not.toHaveBeenCalled();
 
+        confirm.mockClear().mockReturnValueOnce(true);
         await act(async () => {
           dispatchTraverse(navigation, "prev-entry");
           await Promise.resolve();
         });
+        expect(confirm).toHaveBeenCalledExactlyOnceWith(LEAVE_CONFIRM);
         await waitFor(() => expect(navigation.traverseTo).toHaveBeenCalledWith("prev-entry"));
       });
 

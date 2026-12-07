@@ -1898,5 +1898,38 @@ describe("PhasePlanSetup", () => {
       expect(saveButton).toHaveAccessibleDescription(/now live and read-only because a Mentor has saved Notes/);
       expect(screen.getByRole("button", { name: "Discard" })).toBeEnabled();
     });
+
+    it("reloads the Plan on Save draft 404 when the draft was deleted, keeping typed text copyable and explaining why", async () => {
+      const user = userEvent.setup();
+      const target = makePhase(30, 5, 12, "Old Phase 5", { state: "open", active: true, everOpened: true });
+      const draft = makePhase(31, 5, 12, "Draft 5", { state: "replacement_draft", replacesPhaseId: 30, revision: 2 });
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(planOf([target, draft]))
+        .mockResolvedValueOnce({ ok: false, status: 404, json: async () => ({ error: "Phase not found" }) })
+        .mockResolvedValueOnce(planOf([target]));
+      vi.stubGlobal("fetch", fetchMock);
+      render(<PhasePlanSetup />);
+
+      await user.click(await screen.findByRole("button", { name: /Draft 5/ }));
+      await user.type(screen.getByLabelText("Title"), " unsaved copy");
+      await user.click(screen.getByRole("button", { name: "Save draft" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "This Replacement Draft was deleted before your save. Copy any text you need, then discard this form.",
+      );
+      expect(screen.queryByRole("button", { name: /Draft 5/ })).not.toBeInTheDocument();
+      expect(screen.queryByText(/Replacement draft, not visible to Mentors/)).not.toBeInTheDocument();
+      const titleField = screen.getByLabelText("Title");
+      expect(titleField).toHaveValue("Draft 5 unsaved copy");
+      expect(titleField).toBeEnabled();
+      expect(titleField).toHaveAttribute("readonly");
+      const saveButton = screen.getByRole("button", { name: "Save Phase" });
+      expect(saveButton).toBeDisabled();
+      expect(saveButton).toHaveAccessibleDescription(/This Replacement Draft was deleted before your save/);
+      expect(screen.getByRole("button", { name: "Discard" })).toBeEnabled();
+
+      await user.click(screen.getByRole("button", { name: "Discard" }));
+      expect(screen.getByRole("heading", { name: "Phase 5 - Old Phase 5" })).toBeInTheDocument();
+    });
   });
 });

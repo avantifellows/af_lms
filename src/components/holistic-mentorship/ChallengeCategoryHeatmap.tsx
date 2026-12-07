@@ -21,6 +21,19 @@ import type {
 
 const LOAD_ERROR = "Unable to load Challenge Categories. Please try again.";
 
+class HeatmapFetchError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function isMissingPhaseError(phaseId: number | null, problem: unknown): boolean {
+  if (phaseId === null || !(problem instanceof HeatmapFetchError)) return false;
+  return problem.status === 422 || problem.status === 404;
+}
+
 // A failed request (offline, blocked) gets the same message as a failed response,
 // never the browser's own "Failed to fetch".
 async function fetchHeatmap(search: string, signal: AbortSignal): Promise<Heatmap> {
@@ -29,7 +42,7 @@ async function fetchHeatmap(search: string, signal: AbortSignal): Promise<Heatma
       throw signal.aborted ? problem : new Error(LOAD_ERROR);
     });
   const body = await response.json().catch(() => null);
-  if (!response.ok || !body) throw new Error(body?.error || LOAD_ERROR);
+  if (!response.ok || !body) throw new HeatmapFetchError(body?.error || LOAD_ERROR, response.status);
   return body;
 }
 
@@ -64,6 +77,17 @@ function nextHeatmapSelection(
   };
 }
 
+function fallbackToAllPhases(
+  current: PhaseSelection | null,
+  scope: string,
+  missingPhaseId: number,
+): PhaseSelection {
+  const phases = current?.scope === scope
+    ? current.phases.filter((phase) => phase.id !== missingPhaseId)
+    : [];
+  return { scope, phaseId: null, phases };
+}
+
 // Changing Program, year or Grade (the scope) resets Phase to the new default:
 // the first request for a scope is All Phases, whose response names the default.
 function useHeatmap(programId: number | "all", academicYear: string, grade: 11 | 12) {
@@ -96,6 +120,11 @@ function useHeatmap(programId: number | "all", academicYear: string, grade: 11 |
       })
       .catch((problem: Error) => {
         if (controller.signal.aborted || problem.name === "AbortError") return;
+        if (isMissingPhaseError(phaseId, problem)) {
+          setSelection((current) => fallbackToAllPhases(current, scope, phaseId!));
+          setRefresh((value) => value + 1);
+          return;
+        }
         loadedKey.current = key;
         setLoaded({ key, data: null, error: problem.message });
       });

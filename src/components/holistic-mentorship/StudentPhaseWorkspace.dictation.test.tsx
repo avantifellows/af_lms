@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { mockPush, mockRefresh } = vi.hoisted(() => ({
@@ -506,7 +506,10 @@ describe("StudentPhaseWorkspace Dictation", () => {
     const closedRefusal = () => json({ error: HOLISTIC_PHASE_CLOSED_ERROR }, 422);
     const CLOSED_ALERT = "This Phase was closed while you were writing.";
 
-    afterEach(() => mockRefresh.mockClear());
+    afterEach(() => {
+      mockPush.mockClear();
+      mockRefresh.mockClear();
+    });
 
     async function typeAndAutosave(question: string, text: string) {
       fireEvent.change(box(question), { target: { value: text } });
@@ -693,7 +696,10 @@ describe("StudentPhaseWorkspace Dictation", () => {
     const REPLACED_ALERT =
       "This Phase was replaced while you were writing. Nothing more can be saved here. Copy anything you need, then open the current Phase.";
 
-    afterEach(() => mockRefresh.mockClear());
+    afterEach(() => {
+      mockPush.mockClear();
+      mockRefresh.mockClear();
+    });
 
     it("freezes the Notes form without refreshing when Dictation is refused, keeps text, links to currentPhaseId, and disables Follow-up", async () => {
       const network = stubNetwork();
@@ -766,6 +772,69 @@ describe("StudentPhaseWorkspace Dictation", () => {
       await act(async () => vi.advanceTimersByTimeAsync(300_000));
       expect(network.dictationCalls).toHaveLength(0);
       expect(screen.getByText("Typed as it was replaced")).toBeInTheDocument();
+    });
+
+    it("does not prompt on leave when a saved draft had no new typing before Dictation was refused as replaced", async () => {
+      const network = stubNetwork();
+      vi.useFakeTimers();
+      renderWorkspace(
+        mentorDetail(draft({ 91: "Already saved draft" })),
+        ON,
+        "/school/SCH001?tab=holistic_mentorship"
+      );
+
+      await dictate("What helped?");
+      await network.respond({ error: HOLISTIC_PHASE_REPLACED_ERROR, currentPhaseId: 88 }, 422);
+      vi.useRealTimers();
+
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent(REPLACED_ALERT);
+      const confirm = vi.spyOn(window, "confirm");
+      const leaving = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(leaving);
+      expect(leaving.defaultPrevented).toBe(false);
+
+      const link = within(alert).getByRole("link", { name: "open the current Phase" });
+      const linkClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+      link.dispatchEvent(linkClick);
+      expect(linkClick.defaultPrevented).toBe(false);
+      expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it("prompts once on leave when new text was typed onto a saved draft before Dictation was refused as replaced", async () => {
+      const LEAVE_CONFIRM = "Leave this page? What you typed here was not saved and will be gone.";
+      const network = stubNetwork();
+      vi.useFakeTimers();
+      renderWorkspace(
+        mentorDetail(draft({ 91: "Already saved draft" })),
+        ON,
+        "/school/SCH001?tab=holistic_mentorship"
+      );
+
+      await dictate("What happens next?");
+      fireEvent.change(box("What helped?"), { target: { value: "Already saved draft plus new words" } });
+      await network.respond({ error: HOLISTIC_PHASE_REPLACED_ERROR, currentPhaseId: 88 }, 422);
+      vi.useRealTimers();
+      expect(network.notesCalls).toHaveLength(0);
+
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent(REPLACED_ALERT);
+      const leaving = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(leaving);
+      expect(leaving.defaultPrevented).toBe(true);
+
+      const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false);
+      const link = within(alert).getByRole("link", { name: "open the current Phase" });
+      fireEvent.click(link);
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(LEAVE_CONFIRM);
+      expect(mockPush).not.toHaveBeenCalled();
+
+      confirm.mockClear().mockReturnValueOnce(true);
+      fireEvent.click(link);
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(LEAVE_CONFIRM);
+      await waitFor(() => expect(mockPush).toHaveBeenCalledWith(
+        "/holistic-mentorship/students/41/phases/88?school_code=SCH001&academic_year=2026-2027&program_id=1"
+      ));
     });
   });
 
@@ -1826,7 +1895,10 @@ describe("Follow-up Note Dictation", () => {
   describe("when the Phase closes while the note is being written (#536)", () => {
     const FOLLOW_UP_CLOSED = "This Phase was closed while you were writing. This follow-up note was not saved.";
 
-    afterEach(() => mockRefresh.mockClear());
+    afterEach(() => {
+      mockPush.mockClear();
+      mockRefresh.mockClear();
+    });
 
     it("disables every mic and Save after a Save refused because the Phase closed, and keeps the text", async () => {
       const network = stubNetwork(() => json({ error: HOLISTIC_PHASE_CLOSED_ERROR }, 422));
@@ -1966,7 +2038,10 @@ describe("Follow-up Note Dictation", () => {
     const REPLACED_ALERT =
       "This Phase was replaced while you were writing. Nothing more can be saved here. Copy anything you need, then open the current Phase.";
 
-    afterEach(() => mockRefresh.mockClear());
+    afterEach(() => {
+      mockPush.mockClear();
+      mockRefresh.mockClear();
+    });
 
     it("freezes the Follow-up modal and Post-Session Notes without refreshing, keeps text, and shows the link", async () => {
       const network = stubNetwork();
