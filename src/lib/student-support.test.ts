@@ -750,6 +750,14 @@ describe("getStudentReport", () => {
     expect(chapters.params.hashes).toEqual([14, 12, 11, 16, 40]);
   });
 
+  it("counts a question the student met in two papers once, at its first sitting", async () => {
+    await reportWith(TEST_ROWS);
+    const [chapters] = callsTo("WITH answers AS");
+    // Keyed on the question's source id, so a paper re-used under another name counts once.
+    expect(chapters.query).toMatch(/first_answers AS \([\s\S]*PARTITION BY IF\(question_source_id IS NULL[\s\S]*ORDER BY start_date, session_id/);
+    expect(chapters.query).toContain("FROM first_answers a");
+  });
+
   it("leaves a repeated chapter test out of the chapter answers", async () => {
     await reportWith([
       ...TEST_ROWS,

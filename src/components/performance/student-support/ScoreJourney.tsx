@@ -36,6 +36,7 @@ import type {
   ScoreJourneyData,
   ScoreJourneyRow,
   ScoreTrend,
+  SubjectScore,
 } from "@/types/student-support";
 
 interface Props {
@@ -127,17 +128,36 @@ function GraphCell({ trend }: { trend: ScoreTrend | null }) {
 const OVERALL = "Overall";
 const SUBJECT_ORDER = ["Physics", "Chemistry", "Maths", "Biology"];
 
-/** Overall, then each subject any student has marks in. */
-function subjectChoices(rows: ScoreJourneyRow[]): string[] {
-  const seen = new Set<string>();
-  for (const r of rows) for (const res of Object.values(r.results)) for (const s of Object.keys(res.subjects ?? {})) seen.add(s);
+// A subject counts for a section when at least this share of its results
+// have it, so a stray Biology section on a few engineering papers isn't offered.
+const MIN_SUBJECT_SHARE = 0.2;
+
+/** The subjects a section's papers have, in order. */
+function sectionSubjects(section: StreamSection): string[] {
+  const ids = new Set(section.tests.map((t) => t.sessionId));
+  const counts = new Map<string, number>();
+  let results = 0;
+  for (const r of section.rows) {
+    for (const [id, res] of Object.entries(r.results)) {
+      if (!ids.has(id)) continue;
+      results += 1;
+      for (const s of Object.keys(res.subjects ?? {})) counts.set(s, (counts.get(s) ?? 0) + 1);
+    }
+  }
+  return SUBJECT_ORDER.filter((s) => results > 0 && (counts.get(s) ?? 0) >= MIN_SUBJECT_SHARE * results);
+}
+
+/** Overall, then each subject some section's papers have. */
+function subjectChoices(sections: StreamSection[]): string[] {
+  const seen = new Set(sections.flatMap(sectionSubjects));
   return [OVERALL, ...SUBJECT_ORDER.filter((s) => seen.has(s))];
 }
 
 /** A test cell's marks in one subject: no level or change, which are the
  *  whole paper's; "—" when the paper had no such section. */
-function SubjectCell({ marks, retest, ownRetest }: { marks: number | null | undefined; retest: boolean; ownRetest: boolean }) {
-  const text = marks === null || marks === undefined ? "—" : formatMarks(marks);
+function SubjectCell({ score, retest, ownRetest }: { score: SubjectScore | undefined; retest: boolean; ownRetest: boolean }) {
+  const text =
+    score?.marks == null ? "—" : `${formatMarks(score.marks)}${score.max != null ? `/${formatMarks(score.max)}` : ""}`;
   if (retest) {
     return (
       <span className="tabular-nums text-text-muted line-through decoration-text-muted/60 opacity-60" title={RETEST_COLUMN_TITLE}>
@@ -161,7 +181,7 @@ function TestCell({ row, test, subject }: { row: ScoreJourneyRow; test: JourneyT
   const r = row.results[test.sessionId];
   if (!r) return <span className="text-text-muted">AB</span>;
   if (subject !== OVERALL) {
-    return <SubjectCell marks={r.subjects?.[subject]?.marks} retest={test.retest} ownRetest={r.retest} />;
+    return <SubjectCell score={r.subjects?.[subject]} retest={test.retest} ownRetest={r.retest} />;
   }
   const level = r.level === "Not Qualified" ? "NQ" : r.level;
   if (test.retest) {
@@ -269,11 +289,17 @@ function SectionTable({
 }) {
   // Newest test first, always shown.
   const tests = [...section.tests].reverse();
+  const has = sectionSubjects(section);
+  const own = subject === OVERALL || has.includes(subject);
+  const shown = own ? subject : OVERALL;
   const groups = groupRows(section.rows, sort.key, sort.ascending);
   return (
     <div className="space-y-2">
       <h4 className="text-sm font-bold uppercase tracking-wide">
         {section.label} <span className="text-text-muted font-normal normal-case">· {section.rows.length} students</span>
+        {!own && has.length > 0 && (
+          <span className="ml-2 text-xs font-normal normal-case text-text-muted">· No {subject} in these papers · showing overall</span>
+        )}
       </h4>
       <div className="overflow-x-auto rounded-lg border border-border bg-bg-card">
         <table className="min-w-full text-sm">
@@ -319,7 +345,7 @@ function SectionTable({
                   key={r.uid}
                   row={r}
                   tests={tests}
-                  subject={subject}
+                  subject={shown}
                   notes={notes[r.uid]}
                   onOpen={() => onOpenStudent(r.uid)}
                   onOpenNotes={() => onOpenNotes(r)}
@@ -390,13 +416,13 @@ function JourneyBody({
   const [gender, setGender] = useState<GenderFilter>("all");
   const [status, setStatus] = useState<AlStatus | null>(null);
   const [sort, setSort] = useState<{ key: SortKey; ascending: boolean }>({ key: "default", ascending: false });
-  const subjects = subjectChoices(data.students);
-  const [chosen, setSubject] = useState(OVERALL);
-  const subject = subjects.includes(chosen) ? chosen : OVERALL;
 
   const byGender = data.students.filter((r) => matchesGender(r, gender));
   const shown = status ? byGender.filter((r) => r.status === status) : byGender;
   const sections = streamSections(shown, data.tests);
+  const subjects = subjectChoices(streamSections(byGender, data.tests));
+  const [chosen, setSubject] = useState(OVERALL);
+  const subject = subjects.includes(chosen) ? chosen : OVERALL;
   const onSort = (key: SortKey | null) => {
     if (key) setSort((s) => nextSort(s, key));
   };

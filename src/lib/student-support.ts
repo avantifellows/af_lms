@@ -482,7 +482,7 @@ async function getChapterRows(
     WITH answers AS (
       SELECT session_id, question_id, test_course, section, question_source, question_source_id,
              is_answered, is_correct, marks_obtained, marking_scheme_correct,
-             LOWER(TRIM(chapter_name)) AS legacy_chapter
+             LOWER(TRIM(chapter_name)) AS legacy_chapter, start_date
       FROM ${FACT_QUESTION_LEVEL_TABLE}
       WHERE hashed_session_id IN UNNEST(@hashes)
         AND session_id IN UNNEST(@sessions)
@@ -491,6 +491,17 @@ async function getChapterRows(
         AND test_format IN UNNEST(@formats)
         AND section IS NOT NULL
       QUALIFY ROW_NUMBER() OVER (PARTITION BY session_id, question_id ORDER BY inserted_at_timestamp DESC) = 1
+    ),
+    -- A question the student met again in another paper (a paper re-used
+    -- under another name, or questions shared between papers) counts once, at
+    -- its first sitting, so the same question never counts twice.
+    first_answers AS (
+      SELECT * EXCEPT (start_date) FROM answers
+      QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY IF(question_source_id IS NULL, CONCAT(session_id, '|', question_id),
+                        CONCAT(IFNULL(question_source, ''), '|', question_source_id))
+        ORDER BY start_date, session_id
+      ) = 1
     ),
     candidate_topics AS (
       SELECT 'nex-gen-cms' AS question_source, CAST(q.fk_question_id AS STRING) AS question_source_id,
@@ -504,7 +515,7 @@ async function getChapterRows(
     ),
     answer_topics AS (
       SELECT a.*, tp.topic_code, tp.topic_name
-      FROM answers a
+      FROM first_answers a
       LEFT JOIN candidate_topics tp
         ON tp.question_source = a.question_source AND tp.question_source_id = a.question_source_id
       QUALIFY ROW_NUMBER() OVER (

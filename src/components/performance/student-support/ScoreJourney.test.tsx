@@ -290,18 +290,48 @@ describe("ScoreJourney", () => {
     const cells = within(rowOf("Asha")).getAllByRole("cell");
     expect(cells.slice(0, 11).map((c) => c.textContent)).toEqual(before);
     // Newest first: the retest (struck through), Common FT, FT 1. No level, no change arrow.
-    expect(cells.slice(11).map((c) => c.textContent)).toEqual(["90", "-2", "30"]);
-    expect(within(cells[11]).getByText("90")).toHaveClass("line-through");
+    expect(cells.slice(11).map((c) => c.textContent)).toEqual(["90/100", "-2/100", "30/100"]);
+    expect(within(cells[11]).getByText("90/100")).toHaveClass("line-through");
 
     await userEvent.click(within(filter).getByRole("button", { name: "Maths" }));
     // A paper without the subject shows a dash; an absence is still AB.
-    expect(within(rowOf("Asha")).getAllByRole("cell").slice(11).map((c) => c.textContent)).toEqual(["—", "—", "40"]);
+    expect(within(rowOf("Asha")).getAllByRole("cell").slice(11).map((c) => c.textContent)).toEqual(["—", "—", "40/100"]);
     expect(within(rowOf("Bala")).getAllByText("AB")).toHaveLength(3);
 
     await userEvent.click(within(filter).getByRole("button", { name: "Overall" }));
     expect(within(rowOf("Asha")).getAllByRole("cell").slice(11).map((c) => c.textContent)).toEqual([
       "200M1", "150NQ▲ 16.7%", "100M2",
     ]);
+  });
+
+  it("offers only the subjects each section's papers have, and keeps a section on overall when its papers lack one", async () => {
+    const pcm = { Physics: { marks: 30, max: 100 }, Chemistry: { marks: 30, max: 100 }, Maths: { marks: 40, max: 100 } };
+    const [asha, bala, chitra, ...rest] = JOURNEY.students;
+    const data: ScoreJourneyData = {
+      ...JOURNEY,
+      students: [
+        // One stray Biology section among many engineering results: not offered.
+        { ...asha, results: { t1: { ...asha.results.t1, subjects: { ...pcm, Biology: { marks: 5, max: 10 } } }, t2: { ...asha.results.t2, subjects: pcm } } },
+        ...[1, 2, 3, 4, 5].map((i) => ({ ...bala, uid: `b${i}`, name: `Bala${i}`, results: { t1: { level: "M2", marks: 100, max: 300, retest: false, subjects: pcm } } })),
+        { ...chitra, results: { t3: { level: "B2", marks: 400, max: 720, retest: false, subjects: { Physics: { marks: 100, max: 180 }, Biology: { marks: 200, max: 360 } } } } },
+        ...rest,
+      ],
+    };
+    mockFetch({ journey: ready(data) });
+    renderJourney();
+    await screen.findByText("JEE (Engineering)");
+    const filter = screen.getByRole("group", { name: "Subject" });
+    // Maths from the engineering papers, Biology from the NEET ones.
+    expect(within(filter).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Overall", "Physics", "Chemistry", "Maths", "Biology",
+    ]);
+    await userEvent.click(within(filter).getByRole("button", { name: "Maths" }));
+    expect(screen.getByText(/No Maths in these papers · showing overall/)).toBeInTheDocument();
+    // The NEET section still shows the overall marks and level.
+    expect(within(rowOf("Chitra")).getAllByRole("cell").slice(11)[0]).toHaveTextContent("400B2");
+    await userEvent.click(within(filter).getByRole("button", { name: "Biology" }));
+    expect(within(rowOf("Chitra")).getAllByRole("cell").slice(11)[0]).toHaveTextContent("200/360");
+    expect(screen.getByText(/No Biology in these papers · showing overall/)).toBeInTheDocument();
   });
 
   it("has no subject filter when there are no subject marks", async () => {

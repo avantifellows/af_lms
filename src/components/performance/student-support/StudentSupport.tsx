@@ -39,7 +39,7 @@ const HELP: [string, React.ReactNode][] = [
   ],
   [
     "Test columns",
-    <>newest first, marks (<i>AB</i> when absent) and the level on that test. The student&apos;s latest test shows ▲ / ▼ / ▬ and the change in score % (percentage points) since their previous test of the same exam, skipping retests and tests with no level.</>,
+    <>newest first, marks (<i>AB</i> when absent) and the level on that test. The student&apos;s latest test shows ▲ / ▼ / ▬ and the change in score % (percentage points) since their previous test of the same exam, skipping retests and tests with no level. The <i>Subject</i> filter switches these columns to one subject&apos;s marks (out of that subject&apos;s marks); level and change are for the whole paper, so they show on <i>Overall</i> only. A section whose papers don&apos;t have the subject (Maths in NEET papers) keeps showing overall.</>,
   ],
   [
     "Which tests are listed",
