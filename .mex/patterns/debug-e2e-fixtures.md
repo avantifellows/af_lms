@@ -14,7 +14,7 @@ edges:
     condition: when failures are in PM school visit flows
   - target: context/data-access.md
     condition: when fixture rows need to match schema/read-path expectations
-last_updated: 2026-11-20
+last_updated: 2026-12-01
 ---
 
 # Debug E2E Fixtures
@@ -32,6 +32,7 @@ expectations, or fixture rows missing a relationship the app now requires.
 5. Re-run the changed spec, then the full `npm run test:e2e`.
 
 ## Gotchas
+- A run that is killed or runs out of memory before `[MR] generating report data` finishes leaves its raw coverage in `coverage/.cache` (gigabytes for a full run). The next run's global setup removes it (`e2e/helpers/coverage-leftovers.ts`) so it is not merged into that run's report; delete it by hand if no run will follow. The same crash also deletes the tracked `coverage/coverage-summary.json` (monocart empties `coverage/` before it builds the report); restore it with `git checkout -- coverage/coverage-summary.json`. A `--reporter=list` run collects no coverage and writes neither `coverage/` nor `monocart-report/`.
 - Student e2e seeds must use `CURRENT_ACADEMIC_YEAR`; hard-coded academic-year strings can make `/api/pm/students` return an empty roster.
 - Holistic fixture selection needs one School with an active supported-Program Centre, Batch membership, current-year Grade enrollment, and at least three eligible Students in each configured Grade. Seed that prerequisite roster before calling the shared Holistic fixture helper when the local dump does not provide it.
 - `resetDatabase()` applies DB Service Holistic migrations from a sibling `../db-service_holistic_mentorship` checkout. If it is missing, symlink it to `../db-service` for the run (`ln -s db-service db-service_holistic_mentorship` from the parent folder) and remove the symlink afterwards.
