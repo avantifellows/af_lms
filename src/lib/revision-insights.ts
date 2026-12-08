@@ -41,9 +41,10 @@ function describe(q: QuestionStat, extra: string[] = []): string {
   return tags.length > 0 ? `${label} (${tags.join(", ")})` : label;
 }
 
+/** Easy questions someone lost (got wrong or skipped), the fewest right first. */
 function easyLost(questions: QuestionStat[]): QuestionStat[] {
   return questions
-    .filter((q) => q.difficulty === "easy" && q.responses > 0)
+    .filter((q) => q.difficulty === "easy" && q.correct < q.responses)
     .sort((a, b) => a.correct - b.correct || b.incorrect - a.incorrect || byPosition(a, b))
     .slice(0, EASY_LOST);
 }

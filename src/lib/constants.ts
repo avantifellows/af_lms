@@ -167,3 +167,12 @@ export function isHolisticHistoricalImportProgramId(
 }
 
 export const ACADEMIC_MENTORSHIP_PROGRAM_ALLOWLIST = ["*"] as const;
+
+/** At a physical centre, the students an engineering (medical) test leaves out:
+ *  the medical (engineering) stream. Null for any other test, and for JNV NVS,
+ *  which counts everyone. The JS side of bigquery.ts testCohort. */
+export function crossOverStream(testStream: string | null | undefined, program: string | null | undefined): string | null {
+  if (isNvsProgram(program)) return null;
+  const s = testStream?.toLowerCase();
+  return s === "engineering" ? "medical" : s === "medical" ? "engineering" : null;
+}

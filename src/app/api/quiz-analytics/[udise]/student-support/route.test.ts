@@ -8,9 +8,13 @@ vi.mock("@/lib/student-support", () => ({
   getScoreJourney: vi.fn(),
   getStudentReport: vi.fn(),
 }));
+vi.mock("@/lib/bigquery", () => ({
+  getSessionTestGrade: vi.fn(),
+}));
 
 import { authorizeSchoolAccess } from "@/lib/api-auth";
 import { getScoreJourney, getStudentReport } from "@/lib/student-support";
+import { getSessionTestGrade } from "@/lib/bigquery";
 import { GET } from "./route";
 import { GET as GET_REPORT } from "../student-report/route";
 import { PMU_MANAGER_PERMISSION, getRequest, routeParams } from "../../../__test-utils__/api-test-helpers";
@@ -51,6 +55,28 @@ describe("GET /api/quiz-analytics/[udise]/student-support", () => {
     const res = await GET(request("student-support", { grade: "12", program: "JNV NVS" }), routeParams({ udise: "1234" }));
     expect(res.status).toBe(200);
     expect(mockJourney).toHaveBeenCalledWith("1234", 12, "JNV NVS", undefined, undefined);
+  });
+
+  it("reads the grade a session's test targets, so Academic Levels needs no other report", async () => {
+    mockJourney.mockResolvedValue({ tests: [], students: [] });
+    vi.mocked(getSessionTestGrade).mockResolvedValue(11);
+    const res = await GET(
+      request("student-support", { grade: "12", program: "JNV NVS", sessionId: "s1" }),
+      routeParams({ udise: "1234" }),
+    );
+    expect(res.status).toBe(200);
+    expect(getSessionTestGrade).toHaveBeenCalledWith("1234", "s1");
+    expect(mockJourney).toHaveBeenCalledWith("1234", 12, "JNV NVS", undefined, 11);
+  });
+
+  it("prefers an explicit testGrade to the session's", async () => {
+    mockJourney.mockResolvedValue({ tests: [], students: [] });
+    await GET(
+      request("student-support", { grade: "12", program: "JNV CoE", sessionId: "s1", testGrade: "12" }),
+      routeParams({ udise: "1234" }),
+    );
+    expect(getSessionTestGrade).not.toHaveBeenCalled();
+    expect(mockJourney).toHaveBeenCalledWith("1234", 12, "JNV CoE", undefined, 12);
   });
 
   it("serves a PMU role its pinned NVS", async () => {

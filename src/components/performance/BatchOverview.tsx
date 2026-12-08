@@ -7,6 +7,7 @@ import TestCard from "./TestCard";
 import type { BatchOverviewData, TestTrendPoint } from "@/types/quiz";
 import type { TestCategory } from "../PerformanceTab";
 import { RetainedHeightFrame } from "./PerformanceStates";
+import { crossOverStream } from "@/lib/constants";
 
 const CHAPTER_FORMATS = ["chapter_test", "combined_chapter_test", "homework"];
 
@@ -95,9 +96,16 @@ interface Props {
   }) => void;
 }
 
-// The enrolment a test's attendance is counted against: in its stream, when it has one.
-const enrolledFor = (test: TestTrendPoint, enrolledByStream: Record<string, number>) =>
-  test.test_stream ? (enrolledByStream[test.test_stream] ?? null) : null;
+/** The enrolment a test's "appeared" is counted against: everyone, less the
+ *  other of JEE/NEET at a physical centre (crossOverStream). */
+function enrolledFor(test: TestTrendPoint, data: BatchOverviewData, program?: string): number | null {
+  if (data.totalEnrolled == null) return null;
+  const other = crossOverStream(test.test_stream, program);
+  const left = Object.entries(data.enrolledByStream)
+    .filter(([stream]) => stream.toLowerCase() === other)
+    .reduce((n, [, count]) => n + count, 0);
+  return data.totalEnrolled - left;
+}
 
 /** The streams the API reports, and the subjects and test grades of the current
  *  test category's tests (chapter vs full). */
@@ -122,6 +130,7 @@ function filterOptionsFor(data: BatchOverviewData | null, testCategory: TestCate
 function OverviewBody({
   data,
   grade,
+  program,
   isNvs,
   testCategory,
   stream,
@@ -131,6 +140,7 @@ function OverviewBody({
 }: {
   data: BatchOverviewData | null;
   grade: number;
+  program?: string;
   isNvs?: boolean;
   testCategory: TestCategory;
   stream?: string;
@@ -158,7 +168,7 @@ function OverviewBody({
           <TestCard
             key={t.session_id}
             test={t}
-            enrolled={enrolledFor(t, data.enrolledByStream)}
+            enrolled={enrolledFor(t, data, program)}
             grade={grade}
             latest={i === 0}
             onClick={() => onTestClick(t.session_id, t.test_name, t.test_format)}
@@ -170,13 +180,12 @@ function OverviewBody({
 }
 
 function OverviewSummary({ tests, totalEnrolled }: { tests: TestTrendPoint[]; totalEnrolled: number | null }) {
-  const avgAttendance = Math.round(
-    tests.reduce((s, t) => s + (t.test_stream ? t.stream_student_count : t.student_count), 0) / tests.length
-  );
+  // Appeared: submitted, as on each card (Pritam, 8 Dec).
+  const avgAppeared = Math.round(tests.reduce((s, t) => s + t.appeared_count, 0) / tests.length);
   return (
     <div className="grid grid-cols-2 md:grid-cols-3 gap-3 md:gap-4">
       <StatCard label="Tests Conducted" value={tests.length} color="brand-coral" />
-      <StatCard label="Avg Attendance" value={avgAttendance} color="brand-amber" />
+      <StatCard label="Avg Appeared" value={avgAppeared} color="brand-amber" />
       {totalEnrolled != null && <StatCard label="Total Enrolled" value={totalEnrolled} color="brand-gold" />}
     </div>
   );
@@ -231,6 +240,7 @@ export default function BatchOverview({
         <OverviewBody
           data={data}
           grade={grade}
+          program={program}
           isNvs={isNvs}
           testCategory={testCategory}
           stream={stream}

@@ -2,6 +2,7 @@
 // are at each level, how that compares with earlier tests, and who moved. Built
 // from the Score journey's data (per student, per test: the warehouse's AL and
 // marks), so the levels are exactly BigQuery's. Pure and client-safe.
+import { crossOverStream } from "@/lib/constants";
 import { levelForTest } from "@/lib/student-support-rules";
 import type { JourneyTest, ScoreJourneyData, ScoreJourneyRow } from "@/types/student-support";
 
@@ -17,10 +18,12 @@ const LEVELS: Record<ExamStream, string[]> = {
 
 const RANK: Record<string, number> = { M1: 3, B1: 3, M2: 2, B2: 2, M3: 1, B3: 1, Cf1: 2, L1: 2, "Not Qualified": 1 };
 
-/** The test's level scale: its own stream's, engineering when it has none. */
-function streamOf(test: JourneyTest): ExamStream {
+/** The test's level scale: its own stream's, engineering when it has none, and
+ *  null for a stream with no levels of its own (CET, CUET, NDA: "Not Eligible"). */
+function streamOf(test: JourneyTest): ExamStream | null {
   const s = (test.stream ?? "").trim().toLowerCase();
-  return s === "medical" || s === "ca" || s === "clat" ? s : "engineering";
+  if (s === "") return "engineering";
+  return s in LEVELS ? (s as ExamStream) : null;
 }
 
 /** A test with no stream counts for every stream, any other only for its own. */
@@ -87,17 +90,31 @@ function countLevels(students: ScoreJourneyRow[], test: JourneyTest, stream: Exa
 const diff = (to: number | null, from: number | null) =>
   to == null || from == null ? null : Math.round((to - from) * 10) / 10;
 
-const byChangeDesc = (a: Mover, b: Mover) =>
-  (b.change ?? -Infinity) - (a.change ?? -Infinity) || a.name.localeCompare(b.name);
+/** By change in marks: `dir` 1 biggest gain first, -1 biggest drop first; an
+ *  unknown change last either way, then by name. */
+const byChange = (dir: 1 | -1) => (a: Mover, b: Mover) => {
+  const unknown = Number(a.change == null) - Number(b.change == null);
+  const gap = unknown || a.change == null || b.change == null ? 0 : dir * (b.change - a.change);
+  return unknown || gap || a.name.localeCompare(b.name);
+};
 
 /**
  * The Academic Levels view of one test, or null when the test is not a levelled
- * test in the journey (not a major test, a retest, or no student levelled on it).
+ * test in the journey (not a major test, a retest, a stream with no levels, or no
+ * student levelled on it). Counts the test's cohort, as the rest of the report
+ * does: at a physical centre, not the other of JEE/NEET (bigquery.ts testCohort).
  */
-export function levelMovement(journey: ScoreJourneyData, sessionId: string): LevelMovement | null {
+export function levelMovement(
+  journey: ScoreJourneyData,
+  sessionId: string,
+  program?: string,
+): LevelMovement | null {
   const test = journey.tests.find((t) => t.sessionId === sessionId);
   if (!test || test.retest) return null;
   const stream = streamOf(test);
+  if (!stream) return null;
+  const left = crossOverStream(test.stream, program);
+  const students = journey.students.filter((s) => !left || (s.stream ?? "").trim().toLowerCase() !== left);
   // Journey tests arrive oldest first; retests are shown greyed there and never counted.
   const tests = journey.tests.filter((t) => !t.retest && inStream(t, stream));
   const upTo = tests.slice(0, tests.findIndex((t) => t.sessionId === sessionId) + 1);
@@ -105,7 +122,7 @@ export function levelMovement(journey: ScoreJourneyData, sessionId: string): Lev
 
   const movers: Mover[] = [];
   const firstTest: string[] = [];
-  for (const s of journey.students) {
+  for (const s of students) {
     const to = sitting(s, test, stream);
     if (!to) continue;
     const from = [...earlier].reverse().map((t) => sitting(s, t, stream)).find(Boolean) ?? null;
@@ -117,14 +134,14 @@ export function levelMovement(journey: ScoreJourneyData, sessionId: string): Lev
   const rank = (m: Mover, side: "from" | "to") => RANK[m[side].level];
   const movedUp = movers
     .filter((m) => rank(m, "to") > rank(m, "from"))
-    .sort((a, b) => rank(b, "to") - rank(a, "to") || rank(a, "from") - rank(b, "from") || byChangeDesc(a, b));
+    .sort((a, b) => rank(b, "to") - rank(a, "to") || rank(a, "from") - rank(b, "from") || byChange(1)(a, b));
   const movedDown = movers
     .filter((m) => rank(m, "to") < rank(m, "from"))
-    .sort((a, b) => rank(b, "from") - rank(a, "from") || rank(b, "to") - rank(a, "to") || byChangeDesc(b, a));
+    .sort((a, b) => rank(b, "from") - rank(a, "from") || rank(b, "to") - rank(a, "to") || byChange(-1)(a, b));
   const stayed = LEVELS[stream]
     .map((level) => ({
       level,
-      students: movers.filter((m) => m.from.level === level && m.to.level === level).sort(byChangeDesc),
+      students: movers.filter((m) => m.from.level === level && m.to.level === level).sort(byChange(1)),
     }))
     .filter((g) => g.students.length > 0);
 
@@ -133,7 +150,7 @@ export function levelMovement(journey: ScoreJourneyData, sessionId: string): Lev
     levels: LEVELS[stream],
     test,
     previous: earlier[earlier.length - 1] ?? null,
-    history: upTo.map((t) => ({ test: t, counts: countLevels(journey.students, t, stream) })),
+    history: upTo.map((t) => ({ test: t, counts: countLevels(students, t, stream) })),
     movedUp,
     movedDown,
     stayed,

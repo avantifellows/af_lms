@@ -54,6 +54,11 @@ describe("revisionInsights", () => {
     ]);
   });
 
+  it("leaves out an easy question everyone got right", () => {
+    const questions = [q(0, { difficulty: "easy", correct: N }), q(1, { difficulty: "easy", correct: 40, incorrect: 8 })];
+    expect(lines(questions, "easy-lost")).toEqual(["Q2 (Chapter 2): only 40 of 48 got it right — 8 wrong, 0 skipped"]);
+  });
+
   it("says when nobody got an easy question right, or nobody tried it", () => {
     const questions = [
       q(0, { difficulty: "easy", correct: 0, incorrect: 4 }),

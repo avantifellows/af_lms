@@ -31,7 +31,7 @@ interface Props {
   classPerformance: ReactNode;
 }
 
-/** The question-level report (shared with the chapter-test report): questions, gender, centres. */
+/** The question-level report (shared with the chapter-test report): questions and centres. */
 function QuestionReport({
   schoolUdise,
   grade,
@@ -57,10 +57,11 @@ function QuestionReport({
  * Performance (the general report), Academic Levels, Questions to Revise and
  * Comparison. JNV NVS has no Comparison tab yet: 500+ JNVs sit each test. A tab
  * mounts when first opened and stays mounted, so switching back doesn't
- * refetch; the last three share one fetch.
+ * refetch; Academic Levels has its own fetch, the last two share one.
  */
 export default function FullTestReport({ classPerformance, ...scope }: Props) {
-  const tabs = isNvsProgram(scope.program) ? TABS.filter((t) => t.value !== "comparison") : TABS;
+  const nvs = isNvsProgram(scope.program);
+  const tabs = nvs ? TABS.filter((t) => t.value !== "comparison") : TABS;
   const [tab, setTab] = useState<Tab>("class");
   const [opened, setOpened] = useState<Set<Tab>>(new Set(["class"]));
   const open = (t: Tab) => {
@@ -77,22 +78,25 @@ export default function FullTestReport({ classPerformance, ...scope }: Props) {
 
   return (
     <div className="space-y-6">
-      <SegmentedControl label="Report" hideLabel options={tabs} value={tab} onChange={open} wrap />
+      <div className="overflow-x-auto">
+        <SegmentedControl label="Report" hideLabel options={tabs} value={tab} onChange={open} />
+      </div>
       {panel("class", classPerformance)}
-      {/* One fetch for the three question-level tabs, started when the first opens. */}
-      {opened.size > 1 && (
-        <div hidden={tab === "class"}>
+      {panel("levels", <AcademicLevelsTab {...scope} />)}
+      {/* One fetch for the two question-level tabs, started when the first opens. */}
+      {(opened.has("questions") || opened.has("comparison")) && (
+        <div hidden={tab !== "questions" && tab !== "comparison"}>
           <QuestionReport {...scope}>
             {(data, query) => (
               <>
-                {panel("levels", <AcademicLevelsTab {...scope} testGrade={data.test.test_grade} />)}
                 {panel(
                   "questions",
                   <QuestionsTab
                     questions={data.questions}
                     schoolUdise={scope.schoolUdise}
-                    // Question text only for new-CMS tests, as in the chapter-test report.
-                    sessionQuery={data.test.cms_test_id && /^\d+$/.test(data.test.cms_test_id) ? query : null}
+                    // Question text only for a physical centre's new-CMS tests, as in
+                    // the chapter-test report; NVS tests are old-CMS.
+                    sessionQuery={!nvs && data.test.cms_test_id && /^\d+$/.test(data.test.cms_test_id) ? query : null}
                   />,
                 )}
                 {panel("comparison", <ComparisonTab data={data} />)}

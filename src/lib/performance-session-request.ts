@@ -19,6 +19,34 @@ export type SessionReadRequest =
     }
   | { ok: false; response: NextResponse };
 
+type PerformanceReadRequest =
+  | { ok: true; auth: AuthorizedSchool; url: URL; program: string | undefined }
+  | { ok: false; response: NextResponse };
+
+/** Every Performance route's opening: School access, then the program the
+ *  caller may read (the PMU program pin, resolvePerformanceProgram). */
+async function authorizePerformanceRead(request: Request, udise: string): Promise<PerformanceReadRequest> {
+  const auth = await authorizeSchoolAccess(udise, { feature: "performance" });
+  if (!auth.authorized) return { ok: false, response: auth.response };
+  const url = new URL(request.url);
+  const pinned = resolvePerformanceProgram(auth.permission, url.searchParams.get("program") || undefined);
+  if (!pinned.ok) return { ok: false, response: pinned.response };
+  return { ok: true, auth, url, program: pinned.program };
+}
+
+type AuthorizedPerformanceRead = Extract<PerformanceReadRequest, { ok: true }>;
+
+/** A Performance GET route behind authorizePerformanceRead. */
+export function withPerformanceRead(
+  handler: (read: AuthorizedPerformanceRead, udise: string) => Promise<NextResponse>,
+): (request: Request, context: { params: Promise<{ udise: string }> }) => Promise<NextResponse> {
+  return async (request, { params }) => {
+    const { udise } = await params;
+    const read = await authorizePerformanceRead(request, udise);
+    return read.ok ? handler(read, udise) : read.response;
+  };
+}
+
 // The shared gate for Performance routes that read one caller-named test
 // session's results (test-deep-dive, test-questions, student-questions), in
 // order: School access, the PMU program pin, grade/sessionId validation, then
@@ -28,15 +56,9 @@ export async function authorizeSessionRead(
   request: Request,
   udise: string,
 ): Promise<SessionReadRequest> {
-  const auth = await authorizeSchoolAccess(udise, { feature: "performance" });
-  if (!auth.authorized) return { ok: false, response: auth.response };
-
-  const url = new URL(request.url);
-  const pinned = resolvePerformanceProgram(
-    auth.permission,
-    url.searchParams.get("program") || undefined,
-  );
-  if (!pinned.ok) return { ok: false, response: pinned.response };
+  const read = await authorizePerformanceRead(request, udise);
+  if (!read.ok) return read;
+  const { auth, url } = read;
   const gradeParam = url.searchParams.get("grade");
   const sessionId = url.searchParams.get("sessionId");
 
@@ -52,7 +74,7 @@ export async function authorizeSessionRead(
   return {
     ok: true,
     auth,
-    program: pinned.program,
+    program: read.program,
     grade,
     sessionId,
     stream: url.searchParams.get("stream")?.toLowerCase() || undefined,

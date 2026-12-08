@@ -124,7 +124,8 @@ describe("levelMovement", () => {
   });
 
   it("uses the B levels for a NEET test", () => {
-    const m = levelMovement(journey([student("Ira", { neet: ["Not Qualified", 150] })]), "neet")!;
+    const ira = { ...student("Ira", { neet: ["Not Qualified", 150] }), stream: "medical" };
+    const m = levelMovement(journey([ira]), "neet")!;
     expect(m.levels).toEqual(["B1", "B2", "B3"]);
     expect(m.history.at(-1)?.counts).toEqual({ B1: 0, B2: 0, B3: 1 });
     expect(m.previous).toBeNull();
@@ -165,5 +166,35 @@ describe("levelMovement", () => {
       "cet",
     );
     expect(m).toBeNull();
+  });
+
+  it("is null for a stream with no levels of its own, whatever its rows say", () => {
+    const cet = test("cet", "2026-11-19", { stream: "cet" });
+    expect(levelMovement({ tests: [T1, cet], students: [student("Asha", { t1: ["M2", 60], cet: ["M1", 80] })] }, "cet")).toBeNull();
+  });
+
+  it("leaves a NEET student out of a JEE test at a physical centre, but not at JNV NVS", () => {
+    const neetStudent = { ...student("Ira", { t2: ["M2", 50], t3: ["M1", 90] }), stream: "Medical" };
+    const students = [student("Asha", { t2: ["M2", 60], t3: ["M2", 70] }), neetStudent];
+    const centre = levelMovement(journey(students), "t3", "EMRS CoE")!;
+    expect(centre.history.at(-1)?.counts).toEqual({ M1: 0, M2: 1, M3: 0 });
+    expect(centre.movedUp).toEqual([]);
+    const nvs = levelMovement(journey(students), "t3", "JNV NVS")!;
+    expect(nvs.history.at(-1)?.counts).toEqual({ M1: 1, M2: 1, M3: 0 });
+    expect(nvs.movedUp.map((x) => x.name)).toEqual(["Ira"]);
+  });
+
+  it("lists a mover with no marks change last, gains and drops alike", () => {
+    const m = levelMovement(
+      journey([
+        student("A", { t2: ["M1", null], t3: ["M2", 70] }),
+        student("B", { t2: ["M1", 90], t3: ["M2", 80] }),
+        student("C", { t2: ["M2", null], t3: ["M1", 95] }),
+        student("D", { t2: ["M2", 60], t3: ["M1", 80] }),
+      ]),
+      "t3",
+    )!;
+    expect(m.movedDown.map((x) => x.name)).toEqual(["B", "A"]);
+    expect(m.movedUp.map((x) => x.name)).toEqual(["D", "C"]);
   });
 });

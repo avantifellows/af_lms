@@ -1,12 +1,13 @@
 // BigQuery reads for question-level analytics: the chapter-test report today,
 // Teacher View v2 (#324) next. Server-only (BigQuery client).
-import { CURRENT_ACADEMIC_YEAR, PROGRAM_ID_TO_LABEL } from "@/lib/constants";
+import { CURRENT_ACADEMIC_YEAR, PROGRAM_ID_TO_LABEL, crossOverStream } from "@/lib/constants";
 import {
   DIM_STUDENT_TABLE,
   FACT_QUESTION_LEVEL_TABLE,
   FACT_TABLE,
   SUBMITTED_ONLY,
   getBigQueryClient,
+  testCohort,
 } from "@/lib/bigquery";
 import { combineCohorts } from "@/lib/question-aggregates";
 import type {
@@ -28,11 +29,6 @@ const BRIDGE_QUESTION_TOPIC_TABLE = "`avantifellows.production_dbt_final.bridge_
 // the whole table (~2.4 GB) — clustering on session_id alone does not prune.
 const SESSION_PARTITION = "hashed_session_id = MOD(ABS(FARM_FINGERPRINT(@sessionId)), 4000) + 1";
 
-// The report counts only students in the test's own stream (a JEE test's
-// engineering students) whenever the test has one, so "X appeared", the averages,
-// the gender split and the per-question numbers all describe one group. Same rule
-// as the chapter-test card (getBatchOverviewData).
-const IN_TEST_STREAM = "AND (test_stream IS NULL OR student_stream = test_stream)";
 
 /** One test session at one School, narrowed like every Performance read. */
 export interface SessionScope {
@@ -57,7 +53,9 @@ function scopeFilters(scope: SessionScope) {
       AND session_id = @sessionId
       AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
       ${SUBMITTED_ONLY}
-      ${IN_TEST_STREAM}
+      -- One cohort for "X appeared", the averages, the gender split and every
+      -- question: the overview card's (bigquery.ts testCohort).
+      AND ${testCohort(scope.program)}
       ${scope.program ? "AND student_program = @program" : ""}
       ${scope.stream ? "AND LOWER(student_stream) = @stream" : ""}`;
   return { sql, params };
@@ -81,7 +79,7 @@ export async function getSessionQuestionStats(scope: SessionScope): Promise<Ques
         ANY_VALUE(question_source) AS question_source,
         ANY_VALUE(question_source_id) AS question_source_id,
         MIN(SAFE_CAST(question_position_index AS INT64)) AS position,
-        -- Old-CMS (NVS) tests code difficulty 1/2/3; 1 is easiest (highest accuracy).
+        -- Every program's tests code difficulty 1/2/3; 1 is easiest (highest accuracy).
         CASE LOWER(ANY_VALUE(difficulty))
           WHEN '1' THEN 'easy' WHEN '2' THEN 'medium' WHEN '3' THEN 'hard'
           ELSE LOWER(ANY_VALUE(difficulty))
@@ -165,6 +163,7 @@ const roundCohort = (g: GenderStat): GenderStat => ({
   avg_attempt_rate: round1(g.avg_attempt_rate),
   avg_accuracy: round1(g.avg_accuracy),
   avg_score: round1(g.avg_score),
+  ...(g.avg_marks == null ? {} : { avg_marks: round1(g.avg_marks) }),
 });
 
 /** The session's one program, or null when its students span several. */
@@ -200,6 +199,7 @@ async function getSessionSummary(scope: SessionScope): Promise<SessionSummary | 
       AVG(accuracy) AS avg_accuracy,
       COUNT(accuracy) AS accuracy_students,
       AVG(percentage) AS avg_score,
+      AVG(marks_scored) AS avg_marks,
       ARRAY_AGG(DISTINCT student_program IGNORE NULLS) AS programs,
       SUM(total_time_spent) AS total_time_seconds,
       COUNT(total_time_spent) AS timed_students,
@@ -234,34 +234,33 @@ async function getSessionSummary(scope: SessionScope): Promise<SessionSummary | 
       avg_accuracy: toNum(r.avg_accuracy),
       accuracy_students: toNum(r.accuracy_students),
       avg_score: toNum(r.avg_score),
+      avg_marks: toNum(r.avg_marks),
     })),
     avgTimeSeconds: timed > 0 ? totalTime / timed : null,
   };
 }
 
-/** Students enrolled at the School and grade in the test's stream. */
-async function getEnrolledInStream(
-  scope: SessionScope,
-  testStream: string | null,
-): Promise<number | null> {
-  if (!testStream) return null;
-  const params: Record<string, string | number> = {
-    udise: scope.udise,
-    grade: scope.grade,
-    testStream: testStream.toLowerCase(),
-  };
+/** Students enrolled at the School and grade that the test counts: all of
+ *  them, less the other of JEE/NEET at a physical centre (testCohort). */
+async function getEnrolledForTest(scope: SessionScope, testStream: string | null): Promise<number | null> {
+  const params: Record<string, string | number> = { udise: scope.udise, grade: scope.grade };
   if (scope.program) params.program = scope.program;
+  if (scope.stream) params.stream = scope.stream;
+  const other = crossOverStream(testStream, scope.program);
+  if (other) params.other = other;
   const query = `
     SELECT COUNT(DISTINCT enrollment_user_id) AS total
     FROM ${DIM_STUDENT_TABLE}
     WHERE student_school_udise_code = @udise
       AND student_grade = @grade
       AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
-      AND LOWER(student_stream) = @testStream
+      ${other ? "AND LOWER(IFNULL(student_stream, '')) != @other" : ""}
       ${scope.program ? "AND student_program = @program" : ""}
+      ${scope.stream ? "AND LOWER(student_stream) = @stream" : ""}
   `;
   const [rows] = await getBigQueryClient().query({ query, params });
-  return toNum((rows as Record<string, unknown>[])[0]?.total);
+  const total = toNum((rows as Record<string, unknown>[])[0]?.total);
+  return total > 0 ? total : null;
 }
 
 const PROGRAM_MODELS = [" CoE", " Nodal"];
@@ -282,9 +281,10 @@ interface SchoolComparison {
 
 /**
  * Schools that sat the same CMS test this year, counted the way this School's
- * row is: same grade, same stream filter, and programs of the same model (CoE or
- * Nodal) as this School's. One row per School and section: the overall row, and
- * one per subject on a multi-subject (full) test.
+ * row is: same grade, same stream filter, same cohort rule, and programs of the
+ * same model (CoE or Nodal) as this School's. A student who sat the test twice
+ * counts once, on their first sitting. One row per School and section: the
+ * overall row, and one per subject on a multi-subject (full) test.
  */
 async function getSchoolComparison(
   cmsTestId: string,
@@ -296,6 +296,20 @@ async function getSchoolComparison(
   const params: Record<string, string | number | string[]> = { cmsTestId, programs, grade: scope.grade };
   if (scope.stream) params.stream = scope.stream;
   const query = `
+    WITH first_sittings AS (
+      SELECT *
+      FROM ${FACT_TABLE}
+      WHERE cms_test_id = @cmsTestId
+        AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
+        ${SUBMITTED_ONLY}
+        AND ${testCohort(program)}
+        AND student_program IN UNNEST(@programs)
+        AND student_grade = @grade
+        ${scope.stream ? "AND LOWER(student_stream) = @stream" : ""}
+      QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY enrollment_user_id, section ORDER BY start_date, session_id
+      ) = 1
+    )
     SELECT
       section,
       student_school AS school,
@@ -306,14 +320,7 @@ async function getSchoolComparison(
       AVG(accuracy) AS avg_accuracy,
       AVG(percentage) AS avg_score,
       AVG(marks_scored) AS avg_marks
-    FROM ${FACT_TABLE}
-    WHERE cms_test_id = @cmsTestId
-      AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
-      ${SUBMITTED_ONLY}
-      ${IN_TEST_STREAM}
-      AND student_program IN UNNEST(@programs)
-      AND student_grade = @grade
-      ${scope.stream ? "AND LOWER(student_stream) = @stream" : ""}
+    FROM first_sittings
     GROUP BY section, school, udise
     ORDER BY avg_score DESC
   `;
@@ -438,7 +445,7 @@ export async function getChapterTestReport(scope: SessionScope): Promise<Chapter
 
   const cmsTestId = summary.meta.cms_test_id;
   const [enrolled, { overall: comparison, subjects: subjectComparison }, chapters] = await Promise.all([
-    getEnrolledInStream(scope, summary.testStream),
+    getEnrolledForTest(scope, summary.testStream),
     cmsTestId
       ? getSchoolComparison(cmsTestId, scope, summary.program)
       : Promise.resolve<SchoolComparison>({ overall: [], subjects: [] }),

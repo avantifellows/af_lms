@@ -103,7 +103,7 @@ describe("getBatchOverviewData", () => {
         test_name: "Quiz 1",
         start_date: "2025-01-15",
         student_count: 30,
-        stream_student_count: 25,
+       
         test_format: "full_test",
         test_stream: "engineering",
         sections: ["overall", "Physics", "Chemistry"],
@@ -113,7 +113,7 @@ describe("getBatchOverviewData", () => {
         test_name: "Chapter Test",
         start_date: "2025-01-20",
         student_count: 12,
-        stream_student_count: 10,
+       
         test_format: "chapter_test",
         test_stream: "engineering",
         sections: ["Maths"],
@@ -148,12 +148,22 @@ describe("getBatchOverviewData", () => {
 
     const [testListCall, enrolledCall] = mocks.mockQueryFn.mock.calls;
     expect(testListCall[0].query).toContain("COUNT(DISTINCT enrollment_user_id) AS student_count");
-    expect(testListCall[0].query).toContain(
-      "COUNT(DISTINCT CASE WHEN student_stream = test_stream THEN enrollment_user_id END) AS stream_student_count"
-    );
     expect(testListCall[0].query).not.toContain("fk_student_id");
     expect(enrolledCall[0].query).toContain("COUNT(DISTINCT enrollment_user_id) AS total");
     expect(enrolledCall[0].query).not.toContain("pk_student_id");
+  });
+
+  it.each([
+    ["EMRS CoE", true],
+    ["JNV NVS", false],
+  ])("counts the card's cohort with the program's rule (%s)", async (program, dropsCrossOvers) => {
+    mocks.mockQueryFn.mockResolvedValueOnce([[]]).mockResolvedValueOnce([[]]);
+    const { getBatchOverviewData, testCohort } = await import("./bigquery");
+    await getBatchOverviewData("11223344", 12, program);
+    const sql = mocks.mockQueryFn.mock.calls[0][0].query;
+    expect(sql).toContain(testCohort(program));
+    expect(sql.includes("LOWER(student_stream) != LOWER(test_stream)")).toBe(dropsCrossOvers);
+    expect(sql).not.toContain("student_stream = test_stream");
   });
 
   it("filters the test list by stream but leaves the enrolment query unfiltered", async () => {

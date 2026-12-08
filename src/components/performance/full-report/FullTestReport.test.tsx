@@ -146,17 +146,64 @@ describe("FullTestReport", () => {
     expect(screen.queryByRole("button", { name: "Comparison" })).not.toBeInTheDocument();
   });
 
-  it("asks the Score journey for the test's grade and shows who moved", async () => {
+  it("reads Academic Levels on its own: the Score journey for the session, and who moved", async () => {
     const fetchMock = mockFetch();
     const user = userEvent.setup();
     renderReport();
     await user.click(screen.getByRole("button", { name: "Academic Levels" }));
     expect(await screen.findByText("M2 → M1")).toBeInTheDocument();
     expect(screen.getByText("61 → 83")).toBeInTheDocument();
-    expect(screen.getByText(/Ravi sat their first full test/)).toBeInTheDocument();
+    expect(screen.getByText("No students moved down.")).toBeInTheDocument();
+    // First-test students as a count; the names behind it.
+    expect(screen.getByText(/1 student sat their first full test/)).toBeInTheDocument();
+    expect(screen.getByText("Ravi")).not.toBeVisible();
     const journeyCall = fetchMock.mock.calls.find(([url]) => url.includes("student-support"))!;
-    expect(journeyCall[0]).toContain("testGrade=12");
+    expect(journeyCall[0]).toContain("sessionId=s4");
     expect(journeyCall[0]).toContain("program=EMRS+CoE");
+    // It does not wait on, or start, the question-level report.
+    expect(fetchMock.mock.calls.some(([url]) => url.includes("chapter-test-report"))).toBe(false);
+  });
+
+  it("still shows Academic Levels when the question-level report fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("student-support")
+            ? { ok: true, json: () => Promise.resolve(JOURNEY) }
+            : { ok: false, status: 404, json: () => Promise.resolve({ error: "No results" }) },
+        ),
+      ),
+    );
+    const user = userEvent.setup();
+    renderReport();
+    await user.click(screen.getByRole("button", { name: "Questions to Revise" }));
+    await screen.findByText("No results");
+    await user.click(screen.getByRole("button", { name: "Academic Levels" }));
+    expect(await screen.findByText("M2 → M1")).toBeVisible();
+  });
+
+  it.each([
+    ["EMRS CoE", true],
+    ["JNV NVS", false],
+  ])("asks for question text on a numbered CMS test only at a physical centre (%s)", async (program, shown) => {
+    const withIds = { ...REPORT, questions: REPORT.questions.map((x, i) => ({ ...x, cms_question_id: 9000 + i })) };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve({ ok: true, json: () => Promise.resolve(url.includes("student-support") ? JOURNEY : withIds) }),
+      ),
+    );
+    const user = userEvent.setup();
+    render(
+      <FullTestReport
+        schoolUdise="2332" grade={12} sessionId="s4" program={program}
+        classPerformance={<div>class performance</div>}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Questions to Revise" }));
+    await user.click((await screen.findAllByRole("button", { name: /Q1/ }))[0]);
+    expect(screen.queryAllByText("question content").length > 0).toBe(shown);
   });
 });
 

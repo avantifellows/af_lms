@@ -58,10 +58,23 @@ export const FACT_QUESTION_LEVEL_TABLE =
 // = TRUE: null means unknown (no test-level row upstream), not unsubmitted.
 export const SUBMITTED_ONLY = "AND has_quiz_ended IS NOT FALSE";
 
-// The students a chapter-test card counts: overall rows, submitted, and in the
-// test's own stream when it has one. The chapter-test report uses the same rule.
-const CHAPTER_CARD_COHORT =
-  "section = 'overall' AND has_quiz_ended IS NOT FALSE AND (test_stream IS NULL OR student_stream = test_stream)";
+const JEE_NEET = "('engineering', 'medical')";
+
+/**
+ * Who a test counts (Pritam, 8 Dec): everyone who sat it, except, at a physical
+ * centre, a JEE student on a NEET test or the other way round. Students with no
+ * stream, or a pcm/pcmb stream, count; JNV NVS counts everyone. A SQL condition
+ * on the fact's test_stream and student_stream; the card, the report's tabs and
+ * the comparison all use it.
+ */
+export function testCohort(program: string | null | undefined): string {
+  if (isNvsProgram(program)) return "TRUE";
+  return `NOT IFNULL(
+    LOWER(test_stream) IN ${JEE_NEET}
+    AND LOWER(student_stream) IN ${JEE_NEET}
+    AND LOWER(student_stream) != LOWER(test_stream), FALSE)`;
+}
+
 
 // Test formats that count as "major" (i.e. the Full Tests tab) — these also have
 // real Academic Level (AL) values populated on the section='overall' row.
@@ -225,6 +238,7 @@ export async function getBatchOverviewData(
   const params: Record<string, string | number> = { udise, grade };
   if (program) params.program = program;
   if (stream) params.stream = stream;
+  const cardCohort = `section = 'overall' ${SUBMITTED_ONLY} AND ${testCohort(program)}`;
 
   // Count students by enrollment_user_id, not fk_student_id / pk_student_id.
   // Those are NULL for a student who has only an APAAR ID, and COUNT(DISTINCT)
@@ -235,18 +249,17 @@ export async function getBatchOverviewData(
       test_name,
       MIN(start_date) AS start_date,
       COUNT(DISTINCT enrollment_user_id) AS student_count,
-      COUNT(DISTINCT CASE WHEN student_stream = test_stream THEN enrollment_user_id END) AS stream_student_count,
-      -- The chapter-test card's "appeared" and averages (and the report's):
-      -- submitted, in the test's stream when it has one.
-      COUNT(DISTINCT IF(${CHAPTER_CARD_COHORT}, enrollment_user_id, NULL)) AS appeared_count,
+      -- The card's "appeared" and averages (and the report's): submitted, in
+      -- the test's cohort (testCohort).
+      COUNT(DISTINCT IF(${cardCohort}, enrollment_user_id, NULL)) AS appeared_count,
       MAX(test_format) AS test_format,
       MAX(test_stream) AS test_stream,
       MAX(test_grade) AS test_grade,
       ARRAY_AGG(DISTINCT section IGNORE NULLS) AS sections,
-      AVG(IF(${CHAPTER_CARD_COHORT}, attempt_rate, NULL)) AS avg_attempt_rate,
-      AVG(IF(${CHAPTER_CARD_COHORT}, accuracy, NULL)) AS avg_accuracy,
-      AVG(IF(${CHAPTER_CARD_COHORT}, percentage, NULL)) AS avg_score,
-      AVG(IF(${CHAPTER_CARD_COHORT}, marks_scored, NULL)) AS avg_marks,
+      AVG(IF(${cardCohort}, attempt_rate, NULL)) AS avg_attempt_rate,
+      AVG(IF(${cardCohort}, accuracy, NULL)) AS avg_accuracy,
+      AVG(IF(${cardCohort}, percentage, NULL)) AS avg_score,
+      AVG(IF(${cardCohort}, marks_scored, NULL)) AS avg_marks,
       MAX(IF(section = 'overall', max_marks_possible, NULL)) AS max_marks,
       MAX(cms_test_id) AS cms_test_id,
       MAX(test_course) AS test_course
@@ -288,7 +301,6 @@ export async function getBatchOverviewData(
     test_name: string;
     start_date: string;
     student_count: number;
-    stream_student_count: number;
     appeared_count: number;
     test_format: string | null;
     test_stream: string | null;
@@ -314,7 +326,6 @@ export async function getBatchOverviewData(
       test_name: r.test_name,
       start_date: r.start_date,
       student_count: r.student_count,
-      stream_student_count: r.stream_student_count,
       appeared_count: r.appeared_count,
       test_format: r.test_format,
       test_stream: r.test_stream,
@@ -412,6 +423,22 @@ export async function getCumulativeALData(
   const [rows] = await getBigQueryClient().query({ query: sql, params });
   const { students, tests } = groupByStudent(rows as CumulativeALAggRow[]);
   return { students: students.sort(byLevelThenTests), tests };
+}
+
+/** The grade a session's test targets at this School (test_grade), or null when
+ *  the warehouse has none. Lets a test's Academic Levels read the Score journey
+ *  for that grade without waiting on another report for it. */
+export async function getSessionTestGrade(udise: string, sessionId: string): Promise<number | null> {
+  const query = `
+    SELECT MAX(test_grade) AS test_grade
+    FROM ${FACT_TABLE}
+    WHERE session_id = @sessionId
+      AND student_school_udise_code = @udise
+      AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
+  `;
+  const [rows] = await getBigQueryClient().query({ query, params: { udise, sessionId } });
+  const grade = (rows as { test_grade: number | string | null }[])[0]?.test_grade;
+  return grade == null ? null : Number(grade);
 }
 
 function cumulativeALQuery(

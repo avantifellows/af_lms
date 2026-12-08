@@ -7,6 +7,9 @@ vi.mock("@/lib/bigquery", () => ({
   FACT_QUESTION_LEVEL_TABLE: "`fact_question`",
   DIM_STUDENT_TABLE: "`dim_student`",
   SUBMITTED_ONLY: "AND has_quiz_ended IS NOT FALSE",
+  // Stands in for the real rule (tested in bigquery.test.ts) so the reads can be
+  // checked for using it with the right program.
+  testCohort: (program?: string | null) => `cohort(${program ?? "any"})`,
 }));
 
 import {
@@ -59,7 +62,7 @@ const QUESTION_ROWS = [
 
 const SUMMARY_ROWS = [
   {
-    gender: "female", students: 19, avg_attempt_rate: 43.62, avg_accuracy: 73.15, avg_score: 29.43,
+    gender: "female", students: 19, avg_attempt_rate: 43.62, avg_accuracy: 73.15, avg_score: 29.43, avg_marks: 30,
     accuracy_students: 19, programs: ["EMRS CoE"],
     total_time_seconds: 19 * 3452, timed_students: 19,
     cms_test_id: "9330", test_name: "12P24 - Wave Optics - JEE Main", test_format: "chapter_test",
@@ -67,7 +70,7 @@ const SUMMARY_ROWS = [
     total_questions: 25, max_marks: 100,
   },
   {
-    gender: "male", students: 29, avg_attempt_rate: 47.31, avg_accuracy: 56.55, avg_score: 22.48,
+    gender: "male", students: 29, avg_attempt_rate: 47.31, avg_accuracy: 56.55, avg_score: 22.48, avg_marks: 22,
     accuracy_students: 29, programs: ["EMRS CoE"],
     total_time_seconds: 29 * 3495, timed_students: 29,
     cms_test_id: "9330", test_name: "12P24 - Wave Optics - JEE Main", test_format: "chapter_test",
@@ -90,7 +93,7 @@ function answerByTable() {
     if (sql.includes("cms_test_id = @cmsTestId")) {
       return [[
         { section: "overall", school: "JNV Kohima", udise: "1307", program: "JNV CoE", students: 9, avg_attempt_rate: 49.33, avg_accuracy: 61.5, avg_score: 26, avg_marks: 26.04 },
-        { section: "overall", school: "EMRS Bhopal", udise: "2332", program: "EMRS CoE", students: 48, avg_attempt_rate: 45.8, avg_accuracy: 63.1, avg_score: 25.2, avg_marks: 25.2 },
+        { section: "overall", school: "EMRS Bhopal", udise: "2332", program: "EMRS CoE", students: 51, avg_attempt_rate: 44, avg_accuracy: 60, avg_score: 24, avg_marks: 99 },
         { section: "Physics", school: "JNV Kohima", udise: "1307", program: "JNV CoE", students: 9, avg_attempt_rate: 49.33, avg_accuracy: 61.5, avg_score: 26, avg_marks: 26.04 },
       ]];
     }
@@ -111,10 +114,10 @@ describe("getSessionQuestionStats", () => {
     const { query: sql, params } = query.mock.calls[0][0];
     expect(sql).toContain("hashed_session_id = MOD(ABS(FARM_FINGERPRINT(@sessionId)), 4000) + 1");
     expect(sql).toContain("AND student_program = @program");
-    // Only students in the test's own stream count.
-    expect(sql).toContain("AND (test_stream IS NULL OR student_stream = test_stream)");
+    // The test's cohort, for the scope's program.
+    expect(sql).toContain("AND cohort(EMRS CoE)");
     expect(sql).toContain("AND LOWER(student_stream) = @stream");
-    // Old-CMS (NVS) difficulty 1/2/3 reads as easy/medium/hard.
+    // Difficulty codes 1/2/3 read as easy/medium/hard.
     expect(sql).toContain("WHEN '1' THEN 'easy' WHEN '2' THEN 'medium' WHEN '3' THEN 'hard'");
     expect(params).toEqual({ udise: "2332", grade: 12, sessionId: "EMRS_1", program: "EMRS CoE", stream: "engineering" });
 
@@ -160,7 +163,7 @@ describe("getChapterTestReport", () => {
       duration_minutes: 60, total_questions: 25, max_marks: 100,
     });
     expect(r.overview).toEqual({
-      students: 48, avg_attempt_rate: 45.8, avg_accuracy: 63.1, avg_score: 25.2,
+      students: 48, avg_attempt_rate: 45.8, avg_accuracy: 63.1, avg_score: 25.2, avg_marks: 25.2,
       appeared: 48, enrolled: 53, avg_time_minutes: 58,
     });
     expect(r.gender.map((g) => [g.gender, g.avg_accuracy])).toEqual([["female", 73.2], ["male", 56.6]]);
@@ -168,8 +171,10 @@ describe("getChapterTestReport", () => {
     expect(r.comparison.find((c) => !c.is_this_school)).toMatchObject({ school: "JNV Kohima", program: "JNV CoE", avg_marks: 26 });
     // A chapter test's one subject repeats the overall rows, so no subject comparison.
     expect(r.subject_comparison).toEqual([]);
+    // Every figure, marks included: (19 × 30 + 29 × 22) / 48 = 25.2, not the 99
+    // the comparison read over all of the School's sittings.
     expect(r.comparison.find((c) => c.is_this_school)).toMatchObject({
-      school: "EMRS Bhopal", students: 48, avg_attempt_rate: 45.8, avg_accuracy: 63.1, avg_score: 25.2,
+      school: "EMRS Bhopal", students: 48, avg_attempt_rate: 45.8, avg_accuracy: 63.1, avg_score: 25.2, avg_marks: 25.2,
     });
     expect(r.questions).toHaveLength(2);
   });
@@ -179,7 +184,7 @@ describe("getChapterTestReport", () => {
     const base = query.getMockImplementation()!;
     query.mockImplementation(async (opts: { query: string }) => {
       if (!opts.query.includes("cms_test_id = @cmsTestId")) return base(opts);
-      const row = { school: "EMRS Bhopal", udise: "2332", program: "EMRS CoE", students: 48, avg_attempt_rate: 30, avg_accuracy: 50, avg_score: 15 };
+      const row = { school: "JNV Kohima", udise: "1307", program: "JNV CoE", students: 9, avg_attempt_rate: 30, avg_accuracy: 50, avg_score: 15 };
       return [[
         { ...row, section: "overall", avg_marks: 43.66 },
         { ...row, section: "Physics", avg_marks: 11.7 },
@@ -201,7 +206,7 @@ describe("getChapterTestReport", () => {
     const { query: sql, params } = call[0];
     expect(sql).toContain("ANY_VALUE(student_program) AS program,");
     expect(sql).toContain("student_program IN UNNEST(@programs)");
-    expect(sql).toContain("AND (test_stream IS NULL OR student_stream = test_stream)");
+    expect(sql).toContain("AND cohort(EMRS CoE)");
     expect(sql).toContain("student_grade = @grade");
     expect(sql).toContain("LOWER(student_stream) = @stream");
     expect(params).toMatchObject({ cmsTestId: "9330", grade: 12, stream: "engineering" });
@@ -209,11 +214,39 @@ describe("getChapterTestReport", () => {
     expect(params.programs).not.toContain("JNV Nodal");
   });
 
-  it("counts only students in the test's stream, for every number in the report", async () => {
+  it("counts another School's student once, on their first sitting", async () => {
     answerByTable();
     await getChapterTestReport(SCOPE);
+    const sql = query.mock.calls.find(([c]) => c.query.includes("cms_test_id = @cmsTestId"))![0].query;
+    expect(sql.replace(/\s+/g, " ")).toContain(
+      "QUALIFY ROW_NUMBER() OVER ( PARTITION BY enrollment_user_id, section ORDER BY start_date, session_id ) = 1",
+    );
+  });
+
+  it.each([
+    ["EMRS CoE", "cohort(EMRS CoE)"],
+    ["JNV NVS", "cohort(JNV NVS)"],
+  ])("counts the test's cohort for every number in the report (%s)", async (program, cohort) => {
+    answerByTable();
+    await getChapterTestReport({ ...SCOPE, program });
     const summary = query.mock.calls.find(([c]) => c.query.includes("GROUP BY gender"))![0].query;
-    expect(summary).toContain("AND (test_stream IS NULL OR student_stream = test_stream)");
+    const questions = query.mock.calls.find(([c]) => c.query.includes("`fact_question`"))![0].query;
+    expect(summary).toContain(`AND ${cohort}`);
+    expect(questions).toContain(`AND ${cohort}`);
+  });
+
+  it("counts enrolment against the test's cohort: all but the other of JEE/NEET at a physical centre", async () => {
+    answerByTable();
+    await getChapterTestReport(SCOPE);
+    const enrolled = query.mock.calls.find(([c]) => c.query.includes("`dim_student`"))![0];
+    expect(enrolled.query).toContain("LOWER(IFNULL(student_stream, '')) != @other");
+    expect(enrolled.params).toMatchObject({ other: "medical", stream: "engineering", program: "EMRS CoE" });
+
+    query.mockClear();
+    await getChapterTestReport({ ...SCOPE, program: "JNV NVS", stream: undefined });
+    const nvs = query.mock.calls.find(([c]) => c.query.includes("`dim_student`"))![0];
+    expect(nvs.query).not.toContain("@other");
+    expect(nvs.params).not.toHaveProperty("other");
   });
 
   it("takes the model from the session's only program when none is picked", async () => {

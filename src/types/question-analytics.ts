@@ -57,6 +57,8 @@ export interface CohortStat {
    *  no accuracy, not 0%. */
   avg_accuracy: number;
   avg_score: number;
+  /** Mean overall marks, where the query reads them. */
+  avg_marks?: number;
   /** Students with an accuracy (who attempted something); defaults to `students`.
    *  Weights avg_accuracy when slices are combined. */
   accuracy_students?: number;
@@ -104,10 +106,10 @@ export interface ChapterTestMeta {
 }
 
 export interface ChapterTestOverview extends CohortStat {
-  /** Students who submitted: like every number in the report, only those in the
-   *  test's stream when it has one (the overview card's rule). Equals `students`. */
+  /** Students who submitted: like every number in the report, the test's cohort
+   *  (the overview card's rule, bigquery.ts testCohort). Equals `students`. */
   appeared: number;
-  /** Students enrolled in the test's stream at this School and grade; null when unknown. */
+  /** Students enrolled at this School and grade that the test counts; null when unknown. */
   enrolled: number | null;
   avg_time_minutes: number | null;
 }

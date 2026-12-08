@@ -81,7 +81,7 @@ function MoverTable({ title, movers, m }: { title: string; movers: Mover[]; m: L
   return (
     <SectionCard title={`${title} (${movers.length})`}>
       {movers.length === 0 ? (
-        <p className="text-sm text-text-muted">Nobody.</p>
+        <p className="text-sm text-text-muted">No students {title.toLowerCase()}.</p>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full">
@@ -111,14 +111,38 @@ function MoverTable({ title, movers, m }: { title: string; movers: Mover[]; m: L
   );
 }
 
+function Chevron() {
+  return (
+    <span aria-hidden className="inline-block w-3 text-sm text-text-secondary transition-transform group-open:rotate-90">
+      ▸
+    </span>
+  );
+}
+
+/** "3 students sat their first full test", the names behind it. */
+function FirstTest({ names }: { names: string[] }) {
+  if (names.length === 0) return null;
+  const count = names.length === 1 ? "1 student" : `${names.length} students`;
+  return (
+    <details className="group text-xs text-text-secondary">
+      <summary className="cursor-pointer inline-flex items-center gap-2 min-h-[44px]">
+        <Chevron />
+        {count} sat their first full test, so {names.length === 1 ? "is" : "are"} not in these lists.
+      </summary>
+      <p className="pb-2 pl-5">{names.join(", ")}</p>
+    </details>
+  );
+}
+
 function StayedSection({ m }: { m: LevelMovement }) {
   if (m.stayed.length === 0) return null;
   return (
     <SectionCard title="Stayed at the same level" subtitle="Biggest gain in marks first.">
       <div className="space-y-2">
         {m.stayed.map((g) => (
-          <details key={g.level} className="rounded-lg border border-border">
-            <summary className="cursor-pointer px-3 min-h-[44px] flex items-center text-sm font-bold text-text-primary hover:bg-hover-bg">
+          <details key={g.level} className="group rounded-lg border border-border">
+            <summary className="cursor-pointer px-3 min-h-[44px] flex items-center gap-2 text-sm font-bold text-text-primary hover:bg-hover-bg">
+              <Chevron />
               Stayed at {g.level} ({g.students.length})
             </summary>
             <div className="overflow-x-auto px-1 pb-2">
@@ -160,9 +184,8 @@ function Movement({ m }: { m: LevelMovement }) {
         Each student is compared with their own previous full test
         {m.previous ? ` (usually ${m.previous.name}; marked where it is an earlier one)` : ""}.
         {max ? ` Marks are out of ${max}.` : ""}
-        {m.firstTest.length > 0 &&
-          ` ${m.firstTest.join(", ")} sat their first full test, so ${m.firstTest.length > 1 ? "are" : "is"} not in these lists.`}
       </p>
+      <FirstTest names={m.firstTest} />
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <MoverTable title="Moved up" movers={m.movedUp} m={m} />
         <MoverTable title="Moved down" movers={m.movedDown} m={m} />
@@ -178,8 +201,6 @@ interface Props {
   sessionId: string;
   program?: string;
   stream?: string;
-  /** The test's own grade, so the history holds the same grade's tests. */
-  testGrade: number | null;
 }
 
 /** Academic Levels: the warehouse's per-test levels for this test, and who moved since their last test. */
@@ -190,15 +211,19 @@ export default function AcademicLevelsTab({ program, ...rest }: Props) {
   return <AcademicLevels program={program} {...rest} />;
 }
 
-function AcademicLevels({ schoolUdise, grade, sessionId, program, stream, testGrade }: Props & { program: string }) {
+function AcademicLevels({ schoolUdise, grade, sessionId, program, stream }: Props & { program: string }) {
+  // The session, so the server reads the journey for its test's grade: the
+  // history then holds the same grade's tests.
+  const query = journeyQuery(grade, program, stream);
+  query.set("sessionId", sessionId);
   const state = useJsonFetch<ScoreJourneyData>(
-    `/api/quiz-analytics/${schoolUdise}/student-support?${journeyQuery(grade, program, stream, testGrade ?? undefined)}`,
+    `/api/quiz-analytics/${schoolUdise}/student-support?${query}`,
     "Failed to fetch academic levels",
   );
   return (
     <Fetched state={state} loading="Loading academic levels...">
       {(journey) => {
-        const m = levelMovement(journey, sessionId);
+        const m = levelMovement(journey, sessionId, program);
         return m ? (
           <Movement m={m} />
         ) : (

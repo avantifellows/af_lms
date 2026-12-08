@@ -5,9 +5,8 @@ export interface TestTrendPoint {
   test_name: string;
   start_date: string;
   student_count: number;
-  stream_student_count: number;
-  // Students who submitted, in the test's stream when it has one (the
-  // chapter-test card's and report's "appeared").
+  // Students who submitted, in the test's cohort (bigquery.ts testCohort): the
+  // card's, the overview tiles' and the report's "appeared".
   appeared_count: number;
   test_format: string | null;
   test_stream: string | null;
@@ -18,8 +17,7 @@ export interface TestTrendPoint {
   // Subjects this test covers, derived from non-`overall` `section` values.
   // Empty for tests that have no per-subject breakdown.
   subjects: string[];
-  // Per-student averages (0-100) over submitted attempts in the test's stream (the
-  // chapter-test card's cohort, see appeared_count); null when none submitted.
+  // Per-student averages (0-100) over the appeared students (see appeared_count); null when none submitted.
   avg_attempt_rate: number | null;
   avg_accuracy: number | null;
   avg_score: number | null;

@@ -125,6 +125,7 @@ export function combineCohorts(slices: CohortStat[]): CohortStat {
     avg_attempt_rate: weighted((s) => s.avg_attempt_rate, byStudents),
     avg_accuracy: weighted((s) => s.avg_accuracy, (s) => s.accuracy_students ?? s.students),
     avg_score: weighted((s) => s.avg_score, byStudents),
+    ...(slices.some((s) => s.avg_marks != null) ? { avg_marks: weighted((s) => s.avg_marks ?? 0, byStudents) } : {}),
   };
 }
 
