@@ -124,9 +124,45 @@ function GraphCell({ trend }: { trend: ScoreTrend | null }) {
   );
 }
 
-function TestCell({ row, test }: { row: ScoreJourneyRow; test: JourneyTest }) {
+const OVERALL = "Overall";
+const SUBJECT_ORDER = ["Physics", "Chemistry", "Maths", "Biology"];
+
+/** Overall, then each subject any student has marks in. */
+function subjectChoices(rows: ScoreJourneyRow[]): string[] {
+  const seen = new Set<string>();
+  for (const r of rows) for (const res of Object.values(r.results)) for (const s of Object.keys(res.subjects ?? {})) seen.add(s);
+  return [OVERALL, ...SUBJECT_ORDER.filter((s) => seen.has(s))];
+}
+
+/** A test cell's marks in one subject: no level or change, which are the
+ *  whole paper's; "—" when the paper had no such section. */
+function SubjectCell({ marks, retest, ownRetest }: { marks: number | null | undefined; retest: boolean; ownRetest: boolean }) {
+  const text = marks === null || marks === undefined ? "—" : formatMarks(marks);
+  if (retest) {
+    return (
+      <span className="tabular-nums text-text-muted line-through decoration-text-muted/60 opacity-60" title={RETEST_COLUMN_TITLE}>
+        {text}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 whitespace-nowrap">
+      <span className="tabular-nums">{text}</span>
+      {ownRetest && (
+        <span className="text-[10px] font-semibold text-accent" title={RETEST_TITLE}>
+          R
+        </span>
+      )}
+    </span>
+  );
+}
+
+function TestCell({ row, test, subject }: { row: ScoreJourneyRow; test: JourneyTest; subject: string }) {
   const r = row.results[test.sessionId];
   if (!r) return <span className="text-text-muted">AB</span>;
+  if (subject !== OVERALL) {
+    return <SubjectCell marks={r.subjects?.[subject]?.marks} retest={test.retest} ownRetest={r.retest} />;
+  }
   const level = r.level === "Not Qualified" ? "NQ" : r.level;
   if (test.retest) {
     // The whole column is a retest: shown for reference, greyed, never counted.
@@ -169,12 +205,14 @@ function TestHeader({ test }: { test: JourneyTest }) {
 function Row({
   row,
   tests,
+  subject,
   notes,
   onOpen,
   onOpenNotes,
 }: {
   row: ScoreJourneyRow;
   tests: JourneyTest[];
+  subject: string;
   notes: number | undefined;
   onOpen: () => void;
   onOpenNotes: () => void;
@@ -205,7 +243,7 @@ function Row({
       <td className="px-3 py-2"><GraphCell trend={row.trend} /></td>
       {tests.map((t) => (
         <td key={t.sessionId} className={`px-2 py-2 text-center ${t.retest ? "bg-bg-card-alt/60" : ""}`}>
-          <TestCell row={row} test={t} />
+          <TestCell row={row} test={t} subject={subject} />
         </td>
       ))}
     </tr>
@@ -214,6 +252,7 @@ function Row({
 
 function SectionTable({
   section,
+  subject,
   sort,
   notes,
   onSort,
@@ -221,6 +260,7 @@ function SectionTable({
   onOpenNotes,
 }: {
   section: StreamSection;
+  subject: string;
   sort: { key: SortKey; ascending: boolean };
   notes: Record<string, number>;
   onSort: (key: SortKey | null) => void;
@@ -279,6 +319,7 @@ function SectionTable({
                   key={r.uid}
                   row={r}
                   tests={tests}
+                  subject={subject}
                   notes={notes[r.uid]}
                   onOpen={() => onOpenStudent(r.uid)}
                   onOpenNotes={() => onOpenNotes(r)}
@@ -349,6 +390,9 @@ function JourneyBody({
   const [gender, setGender] = useState<GenderFilter>("all");
   const [status, setStatus] = useState<AlStatus | null>(null);
   const [sort, setSort] = useState<{ key: SortKey; ascending: boolean }>({ key: "default", ascending: false });
+  const subjects = subjectChoices(data.students);
+  const [chosen, setSubject] = useState(OVERALL);
+  const subject = subjects.includes(chosen) ? chosen : OVERALL;
 
   const byGender = data.students.filter((r) => matchesGender(r, gender));
   const shown = status ? byGender.filter((r) => r.status === status) : byGender;
@@ -383,6 +427,15 @@ function JourneyBody({
           total={byGender.length}
           onChange={setStatus}
         />
+        {subjects.length > 1 && (
+          <SegmentedControl
+            label="Subject"
+            className="md:ml-auto"
+            options={subjects.map((s) => ({ value: s, label: s }))}
+            value={subject}
+            onChange={setSubject}
+          />
+        )}
       </div>
 
       {notesFailed && <p className="text-sm text-text-muted">Mentor notes unavailable</p>}
@@ -414,6 +467,7 @@ function JourneyBody({
         <SectionTable
           key={s.key}
           section={s}
+          subject={subject}
           sort={sort}
           notes={noteCounts}
           onSort={onSort}

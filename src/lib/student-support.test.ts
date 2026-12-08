@@ -25,6 +25,7 @@ interface Reads {
   cutoffs?: object[];
   tests?: object[];
   chapters?: object[];
+  subjects?: object[];
 }
 
 /** Answers each BigQuery read by what it reads. */
@@ -34,6 +35,7 @@ function warehouse(reads: Reads) {
     if (query.includes("dim_test_cutoffs")) return [reads.cutoffs ?? []];
     if (query.includes("WITH results AS")) return [reads.tests ?? []];
     if (query.includes("WITH answers AS")) return [reads.chapters ?? []];
+    if (query.includes("WITH subject_marks AS")) return [reads.subjects ?? []];
     throw new Error(`unexpected read: ${query}`);
   });
 }
@@ -221,6 +223,42 @@ describe("getScoreJourney", () => {
     const data = await mod.getScoreJourney("70705", 12, "JNV CoE", "medical");
     expect(data.tests.map((t) => t.sessionId)).toEqual(["neet"]);
     expect(Object.keys(data.students.find((s) => s.uid === "103")!.results)).toEqual(["neet"]);
+  });
+
+  it("adds each student's subject marks to their results, for the subject filter", async () => {
+    warehouse({
+      students: [ASHA, { ...ASHA, uid: "102" }],
+      cutoffs: CUTOFFS,
+      subjects: [
+        { uid: "101", session_id: "ft", section: "Physics", marks_scored: "40", max_marks_possible: "100" },
+        { uid: "101", session_id: "ft", section: "Maths", marks_scored: -4, max_marks_possible: 100 },
+        // A session that isn't a column: dropped.
+        { uid: "101", session_id: "other", section: "Physics", marks_scored: 10, max_marks_possible: 100 },
+      ],
+    });
+    cumulative.mockResolvedValue({
+      tests: [{ session_id: "ft", test_name: "FT", start_date: "2026-07-01", stream: "engineering", course: "JEE Mains" }],
+      students: ["101", "102"].map((id) => ({
+        student_id: id,
+        stream: null,
+        progression: [{ session_id: "ft", academic_level: "M2", marks_scored: 100, max_marks_possible: 300 }],
+      })),
+    });
+    const data = await mod.getScoreJourney("70705", 12, "JNV CoE", "engineering");
+    const byUid = Object.fromEntries(data.students.map((s) => [s.uid, s]));
+    expect(byUid["101"].results.ft.subjects).toEqual({
+      Physics: { marks: 40, max: 100 },
+      Maths: { marks: -4, max: 100 },
+    });
+    expect(byUid["101"].results.other).toBeUndefined();
+    // No subject rows: no subjects key.
+    expect(byUid["102"].results.ft).not.toHaveProperty("subjects");
+    expect(callsTo("WITH subject_marks AS")[0].params).toEqual({
+      udise: "70705",
+      grade: 12,
+      program: "JNV CoE",
+      subjects: ["Physics", "Chemistry", "Maths", "Biology"],
+    });
   });
 
   it("orders tests on the same day by session id, whatever order the warehouse returns", async () => {

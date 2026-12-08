@@ -96,10 +96,19 @@ export interface JourneyTest {
 
 /** A student's result on one test: the warehouse's per-test AL (M1 … Not
  *  Qualified) and marks. */
+/** A student's marks in one subject of a test. */
+export interface SubjectScore {
+  marks: number | null;
+  max: number | null;
+}
+
 export interface TestResult {
   level: string;
   marks: number | null;
   max: number | null;
+  /** Marks per subject (Physics, Chemistry, Maths, Biology), for the Score
+   *  journey's subject filter; a subject the paper didn't have is absent. */
+  subjects?: Record<string, SubjectScore>;
   /** The student's own retest: shown, not counted. */
   retest: boolean;
 }

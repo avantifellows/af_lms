@@ -42,6 +42,7 @@ import type {
   CutoffRow,
   JourneyTest,
   TopicRow,
+  SubjectScore,
   TestResult,
   ExamChapters,
   ScoreJourneyData,
@@ -280,6 +281,53 @@ function studentSittings(
  * session id, each with its maximum marks and whether it is a retest column
  * (flagged as a retest, or every sitting of it a student's own repeat).
  */
+/** The subjects the Score journey's filter can show, in its order. */
+const JOURNEY_SUBJECTS = ["Physics", "Chemistry", "Maths", "Biology"];
+
+/**
+ * Each student's marks per subject on the grade's full tests this academic
+ * year, by uid, then session id, then subject. Read beside the cumulative AL
+ * read and joined to the sessions it lists.
+ */
+async function getSubjectMarks(
+  udise: string,
+  grade: number,
+  program: string
+): Promise<Map<string, Map<string, Record<string, SubjectScore>>>> {
+  const formats = MAJOR_TEST_FORMATS.map((f) => `'${f}'`).join(",");
+  const sql = `
+    WITH subject_marks AS (
+      SELECT CAST(enrollment_user_id AS STRING) AS uid, session_id, section,
+             ANY_VALUE(marks_scored) AS marks_scored, ANY_VALUE(max_marks_possible) AS max_marks_possible
+      FROM ${FACT_TABLE}
+      WHERE student_school_udise_code = @udise
+        AND student_grade = @grade
+        AND student_program = @program
+        AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
+        AND test_format IN (${formats})
+        AND section IN UNNEST(@subjects)
+        AND enrollment_user_id IS NOT NULL
+        AND session_id IS NOT NULL
+        ${SUBMITTED_ONLY}
+      GROUP BY uid, session_id, section
+    )
+    SELECT * FROM subject_marks
+  `;
+  const [rows] = await getBigQueryClient().query({
+    query: sql,
+    params: { udise, grade, program, subjects: JOURNEY_SUBJECTS },
+  });
+  const byStudent = new Map<string, Map<string, Record<string, SubjectScore>>>();
+  for (const r of rows as { uid: string; session_id: string; section: string; marks_scored: unknown; max_marks_possible: unknown }[]) {
+    const sessions = byStudent.get(r.uid) ?? new Map<string, Record<string, SubjectScore>>();
+    const subjects = sessions.get(r.session_id) ?? {};
+    subjects[r.section] = { marks: num(r.marks_scored), max: num(r.max_marks_possible) };
+    sessions.set(r.session_id, subjects);
+    byStudent.set(r.uid, sessions);
+  }
+  return byStudent;
+}
+
 async function getProgressions(
   udise: string,
   grade: number,
@@ -287,7 +335,10 @@ async function getProgressions(
   stream?: string,
   testGrade?: number
 ): Promise<{ tests: JourneyTest[]; byStudent: Map<string, { sittings: Sitting[]; results: Record<string, TestResult> }> }> {
-  const data = await getCumulativeALData(udise, grade, program, stream, testGrade);
+  const [data, subjectMarks] = await Promise.all([
+    getCumulativeALData(udise, grade, program, stream, testGrade),
+    getSubjectMarks(udise, grade, program),
+  ]);
   const flagged = await getRetestSessionIds(data.tests.map((t) => t.session_id));
   const testsById = new Map(data.tests.map((t) => [t.session_id, t]));
   const byStudent = new Map<string, { sittings: Sitting[]; results: Record<string, TestResult> }>();
@@ -301,7 +352,14 @@ async function getProgressions(
   );
   const stats = new Map<string, { max: number; sat: number; retests: number }>();
   for (const { uid, t } of all.filter(({ t }) => listed.has(t.sessionId))) {
-    byStudent.get(uid)!.results[t.sessionId] = { level: t.level, marks: t.marks, max: t.max, retest: t.retest };
+    const subjects = subjectMarks.get(uid)?.get(t.sessionId);
+    byStudent.get(uid)!.results[t.sessionId] = {
+      level: t.level,
+      marks: t.marks,
+      max: t.max,
+      retest: t.retest,
+      ...(subjects ? { subjects } : {}),
+    };
     const st = stats.get(t.sessionId) ?? { max: 0, sat: 0, retests: 0 };
     stats.set(t.sessionId, {
       max: Math.max(st.max, t.max ?? 0),

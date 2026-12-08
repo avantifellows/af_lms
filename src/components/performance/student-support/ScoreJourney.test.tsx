@@ -260,6 +260,55 @@ describe("ScoreJourney", () => {
     expect(within(rowOf("Bala")).getAllByText("AB")).toHaveLength(3);
   });
 
+  it("switches the test columns to one subject's marks, leaving every column before them as it was", async () => {
+    const [asha, ...rest] = JOURNEY.students;
+    const withSubjects: ScoreJourneyData = {
+      ...JOURNEY,
+      students: [
+        {
+          ...asha,
+          results: {
+            t1: { ...asha.results.t1, subjects: { Physics: { marks: 30, max: 100 }, Maths: { marks: 40, max: 100 } } },
+            t2: { ...asha.results.t2, subjects: { Physics: { marks: -2, max: 100 }, Chemistry: { marks: 70, max: 100 } } },
+            t4: { ...asha.results.t4, subjects: { Physics: { marks: 90, max: 100 } } },
+          },
+        },
+        ...rest,
+      ],
+    };
+    mockFetch({ journey: ready(withSubjects) });
+    renderJourney();
+    await screen.findByText("JEE (Engineering)");
+    const filter = screen.getByRole("group", { name: "Subject" });
+    // Only subjects in the data, in a fixed order.
+    expect(within(filter).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Overall", "Physics", "Chemistry", "Maths",
+    ]);
+    const before = within(rowOf("Asha")).getAllByRole("cell").slice(0, 11).map((c) => c.textContent);
+
+    await userEvent.click(within(filter).getByRole("button", { name: "Physics" }));
+    const cells = within(rowOf("Asha")).getAllByRole("cell");
+    expect(cells.slice(0, 11).map((c) => c.textContent)).toEqual(before);
+    // Newest first: the retest (struck through), Common FT, FT 1. No level, no change arrow.
+    expect(cells.slice(11).map((c) => c.textContent)).toEqual(["90", "-2", "30"]);
+    expect(within(cells[11]).getByText("90")).toHaveClass("line-through");
+
+    await userEvent.click(within(filter).getByRole("button", { name: "Maths" }));
+    // A paper without the subject shows a dash; an absence is still AB.
+    expect(within(rowOf("Asha")).getAllByRole("cell").slice(11).map((c) => c.textContent)).toEqual(["—", "—", "40"]);
+    expect(within(rowOf("Bala")).getAllByText("AB")).toHaveLength(3);
+
+    await userEvent.click(within(filter).getByRole("button", { name: "Overall" }));
+    expect(within(rowOf("Asha")).getAllByRole("cell").slice(11).map((c) => c.textContent)).toEqual([
+      "200M1", "150NQ▲ 16.7%", "100M2",
+    ]);
+  });
+
+  it("has no subject filter when there are no subject marks", async () => {
+    await showJourney();
+    expect(screen.queryByRole("group", { name: "Subject" })).not.toBeInTheDocument();
+  });
+
   it("greys a retest column, which is shown but not counted for anyone", async () => {
     await showJourney();
     const [jee] = screen.getAllByRole("table");
