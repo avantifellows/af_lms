@@ -94,14 +94,14 @@ export interface JourneyTest {
   retest: boolean;
 }
 
-/** A student's result on one test: the warehouse's per-test AL (M1 … Not
- *  Qualified) and marks. */
 /** A student's marks in one subject of a test. */
 export interface SubjectScore {
   marks: number | null;
   max: number | null;
 }
 
+/** A student's result on one test: the warehouse's per-test AL (M1 … Not
+ *  Qualified) and marks. */
 export interface TestResult {
   level: string;
   marks: number | null;

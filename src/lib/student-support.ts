@@ -67,7 +67,7 @@ const QUESTION_TOPIC_TABLE = "`avantifellows.production_dbt_final.bridge_questio
 // of the AY 2026-27 question tagging (Sep 2026): 417 legacy spellings onto 115
 // chapters; names that aren't chapters, like "MOCK PAPERS", are left out.
 const LEGACY_CHAPTERS: { name: string; subject: string; code: string }[] = legacyChapterMap;
-const TOPIC_DIM_TABLE ="`avantifellows.production_dbt_final.dim_topic`";
+const TOPIC_DIM_TABLE = "`avantifellows.production_dbt_final.dim_topic`";
 const LEGACY_TOPIC_TAGS_TABLE = "`avantifellows.curriculum.legacy_question_topic_tags`";
 const CUTOFF_TABLE = "`avantifellows.production_dbt_final.dim_test_cutoffs`";
 
@@ -272,15 +272,6 @@ function studentSittings(
   return sittings.sort(byDateThenSession);
 }
 
-/**
- * Per student: their in-year levelled full-test sittings (Advanced excluded,
- * the same tests that decide dim_student.academic_level), plus their result
- * on each listed test for the per-test columns. The cumulative AL read
- * already returns exactly these and applies the test-grade filter. The
- * columns are the sessions `listedSessions` keeps, ordered by date, then
- * session id, each with its maximum marks and whether it is a retest column
- * (flagged as a retest, or every sitting of it a student's own repeat).
- */
 /** The subjects the Score journey's filter can show, in its order. */
 const JOURNEY_SUBJECTS = ["Physics", "Chemistry", "Maths", "Biology"];
 
@@ -328,6 +319,15 @@ async function getSubjectMarks(
   return byStudent;
 }
 
+/**
+ * Per student: their in-year levelled full-test sittings (Advanced excluded,
+ * the same tests that decide dim_student.academic_level), plus their result
+ * on each listed test for the per-test columns. The cumulative AL read
+ * already returns exactly these and applies the test-grade filter. The
+ * columns are the sessions `listedSessions` keeps, ordered by date, then
+ * session id, each with its maximum marks and whether it is a retest column
+ * (flagged as a retest, or every sitting of it a student's own repeat).
+ */
 async function getProgressions(
   udise: string,
   grade: number,
@@ -699,6 +699,13 @@ interface TestRaw {
  * is known. Full tests make the test history; the sessions the student sat
  * also scope the chapter read. Each row carries the session's takers, for
  * `listedSessions`.
+ *
+ * Assumption: the warehouse files a student's earlier sittings (grade 11,
+ * back to 2025) under the current academic year, so this one-year read still
+ * returns them. The chapter map's reach back to COMPETENCY_START and the
+ * report's full test history both rely on it: if the warehouse ever files
+ * those sittings under their own year instead, they drop out silently and
+ * this read needs to cover the previous academic year too.
  */
 async function getTestRows(udise: string, grade: number, program: string, uid: string): Promise<TestRaw[]> {
   const formats = COMPETENCY_FORMATS.map((f) => `'${f}'`).join(",");
@@ -823,7 +830,6 @@ function shapeTests(rows: TestRaw[], retests: Set<string>, changes: Map<string, 
   return tests;
 }
 
-/** Ids of the student's own retests among the full tests they sat. */
 /** Ids of the student's own repeats among every full or chapter test they
  *  sat in `rows` (one sitting per session), for the chapter map. */
 function satRetests(rows: TestRaw[]): Set<string> {
@@ -836,6 +842,7 @@ function satRetests(rows: TestRaw[]): Set<string> {
   return studentRetests([...sittings.values()]);
 }
 
+/** Ids of the student's own retests among the full tests they sat. */
 function reportRetests(rows: TestRaw[]): Set<string> {
   return studentRetests(
     rows
