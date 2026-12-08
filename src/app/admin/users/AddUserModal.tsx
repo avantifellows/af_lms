@@ -84,7 +84,7 @@ interface School {
 
 const labelClassName = "block text-sm font-medium text-gray-700";
 const ROLE_DESCRIPTIONS: Record<string, string> = {
-  program_manager: "Program Managers can conduct school visits, view all visits and the Visit Summary for centres where they hold a PM/SPM/PH seat, view assigned schools and their Performance for physical-centre programs (not JNV NVS), and monitor scoped Holistic Mentorship progress",
+  program_manager: "Program Managers can conduct school visits, view all visits and the Visit Summary for centres where they hold an APM/PM/SPM/PH seat, view assigned schools and their Performance for physical-centre programs (not JNV NVS), and monitor scoped Holistic Mentorship progress",
   program_admin: "Program Admins can oversee scoped schools and their Performance for physical-centre programs (not JNV NVS), manage their own school visits, and monitor scoped Holistic Mentorship progress",
   teacher: "Teachers can view and manage students, and view Performance for physical-centre programs (not JNV NVS), in their assigned schools",
   holistic_mentorship_admin: `Holistic Mentorship Admins can manage ${HOLISTIC_PROGRAM_LABELS_TEXT} mentorship`,

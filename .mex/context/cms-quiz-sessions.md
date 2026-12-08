@@ -21,7 +21,7 @@ edges:
     condition: when tracing the request flow across af_lms / quiz-backend / db-service
   - target: patterns/db-service-write.md
     condition: when adding a session or occurrence write
-last_updated: 2026-11-20
+last_updated: 2026-12-07
 ---
 
 # CMS-sourced quiz sessions
@@ -138,6 +138,20 @@ Two consequences to respect:
 - **No re-scoring.** Attempts keep their original scores against the *old* answer key; scoring
   happens only at attempt time. The UI confirms this explicitly before proceeding. Re-scoring is
   unbuilt (Stream 3).
+
+## Marking scheme lives per question, not on the session
+
+A CMS test's marks are set per problem in the CMS (`pos_marks` / `neg_marks`, fractional allowed
+since nex-gen-cms#234). quiz-backend's `/quiz/from-cms` builds them into each question set's
+`marking_scheme`, and both quiz-backend and the ETL score from those. One test can carry several
+schemes (JEE Advanced, partial marking), so a session-level `"correct,wrong"` string can't
+describe it. af_lms therefore writes `meta_data.marking_scheme: ""` for CMS sessions. It used to
+write a hardcoded `"4,-1"`, which misled people about CLAT's +1/-0.25. The key stays because
+etl-data-flow `PostgresSessionCreator.create_row_from_session_data` reads it with no default.
+
+Need a test's scheme? Read the quiz doc's `question_sets[].marking_scheme`, or BQ
+`fact_student_test_results_question_level.marking_scheme_correct` / `_wrong` (per question).
+Don't rebuild a session-level label (af_lms #615 tried it and was closed).
 
 ## Audit fields
 

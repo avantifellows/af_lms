@@ -335,7 +335,7 @@ describe("VisitsListPage (server component)", () => {
     expect(params).toEqual(["pm@avantifellows.org"]);
   });
 
-  // #291: PM/SPM/PH Centre seats add every Visit at those Centres' Schools,
+  // #291: APM/PM/SPM/PH Centre seats add every Visit at those Centres' Schools,
   // read-only — the actor can open them but not continue or delete them.
   describe("visit-manager Centre seats", () => {
     const managerPermission = {

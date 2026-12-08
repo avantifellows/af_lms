@@ -383,7 +383,10 @@ export async function POST(request: NextRequest) {
       test_type: "assessment",
       is_retest: body.isRetest,
       gurukul_format_type: gurukulFormatType,
-      marking_scheme: "4,-1",
+      // Blank on purpose: a CMS test's marks are set per question (fractional allowed, several
+      // schemes in one JEE Advanced test) and scored from the quiz doc, so one "correct,wrong"
+      // label can only be wrong. The key stays because sessionCreator reads it without a default.
+      marking_scheme: "",
       // Intentionally null for CMS sessions: optional-attempt limits are encoded
       // structurally in the quiz doc itself (the quiz-backend CMS mapper sets per-
       // question-set attempt limits from section.optional.mandatory_count), so the
