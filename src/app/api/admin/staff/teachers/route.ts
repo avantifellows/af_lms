@@ -5,8 +5,9 @@ import { authOptions } from "@/lib/auth";
 import {
   createTeacher,
   requireStaffAdmin,
-  safeStaffApiError,
 } from "@/lib/staff-admin";
+import { historyActor } from "@/lib/staff-history";
+import { staffMutationResponse } from "../mutation-response";
 
 // Complete a pending_teacher into a real teacher record + centre seat.
 export async function POST(request: NextRequest) {
@@ -25,12 +26,7 @@ export async function POST(request: NextRequest) {
 
   const result = await createTeacher({
     body: (body ?? {}) as Record<string, unknown>,
+    actor: historyActor(access.email),
   });
-  if (!result.ok) {
-    return NextResponse.json(safeStaffApiError(result), {
-      status: result.status,
-    });
-  }
-
-  return NextResponse.json({ ok: true }, { status: 201 });
+  return staffMutationResponse(result, 201);
 }

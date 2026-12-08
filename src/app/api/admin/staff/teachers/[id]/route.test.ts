@@ -92,6 +92,7 @@ describe("PATCH /api/admin/staff/teachers/[id]", () => {
     expect(mockUpdateTeacherRecord).toHaveBeenCalledWith({
       id: 1,
       body: { teacher_id: "AF1" },
+      actor: { by: "admin@avantifellows.org", source: "lms_ui" },
     });
   });
 });
