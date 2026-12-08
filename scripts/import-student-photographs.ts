@@ -30,9 +30,13 @@
  *
  * Usage:
  *   npm run photos:import -- --manifest=/path/manifest.csv --photos-dir=/path/photos
- *   npm run photos:import -- ... --env-file=.env.production --uploaded-by=you@avantifellows.org --apply
+ *   npm run photos:import -- ... --env=production --uploaded-by=you@avantifellows.org --apply
  *   npm run photos:import -- ... --apply --limit=3        # a trial on the first three files
  *   npm run photos:import -- ... --results=/path/out.csv  # where the per-file outcome goes
+ *
+ * Use --env=<name> (reads .env.<name>). --env-file=<path> also works when the
+ * script is run directly with ts-node, but through `npm run` Node takes
+ * --env-file for itself and fails before the script starts.
  */
 import { createHash, randomUUID } from "crypto";
 import * as fs from "fs";
@@ -44,6 +48,24 @@ const SOURCE_DEFAULT = "comms-2026-placement-portraits";
 // Same ceiling and formats as the Documents tab (src/lib/document-upload.ts).
 const MAX_PHOTO_SIZE_BYTES = 10 * 1024 * 1024;
 const ALLOWED_MIMES = new Set(["image/jpeg", "image/png", "image/webp", "image/heic"]);
+// Everything the DB lookup, the DB Service and S3 need. Checked before any
+// call: without it pg silently falls back to localhost and fails obscurely.
+export const REQUIRED_ENV = [
+  "DATABASE_HOST",
+  "DATABASE_USER",
+  "DATABASE_PASSWORD",
+  "DATABASE_NAME",
+  "DB_SERVICE_URL",
+  "DB_SERVICE_TOKEN",
+  "S3_DOCS_BUCKET",
+  "S3_DOCS_PREFIX",
+  "S3_DOCS_ACCESS_KEY_ID",
+  "S3_DOCS_SECRET_ACCESS_KEY",
+];
+
+export function missingEnv(env: NodeJS.ProcessEnv = process.env): string[] {
+  return REQUIRED_ENV.filter((k) => !env[k]?.trim());
+}
 
 interface Cli {
   mode: "dry-run" | "apply";
@@ -146,7 +168,11 @@ type Outcome =
 
 async function main() {
   const cli = parseArgs(process.argv.slice(2));
-  dotenv.config({ path: path.resolve(process.cwd(), cli.envFile) });
+  const envPath = path.resolve(process.cwd(), cli.envFile);
+  if (!fs.existsSync(envPath)) throw new Error(`env file not found: ${envPath}`);
+  dotenv.config({ path: envPath });
+  const missing = missingEnv();
+  if (missing.length) throw new Error(`${cli.envFile} is missing: ${missing.join(", ")}`);
   // Imported after dotenv: the pool and the S3 client read env when built.
   const { query } = await import("../src/lib/db");
   const { uploadDocumentPages, deleteDocumentObjects } = await import("../src/lib/s3");
