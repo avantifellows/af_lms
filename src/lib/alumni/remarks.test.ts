@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OTHER_REMARK, REMARK_OPTIONS, remarkNote } from "./remarks";
+import { OTHER_REMARK, REMARK_OPTIONS, remarkNote, parseRemark } from "./remarks";
 
 describe("remarkNote", () => {
   it("no option = no remark", () => {
@@ -32,5 +32,20 @@ describe("remarkNote", () => {
     expect(REMARK_OPTIONS.filter((o) => o.details).map((o) => o.label)).toEqual([
       "College ID not found", "Preparing for other exams", OTHER_REMARK,
     ]);
+  });
+});
+
+describe("parseRemark", () => {
+  it("reads back what remarkNote saved, without the contact changes after it", () => {
+    expect(parseRemark("Updated by student")).toEqual({ option: "Updated by student", details: "" });
+    expect(parseRemark("Other: Moved abroad · Contact: Phone 1 → 2")).toEqual({ option: "Other", details: "Moved abroad" });
+    expect(parseRemark("Preparing for other exams: GATE: 2027")).toEqual({ option: "Preparing for other exams", details: "GATE: 2027" });
+  });
+
+  it("is null for notes that aren't a remark", () => {
+    expect(parseRemark("")).toBeNull();
+    expect(parseRemark("Contact: Phone 1 → 2")).toBeNull();
+    expect(parseRemark("Restored the record of 2026-11-01 (history #4)")).toBeNull();
+    expect(parseRemark("Wrong Phone number: extra")).toBeNull();
   });
 });

@@ -17,7 +17,8 @@ import {
 } from "@/lib/alumni/fields";
 import { needsConfirm, type Issue } from "@/lib/alumni/checks";
 import { CONTACT_FIELDS, contactFieldId, contactFromProfile, type Contact, type ContactKey } from "@/lib/alumni/contact-fields";
-import { MAX_REMARK_DETAILS, REMARK_OPTIONS, remarkNote, type Remark } from "@/lib/alumni/remarks";
+import { istDate } from "@/lib/alumni/config";
+import { MAX_REMARK_DETAILS, REMARK_OPTIONS, remarkNote, type Remark, type SavedRemark } from "@/lib/alumni/remarks";
 import { allowedDegrees, isDegreeCompatible } from "@/lib/alumni/compat";
 import {
   MAX_YEAR, MIN_YEAR, checkContext, degreeMismatchMessage, reviewSave,
@@ -38,6 +39,8 @@ interface EntryContext {
   version: string;
   /** The phone is the student's login (it can't be changed here). */
   phoneLocked?: boolean;
+  /** The latest call remark in their history. */
+  lastRemark?: SavedRemark;
 }
 
 interface SavedEntry {
@@ -45,6 +48,8 @@ interface SavedEntry {
   alumniId: string;
   changed: string[];
   notCleared: string[];
+  /** Saved answers this save cleared. */
+  cleared?: string[];
   /** The record's version after this save. */
   version: string;
   /** The call remark saved with it. */
@@ -117,7 +122,7 @@ function useEntry(url: string, version: number) {
 /** The same review the server runs, live — unusual answers show under their field while typing. */
 function useReview(values: Values, context: EntryContext | null) {
   const review = useMemo(
-    () => (context ? reviewSave(values, context.alumni, checkContext(context.profile)) : null),
+    () => (context ? reviewSave(values, context.alumni, checkContext(context.profile), context.kind === "edit") : null),
     [values, context],
   );
   const warningsByField = useMemo(() => {
@@ -169,9 +174,10 @@ function savedToast(name: string, entry: SavedEntry) {
     return;
   }
   const fields = `${entry.changed.length} field${entry.changed.length === 1 ? "" : "s"} written.`;
+  const cleared = entry.cleared?.length ? `Cleared: ${entry.cleared.join(", ")}.` : "";
   const kept = entry.notCleared.length ? `Kept on record (blank in form): ${entry.notCleared.join(", ")}.` : "";
   toast.success(`${entry.action === "inserted" ? "Added to" : "Updated in"} the alumni table — ${name || "student"}`, {
-    description: [`alumni_id ${entry.alumniId} · ${fields}`, entry.remark && `Remark: ${entry.remark}.`, kept].filter(Boolean).join(" "),
+    description: [`alumni_id ${entry.alumniId} · ${fields}`, cleared, entry.remark && `Remark: ${entry.remark}.`, kept].filter(Boolean).join(" "),
     duration: 8000,
   });
 }
@@ -289,8 +295,7 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
   const { review, warningsByField } = useReview(values, context);
   const flow = useSaveFlow();
   const { errors, dirty, saving, justSaved, formError, confirming, confirmed } = flow;
-  /** This call's remark; starts empty for every call. */
-  const [remark, setRemark] = useState<Remark>(NO_REMARK);
+  const remark = useCallRemark(context?.lastRemark);
   const contact = useContactEdit(flow.edited);
   const history = useHistoryView(context, version);
   useReportDirty(dirty, onDirtyChange);
@@ -316,11 +321,11 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
 
   const submit = async (ids: string[]) => {
     flow.start(ids);
-    const outcome = await postSave(url, values, ids, flow.versionFor(context), remark, contact.sending(context.profile));
+    const outcome = await postSave(url, values, ids, flow.versionFor(context), remark.sending, contact.sending(context.profile));
     contact.after(outcome);
     const saved = flow.finish(outcome, context);
     if (!saved) return;
-    setRemark(NO_REMARK);
+    remark.reset();
     contact.clear();
     // Reload what's now in the database, as the alumnus (a saved pass-out now is one).
     setRef({ kind: "alumnus", id: saved.alumniId });
@@ -331,7 +336,7 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
 
   const save = () => {
     // Same review the server runs — catch problems without a round trip.
-    const fieldErrors = withContactErrors(withRemarkError(review.errors, remark), contact.typed, contact.onRecord(context.profile));
+    const fieldErrors = withContactErrors(withRemarkError(review.errors, remark.sending), contact.typed, contact.onRecord(context.profile));
     flow.reviewed(fieldErrors);
     runStep(nextStep({ ...review, errors: fieldErrors }), { fix: scrollToField, confirm: flow.setConfirming, send: () => submit([]) });
   };
@@ -340,7 +345,7 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
   const reload = () => {
     history.select(null);
     flow.reset();
-    setRemark(NO_REMARK);
+    remark.reset();
     contact.clear();
     setVersion((v) => v + 1);
     onSaved?.();
@@ -386,12 +391,13 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
       ))}
 
       <RemarkBlock
-        remark={remark}
+        remark={remark.changed}
+        saved={context.lastRemark}
         isNew={context.kind === "new"}
         canEdit={canEdit}
         error={errors.remark}
         onChange={(next) => {
-          setRemark(next);
+          remark.set(next);
           flow.edited("remark");
         }}
       />
@@ -425,11 +431,38 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
 
 const NO_REMARK: Remark = { option: "", details: "" };
 
-/** What happened on this call (saved with the call's history row, not on the alumni record). */
+/** The saved remark is from an earlier day than today (India time): today's call records it again. */
+const fromEarlierDay = (saved: SavedRemark) => saved.on < istDate();
+
+/**
+ * This call's remark, once the person changes the box. Until then (`changed`
+ * null) the box shows the last saved remark: saved on an earlier day, it is
+ * this call's remark too (the same outcome again); saved today, it isn't sent
+ * again, so re-saving doesn't repeat it in the history.
+ */
+function useCallRemark(saved?: SavedRemark) {
+  const [changed, set] = useState<Remark | null>(null);
+  const repeat = !changed && saved && fromEarlierDay(saved) ? { option: saved.option, details: saved.details } : null;
+  return { changed, set, sending: changed ?? repeat ?? NO_REMARK, reset: () => set(null) };
+}
+
+/**
+ * What happened on this call (saved with the call's history row, not on the
+ * alumni record). Until it's changed (`remark` null) it shows the last saved remark.
+ */
 function RemarkBlock({
-  remark, isNew, canEdit, error, onChange,
-}: { remark: Remark; isNew: boolean; canEdit: boolean; error?: string; onChange: (r: Remark) => void }) {
+  remark: changed, saved, isNew, canEdit, error, onChange,
+}: {
+  remark: Remark | null;
+  saved?: SavedRemark;
+  isNew: boolean;
+  canEdit: boolean;
+  error?: string;
+  onChange: (r: Remark) => void;
+}) {
   if (!canEdit) return null; // a remark is part of a save
+  const showingSaved = !changed && saved;
+  const remark = changed ?? saved ?? NO_REMARK;
   const option = REMARK_OPTIONS.find((o) => o.label === remark.option);
   return (
     <section className="rounded-xl border border-border bg-bg-card px-4 py-3">
@@ -457,7 +490,7 @@ function RemarkBlock({
               value={remark.details}
               maxLength={MAX_REMARK_DETAILS}
               placeholder={option.details.placeholder}
-              onChange={(e) => onChange({ ...remark, details: e.target.value })}
+              onChange={(e) => onChange({ option: remark.option, details: e.target.value })}
               aria-invalid={!!error}
             />
           </div>
@@ -468,12 +501,29 @@ function RemarkBlock({
           <AlertTriangle className="mt-px h-3 w-3 shrink-0" aria-hidden /> {error}
         </p>
       ) : (
-        <p className="mt-1.5 text-xs text-text-muted">
-          Saved in this alumnus&apos;s history with today&apos;s call.
-          {!isNew && " You can save a remark even if nothing else changed."}
-        </p>
+        <RemarkHint saved={showingSaved ? saved : undefined} isNew={isNew} />
       )}
     </section>
+  );
+}
+
+/** Under the remark box: when the shown remark was saved and whether it is saved again, or how a remark is saved. */
+function RemarkHint({ saved, isNew }: { saved?: SavedRemark; isNew: boolean }) {
+  if (!saved) {
+    return (
+      <p className="mt-1.5 text-xs text-text-muted">
+        Saved in this alumnus&apos;s history with today&apos;s call.
+        {!isNew && " You can save a remark even if nothing else changed."}
+      </p>
+    );
+  }
+  return (
+    <p className="mt-1.5 text-xs text-text-muted">
+      Last saved on {formatDate(saved.on)}{saved.by && ` by ${saved.by}`}.{" "}
+      {fromEarlierDay(saved)
+        ? "Saving records it again with today's call — change it if today's call went differently."
+        : "It isn't saved again; change it to save a different remark."}
+    </p>
   );
 }
 
@@ -502,13 +552,14 @@ function scrollToField(column: string) {
   document.getElementById(`f-${column}`)?.scrollIntoView?.({ behavior: "smooth", block: "center" });
 }
 
-/** For an existing record: saving never erases what's on record. */
+/** For an existing record: what saving writes, and that a cleared answer is asked about first. */
 function EditNote({ kind }: { kind: EntryContext["kind"] }) {
   if (kind !== "edit") return null;
   return (
     <p className="flex items-start gap-2 rounded-lg bg-info-bg px-3 py-2 text-xs text-text-secondary">
       <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-text-muted" aria-hidden />
-      Saving writes only the fields you fill in or change. Leaving a field blank never erases what&apos;s on record.
+      Saving writes the fields you fill in or change. Clearing a saved answer removes it once you confirm (the old
+      value stays in History). Phone, WhatsApp and email can&apos;t be left blank.
     </p>
   );
 }

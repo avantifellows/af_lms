@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/db", () => ({ query: vi.fn() }));
 vi.mock("@/lib/db-service-config", () => ({ getDbServiceConfig: vi.fn() }));
 vi.mock("./reference", () => ({ lookupCodes: vi.fn() }));
+vi.mock("./table", () => ({ forgetAlumniTables: vi.fn() }));
 
 import { query } from "@/lib/db";
 import { getDbServiceConfig } from "@/lib/db-service-config";
@@ -12,6 +13,7 @@ import type { EntryContext } from "./entry";
 import { remarkNote } from "./remarks";
 import { lookupCodes } from "./reference";
 import { saveAlumni } from "./save";
+import { forgetAlumniTables } from "./table";
 
 const mockQuery = vi.mocked(query);
 const mockFetch = vi.fn();
@@ -181,6 +183,8 @@ describe("saveAlumni with contact details", () => {
     expect(JSON.parse(patch.body)).toEqual({ phone: "9798765432" });
     expect(journeyUrl).toBe("https://db.test/api/alumni/8340/journey");
     expect(JSON.parse(call.body)).toMatchObject({ data: {}, notes: "Updated by student · Contact: Phone 9812345678 → 9798765432" });
+    // The alumni table shows phones, so a kept copy of it is dropped.
+    expect(forgetAlumniTables).toHaveBeenCalled();
   });
 
   it("asks for the contact warnings with the answers' ones, and writes nothing until confirmed", async () => {

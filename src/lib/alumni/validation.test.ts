@@ -123,3 +123,35 @@ describe("checks run on what applies after the merge (second review)", () => {
     expect(errorsOf({ ...previous, degree_ug: "MBBS", branch_id_ug: "" }, previous)).toHaveProperty("degree_ug");
   });
 });
+
+describe("reviewSave with clear (one alumnus's form)", () => {
+  const previous = { ug_status: "Studying", college_id_ug: "C-1269", branch_id_ug: "AIML024", degree_ug: "BTech/BE" };
+
+  it("keeps a blanked saved answer without clear (bulk edit)", () => {
+    const review = reviewSave({ ...previous, college_id_ug: "" }, previous, CTX);
+    expect(review.cleared).toEqual([]);
+    expect(review.warnings).toEqual([]);
+  });
+
+  it("clears a blanked saved answer, asking to confirm, and checks the record as it will be", () => {
+    const review = reviewSave({ ...previous, college_id_ug: "" }, previous, CTX, true);
+    expect(review.cleared).toEqual(["college_id_ug"]);
+    expect(review.values.college_id_ug).toBe("");
+    expect(review.warnings).toEqual([
+      expect.objectContaining({ id: "clear:college_id_ug", level: "warning", field: "college_id_ug", message: expect.stringMatching(/clears the saved College/) }),
+    ]);
+  });
+
+  it("never clears an answer the new answers hide, or one that was blank already", () => {
+    const review = reviewSave({ ug_status: "", college_id_ug: "", branch_id_ug: "", degree_ug: "" }, previous, CTX, true);
+    expect(review.cleared).toEqual(["ug_status"]);
+    expect(reviewSave({ ...previous, pg_status: "" }, previous, CTX, true).cleared).toEqual([]);
+  });
+
+  it("never clears the contact status, and lists a blanked answer it keeps because it's hidden", () => {
+    const withStatus = { ...previous, contact_status: "Contacted - Positive Response" };
+    expect(reviewSave({ ...withStatus, contact_status: "" }, withStatus, CTX, true).cleared).toEqual([]);
+    const review = reviewSave({ ug_status: "", college_id_ug: "", branch_id_ug: "", degree_ug: "" }, previous, CTX, true);
+    expect(review.kept).toEqual(["college_id_ug", "branch_id_ug", "degree_ug"]);
+  });
+});

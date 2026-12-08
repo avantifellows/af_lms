@@ -6,6 +6,7 @@ import {
   type Contact, type ContactChange, type ContactKey,
 } from "./contact-fields";
 import type { EntryContext } from "./entry";
+import { forgetAlumniTables } from "./table";
 
 // Saving the student's phone, WhatsApp and email from the alumni form (the
 // alumni team collects them on calls). They live on the `user` record, so
@@ -152,7 +153,10 @@ export async function writeContact(userId: string, changes: ContactChange[]): Pr
     headers: dbService.headers,
     body: JSON.stringify(Object.fromEntries(changes.map((c) => [c.key, c.after]))),
   });
-  if (response.ok) return { ok: true };
+  if (response.ok) {
+    forgetAlumniTables(); // the table shows phones; its stamp misses a contact saved without answers
+    return { ok: true };
+  }
   const text = await response.text();
   console.error("[alumni/contact] DB service error:", response.status, text.slice(0, 500));
   const why = refusal(text);

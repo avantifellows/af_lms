@@ -19,7 +19,10 @@ import { checkContext, reviewSave } from "./validation";
 //                         then the answers as below, so the history says who added them
 //   - row exists        → POST {DB_SERVICE_URL}/alumni/:id/journey { data: fields, ... }
 // Only fields that are filled in and differ from the record are sent, so a
-// blank never erases a saved value. Nothing is ever deleted.
+// blank keeps the saved value — except on one alumnus's form, where a saved
+// answer the person blanks (and confirms) is cleared, in a `correction` row
+// of its own before the call (see saveAnswers). The old value stays in the
+// history; nothing is ever deleted.
 
 export type SaveResult =
   | {
@@ -28,6 +31,8 @@ export type SaveResult =
       action: "inserted" | "updated";
       changed: string[];
       notCleared: string[];
+      /** Saved answers this save cleared (labels). */
+      cleared?: string[];
       /** The record's new version, for the form's next save. */
       version: string;
       /** The call remark saved with the history row. */
@@ -75,8 +80,9 @@ function nothingToSave(context: EntryContext, notCleared: string[]): Failure {
 }
 
 /** DB Service payload: the form's (full) field names; college/branch as ids, years/numbers as numbers. */
-function toDbFields(changed: string[], values: Values, codes: CodeLookup): Record<string, string | number> {
-  const fields: Record<string, string | number> = {};
+function toDbFields(changed: string[], values: Values, codes: CodeLookup, cleared: string[] = []): Record<string, string | number> {
+  // A cleared answer is sent blank (the DB Service clears blanks only in a `correction`).
+  const fields: Record<string, string | number> = Object.fromEntries(cleared.map((col) => [col, ""]));
   for (const col of changed) {
     const type = FIELD.get(col)!.type;
     const v = values[col];
@@ -172,7 +178,7 @@ const CONFLICT: Failure = {
 
 /** What a save would send: the checked values and the fields that change. */
 export type PreparedSave =
-  | { ok: true; values: Values; changed: string[]; notCleared: string[]; codes: CodeLookup }
+  | { ok: true; values: Values; changed: string[]; notCleared: string[]; cleared: string[]; codes: CodeLookup }
   | Failure;
 
 /**
@@ -184,11 +190,12 @@ export async function prepareSave(
   submitted: Values,
   confirmed: string[] = [],
   version?: string,
+  clear = false,
 ): Promise<PreparedSave> {
   if (context.kind === "edit" && version !== context.version) return CONFLICT;
   const previous = context.alumni;
-  const review = reviewSave(submitted, previous, checkContext(context.profile));
-  const { values } = review;
+  const review = reviewSave(submitted, previous, checkContext(context.profile), clear);
+  const { values, cleared } = review;
   const codes = await resolveCodes(values, review.errors);
   if (Object.keys(review.errors).length) {
     return { ok: false, status: 400, error: "Some fields need fixing.", fieldErrors: review.errors };
@@ -200,9 +207,12 @@ export async function prepareSave(
   }
 
   const changed = Object.keys(values).filter((c) => values[c] && values[c] !== (previous[c] ?? ""));
-  const notCleared = Object.keys(values).filter((c) => !values[c] && previous[c]);
-  if (!changed.length) return nothingToSave(context, notCleared);
-  return { ok: true, values, changed, notCleared, codes };
+  const notCleared = [
+    ...Object.keys(values).filter((c) => !values[c] && previous[c] && !cleared.includes(c)),
+    ...review.kept,
+  ];
+  if (!changed.length && !cleared.length) return nothingToSave(context, notCleared);
+  return { ok: true, values, changed, notCleared, cleared, codes };
 }
 
 /** Field labels, for messages. */
@@ -240,6 +250,7 @@ const withContactNote = (journey: JourneyNote, changes: ContactChange[]): Journe
  * `contact`: the phone/WhatsApp/email as typed and as the person saw them
  * (contact.ts); changed ones are saved on the user record first, and noted in
  * the history row.
+ * `clear`: a blanked saved answer is cleared, not kept (one alumnus's form; see reviewSave).
  */
 export async function saveAlumni(
   context: EntryContext,
@@ -248,8 +259,9 @@ export async function saveAlumni(
   version: string | undefined,
   journey: JourneyNote,
   contact: ContactEdit = { typed: {} },
+  clear = false,
 ): Promise<SaveResult> {
-  const prepared = await prepareSave(context, submitted, confirmed, version);
+  const prepared = await prepareSave(context, submitted, confirmed, version, clear);
   const checkedContact = await prepareContact(context, contact, confirmed);
   const blocked = combineChecks(prepared, checkedContact);
   if (blocked) return blocked;
@@ -286,17 +298,36 @@ function withContactOutcome(saved: SaveResult, changes: ContactChange[]): SaveRe
   };
 }
 
-/** The changed answers, as a call through the DB Service. */
+/**
+ * The changed answers, as a call through the DB Service. Cleared answers go
+ * first, in a `correction` row of their own (the only source the DB Service
+ * clears blanks for), so the call itself stays a `call` (history, undo by
+ * steps, and call counts read it). A save that only clears writes no call row,
+ * unless it has a remark or contact changes.
+ */
 async function saveAnswers(context: EntryContext, prepared: Extract<PreparedSave, { ok: true }>, journey: JourneyNote): Promise<SaveResult> {
-  const { values, changed, notCleared, codes } = prepared;
-  const sent = await sendToDbService(context, toDbFields(changed, values, codes), journey);
-  if (!sent.ok) return sent;
+  const { values, changed, notCleared, cleared, codes } = prepared;
+  const labels = { changed: fieldLabels(changed), notCleared: fieldLabels(notCleared), cleared: fieldLabels(cleared) };
+  let sent: Sent | null = null;
+  if (cleared.length) {
+    const correction: JourneyNote = { ...journey, source: "correction", notes: `Cleared on a call: ${labels.cleared.join(", ")}` };
+    sent = await sendToDbService(context, toDbFields([], values, codes, cleared), correction);
+    if (!sent.ok) return sent;
+  }
+  if (changed.length || journey.notes) {
+    const call = await sendToDbService(context, toDbFields(changed, values, codes), journey);
+    if (!call.ok) {
+      return sent ? { ...call, error: `${call.error} The cleared answers (${labels.cleared.join(", ")}) were saved — reload to see them.` } : call;
+    }
+    sent = call;
+  }
   return {
-    ...sent,
+    ...sent!,
     ...(journey.notes ? { remark: journey.notes } : {}),
-    version: await currentVersion(sent.alumniId),
-    changed: fieldLabels(changed),
-    notCleared: fieldLabels(notCleared),
+    version: await currentVersion(sent!.alumniId),
+    changed: labels.changed,
+    notCleared: labels.notCleared,
+    ...(cleared.length ? { cleared: labels.cleared } : {}),
   };
 }
 

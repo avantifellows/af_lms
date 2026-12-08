@@ -132,14 +132,50 @@ export interface Review {
  * - a typed value that doesn't apply to the merged record (an organisation
  *   while the saved Employment is Not Employed) isn't sent.
  * `values` is what will be sent: the submitted fields that still apply.
+ *
+ * With `clear` (one alumnus's form, not bulk edit), a saved answer the person
+ * blanked is cleared instead of kept: `cleared` lists those still shown after
+ * the save, and a warning asks the person to confirm. A blanked answer the new
+ * answers hide is kept, and listed in `kept`. Contact status is never cleared
+ * (every call keeps an outcome), and phone/WhatsApp/email aren't answers here:
+ * their own rule never lets them be blanked (contact-fields.ts).
  */
-export function reviewSave(submitted: Values, previous: Values, ctx: CheckContext): Review & { values: Values } {
+export function reviewSave(
+  submitted: Values,
+  previous: Values,
+  ctx: CheckContext,
+  clear = false,
+): Review & { values: Values; cleared: string[]; kept: string[] } {
   const typed: Values = {};
   for (const [column, v] of Object.entries(submitted)) typed[column] = (v ?? "").trim();
-  const after = visibleValues(afterSave(typed, previous));
+  const merged = afterSave(typed, previous);
+  const blanked = clear ? Object.keys(typed).filter((c) => !typed[c] && previous[c] && !NEVER_CLEARED.has(c)) : [];
+  for (const column of blanked) merged[column] = "";
+  const after = visibleValues(merged);
+  const cleared = blanked.filter((c) => c in after);
+  const kept = blanked.filter((c) => !(c in after));
   const values: Values = {};
   for (const column of Object.keys(after)) if (column in typed) values[column] = typed[column];
-  return { values, ...reviewValues(after, previous, ctx) };
+  const review = reviewValues(after, previous, ctx);
+  if (cleared.length) review.warnings.push(clearWarning(cleared));
+  return { values, cleared, kept, ...review };
+}
+
+/** Answers a save never clears: a call always has an outcome. */
+const NEVER_CLEARED = new Set(["contact_status"]);
+
+const FIELD_LABEL = new Map(ALUMNI_SECTIONS.flatMap((s) => s.fields.map((f) => [f.column, f.label])));
+
+/** Asks to confirm clearing saved answers (the old values stay in the history). */
+function clearWarning(cleared: string[]): Issue {
+  const labels = cleared.map((c) => FIELD_LABEL.get(c) ?? c).join(", ");
+  return {
+    id: `clear:${[...cleared].sort().join(",")}`,
+    level: "warning",
+    field: cleared[0],
+    fields: cleared,
+    message: `This clears the saved ${labels}. The old value stays in History.`,
+  };
 }
 
 /** The checks on one set of values (normally the record after the save, see `reviewSave`). */
