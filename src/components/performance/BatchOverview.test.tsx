@@ -19,6 +19,8 @@ function test(overrides: Partial<TestTrendPoint>): TestTrendPoint {
     avg_attempt_rate: null,
     avg_accuracy: null,
     avg_score: null,
+    avg_marks: null,
+    max_marks: null,
     cms_test_id: null,
     exam: null,
     chapter: null,
@@ -118,14 +120,14 @@ describe("BatchOverview", () => {
     ).toBeInTheDocument();
   });
 
-  it("physical centres' chapter tests show the chapter-test cards and no attendance", async () => {
+  it("physical centres' chapter tests use the same test card, with the chapter, and no summary tiles", async () => {
     mockOverview({
       tests: [
         test({
           session_id: "c1", test_name: "12P24 - Wave Optics - JEE Main", test_format: "chapter_test",
           start_date: "2026-10-14", test_grade: 12, test_stream: "engineering", student_count: 50,
           stream_student_count: 49, appeared_count: 48, subjects: ["Physics"], avg_attempt_rate: 45.8, avg_accuracy: 63.1,
-          avg_score: 25.2, cms_test_id: "9330", exam: "JEE Mains",
+          avg_score: 25.2, avg_marks: 25.2, max_marks: 100, cms_test_id: "9330", exam: "JEE Mains",
           chapter: { code: "12P24", name: "Wave Optics", subject: "Physics", priority: "Medium" },
         }),
       ],
@@ -142,15 +144,47 @@ describe("BatchOverview", () => {
     expect(await screen.findByText("12P24 – Wave Optics · Physics")).toBeInTheDocument();
     expect(screen.getByText("Medium priority")).toBeInTheDocument();
     expect(screen.getByText("JEE Mains")).toBeInTheDocument();
-    expect(screen.getByText("Grade 12 · October 14, 2026 · 48 of 53 students appeared")).toBeInTheDocument();
-    expect(screen.getByText("Attempt").nextElementSibling).toHaveTextContent("45.8%");
-    expect(screen.getByText("Accuracy").nextElementSibling).toHaveTextContent("63.1%");
-    expect(screen.getByText("Score").nextElementSibling).toHaveTextContent("25.2%");
+    expect(screen.getByText("Grade 12 JEE · Oct 14, 2026")).toBeInTheDocument();
+    expect(screen.getByText("Appeared").nextElementSibling).toHaveTextContent("48 of 53");
+    expect(screen.getByText("Avg score").nextElementSibling).toHaveTextContent("25.2 / 100");
+    expect(screen.getByText("Avg accuracy").nextElementSibling).toHaveTextContent("63.1%");
+    expect(screen.getByText("Avg attempt").nextElementSibling).toHaveTextContent("45.8%");
     expect(screen.queryByText(/Attendance/)).not.toBeInTheDocument();
     expect(screen.queryByText("Tests Conducted")).not.toBeInTheDocument();
 
     act(() => screen.getByText("Open report →").click());
     expect(onTestClick).toHaveBeenCalledWith("c1", "12P24 - Wave Optics - JEE Main", "chapter_test");
+  });
+
+  it("physical centres' full tests show the full-test cards, newest first and marked latest", async () => {
+    const full = (session_id: string, test_name: string, start_date: string, avg_marks: number) =>
+      test({
+        session_id, test_name, start_date, test_format: "major_test", test_grade: 12, test_stream: "engineering",
+        student_count: 50, stream_student_count: 49, appeared_count: 48, avg_accuracy: 57.6, avg_marks, max_marks: 300,
+        exam: "JEE Main",
+      });
+    mockOverview({
+      tests: [full("a3", "AIAT-03", "2026-08-29", 51.2), full("a4", "AIAT-04", "2026-10-19", 43.7)],
+      totalEnrolled: 60,
+      enrolledByStream: { engineering: 52 },
+      streams: ["engineering"],
+    });
+    const onTestClick = vi.fn();
+    render(
+      <BatchOverview schoolUdise="12345" grade={12} testCategory="full" program="EMRS CoE" onTestClick={onTestClick} />
+    );
+
+    const titles = await screen.findAllByRole("heading", { level: 4 });
+    expect(titles.map((h) => h.textContent)).toEqual(["AIAT-04 · JEE Main", "AIAT-03 · JEE Main"]);
+    expect(screen.getAllByText("Latest")).toHaveLength(1);
+    expect(screen.getByText("Grade 12 JEE · Oct 19, 2026")).toBeInTheDocument();
+    expect(screen.getAllByText("Appeared")[0].nextElementSibling).toHaveTextContent("48 of 52");
+    expect(screen.getAllByText("Avg score")[0].nextElementSibling).toHaveTextContent("43.7 / 300");
+    expect(screen.getAllByText("Avg accuracy")[0].nextElementSibling).toHaveTextContent("57.6%");
+    expect(screen.queryByText("Attendance")).not.toBeInTheDocument();
+
+    act(() => screen.getAllByText("Open report →")[0].click());
+    expect(onTestClick).toHaveBeenCalledWith("a4", "AIAT-04", "major_test");
   });
 
   it("an old-CMS chapter test falls back to its name with no priority", async () => {
@@ -162,9 +196,10 @@ describe("BatchOverview", () => {
     });
     render(<BatchOverview schoolUdise="12345" grade={11} testCategory="chapter" program="JNV CoE" onTestClick={noop} />);
     expect(await screen.findByText("CT_Adv_11P1 Units")).toBeInTheDocument();
-    expect(screen.getByText(/44 students appeared/)).toBeInTheDocument();
+    expect(screen.getByText("Appeared").nextElementSibling).toHaveTextContent("44");
     expect(screen.queryByText(/priority/)).not.toBeInTheDocument();
-    expect(screen.getByText("Attempt").nextElementSibling).toHaveTextContent("—");
+    expect(screen.getByText("Avg attempt").nextElementSibling).toHaveTextContent("—");
+    expect(screen.getByText("Avg score").nextElementSibling).toHaveTextContent("—");
   });
 
   it("non-NVS keeps its no-data copy", async () => {

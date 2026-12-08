@@ -62,3 +62,27 @@ export async function authorizeSessionRead(
 function refuse(error: string): SessionReadRequest {
   return { ok: false, response: NextResponse.json({ error }, { status: 400 }) };
 }
+
+export type AuthorizedSessionRead = Extract<SessionReadRequest, { ok: true }>;
+
+/**
+ * A session-read GET handler: the gate above, then `handler`; anything it
+ * throws is logged under `label` and answered 500 with `failure`.
+ */
+export function withSessionRead(
+  label: string,
+  failure: string,
+  handler: (read: AuthorizedSessionRead, udise: string) => Promise<NextResponse>,
+): (request: Request, context: { params: Promise<{ udise: string }> }) => Promise<NextResponse> {
+  return async (request, { params }) => {
+    const { udise } = await params;
+    const read = await authorizeSessionRead(request, udise);
+    if (!read.ok) return read.response;
+    try {
+      return await handler(read, udise);
+    } catch (error) {
+      console.error(`${label} error:`, error);
+      return NextResponse.json({ error: failure }, { status: 500 });
+    }
+  };
+}

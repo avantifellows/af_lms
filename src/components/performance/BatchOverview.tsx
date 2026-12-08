@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
-import { Card } from "@/components/ui/Card";
+import { useEffect, useMemo } from "react";
+import { useJsonFetch } from "./chapter-report/useJsonFetch";
 import StatCard from "../StatCard";
-import ChapterTestCard from "./chapter-report/ChapterTestCard";
+import TestCard from "./TestCard";
 import type { BatchOverviewData, TestTrendPoint } from "@/types/quiz";
 import type { TestCategory } from "../PerformanceTab";
 import { RetainedHeightFrame } from "./PerformanceStates";
@@ -95,62 +95,9 @@ interface Props {
   }) => void;
 }
 
-// Students who sat the test, and the enrolment they are counted against: both
-// in the test's stream when it has one.
-function attendanceFor(test: TestTrendPoint, enrolledByStream: Record<string, number>) {
-  return {
-    streamEnrolled: test.test_stream ? (enrolledByStream[test.test_stream] ?? null) : null,
-    attendanceCount: test.test_stream ? test.stream_student_count : test.student_count,
-  };
-}
-
-function TestCard({
-  test,
-  enrolledByStream,
-  onClick,
-}: {
-  test: TestTrendPoint;
-  enrolledByStream: Record<string, number>;
-  onClick: () => void;
-}) {
-  const { streamEnrolled, attendanceCount } = attendanceFor(test, enrolledByStream);
-  const participationPct =
-    streamEnrolled && streamEnrolled > 0
-      ? Math.round((attendanceCount / streamEnrolled) * 100)
-      : null;
-
-  return (
-    <Card
-      elevation="sm"
-      onClick={onClick}
-      className="p-4 cursor-pointer transition-colors hover:border-accent/50 hover:bg-hover-bg"
-    >
-      <div className="flex items-start justify-between mb-3">
-        <div className="min-w-0 flex-1">
-          <h4 className="text-sm font-bold text-text-primary truncate">
-            {test.test_name}
-          </h4>
-          <p className="text-xs text-text-muted">{test.start_date}</p>
-        </div>
-        <span className="text-xs font-bold uppercase tracking-wide text-accent shrink-0 ml-2">
-          Details &rarr;
-        </span>
-      </div>
-
-      <div>
-        <p className="text-xs uppercase tracking-wider text-text-muted">Attendance</p>
-        <p className="font-bold font-mono text-lg text-text-primary">
-          {attendanceCount}
-          {participationPct != null && (
-            <span className="text-xs font-normal ml-1 font-mono text-text-secondary">
-              ({participationPct}% of enrolled)
-            </span>
-          )}
-        </p>
-      </div>
-    </Card>
-  );
-}
+// The enrolment a test's attendance is counted against: in its stream, when it has one.
+const enrolledFor = (test: TestTrendPoint, enrolledByStream: Record<string, number>) =>
+  test.test_stream ? (enrolledByStream[test.test_stream] ?? null) : null;
 
 /** The streams the API reports, and the subjects and test grades of the current
  *  test category's tests (chapter vs full). */
@@ -171,14 +118,7 @@ function filterOptionsFor(data: BatchOverviewData | null, testCategory: TestCate
   };
 }
 
-interface OverviewProps {
-  tests: TestTrendPoint[];
-  data: BatchOverviewData;
-  grade: number;
-  onTestClick: Props["onTestClick"];
-}
-
-/** The loaded overview: the empty state, the chapter-test cards, or the general test cards. */
+/** The loaded overview: the empty state, or the test cards, newest first, one per row. */
 function OverviewBody({
   data,
   grade,
@@ -207,54 +147,37 @@ function OverviewBody({
       </EmptyOverview>
     );
   }
-  // Physical centres' chapter tests: the chapter-test report index (Poojita's
-  // design) — cards only, carrying exactly what that index shows.
-  const Overview = testCategory === "chapter" && !isNvs ? ChapterCardsGrid : TestsOverview;
-  return <Overview tests={tests} data={data} grade={grade} onTestClick={onTestClick} />;
-}
-
-function ChapterCardsGrid({ tests, data, grade, onTestClick }: OverviewProps) {
-  return (
-    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 md:gap-4">
-      {[...tests].reverse().map((t) => (
-        <ChapterTestCard
-          key={t.session_id}
-          test={t}
-          appeared={t.appeared_count}
-          enrolled={attendanceFor(t, data.enrolledByStream).streamEnrolled}
-          grade={grade}
-          onClick={() => onTestClick(t.session_id, t.test_name, t.test_format)}
-        />
-      ))}
-    </div>
-  );
-}
-
-function TestsOverview({ tests, data, onTestClick }: OverviewProps) {
-  const { totalEnrolled, enrolledByStream } = data;
-  const avgAttendance = Math.round(
-    tests.reduce((s, t) => s + (t.test_stream ? t.stream_student_count : t.student_count), 0) / tests.length
-  );
+  // Physical centres' chapter tests show the cards only, as Poojita's chapter
+  // report index does; full tests (and NVS) have the summary tiles above.
+  const showSummary = testCategory === "full" || isNvs;
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-2 md:grid-cols-3 gap-3 md:gap-4">
-        <StatCard label="Tests Conducted" value={tests.length} color="brand-coral" />
-        <StatCard label="Avg Attendance" value={avgAttendance} color="brand-amber" />
-        {totalEnrolled != null && (
-          <StatCard label="Total Enrolled" value={totalEnrolled} color="brand-gold" />
-        )}
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 md:gap-4">
-        {[...tests].reverse().map((t) => (
+      {showSummary && <OverviewSummary tests={tests} totalEnrolled={data.totalEnrolled} />}
+      <div className="space-y-3">
+        {[...tests].reverse().map((t, i) => (
           <TestCard
             key={t.session_id}
             test={t}
-            enrolledByStream={enrolledByStream}
+            enrolled={enrolledFor(t, data.enrolledByStream)}
+            grade={grade}
+            latest={i === 0}
             onClick={() => onTestClick(t.session_id, t.test_name, t.test_format)}
           />
         ))}
       </div>
+    </div>
+  );
+}
+
+function OverviewSummary({ tests, totalEnrolled }: { tests: TestTrendPoint[]; totalEnrolled: number | null }) {
+  const avgAttendance = Math.round(
+    tests.reduce((s, t) => s + (t.test_stream ? t.stream_student_count : t.student_count), 0) / tests.length
+  );
+  return (
+    <div className="grid grid-cols-2 md:grid-cols-3 gap-3 md:gap-4">
+      <StatCard label="Tests Conducted" value={tests.length} color="brand-coral" />
+      <StatCard label="Avg Attendance" value={avgAttendance} color="brand-amber" />
+      {totalEnrolled != null && <StatCard label="Total Enrolled" value={totalEnrolled} color="brand-gold" />}
     </div>
   );
 }
@@ -271,55 +194,16 @@ export default function BatchOverview({
   onTestClick,
   onFilterOptions,
 }: Props) {
-  // Each answer is tagged with the request it belongs to. Once the filters move
-  // on, a late success or failure for the old request is never shown, and the
-  // new request starts loading with no stale data or error — even when history
-  // returns to filters that already answered (A → B → A).
-  const requestKey = [schoolUdise, grade, program ?? "", stream ?? ""].join("|");
-  const [result, setResult] = useState<{
-    key: string;
-    data?: BatchOverviewData;
-    error?: string;
-  } | null>(null);
-  const [resultRequest, setResultRequest] = useState(requestKey);
-  if (resultRequest !== requestKey) {
-    setResultRequest(requestKey);
-    setResult(null);
-  }
-
-  useEffect(() => {
-    let current = true;
-    const controller = new AbortController();
-
-    const programParam = program ? `&program=${encodeURIComponent(program)}` : "";
-    const streamParam = stream ? `&stream=${encodeURIComponent(stream)}` : "";
-    fetch(
-      `/api/quiz-analytics/${schoolUdise}/batch-overview?grade=${grade}${programParam}${streamParam}`,
-      {
-        signal: controller.signal,
-      }
-    )
-      .then((res) => {
-        if (!res.ok) throw new Error("Failed to fetch batch overview");
-        return res.json();
-      })
-      .then((d: BatchOverviewData) => {
-        if (current) setResult({ key: requestKey, data: d });
-      })
-      .catch((err) => {
-        if (current && err.name !== "AbortError") setResult({ key: requestKey, error: err.message });
-      });
-
-    return () => {
-      current = false;
-      controller.abort();
-    };
-  }, [requestKey]); // eslint-disable-line react-hooks/exhaustive-deps -- requestKey encodes every input
-
-  const settled = result?.key === requestKey ? result : null;
-  const loading = settled === null;
-  const error = settled?.error ?? null;
-  const data = settled?.data ?? null;
+  // useJsonFetch tags each answer with its URL: once the filters move on, a late
+  // answer for the old request is never shown, even when history returns to
+  // filters that already answered (A → B → A).
+  const programParam = program ? `&program=${encodeURIComponent(program)}` : "";
+  const streamParam = stream ? `&stream=${encodeURIComponent(stream)}` : "";
+  const state = useJsonFetch<BatchOverviewData>(
+    `/api/quiz-analytics/${schoolUdise}/batch-overview?grade=${grade}${programParam}${streamParam}`,
+    "Failed to fetch batch overview"
+  );
+  const data = state.status === "ready" ? state.data : null;
 
   // Compute available subjects from the loaded test set, scoped to the current
   // test category (chapter vs full). Streams come straight from the API.
@@ -333,15 +217,15 @@ export default function BatchOverview({
   }, [filterOptions, onFilterOptions]);
 
   return (
-    <RetainedHeightFrame loading={loading} testId="batch-overview-frame">
-      {loading ? (
+    <RetainedHeightFrame loading={state.status === "loading"} testId="batch-overview-frame">
+      {state.status === "loading" ? (
         <div className="flex justify-center items-center h-[30vh]">
           <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-accent" />
           <span className="ml-3 text-sm text-text-secondary">Loading batch overview...</span>
         </div>
-      ) : error ? (
+      ) : state.status === "error" ? (
         <div className="p-4 bg-danger-bg border border-danger text-danger rounded-lg">
-          {error}
+          {state.message}
         </div>
       ) : (
         <OverviewBody

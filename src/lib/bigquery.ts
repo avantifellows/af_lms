@@ -90,7 +90,8 @@ const NOT_ADVANCED = (alias: string) =>
 
 // AL values that represent meaningful achievement levels. Filters out the
 // per-subject placeholder ("only for overall") that appears on non-overall rows.
-const REAL_AL_VALUES = ["B1", "B2", "M1", "M2", "Not Qualified", "Not Eligible for Academic Level"];
+// Cf1 (CA Foundation) and L1 (CLAT): NVS's other levelled exams.
+const REAL_AL_VALUES = ["B1", "B2", "M1", "M2", "Cf1", "L1", "Not Qualified", "Not Eligible for Academic Level"];
 
 // Canonicalize stream values to lowercase keys (Engg/engineering → engineering,
 // PCM/pcm → pcm). The DB and BQ have both cased and lowercased duplicates.
@@ -245,6 +246,8 @@ export async function getBatchOverviewData(
       AVG(IF(${CHAPTER_CARD_COHORT}, attempt_rate, NULL)) AS avg_attempt_rate,
       AVG(IF(${CHAPTER_CARD_COHORT}, accuracy, NULL)) AS avg_accuracy,
       AVG(IF(${CHAPTER_CARD_COHORT}, percentage, NULL)) AS avg_score,
+      AVG(IF(${CHAPTER_CARD_COHORT}, marks_scored, NULL)) AS avg_marks,
+      MAX(IF(section = 'overall', max_marks_possible, NULL)) AS max_marks,
       MAX(cms_test_id) AS cms_test_id,
       MAX(test_course) AS test_course
     FROM ${FACT_TABLE}
@@ -294,6 +297,8 @@ export async function getBatchOverviewData(
     avg_attempt_rate: number | null;
     avg_accuracy: number | null;
     avg_score: number | null;
+    avg_marks: number | null;
+    max_marks: number | null;
     cms_test_id: string | null;
     test_course: string | null;
   }
@@ -318,6 +323,8 @@ export async function getBatchOverviewData(
       avg_attempt_rate: round1(r.avg_attempt_rate),
       avg_accuracy: round1(r.avg_accuracy),
       avg_score: round1(r.avg_score),
+      avg_marks: round1(r.avg_marks),
+      max_marks: r.max_marks != null ? Number(r.max_marks) : null,
       cms_test_id: r.cms_test_id,
       exam: r.test_course,
       chapter: null,
@@ -401,7 +408,19 @@ export async function getCumulativeALData(
   stream?: string,
   testGrade?: number
 ): Promise<CumulativeALData> {
-  const client = getBigQueryClient();
+  const { sql, params } = cumulativeALQuery(udise, grade, program, stream, testGrade);
+  const [rows] = await getBigQueryClient().query({ query: sql, params });
+  const { students, tests } = groupByStudent(rows as CumulativeALAggRow[]);
+  return { students: students.sort(byLevelThenTests), tests };
+}
+
+function cumulativeALQuery(
+  udise: string,
+  grade: number,
+  program?: string,
+  stream?: string,
+  testGrade?: number
+): { sql: string; params: Record<string, string | number> } {
   const programFilter = program ? `AND student_program = @program` : "";
   const streamFilter = stream ? `AND LOWER(student_stream) = @stream` : "";
   const testGradeFilter = testGrade != null ? `AND test_grade = @testGrade` : "";
@@ -462,28 +481,39 @@ export async function getCumulativeALData(
     ORDER BY start_date ASC
   `;
 
-  const [rows] = await client.query({ query: sql, params });
-  interface AggRow {
-    student_id: string;
-    student_name: string | null;
-    student_stream: string | null;
-    student_academic_level: string | null;
-    session_id: string;
-    test_name: string;
-    start_date: string;
-    test_stream: string | null;
-    test_course: string | null;
-    academic_level: string;
-    marks_scored: number | string | null;
-    max_marks_possible: number | string | null;
-  }
+  return { sql, params };
+}
 
-  const toNumOrNull = (v: number | string | null | undefined): number | null => {
-    if (v === null || v === undefined) return null;
-    const n = typeof v === "number" ? v : Number(v);
-    return Number.isFinite(n) ? n : null;
-  };
+interface CumulativeALAggRow {
+  student_id: string;
+  student_name: string | null;
+  student_stream: string | null;
+  student_academic_level: string | null;
+  session_id: string;
+  test_name: string;
+  start_date: string;
+  test_stream: string | null;
+  test_course: string | null;
+  academic_level: string;
+  marks_scored: number | string | null;
+  max_marks_possible: number | string | null;
+}
 
+
+/** BigQuery's number-ish values as a number; null when missing or not a number. */
+function toNumOrNull(v: number | string | null | undefined): number | null {
+  if (v === null || v === undefined) return null;
+  const n = typeof v === "number" ? v : Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** BigQuery DATE returns as { value: "..." }; normalise to a string. */
+function dateString(v: unknown): string {
+  return typeof v === "string" ? v : (v as { value?: string } | null)?.value || "";
+}
+
+/** The chronological test list (deduped by session) and each student's tests in that order. */
+function groupByStudent(rows: CumulativeALAggRow[]): CumulativeALData {
   // Build the chronological test list (deduped by session_id).
   const testMap = new Map<string, ProgressionTest>();
   const studentMap = new Map<
@@ -497,12 +527,8 @@ export async function getCumulativeALData(
     }
   >();
 
-  for (const r of rows as AggRow[]) {
-    // BigQuery DATE returns as { value: "..." } — normalise to string.
-    const startDate =
-      typeof r.start_date === "string"
-        ? r.start_date
-        : (r.start_date as { value?: string } | null)?.value || "";
+  for (const r of rows) {
+    const startDate = dateString(r.start_date);
 
     if (!testMap.has(r.session_id)) {
       testMap.set(r.session_id, {
@@ -556,18 +582,53 @@ export async function getCumulativeALData(
     });
   }
 
-  // Sort students by AL rank desc (unlevelled students last), then by total
-  // tests desc, then name.
-  students.sort((a, b) => {
-    const ar = alRank(a.academic_level);
-    const br = alRank(b.academic_level);
-    if (ar !== br) return br - ar;
-    if (a.total_major_tests !== b.total_major_tests)
-      return b.total_major_tests - a.total_major_tests;
-    return a.student_name.localeCompare(b.student_name);
-  });
-
   return { students, tests };
+}
+
+/** AL rank desc (unlevelled students last), then total tests desc, then name. */
+function byLevelThenTests(a: CumulativeALRow, b: CumulativeALRow): number {
+  const ar = alRank(a.academic_level);
+  const br = alRank(b.academic_level);
+  if (ar !== br) return br - ar;
+  if (a.total_major_tests !== b.total_major_tests) return b.total_major_tests - a.total_major_tests;
+  return a.student_name.localeCompare(b.student_name);
+}
+
+/** BigQuery's number-ish values as an integer; 0 when missing or not a number. */
+function toInt(v: number | string | null | undefined): number {
+  if (v == null) return 0;
+  const n = typeof v === "number" ? v : Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * One School's results on one test session in this academic year, narrowed to
+ * a program and student stream when given: the WHERE conditions and their
+ * params, shared by the session reads below so they cover the same students.
+ */
+function sessionResultsScope(
+  udise: string,
+  grade: number,
+  sessionId: string,
+  program?: string,
+  stream?: string
+): { params: Record<string, string | number>; where: string } {
+  const params: Record<string, string | number> = { udise, grade, sessionId };
+  const conditions = [
+    "student_school_udise_code = @udise",
+    "student_grade = @grade",
+    "session_id = @sessionId",
+    `academic_year = '${CURRENT_ACADEMIC_YEAR}'`,
+  ];
+  if (program) {
+    params.program = program;
+    conditions.push("student_program = @program");
+  }
+  if (stream) {
+    params.stream = stream;
+    conditions.push("LOWER(student_stream) = @stream");
+  }
+  return { params, where: conditions.join("\n      AND ") };
 }
 
 /**
@@ -584,12 +645,7 @@ export async function getTestQuestionLevelData(
   stream?: string
 ): Promise<TestQuestionLevelRow[]> {
   const client = getBigQueryClient();
-  const programFilter = program ? `AND student_program = @program` : "";
-  const streamFilter = stream ? `AND LOWER(student_stream) = @stream` : "";
-
-  const params: Record<string, string | number> = { udise, grade, sessionId };
-  if (program) params.program = program;
-  if (stream) params.stream = stream;
+  const { params, where } = sessionResultsScope(udise, grade, sessionId, program, stream);
 
   const sql = `
     SELECT
@@ -604,14 +660,9 @@ export async function getTestQuestionLevelData(
       COUNTIF(is_answered = TRUE AND is_correct = 0) AS wrong,
       COUNTIF(is_answered = FALSE) AS skipped
     FROM ${FACT_QUESTION_LEVEL_TABLE}
-    WHERE student_school_udise_code = @udise
-      AND student_grade = @grade
-      AND session_id = @sessionId
-      AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
+    WHERE ${where}
       AND question_id IS NOT NULL
       ${SUBMITTED_ONLY}
-      ${programFilter}
-      ${streamFilter}
     GROUP BY section, chapter_name, chapter_id, question_id
     ORDER BY section, chapter_name, position_index
   `;
@@ -628,12 +679,6 @@ export async function getTestQuestionLevelData(
     wrong: number | string;
     skipped: number | string;
   }
-
-  const toInt = (v: number | string | null | undefined): number => {
-    if (v == null) return 0;
-    const n = typeof v === "number" ? v : Number(v);
-    return Number.isFinite(n) ? n : 0;
-  };
 
   const [rows] = await client.query({ query: sql, params });
   return (rows as RawRow[]).map((r) => {
@@ -675,12 +720,7 @@ export async function getStudentQuestionLevelData(
   stream?: string
 ): Promise<StudentQuestionRow[]> {
   const client = getBigQueryClient();
-  const programFilter = program ? `AND student_program = @program` : "";
-  const streamFilter = stream ? `AND LOWER(student_stream) = @stream` : "";
-
-  const params: Record<string, string | number> = { udise, grade, sessionId };
-  if (program) params.program = program;
-  if (stream) params.stream = stream;
+  const { params, where } = sessionResultsScope(udise, grade, sessionId, program, stream);
 
   const sql = `
     SELECT
@@ -694,14 +734,9 @@ export async function getStudentQuestionLevelData(
       MAX(is_correct) AS is_correct,
       MAX(CAST(is_partially_correct AS INT64)) AS is_partially_correct
     FROM ${FACT_QUESTION_LEVEL_TABLE}
-    WHERE student_school_udise_code = @udise
-      AND student_grade = @grade
-      AND session_id = @sessionId
-      AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
+    WHERE ${where}
       AND question_id IS NOT NULL
       AND enrollment_user_id IS NOT NULL
-      ${programFilter}
-      ${streamFilter}
     GROUP BY enrollment_user_id, section, chapter_name, chapter_id, question_id
     ORDER BY enrollment_user_id, section, chapter_name, position_index
   `;
@@ -717,12 +752,6 @@ export async function getStudentQuestionLevelData(
     is_correct: number | string | null;
     is_partially_correct: number | string | null;
   }
-
-  const toInt = (v: number | string | null | undefined): number => {
-    if (v == null) return 0;
-    const n = typeof v === "number" ? v : Number(v);
-    return Number.isFinite(n) ? n : 0;
-  };
 
   const [rows] = await client.query({ query: sql, params });
   return (rows as RawRow[]).map((r) => {
@@ -771,12 +800,7 @@ export async function getStudentTimeSpentData(
   stream?: string
 ): Promise<Map<string, StudentTimeSpent>> {
   const client = getBigQueryClient();
-  const programFilter = program ? `AND student_program = @program` : "";
-  const streamFilter = stream ? `AND LOWER(student_stream) = @stream` : "";
-
-  const params: Record<string, string | number> = { udise, grade, sessionId };
-  if (program) params.program = program;
-  if (stream) params.stream = stream;
+  const { params, where } = sessionResultsScope(udise, grade, sessionId, program, stream);
 
   const sql = `
     SELECT
@@ -784,13 +808,8 @@ export async function getStudentTimeSpentData(
       LOWER(section) AS section,
       MAX(total_time_spent) AS total_time_spent
     FROM ${FACT_TABLE}
-    WHERE student_school_udise_code = @udise
-      AND student_grade = @grade
-      AND session_id = @sessionId
-      AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
+    WHERE ${where}
       AND enrollment_user_id IS NOT NULL
-      ${programFilter}
-      ${streamFilter}
     GROUP BY enrollment_user_id, LOWER(section)
   `;
 

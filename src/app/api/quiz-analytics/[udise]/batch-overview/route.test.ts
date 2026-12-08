@@ -188,7 +188,7 @@ describe("batch-overview chapter details", () => {
   const chapterTest = {
     session_id: "s1", test_name: "12P24 - Wave Optics - JEE Main", start_date: "2026-10-14",
     student_count: 48, stream_student_count: 48, test_format: "chapter_test", test_stream: "medical",
-    test_grade: 12, subjects: ["Physics"], avg_attempt_rate: 45.8, avg_accuracy: 63.1, avg_score: 25.2,
+    test_grade: 12, subjects: ["Physics"], avg_attempt_rate: 45.8, avg_accuracy: 63.1, avg_score: 25.2, avg_marks: 25.2, max_marks: 100,
     cms_test_id: "9330", exam: "NEET", chapter: null,
   };
   const fullTest = { ...chapterTest, session_id: "s2", test_format: "major_test", cms_test_id: "14611" };

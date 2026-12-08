@@ -23,6 +23,9 @@ export interface TestTrendPoint {
   avg_attempt_rate: number | null;
   avg_accuracy: number | null;
   avg_score: number | null;
+  // Mean overall marks over the same cohort, and the test's maximum marks.
+  avg_marks: number | null;
+  max_marks: number | null;
   cms_test_id: string | null;
   // Exam the test was set for (test_course): JEE Mains, NEET, …
   exam: string | null;

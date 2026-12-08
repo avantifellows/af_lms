@@ -15,6 +15,7 @@ import type {
   GenderStat,
   QuestionStat,
   SchoolComparisonRow,
+  SubjectComparison,
 } from "@/types/question-analytics";
 
 const DIM_TEST_TABLE = "`avantifellows.production_dbt_final.dim_test`";
@@ -68,6 +69,7 @@ const toNum = (v: unknown): number => {
 };
 const toNumOrNull = (v: unknown): number | null => (v == null ? null : toNum(v));
 const round1 = (v: unknown): number => Math.round(toNum(v) * 10) / 10;
+const strOrNull = (v: unknown): string | null => (v as string | null) ?? null;
 
 /** Per-question responses for one session, with each new-CMS question's topics. */
 export async function getSessionQuestionStats(scope: SessionScope): Promise<QuestionStat[]> {
@@ -79,8 +81,18 @@ export async function getSessionQuestionStats(scope: SessionScope): Promise<Ques
         ANY_VALUE(question_source) AS question_source,
         ANY_VALUE(question_source_id) AS question_source_id,
         MIN(SAFE_CAST(question_position_index AS INT64)) AS position,
-        LOWER(ANY_VALUE(difficulty)) AS difficulty,
+        -- Old-CMS (NVS) tests code difficulty 1/2/3; 1 is easiest (highest accuracy).
+        CASE LOWER(ANY_VALUE(difficulty))
+          WHEN '1' THEN 'easy' WHEN '2' THEN 'medium' WHEN '3' THEN 'hard'
+          ELSE LOWER(ANY_VALUE(difficulty))
+        END AS difficulty,
         ANY_VALUE(section) AS subject,
+        ANY_VALUE(chapter_id) AS chapter_id,
+        ANY_VALUE(chapter_name) AS chapter_name,
+        ANY_VALUE(priority_engineering) AS priority_engineering,
+        ANY_VALUE(priority_medical) AS priority_medical,
+        ANY_VALUE(test_stream) AS test_stream,
+        ANY_VALUE(question_type) AS question_type,
         COUNT(*) AS responses,
         COUNTIF(is_answered = TRUE) AS attempted,
         COUNTIF(is_correct = 1) AS correct,
@@ -120,6 +132,13 @@ export async function getSessionQuestionStats(scope: SessionScope): Promise<Ques
       position: toNumOrNull(r.position),
       difficulty: (r.difficulty as string | null) || null,
       subject: (r.subject as string | null) ?? null,
+      chapter_id: strOrNull(r.chapter_id),
+      chapter_name: strOrNull(r.chapter_name),
+      priority: priorityForStream(
+        { priority_engineering: strOrNull(r.priority_engineering), priority_medical: strOrNull(r.priority_medical) },
+        strOrNull(r.test_stream),
+      ),
+      question_type: strOrNull(r.question_type),
       topics: (r.topics as string[] | null) ?? [],
       responses: toNum(r.responses),
       attempted,
@@ -147,8 +166,6 @@ const roundCohort = (g: GenderStat): GenderStat => ({
   avg_accuracy: round1(g.avg_accuracy),
   avg_score: round1(g.avg_score),
 });
-
-const strOrNull = (v: unknown): string | null => (v as string | null) ?? null;
 
 /** The session's one program, or null when its students span several. */
 function onlyProgram(rows: Record<string, unknown>[]): string | null {
@@ -256,43 +273,56 @@ export function comparisonPrograms(program: string | null): string[] {
   return model ? Object.values(PROGRAM_ID_TO_LABEL).filter((label) => label.endsWith(model)) : [];
 }
 
+/** Every School's row on one test, overall and per subject (section). */
+interface SchoolComparison {
+  overall: SchoolComparisonRow[];
+  /** Per subject, in the order the subjects first appear; empty sections left out. */
+  subjects: SubjectComparison[];
+}
+
 /**
  * Schools that sat the same CMS test this year, counted the way this School's
  * row is: same grade, same stream filter, and programs of the same model (CoE or
- * Nodal) as this School's.
+ * Nodal) as this School's. One row per School and section: the overall row, and
+ * one per subject on a multi-subject (full) test.
  */
 async function getSchoolComparison(
   cmsTestId: string,
   scope: SessionScope,
   program: string | null,
-): Promise<SchoolComparisonRow[]> {
+): Promise<SchoolComparison> {
   const programs = comparisonPrograms(program);
-  if (programs.length === 0) return [];
+  if (programs.length === 0) return { overall: [], subjects: [] };
   const params: Record<string, string | number | string[]> = { cmsTestId, programs, grade: scope.grade };
   if (scope.stream) params.stream = scope.stream;
   const query = `
     SELECT
+      section,
       student_school AS school,
       student_school_udise_code AS udise,
       ANY_VALUE(student_program) AS program,
       COUNT(DISTINCT enrollment_user_id) AS students,
       AVG(attempt_rate) AS avg_attempt_rate,
       AVG(accuracy) AS avg_accuracy,
-      AVG(percentage) AS avg_score
+      AVG(percentage) AS avg_score,
+      AVG(marks_scored) AS avg_marks
     FROM ${FACT_TABLE}
     WHERE cms_test_id = @cmsTestId
       AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
-      AND section = 'overall'
       ${SUBMITTED_ONLY}
       ${IN_TEST_STREAM}
       AND student_program IN UNNEST(@programs)
       AND student_grade = @grade
       ${scope.stream ? "AND LOWER(student_stream) = @stream" : ""}
-    GROUP BY school, udise
+    GROUP BY section, school, udise
     ORDER BY avg_score DESC
   `;
   const [rows] = await getBigQueryClient().query({ query, params });
-  return (rows as Record<string, unknown>[]).map((r) => ({
+  return splitBySection(rows as Record<string, unknown>[], scope.udise);
+}
+
+function comparisonRow(r: Record<string, unknown>, udise: string): SchoolComparisonRow {
+  return {
     school: String(r.school ?? ""),
     udise: String(r.udise ?? ""),
     program: (r.program as string | null) ?? null,
@@ -300,8 +330,21 @@ async function getSchoolComparison(
     avg_attempt_rate: round1(r.avg_attempt_rate),
     avg_accuracy: round1(r.avg_accuracy),
     avg_score: round1(r.avg_score),
-    is_this_school: r.udise === scope.udise,
-  }));
+    avg_marks: round1(r.avg_marks),
+    is_this_school: r.udise === udise,
+  };
+}
+
+/** The overall rows, and each subject's rows in the order the subjects first appear. */
+function splitBySection(rows: Record<string, unknown>[], udise: string): SchoolComparison {
+  const overall: SchoolComparisonRow[] = [];
+  const subjects = new Map<string, SchoolComparisonRow[]>();
+  for (const r of rows) {
+    const section = String(r.section ?? "");
+    if (section.toLowerCase() === "overall") overall.push(comparisonRow(r, udise));
+    else if (section) subjects.set(section, [...(subjects.get(section) ?? []), comparisonRow(r, udise)]);
+  }
+  return { overall, subjects: Array.from(subjects, ([subject, schools]) => ({ subject, schools })) };
 }
 
 export interface CmsTestChapter {
@@ -350,7 +393,7 @@ export async function getCmsTestChapters(cmsTestIds: string[]): Promise<Map<stri
 
 /** The chapter's priority for the test's stream (medical → NEET priority). */
 export function priorityForStream(
-  chapter: CmsTestChapter | undefined,
+  chapter: Pick<CmsTestChapter, "priority_engineering" | "priority_medical"> | undefined,
   testStream: string | null | undefined,
 ): string | null {
   if (!chapter) return null;
@@ -394,9 +437,11 @@ export async function getChapterTestReport(scope: SessionScope): Promise<Chapter
   if (!summary) return null;
 
   const cmsTestId = summary.meta.cms_test_id;
-  const [enrolled, comparison, chapters] = await Promise.all([
+  const [enrolled, { overall: comparison, subjects: subjectComparison }, chapters] = await Promise.all([
     getEnrolledInStream(scope, summary.testStream),
-    cmsTestId ? getSchoolComparison(cmsTestId, scope, summary.program) : Promise.resolve([]),
+    cmsTestId
+      ? getSchoolComparison(cmsTestId, scope, summary.program)
+      : Promise.resolve<SchoolComparison>({ overall: [], subjects: [] }),
     cmsTestId ? getCmsTestChapters([cmsTestId]) : Promise.resolve(new Map<string, CmsTestChapter>()),
   ]);
   const chapter = cmsTestId ? chapters.get(cmsTestId) : undefined;
@@ -428,5 +473,7 @@ export async function getChapterTestReport(scope: SessionScope): Promise<Chapter
     gender: summary.gender.map(roundCohort),
     questions,
     comparison,
+    // A chapter test's one subject repeats the overall row; only a full test needs these.
+    subject_comparison: subjectComparison.length > 1 ? subjectComparison : [],
   };
 }

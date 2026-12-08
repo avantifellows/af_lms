@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import TestDeepDive from "./TestDeepDive";
 import CombinedReportPanel from "./CombinedReportPanel";
 import ChapterTestReport from "./chapter-report/ChapterTestReport";
+import FullTestReport from "./full-report/FullTestReport";
 import type { PerformanceScope } from "./PerformanceContent";
 
 interface Props {
@@ -19,6 +20,9 @@ interface Props {
   /** A physical centre's chapter test: the chapter-test report replaces the
    *  general stats and analysis; Student Results stays. */
   chapterReport?: boolean;
+  /** A full test (and every NVS mandated test): the four-tab report, with the
+   *  general report as its Class Performance tab. */
+  fullReport?: boolean;
   onBack: () => void;
   onDataLoaded: (testName: string) => void;
 }
@@ -38,6 +42,7 @@ export default function TestDeepDiveView({
   scope,
   gradeControl,
   chapterReport = false,
+  fullReport = false,
   onBack,
   onDataLoaded,
 }: Props) {
@@ -94,6 +99,25 @@ export default function TestDeepDiveView({
               program={scope.program}
               stream={scope.stream}
               studentsOnly
+            />
+          }
+        />
+      ) : fullReport ? (
+        <FullTestReport
+          schoolUdise={schoolUdise}
+          grade={grade}
+          sessionId={sessionId}
+          program={scope.program}
+          stream={scope.stream}
+          classPerformance={
+            <TestDeepDive
+              schoolUdise={schoolUdise}
+              grade={grade}
+              sessionId={sessionId}
+              program={scope.program}
+              stream={scope.stream}
+              onDataLoaded={onDataLoaded}
+              afterStats={combinedReports}
             />
           }
         />

@@ -46,16 +46,19 @@ describe("GET /api/quiz-analytics/[udise]/student-support", () => {
     expect(mockJourney).not.toHaveBeenCalled();
   });
 
-  it("refuses JNV NVS", async () => {
+  it("serves JNV NVS too: a full test's Academic Levels read it", async () => {
+    mockJourney.mockResolvedValue({ tests: [], students: [] });
     const res = await GET(request("student-support", { grade: "12", program: "JNV NVS" }), routeParams({ udise: "1234" }));
-    expect(res.status).toBe(403);
-    expect(mockJourney).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(mockJourney).toHaveBeenCalledWith("1234", 12, "JNV NVS", undefined, undefined);
   });
 
-  it("refuses a PMU role, which is pinned to NVS", async () => {
+  it("serves a PMU role its pinned NVS", async () => {
     mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL, permission: PMU_MANAGER_PERMISSION } as never);
+    mockJourney.mockResolvedValue({ tests: [], students: [] });
     const res = await GET(request("student-support", { grade: "12" }), routeParams({ udise: "1234" }));
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(200);
+    expect(mockJourney).toHaveBeenCalledWith("1234", 12, "JNV NVS", undefined, undefined);
   });
 
   it("requires an integer grade", async () => {

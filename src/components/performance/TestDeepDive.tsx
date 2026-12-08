@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect, type ReactNode } from "react";
+import type { ReactNode } from "react";
+import { useJsonFetch } from "./chapter-report/useJsonFetch";
 import StatCard from "../StatCard";
 import SubjectAnalysisSection from "./SubjectAnalysisSection";
 import ChapterAnalysisSection from "./ChapterAnalysisSection";
@@ -23,7 +24,44 @@ interface Props {
   studentsOnly?: boolean;
 }
 
-// fallow-ignore-next-line complexity
+/** Mean minutes per subject over the students with a recorded time, 1 dp. */
+function subjectAvgMinutes(students: TestDeepDiveData["students"]): Record<string, number> {
+  const sums = new Map<string, { seconds: number; n: number }>();
+  for (const s of students) {
+    for (const ss of s.subject_scores) {
+      if (ss.time_spent_seconds == null) continue;
+      const key = ss.subject.toLowerCase();
+      const acc = sums.get(key) ?? { seconds: 0, n: 0 };
+      sums.set(key, { seconds: acc.seconds + ss.time_spent_seconds, n: acc.n + 1 });
+    }
+  }
+  return Object.fromEntries(
+    Array.from(sums, ([subject, { seconds, n }]) => [subject, Math.round(seconds / n / 6) / 10]),
+  );
+}
+
+/** The test's headline numbers. Scores cover submitted attempts only, so when
+ *  some never submitted, the count shows both rather than one head count. */
+function SummaryStats({ summary }: { summary: TestDeepDiveData["summary"] }) {
+  const marks = (m: number, pct: number) => `${m}/${summary.total_marks} (${pct}%)`;
+  const partial = summary.students_submitted < summary.students_appeared;
+  return (
+    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 md:gap-4">
+      <StatCard
+        label={partial ? "Submitted / Appeared" : "Students Appeared"}
+        value={partial ? `${summary.students_submitted} / ${summary.students_appeared}` : summary.students_appeared}
+        size="sm"
+        color="brand-gold"
+      />
+      <StatCard label="Avg Score" value={marks(summary.avg_marks, summary.avg_score)} size="sm" color="brand-coral" />
+      <StatCard label="Min Score" value={marks(summary.min_marks, summary.min_score)} size="sm" color="brand-amber" />
+      <StatCard label="Max Score" value={marks(summary.max_marks, summary.max_score)} size="sm" color="brand-gold" />
+      <StatCard label="Avg Accuracy" value={`${summary.avg_accuracy}%`} size="sm" color="brand-gold" />
+      <StatCard label="Avg Attempt Rate" value={`${summary.avg_attempt_rate}%`} size="sm" color="brand-coral" />
+    </div>
+  );
+}
+
 export default function TestDeepDive({
   schoolUdise,
   grade,
@@ -34,110 +72,55 @@ export default function TestDeepDive({
   afterStats,
   studentsOnly = false,
 }: Props) {
-  const [data, setData] = useState<TestDeepDiveData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    let isCurrent = true;
-    setLoading(true);
-    setError(null);
-    setData(null);
-
-    const programParam = program ? `&program=${encodeURIComponent(program)}` : "";
-    const streamParam = stream ? `&stream=${encodeURIComponent(stream)}` : "";
-    fetch(
-      `/api/quiz-analytics/${schoolUdise}/test-deep-dive?grade=${grade}&sessionId=${encodeURIComponent(sessionId)}${programParam}${streamParam}`,
-      { signal: controller.signal }
-    )
-      .then(async (res) => {
-        if (!res.ok) {
-          const body = await res.json().catch(() => null);
-          throw new Error(body?.error || "Failed to fetch test details");
-        }
-        return res.json();
-      })
-      .then((d: TestDeepDiveData) => {
-        if (!isCurrent) return;
-        setData(d);
-        if (onDataLoaded && d.summary.test_name) {
-          onDataLoaded(d.summary.test_name);
-        }
-      })
-      .catch((err) => {
-        if (isCurrent && err.name !== "AbortError") setError(err.message);
-      })
-      .finally(() => {
-        if (isCurrent) setLoading(false);
-      });
-
-    return () => {
-      isCurrent = false;
-      controller.abort();
-    };
-  }, [schoolUdise, grade, sessionId, program, stream]); // eslint-disable-line react-hooks/exhaustive-deps
+  const programParam = program ? `&program=${encodeURIComponent(program)}` : "";
+  const streamParam = stream ? `&stream=${encodeURIComponent(stream)}` : "";
+  const state = useJsonFetch<TestDeepDiveData>(
+    `/api/quiz-analytics/${schoolUdise}/test-deep-dive?grade=${grade}&sessionId=${encodeURIComponent(sessionId)}${programParam}${streamParam}`,
+    "Failed to fetch test details",
+    (d) => {
+      if (onDataLoaded && d.summary.test_name) onDataLoaded(d.summary.test_name);
+    }
+  );
+  const error = state.status === "error" ? state.message : null;
+  const data = state.status === "ready" ? state.data : null;
 
   return (
     <div className="space-y-6">
-      {loading && (
+      {state.status === "loading" && (
         <div className="flex justify-center items-center h-[30vh]">
           <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-accent" />
           <span className="ml-3 text-sm text-text-secondary">Loading test details...</span>
         </div>
       )}
 
-      {error && !loading && (
+      {error && (
         <div className="p-4 bg-danger-bg border border-danger text-danger rounded-lg">
           {error}
         </div>
       )}
 
-      {data && !loading && !studentsOnly && (
-        <>
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 md:gap-4">
-            {data.summary.students_submitted < data.summary.students_appeared ? (
-              // Scores below cover submitted attempts only, so show the
-              // denominator rather than an unqualified head count.
-              <StatCard
-                label="Submitted / Appeared"
-                value={`${data.summary.students_submitted} / ${data.summary.students_appeared}`}
-                size="sm"
-                color="brand-gold"
-              />
-            ) : (
-              <StatCard
-                label="Students Appeared"
-                value={data.summary.students_appeared}
-                size="sm"
-                color="brand-gold"
-              />
-            )}
-            <StatCard label="Avg Score" value={`${data.summary.avg_marks}/${data.summary.total_marks} (${data.summary.avg_score}%)`} size="sm" color="brand-coral" />
-            <StatCard label="Min Score" value={`${data.summary.min_marks}/${data.summary.total_marks} (${data.summary.min_score}%)`} size="sm" color="brand-amber" />
-            <StatCard label="Max Score" value={`${data.summary.max_marks}/${data.summary.total_marks} (${data.summary.max_score}%)`} size="sm" color="brand-gold" />
-            <StatCard label="Avg Accuracy" value={`${data.summary.avg_accuracy}%`} size="sm" color="brand-gold" />
-            <StatCard label="Avg Attempt Rate" value={`${data.summary.avg_attempt_rate}%`} size="sm" color="brand-coral" />
-          </div>
-        </>
-      )}
+      {data && !studentsOnly && <SummaryStats summary={data.summary} />}
 
       {/* Outside the data branch on purpose: the combined reports are their own
           job with their own status, and must stay reachable while this summary
           is loading or has failed. */}
       {!studentsOnly && afterStats}
 
-      {data && !loading && (
+      {data && (
         <>
-          {!studentsOnly && <SubjectAnalysisSection subjects={data.subjects} />}
-          {!studentsOnly && <ChapterAnalysisSection
-            chapters={data.chapters}
-            schoolUdise={schoolUdise}
-            grade={grade}
-            sessionId={sessionId}
-            program={program}
-            stream={stream}
-          />}
+          {!studentsOnly && (
+            <>
+              <SubjectAnalysisSection subjects={data.subjects} avgMinutes={subjectAvgMinutes(data.students)} />
+              <ChapterAnalysisSection
+                chapters={data.chapters}
+                schoolUdise={schoolUdise}
+                grade={grade}
+                sessionId={sessionId}
+                program={program}
+                stream={stream}
+              />
+            </>
+          )}
           <StudentResultsTable
             students={data.students}
             schoolUdise={schoolUdise}

@@ -28,6 +28,12 @@ const QUESTION_ROWS = [
     position: 0,
     difficulty: "easy",
     subject: "Physics",
+    chapter_id: "12P24",
+    chapter_name: "Wave Optics",
+    priority_engineering: "Medium",
+    priority_medical: "Low",
+    test_stream: "engineering",
+    question_type: "numerical-integer",
     responses: 48,
     attempted: 47,
     correct: 43,
@@ -83,8 +89,9 @@ function answerByTable() {
     if (sql.includes("`dim_student`")) return [[{ total: 53 }]];
     if (sql.includes("cms_test_id = @cmsTestId")) {
       return [[
-        { school: "JNV Kohima", udise: "1307", program: "JNV CoE", students: 9, avg_attempt_rate: 49.33, avg_accuracy: 61.5, avg_score: 26 },
-        { school: "EMRS Bhopal", udise: "2332", program: "EMRS CoE", students: 48, avg_attempt_rate: 45.8, avg_accuracy: 63.1, avg_score: 25.2 },
+        { section: "overall", school: "JNV Kohima", udise: "1307", program: "JNV CoE", students: 9, avg_attempt_rate: 49.33, avg_accuracy: 61.5, avg_score: 26, avg_marks: 26.04 },
+        { section: "overall", school: "EMRS Bhopal", udise: "2332", program: "EMRS CoE", students: 48, avg_attempt_rate: 45.8, avg_accuracy: 63.1, avg_score: 25.2, avg_marks: 25.2 },
+        { section: "Physics", school: "JNV Kohima", udise: "1307", program: "JNV CoE", students: 9, avg_attempt_rate: 49.33, avg_accuracy: 61.5, avg_score: 26, avg_marks: 26.04 },
       ]];
     }
     if (sql.includes("dim_test")) return [[CHAPTER_ROW]];
@@ -107,15 +114,27 @@ describe("getSessionQuestionStats", () => {
     // Only students in the test's own stream count.
     expect(sql).toContain("AND (test_stream IS NULL OR student_stream = test_stream)");
     expect(sql).toContain("AND LOWER(student_stream) = @stream");
+    // Old-CMS (NVS) difficulty 1/2/3 reads as easy/medium/hard.
+    expect(sql).toContain("WHEN '1' THEN 'easy' WHEN '2' THEN 'medium' WHEN '3' THEN 'hard'");
     expect(params).toEqual({ udise: "2332", grade: 12, sessionId: "EMRS_1", program: "EMRS CoE", stream: "engineering" });
 
     expect(stats[0]).toEqual({
       question_id: "qa", cms_question_id: 9248, position: 0, difficulty: "easy", subject: "Physics",
+      chapter_id: "12P24", chapter_name: "Wave Optics", priority: "Medium", question_type: "numerical-integer",
       topics: ["Interference"], responses: 48, attempted: 47, correct: 43, incorrect: 4, skipped: 1,
       avg_time_seconds: 282,
     });
-    // Old-CMS question: no CMS id, no topics.
-    expect(stats[1]).toMatchObject({ cms_question_id: null, position: 1, topics: [], difficulty: null });
+    // Old-CMS question: no CMS id, no topics; untagged chapter, no priority.
+    expect(stats[1]).toMatchObject({
+      cms_question_id: null, position: 1, topics: [], difficulty: null,
+      chapter_id: null, chapter_name: null, priority: null, question_type: null,
+    });
+  });
+
+  it("takes each question's chapter priority for the test's stream", async () => {
+    query.mockResolvedValueOnce([[{ ...QUESTION_ROWS[0], test_stream: "medical" }]]);
+    const [stat] = await getSessionQuestionStats(SCOPE);
+    expect(stat.priority).toBe("Low");
   });
 
   it("leaves program and stream out when not given", async () => {
@@ -146,11 +165,33 @@ describe("getChapterTestReport", () => {
     });
     expect(r.gender.map((g) => [g.gender, g.avg_accuracy])).toEqual([["female", 73.2], ["male", 56.6]]);
     // This School's row is the report's own cohort, matching the overview.
-    expect(r.comparison.find((c) => !c.is_this_school)).toMatchObject({ school: "JNV Kohima", program: "JNV CoE" });
+    expect(r.comparison.find((c) => !c.is_this_school)).toMatchObject({ school: "JNV Kohima", program: "JNV CoE", avg_marks: 26 });
+    // A chapter test's one subject repeats the overall rows, so no subject comparison.
+    expect(r.subject_comparison).toEqual([]);
     expect(r.comparison.find((c) => c.is_this_school)).toMatchObject({
       school: "EMRS Bhopal", students: 48, avg_attempt_rate: 45.8, avg_accuracy: 63.1, avg_score: 25.2,
     });
     expect(r.questions).toHaveLength(2);
+  });
+
+  it("splits a full test's comparison by subject", async () => {
+    answerByTable();
+    const base = query.getMockImplementation()!;
+    query.mockImplementation(async (opts: { query: string }) => {
+      if (!opts.query.includes("cms_test_id = @cmsTestId")) return base(opts);
+      const row = { school: "EMRS Bhopal", udise: "2332", program: "EMRS CoE", students: 48, avg_attempt_rate: 30, avg_accuracy: 50, avg_score: 15 };
+      return [[
+        { ...row, section: "overall", avg_marks: 43.66 },
+        { ...row, section: "Physics", avg_marks: 11.7 },
+        { ...row, section: "Chemistry", avg_marks: 22.4 },
+      ]];
+    });
+    const r = (await getChapterTestReport(SCOPE))!;
+    expect(r.comparison.map((c) => c.avg_marks)).toEqual([43.7]);
+    expect(r.subject_comparison.map((s) => [s.subject, s.schools.map((c) => c.avg_marks)])).toEqual([
+      ["Physics", [11.7]],
+      ["Chemistry", [22.4]],
+    ]);
   });
 
   it("compares with Schools of the same model, grade and stream", async () => {
@@ -181,12 +222,15 @@ describe("getChapterTestReport", () => {
     expect(query.mock.calls.some(([c]) => c.query.includes("cms_test_id = @cmsTestId"))).toBe(true);
   });
 
-  it("shows no comparison for a program that is neither CoE nor Nodal", async () => {
-    answerByTable();
-    const report = await getChapterTestReport({ ...SCOPE, program: "Maharashtra Coaching Test Prep" });
-    expect(report!.comparison).toEqual([]);
-    expect(query.mock.calls.some(([c]) => c.query.includes("cms_test_id = @cmsTestId"))).toBe(false);
-  });
+  it.each(["Maharashtra Coaching Test Prep", "JNV NVS"])(
+    "shows no comparison for a program that is neither CoE nor Nodal (%s)",
+    async (program) => {
+      answerByTable();
+      const report = await getChapterTestReport({ ...SCOPE, program });
+      expect(report!.comparison).toEqual([]);
+      expect(query.mock.calls.some(([c]) => c.query.includes("cms_test_id = @cmsTestId"))).toBe(false);
+    },
+  );
 
   it("returns null when the session has no submitted results", async () => {
     query.mockImplementation(async ({ query: sql }: { query: string }) =>

@@ -13,8 +13,15 @@ export type FetchState<T> =
  * response is an error carrying the body's `error`, else `failure`.
  */
 export function useJsonFetch<T>(url: string, failure: string, onData?: (data: T) => void): FetchState<T> {
-  // Tagged with its URL: a result for an earlier URL reads as loading.
+  // Tagged with its URL: a result for an earlier URL reads as loading. And
+  // cleared whenever the URL changes, so returning to an earlier URL (A → B → A)
+  // loads afresh rather than showing A's old answer.
   const [state, setState] = useState<{ url: string; value: FetchState<T> } | null>(null);
+  const [requested, setRequested] = useState(url);
+  if (requested !== url) {
+    setRequested(url);
+    setState(null);
+  }
   // The latest callback, so a new function each render does not refetch.
   const onDataRef = useRef(onData);
   useEffect(() => {
@@ -24,12 +31,12 @@ export function useJsonFetch<T>(url: string, failure: string, onData?: (data: T)
   useEffect(() => {
     const controller = new AbortController();
     let current = true;
-    // The same fetch as TestDeepDive, which could move onto this hook.
-    // fallow-ignore-next-line code-duplication
     fetch(url, { signal: controller.signal })
       .then(async (res) => {
         if (!res.ok) {
-          const body = await res.json().catch(() => null);
+          const body = await Promise.resolve()
+            .then(() => res.json())
+            .catch(() => null);
           throw new Error(body?.error || failure);
         }
         return res.json() as Promise<T>;
