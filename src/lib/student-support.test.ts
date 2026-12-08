@@ -611,10 +611,10 @@ describe("getStudentReport", () => {
     ]);
   });
 
-  it("lists only this year's tests that 20% of the cohort or the student sat", async () => {
+  it("lists tests of any date that 20% of the cohort or the student sat; the header stays this year's", async () => {
     const report = await reportWith([
       ...TEST_ROWS,
-      // Last year's AIET, tagged this academic year, sat by everyone: dropped.
+      // Last year's AIET, tagged this academic year, sat by everyone: listed.
       testRow({ session_id: "aiet", hashed_session_id: 30, test_name: "AIET", start_date: "2026-03-01",
         marks_scored: 290, academic_level: "M1" }),
       // One of ten sat a makeup, not this student: dropped, no "AB".
@@ -624,8 +624,10 @@ describe("getStudentReport", () => {
       testRow({ session_id: "own", hashed_session_id: 32, test_name: "Own makeup", start_date: "2026-08-11",
         taker_uids: ["101"] }),
     ]);
-    expect(report.tests.map((t) => t.sessionId)).toEqual(["adv", "c", "own", "b", "a", "base"]);
+    expect(report.tests.map((t) => t.sessionId)).toEqual(["adv", "c", "own", "b", "a", "base", "aiet"]);
     expect(report.student.latestAl?.test).toBe("Own makeup");
+    // Last year's M1 isn't in this year's Mode AL or score graph.
+    expect(report.student.trend?.points).not.toContain(96.7);
   });
 
   it("lists every full test newest first, with absences, subjects A–Z and change per exam", async () => {
@@ -690,7 +692,7 @@ describe("getStudentReport", () => {
   it("counts last academic year's tests in the chapter answers only, not before it, retests looked for per year", async () => {
     const report = await reportWith([
       ...TEST_ROWS,
-      // Last year's full test, filed under this year: chapters yes, history no.
+      // Last year's full test, filed under this year: in the chapters and the history.
       testRow({ session_id: "old", hashed_session_id: 40, test_name: "FT A", start_date: "2025-11-01" }),
       // Its retest the same year: left out.
       testRow({ session_id: "old2", hashed_session_id: 41, test_name: "FT A", start_date: "2025-12-01" }),
@@ -698,7 +700,12 @@ describe("getStudentReport", () => {
       testRow({ session_id: "ch24", hashed_session_id: 42, test_name: "11P01 Units", test_format: "chapter_test",
         test_stream: null, section: "Physics", start_date: "2024-07-20" }),
     ]);
-    expect(report.tests.map((t) => t.sessionId)).not.toContain("old");
+    // Listed, with its same-year retest marked; this year's FT A is not a retest.
+    expect(report.tests.filter((t) => t.name === "FT A").map((t) => [t.sessionId, t.retest])).toEqual([
+      ["a", false],
+      ["old2", true],
+      ["old", false],
+    ]);
     const [chapters] = callsTo("WITH answers AS");
     // This year's FT A (same name as last year's) still counts.
     expect(chapters.params.sessions).toEqual(["adv", "b", "a", "ch", "old"]);

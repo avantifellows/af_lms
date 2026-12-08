@@ -43,7 +43,7 @@ const HELP: [string, React.ReactNode][] = [
   ],
   [
     "Which tests are listed",
-    <>tests dated this academic year (from 1 April) that at least 20% of the students who sat that stream&apos;s tests sat; a student&apos;s report also lists every test they sat themselves, newest first, under the exam chosen above.</>,
+    <>tests dated this academic year (from 1 April) that at least 20% of the students who sat that stream&apos;s tests sat; a student&apos;s report has no date limit: every full test, of any year, that 20% of the students sat or they sat themselves, newest first, under the exam chosen above (its header, Mode AL and score graph stay this year&apos;s).</>,
   ],
   [
     "Retests",

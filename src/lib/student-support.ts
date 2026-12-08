@@ -693,8 +693,10 @@ function score(r: TestRaw): TestScore {
 const isFullTest = (r: TestRaw) => MAJOR_TEST_FORMATS.includes(r.test_format ?? "");
 const isOverall = (r: TestRaw) => r.section?.toLowerCase() === "overall";
 
-/** The full tests the report's history lists (see listedSessions): this
- *  year's, sat by ≥ 20% of the cohort or by the student. */
+/** The full tests the report's history lists (see listedSessions): any
+ *  date, sat by ≥ 20% of the cohort or by the student. The Score journey's
+ *  columns stay this year's; a student's own history goes back as far as
+ *  the warehouse files their tests. */
 function listedFullTests(rows: TestRaw[], uid: string): Set<string> {
   const seen = new Set<string>();
   const takers = [];
@@ -704,7 +706,7 @@ function listedFullTests(rows: TestRaw[], uid: string): Set<string> {
     const date = dateString(r.start_date);
     for (const u of r.taker_uids ?? []) takers.push({ uid: u, sessionId: r.session_id, date, stream: r.test_stream });
   }
-  return listedSessions(takers, YEAR_START, uid);
+  return listedSessions(takers, "", uid);
 }
 
 function emptyHistoryRow(r: TestRaw): TestHistoryRow {
@@ -826,9 +828,12 @@ async function loadStudentReport(
   if (!student) return null;
   const stream = studentExamStream(student.stream);
   const listed = listedFullTests(allTestRows, uid);
-  const testRows = allTestRows.filter(
+  // The history lists tests of any date; the header (Mode AL, Latest AL, the
+  // score graph) reads this year's only, so it agrees with the Score journey.
+  const historyRows = allTestRows.filter(
     (r) => testInStream(r.test_stream, stream) && (!isFullTest(r) || listed.has(r.session_id))
   );
+  const testRows = historyRows.filter((r) => dateString(r.start_date) >= YEAR_START);
   // Chapter competency reaches back a year further than the test lists: every
   // full or chapter test in the student's stream since COMPETENCY_START (the
   // warehouse files a student's earlier sittings under this academic year).
@@ -841,9 +846,12 @@ async function loadStudentReport(
   // answers would count the same questions twice in the chapter map. Repeats
   // by name are looked for within each year, so a test name reused across
   // years is not taken for a retest.
-  const flagged = await getRetestSessionIds([...new Set([...testRows, ...competencyRows].map((r) => r.session_id))]);
-  const retests = reportRetests(testRows);
-  for (const id of flagged) retests.add(id);
+  const flagged = await getRetestSessionIds([...new Set([...historyRows, ...competencyRows].map((r) => r.session_id))]);
+  const retests = new Set([
+    ...reportRetests(historyRows.filter((r) => dateString(r.start_date) < YEAR_START)),
+    ...reportRetests(testRows),
+    ...flagged,
+  ]);
   const thisYearRows = competencyRows.filter((r) => dateString(r.start_date) >= YEAR_START);
   const competencyRetests = new Set([...retests, ...satRetests(lastYearRows), ...satRetests(thisYearRows)]);
   const sat = new Map<string, number>();
@@ -862,6 +870,6 @@ async function loadStudentReport(
   return {
     student: { ...journeyRow(student, sittings, cutoffs), results: {} },
     chapters: shapeChapters(chapterRows, pyq),
-    tests: shapeTests(testRows, retests, sittingChanges(sittings)),
+    tests: shapeTests(historyRows, retests, sittingChanges(sittingsFromTests(historyRows, retests, stream))),
   };
 }
