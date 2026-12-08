@@ -32,7 +32,7 @@ function userRole(value: UserWrite): UserRole {
 }
 
 function validateUserWrite(value: UserWrite): string | null {
-  if (!value.email) return "Email and level are required";
+  if (typeof value.email !== "string" || !value.email.trim()) return "Email and level are required";
   if (!value.level) return "Email and level are required";
   if (![1, 2, 3].includes(value.level)) return "Level must be between 1 and 3";
   if (value.role !== undefined && !isUserRole(value.role)) return "Invalid role";
@@ -128,6 +128,7 @@ export async function POST(request: NextRequest) {
     if (validationError) {
       return NextResponse.json({ error: validationError }, { status: 400 });
     }
+    body.email = body.email.trim();
 
     let pmuRow: PmuRow | null = null;
     const role = userRole(body);
@@ -149,19 +150,23 @@ export async function POST(request: NextRequest) {
     }
 
     // One row per person, matched case-insensitively (the unique index on email
-    // is case-sensitive). An existing row, including one revoked by Delete or an
-    // exit, is updated and re-granted in place so its history carries on.
+    // is case-sensitive). A live row is refused: that person is edited, not
+    // re-added, so Edit's seat and Holistic checks can't be skipped. A row
+    // revoked by Delete or an exit is re-granted in place so its history
+    // carries on.
     const actor = historyActor(access.email);
     const params = userWriteParams(body, pmuRow);
     const id = await withTransaction(async (client) => {
       await lockPermissionEmail(client, body.email);
-      const existing = await client.query<{ id: number | string }>(
-        `SELECT id FROM user_permission WHERE LOWER(email) = LOWER($1)
+      const existing = await client.query<{ id: number | string; revoked: boolean }>(
+        `SELECT id, revoked_at IS NOT NULL AS revoked
+         FROM user_permission WHERE LOWER(email) = LOWER($1)
          ORDER BY (revoked_at IS NULL) DESC, id
          LIMIT 1`,
         [body.email]
       );
       if (existing.rows.length > 0) {
+        if (!existing.rows[0].revoked) return null;
         const existingId = Number(existing.rows[0].id);
         await withPermissionHistory(
           client,
@@ -192,6 +197,12 @@ export async function POST(request: NextRequest) {
       return newId;
     });
 
+    if (id === null) {
+      return NextResponse.json(
+        { error: "A user with this email already exists. Edit them instead." },
+        { status: 409 }
+      );
+    }
     return NextResponse.json({ id, success: true });
   } catch (error) {
     console.error("Error creating user:", error);

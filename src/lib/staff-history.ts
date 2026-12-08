@@ -42,13 +42,19 @@ const TODAY_IST_SQL = `(clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date`;
 // --- Effective date (seat changes) ---
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
-// Bounds that catch typos (year 0001, 2999) without blocking real backdating.
+// Catches typos (year 0001) without blocking real backdating.
 const EARLIEST_EFFECTIVE_ON = "2015-01-01";
-const MAX_DAYS_AHEAD = 366;
+const IST_OFFSET_MS = 330 * 60_000;
+
+function todayIst(): string {
+  return new Date(Date.now() + IST_OFFSET_MS).toISOString().slice(0, 10);
+}
 
 /**
  * Parse an optional `effective_on` from a request body. Absent/blank means
  * "today" (resolved in SQL, IST). Returns an error string for a bad value.
+ * Future dates are refused: the change itself (seat emptied, access revoked)
+ * happens now, so the record can't say it happens later.
  */
 export function parseEffectiveOn(
   raw: unknown
@@ -61,9 +67,11 @@ export function parseEffectiveOn(
   if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== raw) {
     return { ok: false, error: "Effective date must be a real date" };
   }
-  const latest = new Date(Date.now() + MAX_DAYS_AHEAD * 86_400_000).toISOString().slice(0, 10);
-  if (raw < EARLIEST_EFFECTIVE_ON || raw > latest) {
-    return { ok: false, error: `Effective date must be between ${EARLIEST_EFFECTIVE_ON} and ${latest}` };
+  if (raw > todayIst()) {
+    return { ok: false, error: "Effective date can't be in the future" };
+  }
+  if (raw < EARLIEST_EFFECTIVE_ON) {
+    return { ok: false, error: `Effective date can't be before ${EARLIEST_EFFECTIVE_ON}` };
   }
   return { ok: true, value: raw };
 }
@@ -78,6 +86,12 @@ export interface SeatHistoryEntry {
   userId: number | null;
   /** YYYY-MM-DD; null means today (IST). */
   effectiveOn?: string | null;
+  /**
+   * Record the later of `effectiveOn` and the seat's last recorded date, for
+   * writes that have no date check of their own (Admin → Users remove), so a
+   * period never ends before it starts.
+   */
+  notBeforeLast?: boolean;
   reason?: string | null;
 }
 
@@ -92,6 +106,10 @@ export async function appendSeatHistory(
   actor: HistoryActor
 ): Promise<void> {
   if (seatIds.length === 0) return;
+  const effectiveOn = `COALESCE($6::date, ${TODAY_IST_SQL})`;
+  const recorded = entry.notBeforeLast
+    ? `GREATEST(${effectiveOn}, (history->-1->>'effective_on')::date)`
+    : effectiveOn;
   await client.query(
     `UPDATE centre_positions
      SET history = history || jsonb_build_array(jsonb_build_object(
@@ -102,7 +120,7 @@ export async function appendSeatHistory(
            'user_id', $5::bigint,
            'role', role,
            'hr_code', hr_code,
-           'effective_on', to_char(COALESCE($6::date, ${TODAY_IST_SQL}), 'YYYY-MM-DD'),
+           'effective_on', to_char(${recorded}, 'YYYY-MM-DD'),
            'reason', $7::text
          )),
          updated_by = $2
@@ -141,6 +159,28 @@ export async function seatDateConflict(
      WHERE ${"seatId" in seats ? "id" : "user_id"} = $1 AND deleted_at IS NULL
        AND (history->-1->>'effective_on')::date > COALESCE($2::date, ${TODAY_IST_SQL})`,
     ["seatId" in seats ? seats.seatId : seats.userId, effectiveOn]
+  );
+  return rows[0]?.last ?? null;
+}
+
+/**
+ * The same rule for a person taking a seat at a centre: the date can't be
+ * before their latest recorded change at that centre on any seat row,
+ * including vacated and deleted ones, or a re-add would overlap their earlier
+ * stint. Returns that latest date when `effectiveOn` is earlier, else null.
+ */
+export async function personCentreDateConflict(
+  run: SeatDateQuery,
+  person: { userId: number; centreId: number },
+  effectiveOn: string | null
+): Promise<string | null> {
+  const rows = await run(
+    `SELECT to_char(max((entry->>'effective_on')::date), 'YYYY-MM-DD') AS last
+     FROM centre_positions cp
+     CROSS JOIN LATERAL jsonb_array_elements(cp.history) entry
+     WHERE cp.centre_id = $1 AND (entry->>'user_id')::bigint = $2
+       AND (entry->>'effective_on')::date > COALESCE($3::date, ${TODAY_IST_SQL})`,
+    [person.centreId, person.userId, effectiveOn]
   );
   return rows[0]?.last ?? null;
 }

@@ -6,6 +6,7 @@ import {
   historyActor,
   lockPermissionEmail,
   parseEffectiveOn,
+  personCentreDateConflict,
   recordPermissionGranted,
   seatDateConflict,
   withPermissionHistory,
@@ -44,10 +45,18 @@ describe("parseEffectiveOn", () => {
     expect(parseEffectiveOn("2026-02-28")).toEqual({ ok: true, value: "2026-02-28" });
   });
 
-  it("rejects dates outside 2015 to a year ahead", () => {
-    expect(parseEffectiveOn("0001-01-01").ok).toBe(false);
-    expect(parseEffectiveOn("2999-12-31").ok).toBe(false);
-    expect(parseEffectiveOn("2015-01-01").ok).toBe(true);
+  it("rejects dates before 2015 or after today (IST)", () => {
+    vi.useFakeTimers();
+    // 20:00 UTC on 7 Dec is already 8 Dec in India.
+    vi.setSystemTime(new Date("2026-12-07T20:00:00Z"));
+    try {
+      expect(parseEffectiveOn("0001-01-01").ok).toBe(false);
+      expect(parseEffectiveOn("2015-01-01").ok).toBe(true);
+      expect(parseEffectiveOn("2026-12-08")).toEqual({ ok: true, value: "2026-12-08" });
+      expect(parseEffectiveOn("2026-12-09")).toEqual({ ok: false, error: "Effective date can't be in the future" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("rejects other formats and impossible dates", () => {
@@ -66,6 +75,13 @@ describe("appendSeatHistory", () => {
     expect(sql).toContain("'hr_code', hr_code");
     expect(sql).toContain("COALESCE($6::date, (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date)");
     expect(params).toEqual([[44, 45], "admin@avantifellows.org", "lms_ui", "vacated", 70, null, null]);
+  });
+
+  it("can record no earlier than the seat's last entry, for writes with no date check", async () => {
+    await appendSeatHistory(client, [44], { action: "deleted", userId: 70, notBeforeLast: true }, ACTOR);
+    expect(mockClientQuery.mock.calls[0][0]).toContain(
+      "GREATEST(COALESCE($6::date, (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date), (history->-1->>'effective_on')::date)"
+    );
   });
 
   it("does nothing for an empty seat list", async () => {
@@ -90,6 +106,18 @@ describe("seatDateConflict", () => {
     const [sql, params] = run.mock.calls[0] as unknown as [string, unknown[]];
     expect(sql).toContain("WHERE user_id = $1");
     expect(params).toEqual([70, null]);
+  });
+});
+
+describe("personCentreDateConflict", () => {
+  it("compares with the person's entries on every seat row at the centre", async () => {
+    const run = vi.fn(async () => [{ last: "2026-11-30" }]);
+    expect(await personCentreDateConflict(run, { userId: 70, centreId: 8 }, "2026-11-20")).toBe("2026-11-30");
+    const [sql, params] = run.mock.calls[0] as unknown as [string, unknown[]];
+    expect(sql).toContain("jsonb_array_elements(cp.history)");
+    expect(sql).toContain("cp.centre_id = $1 AND (entry->>'user_id')::bigint = $2");
+    expect(sql).not.toContain("deleted_at");
+    expect(params).toEqual([8, 70, "2026-11-20"]);
   });
 });
 

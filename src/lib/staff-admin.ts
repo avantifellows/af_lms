@@ -25,6 +25,7 @@ import {
   type HistoryActor,
   lockPermissionEmail,
   parseEffectiveOn,
+  personCentreDateConflict,
   recordPermissionGranted,
   seatDateConflict,
   withPermissionHistory,
@@ -205,7 +206,10 @@ async function queryAcademicMentorshipBlockers<T>(
   }
 }
 
-async function blockIfActiveAcademicMentees(
+// Exiting or removing a Teacher is refused while they still have active
+// Academic Mentees. Ended mappings don't block: nothing is deleted, so their
+// history stays.
+export async function blockIfActiveAcademicMentees(
   mentorUserId: number
 ): Promise<StaffValidationFailure | null> {
   const rows = await queryAcademicMentorshipBlockers<AcademicMentorshipBlockerRow>(
@@ -227,30 +231,7 @@ async function blockIfActiveAcademicMentees(
     ok: false,
     status: 409,
     code: "active_academic_mentees",
-    error: `This Teacher has ${count} active ${count === 1 ? "Mentee" : "Mentees"}. Remove or reassign them before exiting the Teacher: ${academicMentorshipManagementLink(rows[0])}`,
-  };
-}
-
-export async function blockIfAcademicMentorshipHistory(
-  mentorUserId: number
-): Promise<StaffValidationFailure | null> {
-  const rows = await queryAcademicMentorshipBlockers<AcademicMentorshipBlockerTarget>(
-    `SELECT s.code AS school_code,
-            m.academic_year
-     FROM academic_mentorship_mentor_mentee_mappings m
-     JOIN school s ON s.id = m.school_id
-     WHERE m.mentor_user_id = $1
-     GROUP BY s.code, m.academic_year
-     ORDER BY m.academic_year DESC, s.code ASC`,
-    mentorUserId
-  );
-  if (rows.length === 0) return null;
-
-  return {
-    ok: false,
-    status: 409,
-    code: "academic_mentorship_history",
-    error: `This Teacher has Academic Mentor-Mentee Mapping history. Deleting the Teacher is blocked to preserve audit history: ${academicMentorshipManagementLink(rows[0])}`,
+    error: `This Teacher has ${count} active ${count === 1 ? "Mentee" : "Mentees"}. Remove or reassign them before exiting or removing the Teacher: ${academicMentorshipManagementLink(rows[0])}`,
   };
 }
 
@@ -540,7 +521,12 @@ function seatDateQuery(sql: string, params: unknown[]) {
   return query<{ last: string | null }>(sql, params);
 }
 
-// 422 when the change would be dated before the seat's last recorded change.
+function dateFailure(error: string, field: string): StaffValidationFailure {
+  return { ok: false, status: 422, error, fields: { [field]: error } };
+}
+
+// 422 when the change would be dated before the seat's (or, for a person-wide
+// change, any of their seats') last recorded change.
 async function seatDateFailure(
   seats: { seatId: number } | { userId: number },
   effectiveOn: string | null,
@@ -548,8 +534,24 @@ async function seatDateFailure(
 ): Promise<StaffValidationFailure | null> {
   const last = await seatDateConflict(seatDateQuery, seats, effectiveOn);
   if (!last) return null;
-  const error = `The date can't be before this seat's last recorded change (${last})`;
-  return { ok: false, status: 422, error, fields: { [field]: error } };
+  const whose = "seatId" in seats ? "this seat's" : "this person's seats'";
+  return dateFailure(`The date can't be before ${whose} last recorded change (${last})`, field);
+}
+
+// 422 when a person taking a seat at a centre would overlap their earlier
+// stint there (a re-add, or a seat filled again after they left it).
+async function seatAssignFailure(
+  userId: number | null,
+  centreId: number,
+  effectiveOn: string | null
+): Promise<StaffValidationFailure | null> {
+  if (userId === null) return null;
+  const last = await personCentreDateConflict(seatDateQuery, { userId, centreId }, effectiveOn);
+  if (!last) return null;
+  return dateFailure(
+    `The start date can't be before this person's last recorded change at this centre (${last})`,
+    "effective_on"
+  );
 }
 
 export function validateTeacherUpdateBody(body: TeacherUpdateBody): {
@@ -719,15 +721,26 @@ async function vacateSeatsAndRevoke(
     { action: "vacated", userId, effectiveOn: exitDate, reason: "exit" },
     actor
   );
+  // A row added in Admin → Users may carry only the email (user_id NULL); it is
+  // the same person's access, so it is revoked too.
+  const live = await client.query<{ id: number | string }>(
+    `SELECT up.id FROM user_permission up
+     WHERE up.revoked_at IS NULL
+       AND (up.user_id = $1
+            OR LOWER(up.email) = (SELECT LOWER(u.email) FROM "user" u WHERE u.id = $1))`,
+    [userId]
+  );
+  const ids = live.rows.map((row) => Number(row.id));
+  if (ids.length === 0) return;
   await withPermissionHistory(
     client,
-    { userId, liveOnly: true },
+    { ids },
     actor,
     () =>
       client.query(
         `UPDATE user_permission SET revoked_at = now(), updated_at = now()
-         WHERE user_id = $1 AND revoked_at IS NULL`,
-        [userId]
+         WHERE id = ANY($1::bigint[]) AND revoked_at IS NULL`,
+        [ids]
       ),
     "exit"
   );
@@ -786,13 +799,14 @@ async function clearExplicitSchoolScope(
 ): Promise<void> {
   await withPermissionHistory(
     client,
-    { userId },
+    { userId, liveOnly: true },
     actor,
     () =>
       client.query(
         `UPDATE user_permission
          SET school_codes = NULL, regions = NULL, updated_at = now()
-         WHERE user_id = $1 AND (school_codes IS NOT NULL OR regions IS NOT NULL)`,
+         WHERE user_id = $1 AND revoked_at IS NULL
+           AND (school_codes IS NOT NULL OR regions IS NOT NULL)`,
         [userId]
       ),
     "seated: school scope comes from seats"
@@ -1257,6 +1271,9 @@ export async function createTeacher(params: {
     }
   }
 
+  const overlap = await seatAssignFailure(existingUserId, centreId, effectiveOn.value);
+  if (overlap) return overlap;
+
   await withTransaction(async (client) => {
     const userId = await ensureLinkedUser(client, permission, existingUserId, params.actor);
     // Teacher seats carry role 'subject_tbd' (the displayed subject lives in
@@ -1646,17 +1663,8 @@ export async function createSeatedUser(params: {
     };
   }
 
-  // "Add" is for NEW people. Refuse (case-insensitively, closing the
-  // case-variant dup gap for this path) when a live permission already exists —
-  // the admin should edit that person from the roster instead. A revoked row
-  // (removed or exited person) is re-granted below, keeping its history.
-  const existingPerm = await query<{ id: number; revoked: boolean }>(
-    `SELECT id, revoked_at IS NOT NULL AS revoked
-     FROM user_permission WHERE LOWER(email) = LOWER($1)
-     ORDER BY id`,
-    [email]
-  );
-  if (existingPerm.some((row) => !row.revoked)) return EMAIL_ALREADY_ADDED;
+  const blocked = await seatedUserAddBlocker(email, centreId, effectiveOn.value);
+  if (blocked) return blocked;
 
   if (code) {
     // A staff add ignores the person's own dormant staff row (left behind when
@@ -1918,7 +1926,7 @@ export async function updateStaffName(params: {
         () =>
           client.query(
             `UPDATE user_permission SET full_name = $1, updated_at = now()
-             WHERE id = $2`,
+             WHERE id = $2 AND revoked_at IS NULL`,
             [normalized, permissionId]
           ),
         "name edited in Staff Management"
@@ -1931,6 +1939,32 @@ export async function updateStaffName(params: {
     return { ok: false, status: 404, error: "Person not found" };
   }
   return { ok: true };
+}
+
+// "Add" is for NEW people. Refuse (case-insensitively, closing the
+// case-variant dup gap for this path) when a live permission already exists —
+// the admin should edit that person from the roster instead. A revoked row
+// (removed or exited person) is re-granted, keeping its history, but a
+// returning person (their email already has a `user` row) must not overlap
+// their earlier stint at the centre.
+async function seatedUserAddBlocker(
+  email: string,
+  centreId: number,
+  effectiveOn: string | null
+): Promise<StaffValidationFailure | null> {
+  const existingPerm = await query<{ id: number; revoked: boolean }>(
+    `SELECT id, revoked_at IS NOT NULL AS revoked
+     FROM user_permission WHERE LOWER(email) = LOWER($1)
+     ORDER BY id`,
+    [email]
+  );
+  if (existingPerm.some((row) => !row.revoked)) return EMAIL_ALREADY_ADDED;
+  const returning = await query<{ id: number | string }>(
+    `SELECT id FROM "user" WHERE LOWER(email) = LOWER($1) ORDER BY id LIMIT 1`,
+    [email]
+  );
+  if (returning.length === 0) return null;
+  return seatAssignFailure(Number(returning[0].id), centreId, effectiveOn);
 }
 
 // --- Centre positions (seats): LMS-direct ---
@@ -2101,7 +2135,9 @@ export async function createPosition(params: {
   }
 
   if (userId !== null) {
-    const bad = await validateSeatOccupant(userId, centreId, role);
+    const bad =
+      (await validateSeatOccupant(userId, centreId, role)) ??
+      (await seatAssignFailure(userId, centreId, effectiveOn.value));
     if (bad) return bad;
   }
 
@@ -2150,6 +2186,19 @@ async function applySeatOccupantChange(
     await syncAppRoleFromSeats(client, leaver, actor);
     await syncProgramIdsFromSeats(client, leaver, actor);
   }
+}
+
+// A seat change can't predate the seat's last entry, and a new occupant can't
+// predate their own last entry at that centre.
+async function seatChangeDateFailure(
+  // user_id is a bigint, so pg returns it as a string.
+  position: { id: number; centre_id: number; user_id: number | string | null },
+  userId: number | null,
+  effectiveOn: string | null
+): Promise<StaffValidationFailure | null> {
+  const seatConflict = await seatDateFailure({ seatId: position.id }, effectiveOn);
+  if (seatConflict || userId === null || userId === Number(position.user_id)) return seatConflict;
+  return seatAssignFailure(userId, position.centre_id, effectiveOn);
 }
 
 export interface UpdatePositionBody {
@@ -2220,7 +2269,7 @@ export async function updatePosition(params: {
     return LAST_SEAT_BLOCK;
   }
 
-  const backdated = await seatDateFailure({ seatId: params.id }, effectiveOn.value);
+  const backdated = await seatChangeDateFailure(position, userId, effectiveOn.value);
   if (backdated) return backdated;
 
   // Read the occupant and write the new one in one locked statement, so the

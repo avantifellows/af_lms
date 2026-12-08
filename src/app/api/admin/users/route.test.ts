@@ -472,7 +472,7 @@ describe("Admin users: revoked rows and change history", () => {
   it("POST of a removed email, in any case, re-grants the same row (stored email kept) and records it", async () => {
     let revoked = true;
     mockQuery.mockImplementation(async (sql: string) => {
-      if (sql.includes("WHERE LOWER(email) = LOWER($1)")) return [{ id: 7 }];
+      if (sql.includes("WHERE LOWER(email) = LOWER($1)")) return [{ id: 7, revoked: true }];
       if (sql.includes("revoked_at = NULL")) {
         revoked = false;
         return [];
@@ -498,5 +498,38 @@ describe("Admin users: revoked rows and change history", () => {
     const historyParams = history?.[1] as unknown[];
     expect(historyParams[3]).toBe("regranted");
     expect(JSON.parse(String(historyParams[4]))).toEqual({ revoked_at: null });
+  });
+
+  it("POST refuses (409) an email that already has live access, in any case, changing nothing", async () => {
+    mockQuery.mockImplementation(async (sql: string) =>
+      sql.includes("WHERE LOWER(email) = LOWER($1)") ? [{ id: 7, revoked: false }] : []
+    );
+    const res = await POST(
+      jsonRequest("http://localhost/api/admin/users", {
+        method: "POST",
+        body: { email: "TEACHER@test.com", level: 3, role: "admin", program_ids: [1] },
+      }) as never
+    );
+    expect(res.status).toBe(409);
+    expect(
+      mockQuery.mock.calls.some(([sql]) => /INSERT INTO user_permission|UPDATE user_permission/.test(String(sql)))
+    ).toBe(false);
+  });
+
+  it("POST trims the email before the lock, the lookup and the insert", async () => {
+    mockQuery.mockResolvedValue([]);
+    mockQuery.mockImplementation(async (sql: string) =>
+      sql.includes("INSERT INTO user_permission") ? [{ id: 9 }] : []
+    );
+    await POST(
+      jsonRequest("http://localhost/api/admin/users", {
+        method: "POST",
+        body: { email: "  new@test.com ", level: 1, role: "teacher", program_ids: [1] },
+      }) as never
+    );
+    const lookup = mockQuery.mock.calls.find(([sql]) => String(sql).includes("WHERE LOWER(email) = LOWER($1)"));
+    expect(lookup?.[1]).toEqual(["new@test.com"]);
+    const insert = mockQuery.mock.calls.find(([sql]) => String(sql).includes("INSERT INTO user_permission"));
+    expect((insert?.[1] as unknown[])[0]).toBe("new@test.com");
   });
 });

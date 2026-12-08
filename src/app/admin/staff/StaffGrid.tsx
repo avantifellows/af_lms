@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Building2, Edit2, Plus, Search, UserX, X } from "lucide-react";
 
 import StatCard from "@/components/StatCard";
@@ -111,6 +111,16 @@ function localToday(): string {
   return new Date().toLocaleDateString("en-CA");
 }
 
+// A failed write's message: its first field error (e.g. a refused date), else
+// the error.
+function responseError(data: { error?: unknown; fields?: unknown }): string {
+  const fieldError =
+    data.fields && typeof data.fields === "object"
+      ? Object.values(data.fields as Record<string, string>)[0]
+      : undefined;
+  return fieldError || (typeof data.error === "string" ? data.error : "") || "Action failed";
+}
+
 function rowKey(row: StaffRosterRow): string {
   return `${row.kind}:${row.recordId}`;
 }
@@ -202,6 +212,11 @@ export default function StaffGrid({
   const [subjectDraft, setSubjectDraft] = useState("");
   const [createCentreDraft, setCreateCentreDraft] = useState("");
   const [actionError, setActionError] = useState("");
+  // The error sits at the bottom of a long edit window; bring it into view.
+  const actionErrorRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (actionError) actionErrorRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [actionError]);
   const [actionBusy, setActionBusy] = useState(false);
   // Seat id awaiting a "remove anyway" confirmation (the server flagged it as
   // the person's last seat). Null when no confirmation is pending.
@@ -604,7 +619,7 @@ export default function StaffGrid({
           setConfirmVacateSeatId(seatId);
           return false;
         }
-        throw new Error(data.error || "Action failed");
+        throw new Error(responseError(data));
       }
       setConfirmVacateSeatId(null);
       await fetchRoster(filters);
@@ -955,6 +970,7 @@ export default function StaffGrid({
                     <Input
                       type="date"
                       value={seatDateDraft}
+                      max={localToday()}
                       onChange={(event) => setSeatDateDraft(event.target.value)}
                       aria-label="Start date"
                     />
@@ -965,12 +981,13 @@ export default function StaffGrid({
 
             {/* One date for every role and centre change below: payroll splits
                 pay by when a change happened, not when it was entered. */}
-            {modalRow.userId !== null && (
+            {modalRow.userId !== null && modalRow.kind !== "pending_teacher" && (
               <label className="mt-5 flex flex-wrap items-center gap-2 text-sm text-text-muted">
                 Role and centre changes below take effect on
                 <Input
                   type="date"
                   value={seatDateDraft}
+                  max={localToday()}
                   onChange={(event) => setSeatDateDraft(event.target.value)}
                   aria-label="Change effective date"
                   className="w-auto"
@@ -1191,6 +1208,7 @@ export default function StaffGrid({
                         <Input
                           type="date"
                           value={exitDraft}
+                          max={localToday()}
                           onChange={(event) => setExitDraft(event.target.value)}
                           aria-label="Exit date"
                         />
@@ -1227,7 +1245,7 @@ export default function StaffGrid({
               )}
 
             {actionError && (
-              <p className="mt-4 text-sm text-danger" role="alert">
+              <p ref={actionErrorRef} className="mt-4 text-sm text-danger" role="alert">
                 {actionError}
               </p>
             )}
@@ -1375,6 +1393,7 @@ export default function StaffGrid({
               <Input
                 type="date"
                 value={addStartDate}
+                max={localToday()}
                 onChange={(event) => setAddStartDate(event.target.value)}
                 aria-label="Start date at centre"
               />

@@ -103,11 +103,11 @@ export default function UserList({ initialUsers, regions, schoolCodeToName, curr
 
   const handleDelete = async (id: number, email: string) => {
     if (email.toLowerCase() === currentUserEmail.toLowerCase()) {
-      alert("You cannot delete your own account");
+      alert("You cannot remove your own access");
       return;
     }
 
-    if (!confirm(`Are you sure you want to delete ${email}?`)) {
+    if (!confirm(`Remove access for ${email}? Their history is kept, and adding this email again restores the same user.`)) {
       return;
     }
 
@@ -121,10 +121,10 @@ export default function UserList({ initialUsers, regions, schoolCodeToName, curr
         setUsers(users.filter((u) => u.id !== id));
       } else {
         const data = await response.json();
-        alert(data.error || "Failed to delete user");
+        alert(data.error || "Failed to remove user");
       }
     } catch {
-      alert("Failed to delete user");
+      alert("Failed to remove user");
     } finally {
       setDeleting(null);
     }
@@ -346,7 +346,7 @@ function ActionsCell({ seated, deleting, isSelf, onEdit, onDelete }: {
           </Button>
         )}
         <Button variant="danger-ghost" size="sm" onClick={onDelete} disabled={deleting || isSelf}>
-          {deleting ? "Deleting..." : "Delete"}
+          {deleting ? "Removing..." : "Remove access"}
         </Button>
       </div>
       {seated && <p className="mt-1 text-xs text-gray-400">Edit in Staff Management only</p>}

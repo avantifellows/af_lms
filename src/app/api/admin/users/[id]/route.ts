@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import type { PoolClient } from "pg";
 import { query, withTransaction } from "@/lib/db";
 import {
-  blockIfAcademicMentorshipHistory,
+  blockIfActiveAcademicMentees,
   endIneligibleHolisticMappings,
 } from "@/lib/staff-admin";
 import { isUserRole } from "@/lib/permissions";
@@ -223,7 +223,18 @@ async function missingProgramsError(id: string, body: UserPatchBody, stored: Sto
   return error ? NextResponse.json({ error }, { status: 400 }) : null;
 }
 
+async function isLivePermission(id: string) {
+  const rows = await query<{ id: number }>(
+    `SELECT id FROM user_permission WHERE id = $1 AND revoked_at IS NULL`,
+    [id]
+  );
+  return rows.length > 0;
+}
+
 async function applyPatch(id: string, body: UserPatchBody, actor: HistoryActor) {
+  // A removed user is re-added, not edited; refuse before any other check reads
+  // the removed row.
+  if (!(await isLivePermission(id))) return patchResponse(false);
   const seat = await seatedUser(id);
   const stored = await storedForPinnedRoleCheck(id, body.role);
   const effectiveRole = body.role ?? stored?.role;
@@ -360,7 +371,7 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
   // exists, and a later re-add reactivates the dormant record.
   const targetUserId = userToDelete[0]?.user_id ?? null;
   if (targetUserId != null) {
-    const blocker = await blockIfAcademicMentorshipHistory(Number(targetUserId));
+    const blocker = await blockIfActiveAcademicMentees(Number(targetUserId));
     if (blocker) {
       return NextResponse.json(
         { error: blocker.error, code: blocker.code },
@@ -371,27 +382,9 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
 
   const actor = historyActor(access.email);
   await withTransaction(async (client) => {
-    if (targetUserId != null) {
-      await endIneligibleHolisticMappings(
-        client,
-        Number(targetUserId),
-        "mentor_access_revoked",
-        true
-      );
-      const seats = await client.query<{ id: number }>(
-        `UPDATE centre_positions SET deleted_at = now(), updated_at = now()
-         WHERE user_id = $1 AND deleted_at IS NULL
-         RETURNING id`,
-        [targetUserId]
-      );
-      await appendSeatHistory(
-        client,
-        seats.rows.map((row) => Number(row.id)),
-        { action: "deleted", userId: Number(targetUserId), reason: "user removed in Admin → Users" },
-        actor
-      );
-    }
-    await withPermissionHistory(
+    // Revoke first: if the row was already revoked (a double submit, or a
+    // re-add in between), stop, so another live row's seats aren't touched.
+    const revoked = await withPermissionHistory(
       client,
       { ids: [Number(id)] },
       actor,
@@ -402,6 +395,32 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
           [id]
         ),
       "removed in Admin → Users"
+    );
+    if (!revoked.rowCount || targetUserId == null) return;
+    await endIneligibleHolisticMappings(
+      client,
+      Number(targetUserId),
+      "mentor_access_revoked",
+      true
+    );
+    const seats = await client.query<{ id: number }>(
+      `UPDATE centre_positions SET deleted_at = now(), updated_at = now()
+       WHERE user_id = $1 AND deleted_at IS NULL
+       RETURNING id`,
+      [targetUserId]
+    );
+    // No date is asked for here: today, or the seat's last recorded date if
+    // that is later, so the period never ends before it starts.
+    await appendSeatHistory(
+      client,
+      seats.rows.map((row) => Number(row.id)),
+      {
+        action: "deleted",
+        userId: Number(targetUserId),
+        notBeforeLast: true,
+        reason: "user removed in Admin → Users",
+      },
+      actor
     );
   });
 

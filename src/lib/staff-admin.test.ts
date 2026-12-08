@@ -14,8 +14,17 @@ const { mockQuery, mockWithTransaction, mockClientQuery, mockGetUserPermission }
     };
   });
 
+// Staff Add's "is this email a returning person?" lookup is answered here, so
+// it doesn't consume the per-test query sequences. Tests set `returningUserId`.
+let returningUserId: number | null = null;
+function poolQuery(sql: unknown, params?: unknown) {
+  if (String(sql).includes(`SELECT id FROM "user" WHERE LOWER(email) = LOWER($1) ORDER BY id LIMIT 1`)) {
+    return Promise.resolve(returningUserId === null ? [] : [{ id: returningUserId }]);
+  }
+  return mockQuery(sql, params);
+}
 vi.mock("./db", () => ({
-  query: mockQuery,
+  query: (sql: unknown, params?: unknown) => poolQuery(sql, params),
   withTransaction: mockWithTransaction,
 }));
 vi.mock("./permissions", () => ({
@@ -29,11 +38,13 @@ const {
   mockWithPermissionHistory,
   mockRecordPermissionGranted,
   mockSeatDateConflict,
+  mockPersonCentreDateConflict,
 } = vi.hoisted(() => ({
   mockAppendSeatHistory: vi.fn(),
   mockWithPermissionHistory: vi.fn(),
   mockRecordPermissionGranted: vi.fn(),
   mockSeatDateConflict: vi.fn(),
+  mockPersonCentreDateConflict: vi.fn(),
 }));
 vi.mock("./staff-history", async () => {
   const actual = await vi.importActual<typeof import("./staff-history")>("./staff-history");
@@ -43,6 +54,7 @@ vi.mock("./staff-history", async () => {
     withPermissionHistory: mockWithPermissionHistory,
     recordPermissionGranted: mockRecordPermissionGranted,
     seatDateConflict: mockSeatDateConflict,
+    personCentreDateConflict: mockPersonCentreDateConflict,
   };
 });
 
@@ -91,9 +103,14 @@ function seatWriteRows(sql: string): { rows: unknown[] } | undefined {
 // permission row?" check (Staff Add) are answered here, so they don't consume
 // the per-test client query sequences. Tests set `permissionRowInTx`.
 let permissionRowInTx: { id: number; revoked: boolean } | null = null;
+// An exit's live access rows (matched by user_id or email). Tests set them.
+let livePermissionIds: number[] = [];
 function transactionClientQuery(sql: unknown, params?: unknown) {
   const text = String(sql);
   if (String(params).startsWith("user_permission_email:")) return Promise.resolve({ rows: [] });
+  if (text.includes("OR LOWER(up.email) = (SELECT LOWER(u.email)")) {
+    return Promise.resolve({ rows: livePermissionIds.map((id) => ({ id })) });
+  }
   if (text.includes("revoked_at IS NOT NULL AS revoked") && text.includes("LIMIT 1")) {
     return Promise.resolve({ rows: permissionRowInTx ? [permissionRowInTx] : [] });
   }
@@ -108,6 +125,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   seatOccupant = null;
   permissionRowInTx = null;
+  livePermissionIds = [500];
+  returningUserId = null;
   resetStaffSchemaCheckForTests();
   mockWithTransaction.mockImplementation(
     async (fn: (client: { query: typeof mockClientQuery }) => Promise<unknown>) =>
@@ -117,6 +136,7 @@ beforeEach(() => {
   mockAppendSeatHistory.mockResolvedValue(undefined);
   mockRecordPermissionGranted.mockResolvedValue(undefined);
   mockSeatDateConflict.mockResolvedValue(null);
+  mockPersonCentreDateConflict.mockResolvedValue(null);
   mockWithPermissionHistory.mockImplementation(
     (_client: unknown, _selector: unknown, _actor: unknown, write: () => Promise<unknown>) => write()
   );
@@ -1937,11 +1957,31 @@ describe("change history", () => {
     );
     expect(mockWithPermissionHistory).toHaveBeenCalledWith(
       expect.anything(),
-      { userId: 70, liveOnly: true },
+      { ids: [500] },
       ACTOR,
       expect.any(Function),
       "exit"
     );
+  });
+
+  it("an exit also revokes an access row matched only by email, and skips history when none is live", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 5, user_id: 70 }]); // staff row
+    livePermissionIds = [500, 501]; // 501: added in Admin → Users, user_id NULL
+    await updateStaffMember({ id: 5, body: { exit_date: "2026-11-30" }, actor: ACTOR });
+    const revoke = mockClientQuery.mock.calls.find(([sql]) =>
+      String(sql).includes("SET revoked_at = now()")
+    );
+    expect(revoke?.[0]).toContain("WHERE id = ANY($1::bigint[]) AND revoked_at IS NULL");
+    expect(revoke?.[1]).toEqual([[500, 501]]);
+
+    vi.clearAllMocks();
+    resetStaffSchemaCheckForTests();
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 5, user_id: 70 }]);
+    livePermissionIds = [];
+    await updateStaffMember({ id: 5, body: { exit_date: "2026-11-30" }, actor: ACTOR });
+    expect(mockWithPermissionHistory).not.toHaveBeenCalled();
   });
 
   it("createSeatedUser re-grants a revoked permission row instead of refusing or inserting", async () => {
@@ -2014,6 +2054,104 @@ describe("change history", () => {
       600,
       ACTOR,
       "added in Staff Management"
+    );
+  });
+  it("refuses (422) seating a person before their last recorded change at that centre", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 8 }]); // centre
+    mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user
+    mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard
+    mockQuery.mockResolvedValueOnce([]); // duplicate check
+    mockPersonCentreDateConflict.mockResolvedValueOnce("2026-11-30");
+    expect(
+      await createPosition({
+        actor: ACTOR,
+        body: { centre_id: 8, role: "pm", user_id: 70, effective_on: "2026-11-20" },
+      })
+    ).toMatchObject({
+      ok: false,
+      status: 422,
+      fields: { effective_on: expect.stringContaining("at this centre (2026-11-30)") },
+    });
+    expect(mockPersonCentreDateConflict).toHaveBeenCalledWith(
+      expect.any(Function),
+      { userId: 70, centreId: 8 },
+      "2026-11-20"
+    );
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+  });
+
+  it("checks a returning person's earlier stint when Staff Add re-adds them", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 8, program_id: 2 }]); // centre
+    mockQuery.mockResolvedValueOnce([{ id: 600, revoked: true }]); // revoked row for this email
+    mockQuery.mockResolvedValueOnce([]); // AF id clash (none)
+    returningUserId = 70;
+    mockPersonCentreDateConflict.mockResolvedValueOnce("2026-11-30");
+    expect(
+      await createSeatedUser({
+        body: { email: "back@x.org", full_name: "Back", kind: "staff", role: "pm", centre_id: 8, af_id: "AF123", effective_on: "2026-11-20" },
+        actor: ACTOR,
+      })
+    ).toMatchObject({ ok: false, status: 422 });
+    expect(mockPersonCentreDateConflict).toHaveBeenCalledWith(
+      expect.any(Function),
+      { userId: 70, centreId: 8 },
+      "2026-11-20"
+    );
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+  });
+
+  it("checks the new occupant's earlier stint when a seat is filled, but not when it is vacated", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 44, centre_id: 8, role: "pm", user_id: null }]); // position
+    mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user lookup
+    mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard
+    mockQuery.mockResolvedValueOnce([]); // duplicate check
+    mockPersonCentreDateConflict.mockResolvedValueOnce("2026-11-30");
+    expect(
+      await updatePosition({ id: 44, body: { user_id: 70, effective_on: "2026-11-20" }, actor: ACTOR })
+    ).toMatchObject({ ok: false, status: 422 });
+
+    resetStaffSchemaCheckForTests();
+    mockPersonCentreDateConflict.mockClear();
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 44, centre_id: 8, role: "pm", user_id: 70 }]); // position
+    mockQuery.mockResolvedValueOnce([{ id: 45 }]); // not the last seat
+    seatOccupant = 70;
+    expect(await updatePosition({ id: 44, body: { user_id: null }, actor: ACTOR })).toEqual({ ok: true });
+    expect(mockPersonCentreDateConflict).not.toHaveBeenCalled();
+  });
+
+  it("names a person-wide date conflict as the person's, not one seat's", async () => {
+    mockSchemaReady();
+    mockSeatDateConflict.mockResolvedValueOnce("2026-12-01");
+    expect(
+      await setUserRole({ body: { user_id: 70, role: "spm", effective_on: "2026-11-01" }, actor: ACTOR })
+    ).toMatchObject({ status: 422, error: expect.stringContaining("this person's seats'") });
+  });
+
+  it("only re-scopes and renames live access rows", async () => {
+    mockSchemaReady();
+    mockClientQuery.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+    expect(
+      await updateStaffName({ actor: ACTOR, body: { permission_id: 12, full_name: "Asha" } })
+    ).toMatchObject({ status: 404 });
+    expect(mockClientQuery.mock.calls[0][0]).toContain("WHERE id = $2 AND revoked_at IS NULL");
+
+    resetStaffSchemaCheckForTests();
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 8 }]); // centre
+    mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user
+    mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard
+    mockQuery.mockResolvedValueOnce([]); // duplicate check
+    await createPosition({ actor: ACTOR, body: { centre_id: 8, role: "physics", user_id: 70 } });
+    expect(mockWithPermissionHistory).toHaveBeenCalledWith(
+      expect.anything(),
+      { userId: 70, liveOnly: true },
+      ACTOR,
+      expect.any(Function),
+      "seated: school scope comes from seats"
     );
   });
 });

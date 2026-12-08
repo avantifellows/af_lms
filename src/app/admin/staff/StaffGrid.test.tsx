@@ -414,6 +414,32 @@ describe("StaffGrid", () => {
     });
   });
 
+  it("shows a refused date (422 field error) when vacating a seat, and caps the date at today", async () => {
+    const message = "The date can't be before this seat's last recorded change (2026-12-01)";
+    stubFetch((url, init) => {
+      if (url === "/api/admin/staff/positions/44" && init?.method === "PATCH") {
+        return new Response(
+          JSON.stringify({ error: message, fields: { effective_on: message } }),
+          { status: 422 }
+        );
+      }
+      return undefined;
+    });
+
+    renderGrid();
+    fireEvent.click(screen.getByLabelText("Edit Asha Teacher"));
+    const dateInput = screen.getByLabelText("Change effective date") as HTMLInputElement;
+    expect(dateInput.max).toBe(TODAY);
+    fireEvent.change(dateInput, { target: { value: "2026-11-15" } });
+    fireEvent.click(
+      screen.getByLabelText("Remove Physics assignment at JNV Adilabad - CoE")
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toBe(message);
+    });
+  });
+
   it("changes a person's org tier across all seats via PATCH /positions", async () => {
     const pmRow: StaffRosterRow[] = [
       {

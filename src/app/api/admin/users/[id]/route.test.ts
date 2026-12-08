@@ -1,18 +1,27 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { mockQuery, mockWithTransaction } = vi.hoisted(() => {
+const { mockQuery, mockWithTransaction, clientResult, liveRow } = vi.hoisted(() => {
   const mockQuery = vi.fn();
+  // Array results from the shared mock become pg results; an UPDATE given a
+  // plain array reports one row written.
+  const clientResult = (args: unknown[], result: unknown) => {
+    if (result && !Array.isArray(result)) return result;
+    const rows = (result as unknown[] | undefined) ?? [];
+    const isUpdate = String(args[0]).trimStart().startsWith("UPDATE");
+    return { rows, rowCount: isUpdate ? Math.max(rows.length, 1) : rows.length };
+  };
+  // PATCH first checks that the row is live; tests flip this for a removed row.
+  const liveRow = { value: true };
   return {
+    clientResult,
+    liveRow,
     mockQuery,
     // Run the callback with a client whose query routes to the same mock, so
     // top-level and in-transaction queries are captured in one call list.
     mockWithTransaction: vi.fn(
       async (fn: (client: { query: typeof mockQuery }) => Promise<unknown>) =>
         fn({
-          query: async (...args: unknown[]) => {
-            const result = await mockQuery(...args);
-            return result && !Array.isArray(result) ? result : { rows: result ?? [] };
-          },
+          query: async (...args: unknown[]) => clientResult(args, await mockQuery(...args)),
         })
     ),
   };
@@ -25,7 +34,10 @@ vi.mock("@/lib/permissions", async (importOriginal) => ({
   getUserPermission: vi.fn(),
 }));
 vi.mock("@/lib/db", () => ({
-  query: mockQuery,
+  query: (sql: string, params?: unknown[]) =>
+    sql.startsWith("SELECT id FROM user_permission WHERE id = $1 AND revoked_at IS NULL")
+      ? Promise.resolve(liveRow.value ? [{ id: Number(params?.[0]) }] : [])
+      : mockQuery(sql, params),
   withTransaction: mockWithTransaction,
 }));
 
@@ -52,13 +64,11 @@ function permissionUpdateArgs(): unknown[] {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  liveRow.value = true;
   mockWithTransaction.mockImplementation(
     async (fn: (client: { query: typeof mockQuery }) => Promise<unknown>) =>
       fn({
-        query: async (...args: unknown[]) => {
-          const result = await mockQuery(...args);
-          return result && !Array.isArray(result) ? result : { rows: result ?? [] };
-        },
+        query: async (...args: unknown[]) => clientResult(args, await mockQuery(...args)),
       })
   );
 });
@@ -95,7 +105,7 @@ describe("DELETE /api/admin/users/[id]", () => {
     expect(json.error).toContain("Cannot delete your own");
   });
 
-  it("blocks deleting a user with Academic Mentor-Mentee Mapping history", async () => {
+  it("blocks removing a user who still has active Academic Mentees", async () => {
     mockSession.mockResolvedValue(ADMIN_SESSION);
     mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
     mockQuery
@@ -104,6 +114,7 @@ describe("DELETE /api/admin/users/[id]", () => {
         {
           school_code: "54019",
           academic_year: "2026-2027",
+          mentee_count: 2,
         },
       ]);
 
@@ -112,7 +123,9 @@ describe("DELETE /api/admin/users/[id]", () => {
 
     expect(res.status).toBe(409);
     const json = await res.json();
-    expect(json.error).toContain("Academic Mentor-Mentee Mapping history");
+    expect(json.error).toContain("2 active Mentees");
+    expect(json.code).toBe("active_academic_mentees");
+    expect(String(mockQuery.mock.calls[1][0])).toContain("m.ended_at IS NULL");
     expect(json.error).toContain(
       "/admin/academic-mentorship?school_code=54019&academic_year=2026-2027"
     );
@@ -182,6 +195,12 @@ describe("DELETE /api/admin/users/[id]", () => {
     expect(seatEntry![1]).toEqual([
       [44], "admin@avantifellows.org", "lms_ui", "deleted", 70, null, "user removed in Admin → Users",
     ]);
+    // No date is asked for, so it never records before the seat's last entry.
+    expect(String(seatEntry![0])).toContain("GREATEST(");
+    const order = mockQuery.mock.calls.map(([sql]) => String(sql));
+    expect(order.findIndex((sql) => sql.includes("SET revoked_at = now()"))).toBeLessThan(
+      order.findIndex((sql) => sql.includes("UPDATE centre_positions SET deleted_at"))
+    );
     const permissionEntry = historyCalls.find(([sql]) => String(sql).includes("UPDATE user_permission"));
     expect(permissionEntry![1]).toEqual([
       5, "admin@avantifellows.org", "lms_ui", "revoked",
@@ -194,7 +213,7 @@ describe("DELETE /api/admin/users/[id]", () => {
     mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
     mockQuery
       .mockResolvedValueOnce([{ email: "mentor@test.com", user_id: 70 }])
-      .mockResolvedValueOnce([{ school_code: "54019", academic_year: "2026-2027" }]);
+      .mockResolvedValueOnce([{ school_code: "54019", academic_year: "2026-2027", mentee_count: 1 }]);
 
     const req = jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" });
     const res = await DELETE(req as never, params);
@@ -232,6 +251,21 @@ describe("DELETE /api/admin/users/[id]", () => {
     expect(
       mockQuery.mock.calls.some((c) => /DELETE FROM (teacher|staff|"user")/.test(String(c[0])))
     ).toBe(false);
+  });
+
+  it("leaves seats alone when the row was revoked between the check and the transaction", async () => {
+    mockSession.mockResolvedValue(ADMIN_SESSION);
+    mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes("COALESCE(up.user_id, u.id) AS user_id")) return [{ email: "gone@test.com", user_id: 70 }];
+      if (sql.includes("UPDATE user_permission SET revoked_at")) return { rows: [], rowCount: 0 };
+      return [];
+    });
+
+    const res = await DELETE(jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" }) as never, params);
+    expect(res.status).toBe(200);
+    expect(mockQuery.mock.calls.some(([sql]) => String(sql).includes("centre_positions"))).toBe(false);
+    expect(mockQuery.mock.calls.some(([sql]) => String(sql).includes("holistic_mentorship"))).toBe(false);
   });
 
   it("treats deleting an already-removed user as done, writing nothing", async () => {
@@ -336,6 +370,20 @@ describe("PATCH /api/admin/users/[id]", () => {
     expect(res.status).toBe(404);
     expect(String(mockQuery.mock.calls.find(([sql]) => String(sql).includes("SET level = COALESCE"))![0]))
       .toContain("revoked_at IS NULL");
+  });
+
+  it("returns 404 for a removed row before any other check reads it", async () => {
+    mockSession.mockResolvedValue(ADMIN_SESSION);
+    mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
+    liveRow.value = false;
+    const req = jsonRequest("http://localhost/api/admin/users/5", {
+      method: "PATCH",
+      body: { level: 2, role: "pmu_govt_school_user" },
+    });
+    const res = await PATCH(req as never, params);
+    expect(res.status).toBe(404);
+    expect(mockQuery).not.toHaveBeenCalled();
+    expect(mockWithTransaction).not.toHaveBeenCalled();
   });
 
   it("ends Holistic Mappings in the same transaction when a Teacher role changes", async () => {
