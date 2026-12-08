@@ -62,20 +62,22 @@ export default function YearPage({
 
   return (
     <div className="space-y-3">
-      <div className="max-w-xs space-y-1">
-        <label htmlFor={`${id}-paper`} className="block text-xs font-medium text-text-secondary">
-          Paper
-        </label>
-        <Select id={`${id}-paper`} value={paperFilter} onChange={(event) => setPicked(event.target.value)}>
-          <option value="all">All papers</option>
-          {options.map((option) => (
-            <option key={option.key} value={option.key}>
-              {option.label}
-            </option>
-          ))}
-        </Select>
+      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+        <div className="w-full max-w-xs space-y-1">
+          <label htmlFor={`${id}-paper`} className="block text-xs font-medium text-text-secondary">
+            Paper
+          </label>
+          <Select id={`${id}-paper`} value={paperFilter} onChange={(event) => setPicked(event.target.value)}>
+            <option value="all">All papers</option>
+            {options.map((option) => (
+              <option key={option.key} value={option.key}>
+                {option.label}
+              </option>
+            ))}
+          </Select>
+        </div>
+        <CompareControl value={compare} onChange={setCompare} options={CHART_GROUPS.map((group) => group.key)} label="Compare charts" />
       </div>
-      <CompareControl value={compare} onChange={setCompare} options={CHART_GROUPS.map((group) => group.key)} label="Compare charts" />
       <YearCharts months={yearChartMonths(data, grade, paperFilter)} comparisons={chartComparisons} />
       <WeakSubjects data={data} grade={grade} onDownload={onDownloadWeakSubjects} />
       <YearStudents data={data} grade={grade} onDownload={onDownloadStudents} onOpenReport={onOpenReport} />

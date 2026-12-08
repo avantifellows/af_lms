@@ -11,7 +11,7 @@
 export type CompareKey = "previous" | "allJnvs" | "region";
 
 export const COMPARE_OPTIONS: { key: CompareKey; label: string }[] = [
-  { key: "previous", label: "Previous" },
+  { key: "previous", label: "Previous Month" },
   { key: "allJnvs", label: "All JNVs" },
   { key: "region", label: "JNVs in our region" },
 ];

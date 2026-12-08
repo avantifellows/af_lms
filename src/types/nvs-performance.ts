@@ -63,7 +63,7 @@ export interface Paper {
  * Whether a Paper's results can be read: `results` (students at this School
  * opened it), `no_attempts` (results exist elsewhere and nobody here opened
  * it), `closed_no_results` (it closed more than one day ago with no result
- * anywhere: shown in By paper like `no_attempts`, but never counted as held),
+ * anywhere: omitted from By paper and never counted as held),
  * `awaiting_results` (no result row in the warehouse yet; results land some
  * hours after a Paper closes).
  */

@@ -125,7 +125,7 @@ describe("NvsPerformanceTab — month detail", () => {
 });
 
 describe("NvsPerformanceTab — a Paper that closed with no result anywhere", () => {
-  it("shows in By paper as No students attempted, but never puts its month on the strip", async () => {
+  it("is omitted from By paper altogether and never puts its month on the strip", async () => {
     const closed = { ...paper("2026-11", "NDA", "closed_no_results"), closesAt: "2026-11-10T18:25:00.000Z" };
     const december = paper("2026-12", "JEE", "closed_no_results");
     mockFetch.mockImplementation(async (url: string) => {
@@ -138,9 +138,7 @@ describe("NvsPerformanceTab — a Paper that closed with no result anywhere", ()
     const period = screen.getByRole("group", { name: "Period" });
     expect(within(period).getByRole("button", { name: "November" })).toHaveAttribute("aria-pressed", "true");
     expect(within(period).queryByRole("button", { name: "December" })).not.toBeInTheDocument();
-    const nda = within(table).getByRole("rowheader", { name: "Grade 11 · NDA" }).closest("tr")!;
-    expect(nda).toHaveTextContent("No students attempted");
-    expect(within(nda).queryByRole("button", { name: "Open" })).not.toBeInTheDocument();
+    expect(within(table).queryByRole("rowheader", { name: "Grade 11 · NDA" })).not.toBeInTheDocument();
   });
 });
 

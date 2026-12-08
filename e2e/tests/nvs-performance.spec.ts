@@ -143,7 +143,7 @@ test.describe("NVS Performance tab", () => {
 
     // Compare: Previous, All JNVs, and JNVs in our region off by default; add lines under tiles and follow Grade.
     const compare = page.getByRole("group", { name: "Compare" });
-    const previous = compare.getByRole("checkbox", { name: "Previous" });
+    const previous = compare.getByRole("checkbox", { name: "Previous Month" });
     const allJnvs = compare.getByRole("checkbox", { name: "All JNVs" });
     const region = compare.getByRole("checkbox", { name: "JNVs in our region" });
     await expect(previous).not.toBeChecked();

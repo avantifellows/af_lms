@@ -277,8 +277,10 @@ function MonthView({
   return (
     <div className="space-y-4">
       {filters}
-      <p className="text-sm font-medium text-text-primary">{scopeLine(data.papers, month, grade)}</p>
-      <CompareControl value={compare} onChange={onCompareChange} />
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+        <p className="text-sm font-medium text-text-primary">{scopeLine(data.papers, month, grade)}</p>
+        <CompareControl value={compare} onChange={onCompareChange} />
+      </div>
       <MonthTiles
         tiles={monthTiles(data, month, grade)}
         comparisons={monthComparisons(compare, data, month, grade)}

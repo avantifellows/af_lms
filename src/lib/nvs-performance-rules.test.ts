@@ -2841,10 +2841,9 @@ describe("a Paper that closed with no result anywhere (closed_no_results)", () =
     expect(yearScopeLine([OCT, NOV], 11)).toBe("All year · October");
   });
 
-  it("shows in By paper like a Paper nobody attempted", () => {
+  it("is omitted from By paper altogether (never administered anywhere)", () => {
     expect(byPaperRows(DATA, "2026-10", 11, null).map((row) => [row.label, row.status, row.attempted])).toEqual([
       ["Grade 11 · G11 JEE", "results", 2],
-      ["Grade 11 · G11 NDA", "closed_no_results", 0],
     ]);
   });
 

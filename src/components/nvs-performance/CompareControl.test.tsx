@@ -12,7 +12,7 @@ describe("CompareControl", () => {
 
     const checkboxes = screen.getAllByRole("checkbox");
     expect(checkboxes).toHaveLength(3);
-    expect(screen.getByRole("checkbox", { name: "Previous" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Previous Month" })).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: "All JNVs" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "JNVs in our region" })).not.toBeChecked();
 
@@ -34,7 +34,7 @@ describe("CompareControl", () => {
     );
 
     expect(screen.getByRole("group", { name: "Compare charts" })).toBeInTheDocument();
-    expect(screen.queryByRole("checkbox", { name: "Previous" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "Previous Month" })).not.toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "All JNVs" })).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "JNVs in our region" })).toBeInTheDocument();
   });

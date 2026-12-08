@@ -286,8 +286,10 @@ export default function WeakSubjects({
         Weak again and again: under 20% in at least 2 of the paper&apos;s last 3 sittings with results.
       </p>
 
-      <WeakSubjectFilters options={filterOptions} filters={filters} onChange={setChosen} />
-      <CompareControl value={compare} onChange={setCompare} options={GROUPS.map((group) => group.key)} label="Compare subjects" />
+      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+        <WeakSubjectFilters options={filterOptions} filters={filters} onChange={setChosen} />
+        <CompareControl value={compare} onChange={setCompare} options={GROUPS.map((group) => group.key)} label="Compare subjects" />
+      </div>
       {groups
         .filter((group) => group.figures == null)
         .map((group) => (

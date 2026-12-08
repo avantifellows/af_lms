@@ -92,14 +92,16 @@ export default function PaperPage({
         <h3 className="text-base font-bold text-text-primary">{header.label}</h3>
         <p className="text-sm text-text-secondary">{headerLine(header)}</p>
       </div>
-      <SegmentedControl
-        label="Sittings"
-        wrap
-        options={sittings.map((sitting) => ({ value: sitting.key, label: monthName(sitting.month) }))}
-        value={paperKey}
-        onChange={onPick}
-      />
-      <CompareControl value={compare} onChange={onCompareChange} />
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+        <SegmentedControl
+          label="Sittings"
+          wrap
+          options={sittings.map((sitting) => ({ value: sitting.key, label: monthName(sitting.month) }))}
+          value={paperKey}
+          onChange={onPick}
+        />
+        <CompareControl value={compare} onChange={onCompareChange} />
+      </div>
       <PaperTiles
         tiles={paperTiles(data, paperKey)}
         comparisons={paperComparisons(compare, data, paperKey)}

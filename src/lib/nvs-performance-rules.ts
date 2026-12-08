@@ -925,8 +925,9 @@ function chapterCount(detail: NvsMonthResponse, paperKey: string): NvsByPaperRow
 /**
  * The By paper table: one row per Paper held for the grade that month (merged
  * sessions are one Paper), in catalogue order, including Papers nobody here
- * opened, Papers that closed with no result anywhere (`closed_no_results`,
- * shown as "No students attempted") and Papers still waiting for results.
+ * opened (`no_attempts`) and Papers still waiting for results
+ * (`awaiting_results`). Papers that closed with no result anywhere
+ * (`closed_no_results` — never administered) are omitted altogether.
  * Figures as in the tiles, for
  * the Paper alone. Chapter counts need the month's detail.
  */
@@ -937,7 +938,7 @@ export function byPaperRows(
   detail: NvsMonthResponse | null,
 ): NvsByPaperRow[] {
   return data.papers
-    .filter((paper) => paper.month === month && inGrade(paper.grade, grade))
+    .filter((paper) => paper.month === month && inGrade(paper.grade, grade) && paper.status !== "closed_no_results")
     .map((paper) => {
       const rows = data.results.filter((result) => result.paperKey === paper.key);
       return {
