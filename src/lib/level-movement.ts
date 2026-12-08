@@ -29,10 +29,11 @@ function streamOf(test: JourneyTest): ExamStream | null {
 /** A test with no stream counts for every stream, any other only for its own. */
 const inStream = (t: JourneyTest, stream: ExamStream) => !t.stream || t.stream.trim().toLowerCase() === stream;
 
-/** The warehouse's level as this scale reads it ("Not Qualified" is M3/B3 for JEE/NEET). */
+/** The warehouse's level as this scale reads it ("Not Qualified" is M3/B3 for
+ *  JEE/NEET); null for a level on another scale (a B level on a JEE test). */
 function levelOn(al: string, stream: ExamStream): string | null {
-  if (stream === "engineering" || stream === "medical") return levelForTest(al, stream);
-  return LEVELS[stream].includes(al) ? al : null;
+  const level = stream === "engineering" || stream === "medical" ? levelForTest(al, stream) : al;
+  return level && LEVELS[stream].includes(level) ? level : null;
 }
 
 export interface LevelSitting {

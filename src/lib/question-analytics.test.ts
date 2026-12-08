@@ -211,7 +211,8 @@ describe("getChapterTestReport", () => {
     expect(sql).toContain("LOWER(student_stream) = @stream");
     expect(params).toMatchObject({ cmsTestId: "9330", grade: 12, stream: "engineering", udise: "2332", sessionId: "EMRS_1" });
     // This School's rows (its subject rows too) are the report's own session only.
-    expect(sql).toContain("AND (student_school_udise_code != @udise OR session_id = @sessionId)");
+    expect(sql).toContain("AND (student_school_udise_code != @udise OR (session_id = @sessionId AND student_program = @program))");
+    expect(params).toMatchObject({ program: "EMRS CoE" });
     expect(params.programs).toContain("JNV CoE");
     expect(params.programs).not.toContain("JNV Nodal");
   });

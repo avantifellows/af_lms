@@ -197,4 +197,14 @@ describe("levelMovement", () => {
     expect(m.movedDown.map((x) => x.name)).toEqual(["B", "A"]);
     expect(m.movedUp.map((x) => x.name)).toEqual(["D", "C"]);
   });
+
+  it("reads a stream-less test on the JEE scale only, leaving B levels out", () => {
+    const open = test("open", "2026-11-01", { stream: null });
+    const m = levelMovement(
+      { tests: [open], students: [student("Asha", { open: ["M2", 60] }), student("Ira", { open: ["B1", 90] })] },
+      "open",
+    )!;
+    expect(m.history.at(-1)?.counts).toEqual({ M1: 0, M2: 1, M3: 0 });
+    expect(m.firstTest).toEqual(["Asha"]);
+  });
 });

@@ -113,19 +113,25 @@ export function rankQuestions(questions: QuestionStat[], kind: InsightKind): Que
  * nothing are left out of each slice's accuracy.
  */
 export function combineCohorts(slices: CohortStat[]): CohortStat {
-  const weighted = (pick: (s: CohortStat) => number, weight: (s: CohortStat) => number) => {
-    const total = slices.reduce((n, s) => n + weight(s), 0);
-    return total > 0
-      ? Math.round((slices.reduce((t, s) => t + pick(s) * weight(s), 0) / total) * 10) / 10
-      : 0;
+  const weightedOver = (
+    over: CohortStat[],
+    pick: (s: CohortStat) => number,
+    weight: (s: CohortStat) => number,
+  ) => {
+    const total = over.reduce((n, s) => n + weight(s), 0);
+    return total > 0 ? Math.round((over.reduce((t, s) => t + pick(s) * weight(s), 0) / total) * 10) / 10 : 0;
   };
+  const weighted = (pick: (s: CohortStat) => number, weight: (s: CohortStat) => number) =>
+    weightedOver(slices, pick, weight);
   const byStudents = (s: CohortStat) => s.students;
+  const marked = slices.filter((s) => s.avg_marks != null);
   return {
     students: slices.reduce((n, s) => n + s.students, 0),
     avg_attempt_rate: weighted((s) => s.avg_attempt_rate, byStudents),
     avg_accuracy: weighted((s) => s.avg_accuracy, (s) => s.accuracy_students ?? s.students),
     avg_score: weighted((s) => s.avg_score, byStudents),
-    ...(slices.some((s) => s.avg_marks != null) ? { avg_marks: weighted((s) => s.avg_marks ?? 0, byStudents) } : {}),
+    // Over the slices that have marks: a slice without any is left out, not read as 0.
+    ...(marked.length > 0 ? { avg_marks: weightedOver(marked, (s) => s.avg_marks!, byStudents) } : {}),
   };
 }
 

@@ -234,7 +234,7 @@ async function getSessionSummary(scope: SessionScope): Promise<SessionSummary | 
       avg_accuracy: toNum(r.avg_accuracy),
       accuracy_students: toNum(r.accuracy_students),
       avg_score: toNum(r.avg_score),
-      avg_marks: toNum(r.avg_marks),
+      avg_marks: toNumOrNull(r.avg_marks) ?? undefined,
     })),
     avgTimeSeconds: timed > 0 ? totalTime / timed : null,
   };
@@ -283,7 +283,7 @@ interface SchoolComparison {
  * Schools that sat the same CMS test this year, counted the way this School's
  * row is: same grade, same stream filter, same cohort rule, and programs of the
  * same model (CoE or Nodal) as this School's. This School's rows read only the
- * report's own session, so its subject rows match its overall row; another
+ * report's own session and program, so its subject rows match its overall row; another
  * School's student who sat the test twice counts once, on their first sitting. One row per School and section: the
  * overall row, and one per subject on a multi-subject (full) test.
  */
@@ -297,6 +297,7 @@ async function getSchoolComparison(
   const params: Record<string, string | number | string[]> = {
     cmsTestId, programs, grade: scope.grade, udise: scope.udise, sessionId: scope.sessionId,
   };
+  if (scope.program) params.program = scope.program;
   if (scope.stream) params.stream = scope.stream;
   const query = `
     WITH first_sittings AS (
@@ -308,7 +309,7 @@ async function getSchoolComparison(
         AND ${testCohort(program)}
         AND student_program IN UNNEST(@programs)
         AND student_grade = @grade
-        AND (student_school_udise_code != @udise OR session_id = @sessionId)
+        AND (student_school_udise_code != @udise OR (session_id = @sessionId ${scope.program ? "AND student_program = @program" : ""}))
         ${scope.stream ? "AND LOWER(student_stream) = @stream" : ""}
       QUALIFY ROW_NUMBER() OVER (
         PARTITION BY enrollment_user_id, section ORDER BY start_date, session_id
