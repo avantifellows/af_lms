@@ -282,8 +282,9 @@ interface SchoolComparison {
 /**
  * Schools that sat the same CMS test this year, counted the way this School's
  * row is: same grade, same stream filter, same cohort rule, and programs of the
- * same model (CoE or Nodal) as this School's. A student who sat the test twice
- * counts once, on their first sitting. One row per School and section: the
+ * same model (CoE or Nodal) as this School's. This School's rows read only the
+ * report's own session, so its subject rows match its overall row; another
+ * School's student who sat the test twice counts once, on their first sitting. One row per School and section: the
  * overall row, and one per subject on a multi-subject (full) test.
  */
 async function getSchoolComparison(
@@ -293,7 +294,9 @@ async function getSchoolComparison(
 ): Promise<SchoolComparison> {
   const programs = comparisonPrograms(program);
   if (programs.length === 0) return { overall: [], subjects: [] };
-  const params: Record<string, string | number | string[]> = { cmsTestId, programs, grade: scope.grade };
+  const params: Record<string, string | number | string[]> = {
+    cmsTestId, programs, grade: scope.grade, udise: scope.udise, sessionId: scope.sessionId,
+  };
   if (scope.stream) params.stream = scope.stream;
   const query = `
     WITH first_sittings AS (
@@ -305,6 +308,7 @@ async function getSchoolComparison(
         AND ${testCohort(program)}
         AND student_program IN UNNEST(@programs)
         AND student_grade = @grade
+        AND (student_school_udise_code != @udise OR session_id = @sessionId)
         ${scope.stream ? "AND LOWER(student_stream) = @stream" : ""}
       QUALIFY ROW_NUMBER() OVER (
         PARTITION BY enrollment_user_id, section ORDER BY start_date, session_id
