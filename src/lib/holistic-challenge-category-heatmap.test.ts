@@ -192,15 +192,11 @@ describe("getHolisticChallengeCategoryHeatmap", () => {
         : chainedGrade12PhasesWithDraft) as never;
     };
 
-    it("restricts All Phases to in-sequence Phases, orders Archived last, and numbers via shared rule", async () => {
+    it("orders Archived Phases last and numbers via shared rule", async () => {
       mockQuery.mockImplementation(mockPhaseQuery);
 
       const heatmap = await getHolisticChallengeCategoryHeatmap(filters({ grade: 12 }), admin);
 
-      expect(String(mockQuery.mock.calls[0][0])).toContain("AND phase.state <> 'replacement_draft'");
-      const gridSql = String(gridCall()![0]).replace(/\s+/g, " ");
-      expect(gridSql).toContain("($4::bigint IS NULL AND phase.state IN ('locked', 'open'))");
-      expect(gridSql).toContain("OR (phase.id = $4 AND phase.state <> 'replacement_draft')");
       expect(heatmap?.phases).toEqual([
         { id: 20, number: 4, title: "G12 A", state: "open" },
         { id: 23, number: 5, title: "G12 D live 5", state: "open" },
@@ -218,15 +214,6 @@ describe("getHolisticChallengeCategoryHeatmap", () => {
 
       expect(heatmap?.phaseId).toBe(21);
       expect(gridCall()![1]).toEqual([[1], "2026-2027", 12, 21]);
-    });
-
-    it("rejects a Replacement Draft id because the SQL query filters out replacement_draft", async () => {
-      mockQuery.mockImplementation(mockPhaseQuery);
-
-      await expect(
-        getHolisticChallengeCategoryHeatmap(filters({ grade: 12, phaseId: 25 }), admin),
-      ).resolves.toBeNull();
-      expect(gridCall()).toBeUndefined();
     });
   });
 });

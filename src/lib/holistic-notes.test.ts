@@ -151,13 +151,10 @@ describe("Holistic Post-Session Notes", () => {
     expect(client.query.mock.calls[2][1]).toEqual([7, 3]);
   });
 
-  it.each([
-    ["archived", { phase_state: "archived", phase_ever_opened: true }],
-    ["undone replacement_draft", { phase_state: "replacement_draft", phase_ever_opened: true }],
-  ] as const)("rejects Notes on a %s Phase with the replaced error and currentPhaseId", async (_label, state) => {
+  it("rejects Notes on an Archived Phase with the replaced error and currentPhaseId", async () => {
     const client = { query: vi.fn()
       .mockResolvedValueOnce(planLock)
-      .mockResolvedValueOnce({ rows: [{ mapping_id: "300", mentor_user_id: "9", phase_revision: 5, ...state, ...currentPlan }] })
+      .mockResolvedValueOnce({ rows: [{ mapping_id: "300", mentor_user_id: "9", phase_revision: 5, phase_state: "archived", ...currentPlan }] })
       .mockResolvedValueOnce({ rows: [{ id: "88" }] }) };
     mockWithTransaction.mockImplementation(async (work) => work(client as never));
 
@@ -176,27 +173,6 @@ describe("Holistic Post-Session Notes", () => {
       ok: false, status: 422, error: HOLISTIC_PHASE_REPLACED_ERROR, currentPhaseId: 88,
     });
     expect(client.query).toHaveBeenCalledTimes(3);
-  });
-
-  it("hides a never-live Replacement Draft as 404 Not found when saving Notes", async () => {
-    const client = { query: vi.fn()
-      .mockResolvedValueOnce(planLock)
-      .mockResolvedValueOnce({ rows: [{ mapping_id: "300", mentor_user_id: "9", phase_revision: 1, phase_state: "replacement_draft", phase_ever_opened: false, ...currentPlan }] }) };
-    mockWithTransaction.mockImplementation(async (work) => work(client as never));
-
-    await expect(saveHolisticNotes({
-      programId: 1,
-      mode: "draft",
-      studentId: 41,
-      phaseId: 73,
-      schoolId: 4,
-      academicYear: "2026-2027",
-      actorUserId: 9,
-      expectedRevision: 0,
-      answers: [{ questionId: 91, answer: "Draft guess" }],
-      challengeCategories: [],
-    })).resolves.toEqual({ ok: false, status: 404, error: "Not found" });
-    expect(client.query).toHaveBeenCalledTimes(2);
   });
 
   it("creates and freezes the first non-empty draft atomically", async () => {

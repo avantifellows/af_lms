@@ -6,7 +6,7 @@ import {
 } from "./holistic-challenge-categories";
 import {
   holisticPhaseNumberSql,
-  isHolisticPhaseInSequence,
+  orderHolisticPhaseOptions,
   withHolisticPhaseNumbers,
 } from "./holistic-phase-number";
 import { reconcileHolisticMappings } from "./holistic-reconciliation";
@@ -481,15 +481,10 @@ async function listAssignedMentees(
        ) selected_phase ON true
        LEFT JOIN LATERAL (
          -- Replay state transitions at first Mapping (#614): Archived Phases take part at
-         -- their own position; a Replacement Draft takes part at the position of the Phase
-         -- it replaces (so an undone live replacement keeps earlier Phases Skipped and the
-         -- restored Phase Pending); transitions to archived or replacement_draft are not open.
-         SELECT CASE WHEN phase.state = 'replacement_draft'
-                     THEN COALESCE(replaced_phase.position, phase.position)
-                     ELSE phase.position END AS position
+         -- their own position; transitions to archived mean the Phase was not open then.
+         SELECT phase.position
          FROM holistic_mentorship_phase_plans plan
          JOIN holistic_mentorship_phases phase ON phase.phase_plan_id = plan.id
-         LEFT JOIN holistic_mentorship_phases replaced_phase ON replaced_phase.id = phase.replaces_phase_id
          JOIN grade phase_grade ON phase_grade.id = phase.grade_id
            AND phase_grade.number = COALESCE(current_roster.grade, historical_grade.grade)
          JOIN LATERAL (
@@ -499,9 +494,7 @@ async function listAssignedMentees(
            ORDER BY transition.occurred_at DESC, transition.id DESC LIMIT 1
          ) phase_state ON phase_state.to_state = 'open'
          WHERE plan.program_id = $1 AND plan.academic_year = $2
-         ORDER BY CASE WHEN phase.state = 'replacement_draft'
-                       THEN COALESCE(replaced_phase.position, phase.position)
-                       ELSE phase.position END DESC
+         ORDER BY phase.position DESC
          LIMIT 1
        ) initial_active ON true
        WHERE COALESCE(current_roster.grade, historical_grade.grade) IS NOT NULL
@@ -670,14 +663,8 @@ export async function getHolisticProgressOptions(
     })),
   );
   // Phases in the sequence first in displayed-number order, then Archived Phases in Plan order (#614).
-  const orderedPhases = [
-    ...numberedPhases
-      .filter((phase) => isHolisticPhaseInSequence(phase.state))
-      .sort((a, b) => a.number - b.number || a.position - b.position || a.id - b.id),
-    ...numberedPhases
-      .filter((phase) => !isHolisticPhaseInSequence(phase.state))
-      .sort((a, b) => a.position - b.position || a.id - b.id),
-  ].map(({ id, number, title, grade, state }) => ({ id, number, title, grade, state }));
+  const orderedPhases = orderHolisticPhaseOptions(numberedPhases)
+    .map(({ id, number, title, grade, state }) => ({ id, number, title, grade, state }));
   return {
     schools,
     mentors: mentors.map((mentor) => ({ userId: Number(mentor.user_id), name: mentor.name || mentor.email })),

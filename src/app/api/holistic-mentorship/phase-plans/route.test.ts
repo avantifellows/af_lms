@@ -533,7 +533,6 @@ describe("/api/holistic-mentorship/phase-plans", () => {
             }] })
             .mockResolvedValueOnce({ rows: [] })
             .mockResolvedValueOnce({ rows: [] })
-            .mockResolvedValueOnce({ rows: [] })
             .mockResolvedValueOnce({ rows: [{ id: "30" }] })
             .mockResolvedValue({ rows: [] }),
         };
@@ -646,6 +645,147 @@ describe("/api/holistic-mentorship/phase-plans", () => {
 
         expect(response.status).toBe(200);
         expect(await response.json()).toEqual({ ok: true, id: 30, revision: 3 });
+      });
+    });
+
+    describe("role access matrix across phase-plans reads and actions", () => {
+      const permissionFor = (role: string, level: number, readOnly: boolean) => ({
+        email: `${role}${readOnly ? "-ro" : ""}@example.com`,
+        level,
+        role,
+        school_codes: null,
+        regions: null,
+        program_ids: [1],
+        read_only: readOnly,
+        user_id: 9,
+      });
+
+      const writeRequests: Array<[string, () => Promise<Response>]> = [
+        ["POST create", () => POST(new NextRequest("http://localhost/api/holistic-mentorship/phase-plans", {
+          method: "POST",
+          body: JSON.stringify({ action: "create", program_id: 1, academic_year: "2026-2027" }),
+        }))],
+        ["POST add", () => POST(new NextRequest("http://localhost/api/holistic-mentorship/phase-plans", {
+          method: "POST",
+          body: JSON.stringify({
+            action: "add", program_id: 1, academic_year: "2026-2027",
+            grade: 11, title: "P", guidance_markdown: "", questions: [{ text: "Q" }],
+          }),
+        }))],
+        ["POST prepare_replacement", () => POST(new NextRequest("http://localhost/api/holistic-mentorship/phase-plans", {
+          method: "POST",
+          body: JSON.stringify({
+            action: "prepare_replacement", program_id: 1, phase_id: 21, expected_revision: 1,
+            title: "Draft", guidance_markdown: "", questions: [{ text: "Q" }],
+          }),
+        }))],
+        ["PATCH update", () => PATCH(new NextRequest("http://localhost/api/holistic-mentorship/phase-plans", {
+          method: "PATCH",
+          body: JSON.stringify({
+            action: "update", program_id: 1, phase_id: 21, expected_revision: 1, confirmed: false,
+            grade: 11, title: "P", guidance_markdown: "", questions: [{ text: "Q" }],
+          }),
+        }))],
+        ["PATCH state", () => PATCH(new NextRequest("http://localhost/api/holistic-mentorship/phase-plans", {
+          method: "PATCH",
+          body: JSON.stringify({
+            action: "state", program_id: 1, phase_id: 21, expected_revision: 1, state: "open", confirmed: true,
+          }),
+        }))],
+        ["PATCH reorder", () => PATCH(new NextRequest("http://localhost/api/holistic-mentorship/phase-plans", {
+          method: "PATCH",
+          body: JSON.stringify({
+            action: "reorder", program_id: 1, academic_year: "2026-2027",
+            phases: [{ id: 21, expected_revision: 1 }, { id: 22, expected_revision: 1 }],
+          }),
+        }))],
+        ["PATCH replace", () => PATCH(new NextRequest("http://localhost/api/holistic-mentorship/phase-plans", {
+          method: "PATCH",
+          body: JSON.stringify({
+            action: "replace", program_id: 1, phase_id: 30, expected_revision: 1,
+            expected_archiving_phase_id: 21, confirmed: true,
+          }),
+        }))],
+        ["PATCH undo_replacement", () => PATCH(new NextRequest("http://localhost/api/holistic-mentorship/phase-plans", {
+          method: "PATCH",
+          body: JSON.stringify({
+            action: "undo_replacement", program_id: 1, phase_id: 30, expected_revision: 2, confirmed: true,
+          }),
+        }))],
+        ["DELETE phase", () => DELETE(new NextRequest("http://localhost/api/holistic-mentorship/phase-plans", {
+          method: "DELETE",
+          body: JSON.stringify({ program_id: 1, phase_id: 21, expected_revision: 1 }),
+        }))],
+      ];
+
+      it.each([
+        ["program_manager", 2],
+        ["program_admin", 2],
+        ["teacher", 1],
+      ] as const)("denies %s with 403 on Phase Setup GET, impact GETs, and every write action", async (role, level) => {
+        const perm = permissionFor(role, level, false);
+        const readRequests: Array<[string, () => Promise<Response>]> = [
+          ["GET setup", () => GET(new NextRequest(
+            "http://localhost/api/holistic-mentorship/phase-plans?program_id=1&academic_year=2026-2027",
+          ))],
+          ["GET open_impact", () => GET(new NextRequest(
+            "http://localhost/api/holistic-mentorship/phase-plans?program_id=1&open_impact_phase_id=16",
+          ))],
+          ["GET replace_impact", () => GET(new NextRequest(
+            "http://localhost/api/holistic-mentorship/phase-plans?program_id=1&replace_impact_phase_id=30",
+          ))],
+        ];
+
+        for (const [, send] of [...readRequests, ...writeRequests]) {
+          mockGetServerSession.mockResolvedValue({ user: { email: perm.email } });
+          mockQuery.mockReset();
+          mockQuery.mockResolvedValueOnce([perm]).mockResolvedValue([]);
+          const response = await send();
+          expect(response.status).toBe(403);
+        }
+        expect(mockWithTransaction).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ["admin", 3],
+        ["holistic_mentorship_admin", 3],
+      ] as const)("allows read_only %s to read Phase Setup and replace-impact counts, while denying every write action with 403", async (role, level) => {
+        const perm = permissionFor(role, level, true);
+
+        mockGetServerSession.mockResolvedValue({ user: { email: perm.email } });
+        mockQuery.mockReset();
+        mockQuery.mockResolvedValueOnce([perm]).mockResolvedValueOnce([]);
+        const setupRes = await GET(new NextRequest(
+          "http://localhost/api/holistic-mentorship/phase-plans?program_id=1&academic_year=2026-2027",
+        ));
+        expect(setupRes.status).toBe(200);
+
+        mockQuery.mockReset();
+        mockQuery
+          .mockResolvedValueOnce([perm])
+          .mockResolvedValueOnce([{ id: "21", number: "5", title: "Career Clarity", program_name: "JNV CoE" }])
+          .mockResolvedValueOnce([{ submitted_notes: "11", unsubmitted_drafts: "1", follow_up_notes: "8" }]);
+        const impactRes = await GET(new NextRequest(
+          "http://localhost/api/holistic-mentorship/phase-plans?program_id=1&replace_impact_phase_id=30",
+        ));
+        expect(impactRes.status).toBe(200);
+        expect(await impactRes.json()).toEqual({
+          impact: {
+            programName: "JNV CoE",
+            archiving: {
+              id: 21, number: 5, title: "Career Clarity",
+              submittedNotes: 11, unsubmittedDrafts: 1, followUpNotes: 8,
+            },
+          },
+        });
+
+        for (const [, send] of writeRequests) {
+          mockQuery.mockReset();
+          mockQuery.mockResolvedValueOnce([perm]);
+          const response = await send();
+          expect(response.status).toBe(403);
+        }
+        expect(mockWithTransaction).not.toHaveBeenCalled();
       });
     });
   });

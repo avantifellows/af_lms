@@ -267,7 +267,6 @@ export function deriveHolisticPhaseProgress(
   notes: HolisticPhaseNotesState[]
 ): Map<number, HolisticPhaseProgress> {
   const mappingTime = firstMappingAt ? Date.parse(firstMappingAt) : null;
-  const positionById = new Map(phases.map((phase) => [phase.id, phase.position]));
   const activePosition = mappingTime === null
     ? null
     : phases.reduce<number | null>((latest, phase) => {
@@ -275,15 +274,10 @@ export function deriveHolisticPhaseProgress(
           .filter(({ occurredAt }) => Date.parse(occurredAt) <= mappingTime)
           .sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt))
           .at(-1)?.toState ?? "locked";
-        // Only "open" counts as open; transitions to locked, archived or
-        // replacement_draft mean the Phase was not open at that moment (#614).
+        // Only "open" counts as open; transitions to locked or archived mean
+        // the Phase was not open at that moment (#614).
         if (stateAtMapping !== "open") return latest;
-        // A Replacement Draft takes part at the position of the Phase it replaces,
-        // so an undone replacement keeps earlier Phases Skipped and the restored Phase Pending (#614).
-        const effectivePosition = phase.state === "replacement_draft" && phase.replacesPhaseId != null
-          ? (positionById.get(phase.replacesPhaseId) ?? phase.position)
-          : phase.position;
-        return latest === null || effectivePosition > latest ? effectivePosition : latest;
+        return latest === null || phase.position > latest ? phase.position : latest;
       }, null);
   const notesByPhase = new Map(notes.map((item) => [item.phaseId, item.state]));
 
@@ -314,7 +308,6 @@ type PhaseRow = {
   position: number;
   revision: number;
   state: HolisticPhaseState;
-  replaces_phase_id?: number | string | null;
   guidance_markdown: string;
 };
 
@@ -427,9 +420,7 @@ type PhaseNotes = {
   challengeCategories: HolisticChallengeCategoryCode[];
 };
 
-type NumberedPhase = Omit<PhaseRow, "id" | "grade" | "replaces_phase_id"> & ApplicablePhase & {
-  replacesPhaseId: number | null;
-};
+type NumberedPhase = Omit<PhaseRow, "id" | "grade"> & ApplicablePhase;
 
 type PhaseRelations = {
   questionRows: QuestionRow[];
@@ -573,7 +564,7 @@ async function loadPhaseRows(
     `SELECT phase.id, plan.academic_year, grade.number AS grade,
             CASE WHEN ${inSequence} OR ($3::boolean AND phase.state = 'archived')
               THEN phase.title ELSE '' END AS title,
-            phase.position, phase.state, phase.replaces_phase_id,
+            phase.position, phase.state,
             CASE WHEN phase.state = 'open' OR ($3::boolean AND phase.state = 'archived')
               THEN phase.guidance_markdown ELSE '' END AS guidance_markdown,
             CASE WHEN ${inSequence} OR ($3::boolean AND phase.state = 'archived')
@@ -730,11 +721,10 @@ function groupNotes(rows: NotesRow[]): Map<number, PhaseNotes> {
 // Rows may span Academic Years (a continuing Grade 12 Mentee's prior-year Grade 11
 // Phases); each year's Plan is numbered on its own.
 function numberPhases(rows: PhaseRow[]): NumberedPhase[] {
-  const typed = rows.map(({ replaces_phase_id, ...row }) => ({
+  const typed = rows.map((row) => ({
     ...row,
     id: Number(row.id),
     grade: Number(row.grade) as 11 | 12,
-    replacesPhaseId: replaces_phase_id == null ? null : Number(replaces_phase_id),
   }));
   const years = [...new Set(typed.map((row) => row.academic_year))];
   const numbered = years.flatMap((year) =>
@@ -759,8 +749,6 @@ function progressByPhase(params: {
         phases.map((phase) => ({
           id: phase.id,
           position: phase.position,
-          state: phase.state,
-          replacesPhaseId: phase.replacesPhaseId,
           transitions: params.transitionsByPhase.get(phase.id) ?? [],
         })),
         params.firstMappingByYear.get(year) ?? null,
@@ -945,45 +933,12 @@ function canEditSelectedNotes(
   return erasedDraft;
 }
 
-function archivedSelectedPhase(params: OpenSelectedPhaseParams) {
+function openSelectedPhase(
+  params: OpenSelectedPhaseParams,
+): Extract<HolisticStudentPhaseDetail["selectedPhase"], { guidanceMarkdown: string }> {
+  const archived = params.selected.state === "archived";
   const rawNotes = params.notesByPhase.get(params.selected.id);
-  const submitted = rawNotes?.state === "submitted" ? rawNotes : undefined;
-  return {
-    phaseId: params.selected.id,
-    number: params.selected.number,
-    title: params.selected.title,
-    grade: params.selected.grade,
-    academicYear: params.selected.academic_year,
-    locked: false as const,
-    archived: true as const,
-    active: false as const,
-    closed: false as const,
-    progress: params.progress.get(params.selected.id) ?? "pending",
-    draftSaved: false as const,
-    revision: params.selected.revision,
-    mappingId: params.mappingId,
-    notesRevision: submitted?.revision ?? 0,
-    canEditNotes: false as const,
-    guidanceMarkdown: params.selected.guidance_markdown,
-    context: selectedPhaseContext(params),
-    questions: params.questionsByPhase.get(params.selected.id) ?? [],
-    notes: submitted
-      ? {
-          state: "submitted" as const,
-          revision: submitted.revision,
-          authorName: submitted.authorName,
-          firstSubmittedAt: submitted.firstSubmittedAt,
-          lastEditedAt: submitted.lastEditedAt,
-          answers: submitted.answers,
-          challengeCategories: submitted.challengeCategories,
-        }
-      : null,
-    followUpNotes: params.followUpNotes,
-  };
-}
-
-function openSelectedPhase(params: OpenSelectedPhaseParams) {
-  const notes = params.notesByPhase.get(params.selected.id);
+  const notes = archived && rawNotes?.state !== "submitted" ? undefined : rawNotes;
   const teacher = params.role === "teacher";
   const canReadDraft = teacher ? notes?.authorUserId === params.actorUserId : false;
   const erasedDraft = erasedDraftForActor(notes, params.actorUserId, teacher);
@@ -994,7 +949,7 @@ function openSelectedPhase(params: OpenSelectedPhaseParams) {
     grade: params.selected.grade,
     academicYear: params.selected.academic_year,
     locked: false as const,
-    archived: false as const,
+    archived,
     active: isActivePhase(params.selected, params.active),
     closed: isClosedPhase(params.selected, params.active),
     progress: params.progress.get(params.selected.id) ?? "pending",
@@ -1008,7 +963,7 @@ function openSelectedPhase(params: OpenSelectedPhaseParams) {
     questions: params.questionsByPhase.get(params.selected.id) ?? [],
     notes: visibleNotes(notes, canReadDraft, erasedDraft),
     followUpNotes: params.followUpNotes,
-  };
+  } as Extract<HolisticStudentPhaseDetail["selectedPhase"], { guidanceMarkdown: string }>;
 }
 
 /**
@@ -1154,15 +1109,6 @@ export async function getHolisticStudentPhase(params: {
     canEdit: params.canEdit,
     mappingId: student.mapping_id === null ? null : Number(student.mapping_id),
   };
-
-  if (selected.state === "archived") {
-    return {
-      student: studentSummary(student, currentGrade),
-      phases,
-      selectedPhase: archivedSelectedPhase(detailParams),
-      readOnly: true,
-    };
-  }
 
   return {
     student: studentSummary(student, currentGrade),

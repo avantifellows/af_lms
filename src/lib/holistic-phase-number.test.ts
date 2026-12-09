@@ -1,12 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  HOLISTIC_PHASES_PER_GRADE,
   holisticGradeFullError,
   holisticPhaseInSequenceSql,
   holisticPhaseNumber,
-  holisticPhaseNumberSql,
   isHolisticPhaseInSequence,
+  orderHolisticPhaseOptions,
   withHolisticPhaseNumbers,
   type HolisticPhaseState,
 } from "./holistic-phase-number";
@@ -94,15 +93,26 @@ describe("Holistic Phase numbers (issues #516, #614)", () => {
     expect(withHolisticPhaseNumbers([])).toEqual([]);
   });
 
-  it("builds the same rule as SQL from the calling query's aliases", () => {
-    const sql = holisticPhaseNumberSql("phase", "phase_grade.number").replace(/\s+/g, " ");
+  it("orders Phase options with in-sequence Phases by number first, then Archived Phases in Plan order", () => {
+    const numbered = withHolisticPhaseNumbers([
+      { id: 20, grade: 12 as const, position: 2, state: "open" as const },
+      { id: 21, grade: 12 as const, position: 3, state: "archived" as const },
+      { id: 10, grade: 11 as const, position: 1, state: "open" as const },
+      { id: 22, grade: 12 as const, position: 4, state: "archived" as const },
+      { id: 23, grade: 12 as const, position: 5, state: "open" as const },
+      { id: 11, grade: 11 as const, position: 7, state: "open" as const },
+      { id: 24, grade: 12 as const, position: 8, state: "locked" as const },
+    ]);
 
-    expect(sql).toContain("same_grade_phase.phase_plan_id = phase.phase_plan_id");
-    expect(sql).toContain("same_grade_phase.grade_id = phase.grade_id");
-    expect(sql).toContain("same_grade_phase.state IN ('locked', 'open')");
-    expect(sql).toContain("same_grade_phase.position < phase.position");
-    expect(sql).toContain("CASE WHEN phase.state = 'replacement_draft' THEN 0 ELSE 1 END");
-    expect(sql).toContain(`CASE WHEN phase_grade.number = 12 THEN ${HOLISTIC_PHASES_PER_GRADE} ELSE 0 END`);
+    expect(orderHolisticPhaseOptions(numbered).map(({ id, number, state }) => [id, number, state])).toEqual([
+      [10, 1, "open"],
+      [11, 2, "open"],
+      [20, 4, "open"],
+      [23, 5, "open"],
+      [24, 6, "locked"],
+      [21, 5, "archived"],
+      [22, 5, "archived"],
+    ]);
   });
 
   it("names the full Grade in the refusal", () => {

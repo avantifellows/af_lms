@@ -20,11 +20,6 @@ export type HolisticMentorWriteScope = {
   phase_revision: number;
   phase_state: HolisticPhaseState;
   /**
-   * True when this Phase has ever transitioned to Open: distinguishes an undone
-   * Replacement Draft (422 replaced) from a never-live draft (404, #614).
-   */
-  phase_ever_opened: boolean;
-  /**
    * True only for the Active Phase of the Mentee's current Grade in the
    * current Academic Year's Plan. Every other opened Phase is Closed (#536),
    * including every Phase of a past year's Plan, whichever year the request names.
@@ -39,9 +34,8 @@ export type HolisticMentorWriteScope = {
 
 type ScopeRow = Omit<
   HolisticMentorWriteScope,
-  "phase_active" | "phase_ever_opened" | "current_phase_id"
+  "phase_active" | "current_phase_id"
 > & {
-  phase_ever_opened?: boolean;
   phase_plan_id: number | string;
   phase_grade_id: number | string;
   current_year_plan: boolean;
@@ -79,10 +73,6 @@ export async function loadHolisticMentorWriteScope(
   const scope = await client.query<ScopeRow>(
       `SELECT mapping.id AS mapping_id, mapping.mentor_user_id,
               phase.revision AS phase_revision, phase.state AS phase_state,
-              EXISTS (
-                SELECT 1 FROM holistic_mentorship_phase_state_transitions transition
-                WHERE transition.phase_id = phase.id AND transition.to_state = 'open'
-              ) AS phase_ever_opened,
               phase.phase_plan_id, phase.grade_id AS phase_grade_id,
               (plan.academic_year = $7) AS current_year_plan
        FROM holistic_mentorship_mentor_mentee_mappings mapping
@@ -132,21 +122,19 @@ export async function loadHolisticMentorWriteScope(
   );
   const row = scope.rows[0];
   if (!row) return null;
-  const { phase_plan_id, phase_grade_id, current_year_plan, phase_ever_opened: rawEverOpened, ...rest } = row;
-  const phase_ever_opened = Boolean(rawEverOpened);
+  const { phase_plan_id, phase_grade_id, current_year_plan, ...rest } = row;
   // A Phase outside the current Academic Year's Plan is never Active, and Locked or
-  // never-live drafts do not report a replacement target, so skip the read for those.
+  // Replacement Draft Phases do not report a replacement target, so skip the read for those.
   const needsActivePhase = current_year_plan && (
     row.phase_state === "open" ||
-    row.phase_state === "archived" ||
-    (row.phase_state === "replacement_draft" && phase_ever_opened)
+    row.phase_state === "archived"
   );
   const current_phase_id = needsActivePhase
     ? await activePhaseId(client, Number(phase_plan_id), Number(phase_grade_id))
     : null;
   const phase_active = current_year_plan && row.phase_state === "open" &&
     current_phase_id === input.phaseId;
-  return { ...rest, phase_ever_opened, phase_active, current_phase_id };
+  return { ...rest, phase_active, current_phase_id };
 }
 
 // Active = the latest ordered Open Phase of the Plan and Grade. Read in its own
@@ -183,16 +171,7 @@ export function checkHolisticMentorWriteScope(
     };
   }
   if (scope.phase_state === "replacement_draft") {
-    // A Replacement Draft that has never been live is invisible to Mentors; one
-    // that went live and was undone tells the Mentor it was replaced (#614).
-    return scope.phase_ever_opened
-      ? {
-          ok: false,
-          status: 422,
-          error: HOLISTIC_PHASE_REPLACED_ERROR,
-          currentPhaseId: scope.current_phase_id,
-        }
-      : { ok: false, status: 404, error: "Not found" };
+    return { ok: false, status: 404, error: "Not found" };
   }
   if (scope.phase_state !== "open") return { ok: false, status: 422, error: "Phase is not Open" };
   return scope.phase_active ? null : { ok: false, status: 422, error: HOLISTIC_PHASE_CLOSED_ERROR };

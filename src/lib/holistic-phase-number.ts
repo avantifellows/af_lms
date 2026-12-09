@@ -71,3 +71,20 @@ export function holisticPhaseNumberSql(phase: string, gradeNumber: string): stri
 export function holisticGradeFullError(grade: HolisticGrade): string {
   return `Grade ${grade} already has ${HOLISTIC_PHASES_PER_GRADE} Phases`;
 }
+
+/**
+ * Orders numbered Phase options for dropdowns/lists: Phases in the sequence first
+ * by displayed number, then Archived Phases in Plan order (#614).
+ */
+export function orderHolisticPhaseOptions<
+  T extends { id: number; number: number; position: number; state: HolisticPhaseState },
+>(phases: T[]): T[] {
+  return [
+    ...phases
+      .filter((phase) => isHolisticPhaseInSequence(phase.state))
+      .sort((a, b) => a.number - b.number || a.position - b.position || a.id - b.id),
+    ...phases
+      .filter((phase) => !isHolisticPhaseInSequence(phase.state))
+      .sort((a, b) => a.position - b.position || a.id - b.id),
+  ];
+}

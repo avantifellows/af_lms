@@ -457,75 +457,16 @@ describe("ChallengeCategoryHeatmap", () => {
     ));
   });
 
-  it("adopts updated Phase options from later responses and falls back to default when the selected Phase disappears (#614)", async () => {
-    let phaseReplaced = false;
-    let replacementUndone = false;
-    const fetchMock = stubHeatmap((params) => {
-      const phases = replacementUndone
-        ? [
-            { id: 71, number: 1, title: "Settling in", state: "open" },
-            { id: 72, number: 2, title: "Mid-term check", state: "open" },
-          ]
-        : phaseReplaced
-          ? [
-              { id: 71, number: 1, title: "Settling in", state: "open" },
-              { id: 73, number: 2, title: "Mental Wellbeing", state: "open" },
-              { id: 72, number: 2, title: "Mid-term check", state: "archived" },
-            ]
-          : [
-              { id: 71, number: 1, title: "Settling in", state: "open" },
-              { id: 72, number: 2, title: "Mid-term check", state: "open" },
-            ];
-      const defaultPhaseId = phaseReplaced && !replacementUndone ? 73 : 72;
-      return heatmap({
-        phases,
-        defaultPhaseId,
-        phaseId: params.get("phase_id") ? Number(params.get("phase_id")) : null,
-      });
-    });
-    const user = userEvent.setup();
-
-    render(<ChallengeCategoryHeatmap programId={1} academicYear="2026-2027" />);
-    await screen.findByText("All Schools");
-    expect(screen.getByLabelText("Phase")).toHaveDisplayValue("Phase 2 - Mid-term check");
-
-    // Admin replaces Phase 2 while the page stays open; picking All Phases refreshes the dropdown.
-    phaseReplaced = true;
-    await user.selectOptions(screen.getByLabelText("Phase"), "All Phases");
-    await waitFor(() => expect(phaseOptions()).toEqual([
-      "All Phases",
-      "Phase 1 - Settling in",
-      "Phase 2 - Mental Wellbeing",
-      "Phase 2 (archived) - Mid-term check",
-    ]));
-
-    // Admin then undoes the replacement before the viewer picks the now-removed replacement id 73.
-    replacementUndone = true;
-    await user.selectOptions(screen.getByLabelText("Phase"), "Phase 2 - Mental Wellbeing");
-
-    await waitFor(() => expect(screen.getByLabelText("Phase")).toHaveDisplayValue("Phase 2 - Mid-term check"));
-    expect(phaseOptions()).toEqual([
-      "All Phases",
-      "Phase 1 - Settling in",
-      "Phase 2 - Mid-term check",
-    ]);
-    expect(requested(fetchMock).at(-1)).toBe(
-      "/api/holistic-mentorship/challenge-categories?program_id=1&academic_year=2026-2027&grade=11&phase_id=72",
-    );
-  });
-
-  it("falls back to All Phases on 422 or 404 for a stale Phase, adopts the fresh list, and stops cleanly if All Phases also fails (#614)", async () => {
+  it("adopts updated Phase options from later responses and falls back to All Phases on 422 for a stale Phase (#614)", async () => {
     const user = userEvent.setup();
     let phaseReplaced = false;
     let replacementUndone = false;
 
-    // (a) 422 on an undone replacement id falls back to All Phases (even when All Phases was loaded before),
-    // adopts the fresh Phase list without showing an error, and loads All Phases data.
     const fetchMock = vi.fn((url: string) => {
       const params = new URL(url, "http://localhost").searchParams;
       const requestedPhase = params.get("phase_id");
       if (replacementUndone && requestedPhase === "73") {
-        return Promise.resolve(new Response(JSON.stringify({ error: "Phase is not available" }), {
+        return Promise.resolve(new Response(JSON.stringify({ error: "Invalid Challenge Category Heatmap filters" }), {
           status: 422,
           headers: { "Content-Type": "application/json" },
         }));
@@ -553,13 +494,21 @@ describe("ChallengeCategoryHeatmap", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const view = render(<ChallengeCategoryHeatmap programId={1} academicYear="2026-2027" />);
+    render(<ChallengeCategoryHeatmap programId={1} academicYear="2026-2027" />);
     await screen.findByText("All Schools");
+    expect(screen.getByLabelText("Phase")).toHaveDisplayValue("Phase 2 - Mid-term check");
 
+    // Admin replaces Phase 2 while the page stays open; picking All Phases refreshes the dropdown.
     phaseReplaced = true;
     await user.selectOptions(screen.getByLabelText("Phase"), "All Phases");
-    await waitFor(() => expect(phaseOptions()).toContain("Phase 2 - Mental Wellbeing"));
+    await waitFor(() => expect(phaseOptions()).toEqual([
+      "All Phases",
+      "Phase 1 - Settling in",
+      "Phase 2 - Mental Wellbeing",
+      "Phase 2 (archived) - Mid-term check",
+    ]));
 
+    // Admin undoes the replacement; picking the removed Phase gets 422 and falls back to All Phases.
     replacementUndone = true;
     await user.selectOptions(screen.getByLabelText("Phase"), "Phase 2 - Mental Wellbeing");
 
@@ -574,17 +523,17 @@ describe("ChallengeCategoryHeatmap", () => {
     expect(requested(fetchMock).at(-1)).toBe(
       "/api/holistic-mentorship/challenge-categories?program_id=1&academic_year=2026-2027&grade=11",
     );
+  });
 
-    // (b) 404 on a stale Phase falls back to All Phases; if All Phases also fails (even with 422),
-    // it shows the error once with no request loop, and Retry retries All Phases rather than the stale id.
-    view.unmount();
+  it("shows the error without looping if the 422 fallback to All Phases also fails (#614)", async () => {
+    const user = userEvent.setup();
     let failAllPhases = false;
     const errorFetch = vi.fn((url: string) => {
       const params = new URL(url, "http://localhost").searchParams;
       const requestedPhase = params.get("phase_id");
       if (requestedPhase === "73") {
-        return Promise.resolve(new Response(JSON.stringify({ error: "Phase not found" }), {
-          status: 404,
+        return Promise.resolve(new Response(JSON.stringify({ error: "Invalid Challenge Category Heatmap filters" }), {
+          status: 422,
           headers: { "Content-Type": "application/json" },
         }));
       }

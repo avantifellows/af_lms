@@ -7,9 +7,6 @@ import {
   HOLISTIC_REPLACE_CONFIRMATION_STALE_ERROR,
   HOLISTIC_REPLACEMENT_ALREADY_EXISTS_ERROR,
   HOLISTIC_REPLACEMENT_LOCK_ERROR,
-  HOLISTIC_UNDONE_DRAFT_GRADE_ERROR,
-  HOLISTIC_UNDONE_DRAFT_LOCK_ERROR,
-  HOLISTIC_UNDONE_DRAFT_UNDO_ERROR,
   HOLISTIC_WAITING_DRAFT_GRADE_ERROR,
   HOLISTIC_WAITING_DRAFT_LOCK_ERROR,
   HOLISTIC_WAITING_DRAFT_UNDO_ERROR,
@@ -139,7 +136,6 @@ type MutablePhaseRow = {
   ever_opened: boolean;
   used: boolean;
   has_waiting_draft: boolean;
-  has_undone_waiting_draft: boolean;
 };
 
 type ReorderPhaseRow = Pick<
@@ -267,9 +263,7 @@ async function gradeChangeRenumbersOpenedPhase(
 // revision moves too, as it does after a delete or a reorder, so an Admin acting
 // on a page that still shows the old number gets "Phase changed". Each of them
 // also gets a "reordered" audit row in Plan order, after the changed Phase's own
-// row, as the later Phases do after a delete. The in-sequence filter stays as a
-// defensive guard: gradeChangeRenumbersOpenedPhase blocks any later opened Phase
-// today, so non-sequence rows should never be reached, nor ever bumped (#614).
+// row, as the later Phases do after a delete.
 async function bumpPhasesRenumberedByGradeChange(
   client: PoolClient,
   phase: MutablePhaseRow,
@@ -282,7 +276,6 @@ async function bumpPhasesRenumberedByGradeChange(
      FROM grade
      WHERE grade.id = later.grade_id AND later.phase_plan_id = $1 AND later.position > $2
        AND grade.number = ANY($3::int[])
-       AND ${holisticPhaseInSequenceSql("later")}
      RETURNING later.id, later.position`,
     [Number(phase.phase_plan_id), phase.position, [Number(phase.grade), grade]]
   );
@@ -367,14 +360,7 @@ async function getMutablePhase(
             EXISTS (SELECT 1 FROM holistic_mentorship_post_session_notes n
                     WHERE n.phase_id = p.id) AS used,
             EXISTS (SELECT 1 FROM holistic_mentorship_phases draft
-                    WHERE draft.replaces_phase_id = p.id AND draft.state = 'replacement_draft') AS has_waiting_draft,
-            EXISTS (SELECT 1 FROM holistic_mentorship_phases draft
-                    WHERE draft.replaces_phase_id = p.id AND draft.state = 'replacement_draft'
-                      AND (draft.frozen_at IS NOT NULL
-                           OR EXISTS (SELECT 1 FROM holistic_mentorship_phase_state_transitions t
-                                      WHERE t.phase_id = draft.id AND t.to_state = 'open')
-                           OR EXISTS (SELECT 1 FROM holistic_mentorship_post_session_notes n
-                                      WHERE n.phase_id = draft.id))) AS has_undone_waiting_draft
+                    WHERE draft.replaces_phase_id = p.id AND draft.state = 'replacement_draft') AS has_waiting_draft
      FROM holistic_mentorship_phases p
      JOIN holistic_mentorship_phase_plans plan ON plan.id = p.phase_plan_id
      WHERE p.id = $1 AND plan.program_id = $2
@@ -438,17 +424,11 @@ function validateDefinitionGradeChange(
   grade: 11 | 12,
 ): PhasePlanResult | null {
   if (Number(phase.grade) === grade) return null;
-  if (phase.has_waiting_draft) {
-    return {
-      ok: false,
-      status: 422,
-      error: phase.has_undone_waiting_draft
-        ? HOLISTIC_UNDONE_DRAFT_GRADE_ERROR
-        : HOLISTIC_WAITING_DRAFT_GRADE_ERROR,
-    };
-  }
   if (phase.replaces_phase_id != null) {
     return { ok: false, status: 422, error: "A replacement Phase cannot change Grade" };
+  }
+  if (phase.has_waiting_draft) {
+    return { ok: false, status: 422, error: HOLISTIC_WAITING_DRAFT_GRADE_ERROR };
   }
   // An Open Phase decides which Phase of its Grade is Active. Moving it to the
   // other Grade would close or reopen Phases without the open-order check or
@@ -832,13 +812,7 @@ function validateLockTransition(phase: MutablePhaseRow): PhasePlanResult | null 
     return { ok: false, status: 422, error: "A used Phase cannot return to Locked" };
   }
   if (phase.has_waiting_draft) {
-    return {
-      ok: false,
-      status: 422,
-      error: phase.has_undone_waiting_draft
-        ? HOLISTIC_UNDONE_DRAFT_LOCK_ERROR
-        : HOLISTIC_WAITING_DRAFT_LOCK_ERROR,
-    };
+    return { ok: false, status: 422, error: HOLISTIC_WAITING_DRAFT_LOCK_ERROR };
   }
   return null;
 }
@@ -1160,9 +1134,6 @@ async function deleteReplacementDraftTransaction(
   phase: MutablePhaseRow,
   input: DeletePhaseInput,
 ): Promise<PhasePlanResult> {
-  if (phase.ever_opened || phase.used || phase.frozen_at) {
-    return { ok: false, status: 422, error: "A Replacement Draft that has been live cannot be deleted" };
-  }
   const laterIds = await lockLaterPhaseIds(client, Number(phase.phase_plan_id), phase.position);
   await deletePhaseRowAndQuestions(client, Number(phase.phase_plan_id), input);
   await shiftLaterPositionsSilently(client, laterIds, -1);
@@ -1414,11 +1385,7 @@ async function prepareReplacementTransaction(
   ) {
     return { ok: false, status: 422, error: "Only a Grade's Active Phase can be replaced" };
   }
-  const existing = await client.query(
-    `SELECT 1 FROM holistic_mentorship_phases WHERE replaces_phase_id = $1 LIMIT 1`,
-    [input.phaseId]
-  );
-  if (existing.rows.length > 0) {
+  if (target.has_waiting_draft) {
     return { ok: false, status: 409, error: HOLISTIC_REPLACEMENT_ALREADY_EXISTS_ERROR };
   }
   const laterIds = await lockLaterPhaseIds(client, planId, target.position);
@@ -1579,13 +1546,7 @@ function validateUndoPhasePreconditions(phase: MutablePhaseRow): PhasePlanResult
     return { ok: false, status: 422, error: "Replacement cannot be undone after Mentor notes exist" };
   }
   if (phase.has_waiting_draft) {
-    return {
-      ok: false,
-      status: 422,
-      error: phase.has_undone_waiting_draft
-        ? HOLISTIC_UNDONE_DRAFT_UNDO_ERROR
-        : HOLISTIC_WAITING_DRAFT_UNDO_ERROR,
-    };
+    return { ok: false, status: 422, error: HOLISTIC_WAITING_DRAFT_UNDO_ERROR };
   }
   return null;
 }
@@ -1605,15 +1566,12 @@ async function validateUndoReplacement(
   const preconditionError = validateUndoPhasePreconditions(phase);
   if (preconditionError) return { replacedId: null, error: preconditionError };
   const replacedId = Number(phase.replaces_phase_id);
-  const replaced = await client.query<{ id: number | string; state: HolisticPhaseState }>(
-    `SELECT id, state FROM holistic_mentorship_phases
+  await client.query(
+    `SELECT id FROM holistic_mentorship_phases
      WHERE id = $1 AND phase_plan_id = $2
      FOR UPDATE`,
     [replacedId, planId]
   );
-  if (replaced.rows[0]?.state !== "archived") {
-    return { replacedId: null, error: { ok: false, status: 422, error: "The replaced Phase is no longer Archived" } };
-  }
   return { replacedId, error: null };
 }
 
@@ -1646,8 +1604,25 @@ async function undoReplacementTransaction(
     [validated.replacedId]
   );
   if (!restored.rows[0]) throw new PhaseStateConflictError();
-  await recordPhaseStateTransition(client, input.phaseId, "open", "replacement_draft", input);
-  await recordPhaseStateTransition(client, validated.replacedId, "archived", "open", input);
+  // Erase the undone replacement from transition history so the draft is
+  // indistinguishable from a never-live draft and the restored Phase reads as
+  // continuously Open (#614).
+  await client.query(
+    `DELETE FROM holistic_mentorship_phase_state_transitions
+     WHERE phase_id = $1`,
+    [input.phaseId]
+  );
+  await client.query(
+    `DELETE FROM holistic_mentorship_phase_state_transitions
+     WHERE id = (
+       SELECT id
+       FROM holistic_mentorship_phase_state_transitions
+       WHERE phase_id = $1 AND from_state = 'open' AND to_state = 'archived'
+       ORDER BY occurred_at DESC, id DESC
+       LIMIT 1
+     )`,
+    [validated.replacedId]
+  );
   return { ok: true, id: input.phaseId, revision: reverted.rows[0].revision };
 }
 

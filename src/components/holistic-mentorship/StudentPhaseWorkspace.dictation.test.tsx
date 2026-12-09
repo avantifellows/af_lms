@@ -734,28 +734,6 @@ describe("StudentPhaseWorkspace Dictation", () => {
       expect(network.notesCalls).toHaveLength(0);
     });
 
-    it("links to backHref when Dictation's replaced refusal has currentPhaseId null", async () => {
-      const network = stubNetwork();
-      vi.useFakeTimers();
-      renderWorkspace(
-        mentorDetail(draft({ 91: "Met parents" })),
-        ON,
-        "/school/SCH001?tab=holistic_mentorship"
-      );
-
-      await dictate("What helped?");
-      await network.respond({ error: HOLISTIC_PHASE_REPLACED_ERROR, currentPhaseId: null }, 422);
-
-      const alert = screen.getByRole("alert");
-      expect(alert).toHaveTextContent(REPLACED_ALERT);
-      expect(within(alert).getByRole("link", { name: "open the current Phase" })).toHaveAttribute(
-        "href",
-        "/school/SCH001?tab=holistic_mentorship"
-      );
-      expect(mockRefresh).not.toHaveBeenCalled();
-      expect(screen.queryByText(DICTATION_NOT_SENT)).not.toBeInTheDocument();
-    });
-
     it("stops a recording in progress and drops late words when autosave gets a replaced refusal", async () => {
       const network = stubNetwork(() => json({ error: HOLISTIC_PHASE_REPLACED_ERROR, currentPhaseId: 88 }, 422));
       vi.useFakeTimers();
@@ -794,10 +772,10 @@ describe("StudentPhaseWorkspace Dictation", () => {
       window.dispatchEvent(leaving);
       expect(leaving.defaultPrevented).toBe(false);
 
-      const link = within(alert).getByRole("link", { name: "open the current Phase" });
-      const linkClick = new MouseEvent("click", { bubbles: true, cancelable: true });
-      link.dispatchEvent(linkClick);
-      expect(linkClick.defaultPrevented).toBe(false);
+      const back = screen.getByRole("link", { name: "Back to Holistic Mentorship" });
+      const backClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+      back.dispatchEvent(backClick);
+      expect(backClick.defaultPrevented).toBe(false);
       expect(confirm).not.toHaveBeenCalled();
     });
 
@@ -823,18 +801,23 @@ describe("StudentPhaseWorkspace Dictation", () => {
       window.dispatchEvent(leaving);
       expect(leaving.defaultPrevented).toBe(true);
 
-      const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false);
-      const link = within(alert).getByRole("link", { name: "open the current Phase" });
-      fireEvent.click(link);
+      const confirm = vi.spyOn(window, "confirm");
+      const noticeLink = within(alert).getByRole("link", { name: "open the current Phase" });
+      const noticeClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+      noticeLink.dispatchEvent(noticeClick);
+      expect(noticeClick.defaultPrevented).toBe(false);
+      expect(confirm).not.toHaveBeenCalled();
+
+      confirm.mockReturnValueOnce(false);
+      const back = screen.getByRole("link", { name: "Back to Holistic Mentorship" });
+      fireEvent.click(back);
       expect(confirm).toHaveBeenCalledExactlyOnceWith(LEAVE_CONFIRM);
       expect(mockPush).not.toHaveBeenCalled();
 
       confirm.mockClear().mockReturnValueOnce(true);
-      fireEvent.click(link);
+      fireEvent.click(back);
       expect(confirm).toHaveBeenCalledExactlyOnceWith(LEAVE_CONFIRM);
-      await waitFor(() => expect(mockPush).toHaveBeenCalledWith(
-        "/holistic-mentorship/students/41/phases/88?school_code=SCH001&academic_year=2026-2027&program_id=1"
-      ));
+      await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/school/SCH001?tab=holistic_mentorship"));
     });
   });
 

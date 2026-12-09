@@ -112,28 +112,45 @@ async function readProgressResponse(response: Response): Promise<Payload> {
   return body;
 }
 
-function useProgressData(params: URLSearchParams, ready: boolean) {
+function stalePhaseId(params: URLSearchParams, loaded: Payload): string | null {
+  const phaseId = params.get("phase_id");
+  if (!phaseId) return null;
+  return loaded.options.phases.some((item) => String(item.id) === phaseId) ? null : phaseId;
+}
+
+function useProgressData(
+  params: URLSearchParams,
+  ready: boolean,
+  onStalePhase: (phase: string) => void,
+) {
   const [refresh, setRefresh] = useState(0);
   const [data, setData] = useState(EMPTY);
-  const [loadedQuery, setLoadedQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const queryString = params.toString();
-  const load = useCallback(async (signal?: AbortSignal) => {
+  const load = useCallback(async (signal: AbortSignal) => {
     setData(EMPTY);
     setLoading(true);
+    let clearingStale = false;
     try {
-      const response = await fetch(`/api/holistic-mentorship/progress?${queryString}`, { signal });
+      const response = await fetch(`/api/holistic-mentorship/progress?${params}`, { signal });
       const loaded = await readProgressResponse(response);
+      if (signal.aborted) return;
+      // If sessionStorage (or a stale view) holds a Phase id the server no longer offers
+      // (e.g. a live replacement undone back to a hidden draft), clear it and reload page 1 (#614).
+      const stale = stalePhaseId(params, loaded);
+      if (stale) {
+        clearingStale = true;
+        onStalePhase(stale);
+        return;
+      }
       setData(loaded);
-      setLoadedQuery(queryString);
       setError("");
     } catch (problem) {
-      if (!signal?.aborted && (problem as Error).name !== "AbortError") setError((problem as Error).message);
+      if (!signal.aborted && (problem as Error).name !== "AbortError") setError((problem as Error).message);
     } finally {
-      if (!signal?.aborted) setLoading(false);
+      if (!signal.aborted && !clearingStale) setLoading(false);
     }
-  }, [queryString]);
+  }, [onStalePhase, params]);
 
   useEffect(() => {
     if (!ready) return;
@@ -142,7 +159,7 @@ function useProgressData(params: URLSearchParams, ready: boolean) {
     return () => controller.abort();
   }, [load, ready, refresh]);
 
-  return { data, loadedQuery, loading, error, reload: () => setRefresh((value) => value + 1) };
+  return { data, loading, error, reload: () => setRefresh((value) => value + 1) };
 }
 
 function useProgressExport(params: URLSearchParams, academicYear: string, programId: number) {
@@ -205,36 +222,6 @@ function progressIsFiltered(filters: ProgressFilters) {
   return Object.entries(filters).some(([key, value]) =>
     !["sort", "direction"].includes(key) && value.trim() !== ""
   );
-}
-
-function useClearStalePhaseFilter({
-  ready,
-  loading,
-  error,
-  loadedQuery,
-  currentQuery,
-  phase,
-  phases,
-  setFilters,
-  setPage,
-}: {
-  ready: boolean;
-  loading: boolean;
-  error: string;
-  loadedQuery: string;
-  currentQuery: string;
-  phase: string;
-  phases: HolisticProgressPhaseOption[];
-  setFilters: React.Dispatch<React.SetStateAction<ProgressFilters>>;
-  setPage: React.Dispatch<React.SetStateAction<number>>;
-}) {
-  useEffect(() => {
-    const settled = ready && !loading && !error && loadedQuery === currentQuery;
-    if (!settled || !phase) return;
-    if (phases.some((item) => String(item.id) === phase)) return;
-    setFilters((current) => (current.phase === phase ? { ...current, phase: "" } : current));
-    setPage(1);
-  }, [currentQuery, error, loadedQuery, loading, phase, phases, ready, setFilters, setPage]);
 }
 
 function shouldRestoreScroll(ready: boolean, loading: boolean, restored: boolean, savedScroll: number) {
@@ -312,26 +299,16 @@ export default function ProgressWorkspace({
     [academicYear, filters, page, programId]
   );
 
-  const { data, loadedQuery, loading, error, reload } = useProgressData(params, ready);
+  const clearStalePhase = useCallback((stalePhase: string) => {
+    setFilters((current) => (current.phase === stalePhase ? { ...current, phase: "" } : current));
+    setPage(1);
+  }, [setFilters, setPage]);
+  const { data, loading, error, reload } = useProgressData(params, ready, clearStalePhase);
   const { exporting, exportError, exportProgress } = useProgressExport(
     params,
     academicYear,
     programId,
   );
-
-  // If sessionStorage (or a stale view) holds a Phase id the server no longer offers
-  // (e.g. a live replacement undone back to a hidden draft), clear it and reload page 1 (#614).
-  useClearStalePhaseFilter({
-    ready,
-    loading,
-    error,
-    loadedQuery,
-    currentQuery: params.toString(),
-    phase: filters.phase,
-    phases: data.options.phases,
-    setFilters,
-    setPage,
-  });
 
   useEffect(() => {
     if (data.academicYears.length > 0) onAcademicYears?.(data.academicYears);

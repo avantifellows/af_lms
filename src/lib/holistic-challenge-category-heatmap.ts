@@ -8,7 +8,7 @@ import {
 } from "./holistic-challenge-categories";
 import {
   holisticPhaseInSequenceSql,
-  isHolisticPhaseInSequence,
+  orderHolisticPhaseOptions,
   withHolisticPhaseNumbers,
 } from "./holistic-phase-number";
 import { csvCell, getHolisticProgressAcademicYears } from "./holistic-progress";
@@ -139,14 +139,8 @@ async function heatmapPhases(
       state: phase.state,
     })),
   );
-  return [
-    ...numbered
-      .filter((phase) => isHolisticPhaseInSequence(phase.state))
-      .sort((a, b) => a.number - b.number || a.position - b.position || a.id - b.id),
-    ...numbered
-      .filter((phase) => !isHolisticPhaseInSequence(phase.state))
-      .sort((a, b) => a.position - b.position || a.id - b.id),
-  ].map(({ id, number, title, state }) => ({ id, number, title, state }));
+  return orderHolisticPhaseOptions(numbered)
+    .map(({ id, number, title, state }) => ({ id, number, title, state }));
 }
 
 function addCount(counts: ChallengeCategoryCounts, code: string, students: number) {

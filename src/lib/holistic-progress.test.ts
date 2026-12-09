@@ -538,7 +538,7 @@ describe("Holistic progress", () => {
       page: 1,
     };
 
-    it("checks archived availability before past-year closed, hides drafts, and replays replaced positions", async () => {
+    it("checks archived availability before past-year closed and hides drafts", async () => {
       mockQuery.mockResolvedValueOnce([{ ...databaseRow, phase_number: "5", phase_state: "archived" }]);
 
       const result = await listHolisticProgress({ ...baseFilters, phaseId: 70 }, adminPermission);
@@ -549,10 +549,6 @@ describe("Holistic progress", () => {
       expect(archivedCase).toBeGreaterThan(sql.indexOf("WHEN phase.state = 'locked' THEN 'locked'"));
       expect(archivedCase).toBeLessThan(pastYearClosed);
       expect(sql).toContain("AND phase.state <> 'replacement_draft'");
-      expect(sql).toContain("LEFT JOIN holistic_mentorship_phases replaced_phase ON replaced_phase.id = phase.replaces_phase_id");
-      expect(sql).toContain(
-        "CASE WHEN phase.state = 'replacement_draft' THEN COALESCE(replaced_phase.position, phase.position) ELSE phase.position END",
-      );
       expect(result.rows[0]).toMatchObject({ phaseNumber: 5, phaseState: "archived" });
     });
 

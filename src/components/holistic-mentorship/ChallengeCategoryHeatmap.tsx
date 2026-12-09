@@ -30,8 +30,7 @@ class HeatmapFetchError extends Error {
 }
 
 function isMissingPhaseError(phaseId: number | null, problem: unknown): boolean {
-  if (phaseId === null || !(problem instanceof HeatmapFetchError)) return false;
-  return problem.status === 422 || problem.status === 404;
+  return phaseId !== null && problem instanceof HeatmapFetchError && problem.status === 422;
 }
 
 // A failed request (offline, blocked) gets the same message as a failed response,
@@ -49,33 +48,6 @@ async function fetchHeatmap(search: string, signal: AbortSignal): Promise<Heatma
 // A scope's Phase options arrive with its default, so they never outlive it.
 type PhaseSelection = { scope: string; phaseId: number | null; phases: Heatmap["phases"] };
 type Loaded = { key: string; data: Heatmap | null; error: string };
-
-function nextHeatmapSelection(
-  scope: string,
-  pendingDefault: boolean,
-  currentPhaseId: number | null,
-  data: Heatmap,
-): { selection: PhaseSelection; refetchDefault: boolean } {
-  if (pendingDefault) {
-    return {
-      selection: { scope, phaseId: data.defaultPhaseId, phases: data.phases },
-      refetchDefault: data.defaultPhaseId !== null,
-    };
-  }
-  const stillOffered = currentPhaseId === null ||
-    data.phases.some((phase) => phase.id === currentPhaseId);
-  if (!stillOffered) {
-    const fallback = data.defaultPhaseId !== currentPhaseId ? data.defaultPhaseId : null;
-    return {
-      selection: { scope, phaseId: fallback, phases: data.phases },
-      refetchDefault: true,
-    };
-  }
-  return {
-    selection: { scope, phaseId: currentPhaseId, phases: data.phases },
-    refetchDefault: false,
-  };
-}
 
 function fallbackToAllPhases(
   current: PhaseSelection | null,
@@ -112,9 +84,12 @@ function useHeatmap(programId: number | "all", academicYear: string, grade: 11 |
     fetchHeatmap(search, controller.signal)
       .then((data) => {
         if (controller.signal.aborted) return;
-        const next = nextHeatmapSelection(scope, pendingDefault, phaseId, data);
-        setSelection(next.selection);
-        if (next.refetchDefault) return;
+        setSelection({
+          scope,
+          phaseId: pendingDefault ? data.defaultPhaseId : phaseId,
+          phases: data.phases,
+        });
+        if (pendingDefault && data.defaultPhaseId !== null) return;
         loadedKey.current = key;
         setLoaded({ key, data, error: "" });
       })
