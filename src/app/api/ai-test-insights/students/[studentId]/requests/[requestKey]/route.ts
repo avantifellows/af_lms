@@ -5,20 +5,11 @@ import { withInsightRequest } from "@/lib/ai-test-insights-request-routes";
 import { redeliver, requestByKey } from "@/lib/ai-test-insights-requests";
 import type { AiTestInsightsRequestStatusResponse } from "@/lib/ai-test-insights-shared";
 
-// The status of one Insight Request (#563, physical centres only), which the
-// AI Summary card polls every 10 seconds while the request is `queued` or
-// `running`. Student access gates first, as a read: 401 no session, 422 bad
-// id, 403 no `ai_test_insights` view, 404 Student missing, not listed or out
-// of scope. A request key that does not belong to that Student answers 404.
-//
-// The one read with a side effect: for a caller with edit access, a poll of a
-// `queued` request runs the re-delivery claim (`redeliver`), at most once
-// every 30 seconds per request, so a request whose first enqueue call was
-// missed while the generator booted is not lost. A viewer's poll never
-// re-delivers. The answer is `{ request }` either way, as the request reads
-// after any re-delivery; a failed re-delivery is logged and never changes it.
-// A request made 20 minutes ago or more reads `failed` with `timed_out` (the
-// stall rule) and is never delivered again; the poll leaves its row as it is.
+// Polled status route for one Insight Request (read-gated; foreign key -> 404).
+// Side effect: for callers with edit access, polling a `queued` request runs
+// `redeliver` at most once per 30 s so a missed cold-start enqueue recovers;
+// viewers never re-deliver, and a re-delivery error is logged without failing
+// the status response.
 export const GET = withInsightRequest("Request not found", async (requested, student) => {
   let found = requested;
   if (student.canEdit && found.state === "queued") {

@@ -1,68 +1,10 @@
 "use client";
 
-// The AI Summary card on the AI Test Insights Student page (#550, physical
-// centres only). This slice gives it the test picker: the Student's submitted
-// Major, Full Syllabus and Mock tests of this year, newest first, with every
-// test ticked by default. A Teacher can untick or tick the tests the
-// conversation is about, and at least one stays ticked; a viewer sees the list
-// read-only. The tests come from the page's one read of the picker route,
-// which the Student card's newest test line shares. A client component:
-// rendered inside AiTestInsightsStudentSections, which holds that read.
-//
-// Generate (#560) records an Insight Request for the ticked tests, sent in
-// the picker's order (newest first). The card shows one request: the
-// Student's latest, read by the page on the server, or the one Generate
-// returned. While it is `queued` or `running` the card says so with the
-// elapsed time, the picker is locked and Generate is gone. A request in a
-// final state shows the picker and Generate, as if there were none. Viewers
-// see the request's state and never Generate; the create route refuses them
-// anyway.
-//
-// A request that ended `no_data` or `failed` (#561) shows why, in the plain
-// words of `@/lib/ai-test-insights-outcomes`, and for an editor "Try again",
-// which posts that request's tests again with `generateAgain: true` and no
-// confirmation, so it always makes one new request (never the `existing`
-// answer); the picker and Generate stay usable beneath it.
-//
-// Generate delivers the request to AI Mentorship Guide (#562). A request the
-// generator refused comes back `failed` (`enqueue_rejected`) and shows as any
-// failed request. An environment without the delivery settings answers 503
-// `not_configured`, and the card says so in plain words.
-//
-// The card follows its request by itself (#563): while the request is
-// `queued` or `running` it polls the status route every 10 seconds and shows
-// each answer, so it moves from waiting to writing to a final state with no
-// reload, and stops on any final state. A failed poll keeps the last state
-// shown and the next tick tries again. A Teacher's poll may also re-deliver a
-// request the generator missed; the route decides that, not the card.
-//
-// A `completed` request (#564) shows its AI Summary (the shared
-// `TestInsightSummary`, which History uses too, #577): the text, read once from
-// the summary route and rendered as formatted Markdown, the tests it was made
-// from (named from the picker list; an id the list does not hold reads "an
-// earlier test"), who asked for it and when. A failed text read shows an
-// error with Retry. Reading it makes no status poll, so no wake or enqueue
-// call. Viewers read it too. The picker and Generate stay under it.
-//
-// It also offers "Download PDF" (#565): a link to the PDF route, which
-// answers with the PDF the generator made. The link stays whether the text
-// loads, is loading or failed. Viewers download it too. A click asks the
-// route for the file's signed URL first, so a route that cannot sign (404,
-// 502, 503) leaves the Student page in place with a message and Retry.
-//
-// The same tests again (#567): while the ticked tests are the shown
-// completed request's tests, Generate reads "Generate again" and opens a
-// confirmation (it keeps the earlier AI Summary, writes a new one and takes
-// about 4 minutes); Cancel sends nothing, Confirm sends `generateAgain: true`.
-// Other tests are sent with no confirmation. When the create route answers
-// `existing` (a completed request of these tests is already there), the card
-// shows that request with the note "An AI Summary for these tests already
-// exists", and the ticked tests now match it, so "Generate again" is offered.
-// Viewers never see Generate or "Generate again".
-//
-// The card reports the request it shows to its parent (`onRequestChange`,
-// #575), on load and each time it changes, so Session Notes knows which Test
-// Insight is open. Reporting changes nothing the card shows.
+// AI Summary card on the AI Test Insights Student page (physical centres only):
+// test picker (newest first, at least one ticked, read-only for viewers),
+// request generation with duplicate confirmation, 10 s status polling while
+// `queued`/`running`, and completed summary (`TestInsightSummary`). Reports the
+// shown request via `onRequestChange` so Session Notes knows what is open.
 import { AlertCircle, AlertTriangle, Loader2 } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 

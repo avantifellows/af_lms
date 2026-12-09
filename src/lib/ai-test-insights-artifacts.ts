@@ -1,33 +1,13 @@
-// AI Test Insights (#550): the artifact reader. Server-only: it reads the
-// read-only S3 key and the database (`@/lib/db`).
-//
-// AI Mentorship Guide writes each Test Insight to S3 and records its files in
-// `acad_mentorship_inference_item_files` (db-service's table). The LMS finds a
-// completed request's file through the request's `inference_item_id` and the
-// file's `file_kind` (`report` for the Markdown text, `report_pdf` for the
-// PDF), and reads it with its own S3 client and read-only key, separate from
-// the documents client in `@/lib/s3`.
-//
-// All environments share one bucket, so before reading a key the reader
-// checks that it starts with `{prefix}/{APP_ENV}/items/{item id}/`: that check
-// is what stops a staging LMS from reading a production file, or one Item's
-// request from reading another Item's file.
-//
-// Settings (a value blank after trimming counts as unset):
-// - AI_TEST_INSIGHTS_S3_BUCKET, AI_TEST_INSIGHTS_S3_ACCESS_KEY_ID and
-//   AI_TEST_INSIGHTS_S3_SECRET_ACCESS_KEY: required.
-// - AI_TEST_INSIGHTS_S3_REGION: default `ap-south-1`.
-// - AI_TEST_INSIGHTS_S3_PREFIX: default `acad-mentorship`.
-// - AI_TEST_INSIGHTS_S3_ENDPOINT: only a local fake sets it (e2e and local
-//   QA); the deploy workflow never passes it. With it, path-style addressing.
-// - APP_ENV: `staging` or `production`, the environment folder of the keys.
-//
-// Logs carry the request key, `student.id`, a reason and an error name only,
-// never the text or an S3 key.
+// Server-only S3 artifact reader for completed AI Test Insights requests (uses
+// its own read-only key, separate from `@/lib/s3`). All environments share one
+// bucket, so every key must match `{prefix}/{APP_ENV}/items/{item id}/` without
+// `.` or `..` segments before reading or presigning. Never log summary text or
+// S3 keys.
 import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 import { aiTestInsightsEnvironment, aiTestInsightsSetting, errorName, type AiTestInsightsEnvironment } from "@/lib/ai-test-insights-env";
+import { aiTestInsightPdfFileName } from "@/lib/ai-test-insights-shared";
 import { query } from "@/lib/db";
 
 /** How long a presigned PDF URL lasts: 60 seconds, as the document downloads. */
@@ -104,6 +84,13 @@ function isKeyInItemFolder(settings: AiTestInsightsArtifactSettings, itemId: str
 /** The kinds of Item File the LMS reads. */
 type InsightFileKind = "report" | "report_pdf";
 
+type InsightFile = {
+  itemId: string;
+  s3Key: string;
+  /** UTC, ISO 8601 (`2026-11-27T05:30:00Z`). */
+  requestedAt: string;
+};
+
 /**
  * The file of one kind of a completed request of the Student, found through
  * the request's `inference_item_id`; null when the request is not that
@@ -113,9 +100,9 @@ async function insightFile(
   studentId: number,
   requestKey: string,
   fileKind: InsightFileKind,
-): Promise<{ itemId: string; s3Key: string } | null> {
-  const rows = await query<{ item_id: string | number; s3_key: string }>(
-    `SELECT f.item_id, f.s3_key
+): Promise<InsightFile | null> {
+  const rows = await query<{ item_id: string | number; s3_key: string; requested_at: string }>(
+    `SELECT f.item_id, f.s3_key, to_char(r.requested_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS requested_at
      FROM ai_test_insight_requests r
      JOIN acad_mentorship_inference_item_files f ON f.item_id = r.inference_item_id
      WHERE r.student_id = $1 AND r.request_key = $2 AND f.file_kind = $3 AND r.state = 'completed'
@@ -123,7 +110,37 @@ async function insightFile(
      LIMIT 1`,
     [studentId, requestKey, fileKind],
   );
-  return rows[0] ? { itemId: String(rows[0].item_id), s3Key: rows[0].s3_key } : null;
+  return rows[0]
+    ? { itemId: String(rows[0].item_id), s3Key: rows[0].s3_key, requestedAt: rows[0].requested_at }
+    : null;
+}
+
+type ResolvedInsightFile =
+  | { status: "ready"; settings: AiTestInsightsArtifactSettings; file: InsightFile }
+  | { status: "no_file" }
+  | { status: "not_configured" }
+  | { status: "unreadable"; reason: "outside_prefix" };
+
+/**
+ * Resolves a completed request's file before checking S3 settings so a
+ * missing, foreign or unfinished request answers 404 before missing settings
+ * answer 503, then verifies the key lies inside the Item's environment folder.
+ */
+async function resolveInsightFile(
+  studentId: number,
+  requestKey: string,
+  fileKind: InsightFileKind,
+): Promise<ResolvedInsightFile> {
+  const file = await insightFile(studentId, requestKey, fileKind);
+  if (!file) return { status: "no_file" };
+
+  const settings = aiTestInsightsArtifactSettings();
+  if (!settings) return { status: "not_configured" };
+
+  if (!isKeyInItemFolder(settings, file.itemId, file.s3Key)) {
+    return { status: "unreadable", reason: "outside_prefix" };
+  }
+  return { status: "ready", settings, file };
 }
 
 export type TestInsightTextRead =
@@ -138,16 +155,12 @@ export type TestInsightTextRead =
  * is larger than 1 MB, or the store read fails.
  */
 export async function readTestInsightText(studentId: number, requestKey: string): Promise<TestInsightTextRead> {
-  const settings = aiTestInsightsArtifactSettings();
-  if (!settings) return { status: "not_configured" };
-
-  const file = await insightFile(studentId, requestKey, "report");
-  if (!file) return { status: "no_file" };
-  if (!isKeyInItemFolder(settings, file.itemId, file.s3Key)) return { status: "unreadable", reason: "outside_prefix" };
+  const resolved = await resolveInsightFile(studentId, requestKey, "report");
+  if (resolved.status !== "ready") return resolved;
 
   try {
-    const object = await artifactClient(settings).send(
-      new GetObjectCommand({ Bucket: settings.bucket, Key: file.s3Key }),
+    const object = await artifactClient(resolved.settings).send(
+      new GetObjectCommand({ Bucket: resolved.settings.bucket, Key: resolved.file.s3Key }),
     );
     if (!object.Body) return { status: "unreadable", reason: "store_failed", errorName: "EmptyBody" };
     if ((object.ContentLength ?? 0) > TEST_INSIGHT_TEXT_MAX_BYTES) {
@@ -162,40 +175,33 @@ export async function readTestInsightText(studentId: number, requestKey: string)
 }
 
 export type TestInsightPdfSign =
-  | { status: "signed"; url: string }
+  | { status: "signed"; url: string; fileName: string }
   | { status: "not_configured" }
   | { status: "no_file" }
   | { status: "unreadable"; reason: "outside_prefix" | "sign_failed"; errorName?: string };
 
 /**
  * A 60-second presigned URL of the PDF of a completed request of the
- * Student, which the browser saves as `fileName`. Not signed when the key
- * fails the folder check.
+ * Student, named by the Student's id and the request's India date. Not signed
+ * when the key fails the folder check.
  */
-export async function presignTestInsightPdf(
-  studentId: number,
-  requestKey: string,
-  fileName: string,
-): Promise<TestInsightPdfSign> {
-  const settings = aiTestInsightsArtifactSettings();
-  if (!settings) return { status: "not_configured" };
+export async function presignTestInsightPdf(studentId: number, requestKey: string): Promise<TestInsightPdfSign> {
+  const resolved = await resolveInsightFile(studentId, requestKey, "report_pdf");
+  if (resolved.status !== "ready") return resolved;
 
-  const file = await insightFile(studentId, requestKey, "report_pdf");
-  if (!file) return { status: "no_file" };
-  if (!isKeyInItemFolder(settings, file.itemId, file.s3Key)) return { status: "unreadable", reason: "outside_prefix" };
-
+  const fileName = aiTestInsightPdfFileName(studentId, resolved.file.requestedAt);
   try {
     const url = await getSignedUrl(
-      artifactClient(settings),
+      artifactClient(resolved.settings),
       new GetObjectCommand({
-        Bucket: settings.bucket,
-        Key: file.s3Key,
+        Bucket: resolved.settings.bucket,
+        Key: resolved.file.s3Key,
         ResponseContentType: "application/pdf",
         ResponseContentDisposition: `attachment; filename="${fileName}"`,
       }),
       { expiresIn: TEST_INSIGHT_PDF_URL_TTL_SECONDS },
     );
-    return { status: "signed", url };
+    return { status: "signed", url, fileName };
   } catch (error) {
     return { status: "unreadable", reason: "sign_failed", errorName: errorName(error) };
   }

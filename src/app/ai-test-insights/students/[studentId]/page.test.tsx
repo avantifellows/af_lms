@@ -4,11 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // The AI Test Insights Student page (#557). Student access and the card read
 // have their own tests; here they are stubbed so the page's own behaviour
 // shows: sign-in redirect, not-found on any refusal, the card and the back link.
-const { mockResolveAccess, mockReadCard, mockLatestRequest, mockGetServerSession, mockRedirect, mockNotFound } = vi.hoisted(() => ({
+const { mockResolveAccess, mockReadCard, mockLatestRequest, mockRedirect, mockNotFound } = vi.hoisted(() => ({
   mockResolveAccess: vi.fn(),
   mockReadCard: vi.fn(),
   mockLatestRequest: vi.fn(),
-  mockGetServerSession: vi.fn(),
   mockRedirect: vi.fn((url: string) => {
     throw new Error(`REDIRECT:${url}`);
   }),
@@ -16,8 +15,6 @@ const { mockResolveAccess, mockReadCard, mockLatestRequest, mockGetServerSession
     throw new Error("NOT_FOUND");
   }),
 }));
-vi.mock("next-auth", () => ({ getServerSession: mockGetServerSession }));
-vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 // The page's client sections refresh it after a Session Notes submit (#575).
 vi.mock("next/navigation", () => ({
   redirect: mockRedirect,
@@ -39,6 +36,8 @@ const CONTEXT = {
   grade: 11,
   canEdit: true,
 };
+
+const ACTOR = { email: "teacher@avantifellows.org", linkedUserId: 777 };
 
 const CARD = {
   name: "Esha Ekka",
@@ -68,8 +67,7 @@ const refusal = (status: number) => ({ authorized: false, status, response: new 
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mockGetServerSession.mockResolvedValue({ user: { email: "teacher@avantifellows.org" } });
-  mockResolveAccess.mockResolvedValue({ authorized: true, student: CONTEXT, centreNamedByPage: false });
+  mockResolveAccess.mockResolvedValue({ authorized: true, student: CONTEXT, centreNamedByPage: false, actor: ACTOR });
   mockReadCard.mockResolvedValue(CARD);
   mockLatestRequest.mockResolvedValue(null);
   // The performance card fetches the Student Report; by default it never answers.
@@ -109,6 +107,7 @@ describe("AI Test Insights Student page", () => {
       authorized: true,
       student: { ...CONTEXT, school: { ...CONTEXT.school, udise: null } },
       centreNamedByPage: false,
+      actor: ACTOR,
     });
 
     await renderPage("1005");
@@ -141,7 +140,7 @@ describe("AI Test Insights Student page", () => {
 
   it("reads a Teacher's Session Notes with the centre only when the page named it", async () => {
     await renderPage("1005");
-    mockResolveAccess.mockResolvedValue({ authorized: true, student: CONTEXT, centreNamedByPage: true });
+    mockResolveAccess.mockResolvedValue({ authorized: true, student: CONTEXT, centreNamedByPage: true, actor: ACTOR });
     await renderPage("1005", { centre: "302" });
 
     const notesReads = askedUrls().filter((url) => url.pathname.endsWith("/sessions"));
@@ -156,6 +155,7 @@ describe("AI Test Insights Student page", () => {
       authorized: true,
       student: { ...CONTEXT, canEdit: false },
       centreNamedByPage: false,
+      actor: ACTOR,
     });
     vi.stubGlobal(
       "fetch",
@@ -220,7 +220,7 @@ describe("AI Test Insights Student page", () => {
   });
 
   it("asks for an AI Summary with the centre the page named", async () => {
-    mockResolveAccess.mockResolvedValue({ authorized: true, student: CONTEXT, centreNamedByPage: true });
+    mockResolveAccess.mockResolvedValue({ authorized: true, student: CONTEXT, centreNamedByPage: true, actor: ACTOR });
     const fetchMock = vi.fn<(input: string, init?: RequestInit) => Promise<unknown>>((input) => {
       if (String(input).endsWith("/tests")) {
         return Promise.resolve({
@@ -254,7 +254,7 @@ describe("AI Test Insights Student page", () => {
   });
 
   it("links back to the Centre page's AI Test Insights tab when the named centre lists the Student", async () => {
-    mockResolveAccess.mockResolvedValue({ authorized: true, student: CONTEXT, centreNamedByPage: true });
+    mockResolveAccess.mockResolvedValue({ authorized: true, student: CONTEXT, centreNamedByPage: true, actor: ACTOR });
 
     await renderPage("1005", { centre: ["302", "301"] });
 

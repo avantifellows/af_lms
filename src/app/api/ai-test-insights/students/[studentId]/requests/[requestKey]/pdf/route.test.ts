@@ -75,7 +75,6 @@ const PDF_KEY = "acad-mentorship/staging/items/41/output/report.pdf";
 
 /** A stored request: its view columns, plus its Student and linked Item. */
 type Stored = Record<string, unknown> & { student_id: number; inference_item_id: number | null };
-const STORE_ONLY = new Set(["student_id", "inference_item_id"]);
 
 const stored = (overrides: Partial<Stored> = {}): Stored => ({
   request_key: KEY,
@@ -170,12 +169,7 @@ beforeEach(() => {
       if (!request || request.student_id !== Number(studentId) || request.state !== "completed") return [];
       return files
         .filter((file) => file.item_id === request.inference_item_id && file.file_kind === fileKind)
-        .map((file) => ({ item_id: String(file.item_id), s3_key: file.s3_key }));
-    }
-    if (sql.includes("ai_test_insight_requests") && sql.includes("r.request_key = $2")) {
-      const found = requests.get(String(params[1]));
-      if (!found || found.student_id !== Number(params[0])) return [];
-      return [Object.fromEntries(Object.entries(found).filter(([column]) => !STORE_ONLY.has(column)))];
+        .map((file) => ({ item_id: String(file.item_id), s3_key: file.s3_key, requested_at: request.requested_at }));
     }
     return [];
   });
@@ -218,6 +212,9 @@ describe("GET /api/ai-test-insights/students/[studentId]/requests/[requestKey]/p
     expect(location.searchParams.get("X-Amz-Credential")).toMatch(/^AKIA-READ-ONLY-E2E\/\d{8}\/ap-south-1\/s3\//);
     // The browser fetches the file from the store; the route sends no store call.
     expect(s3.calls()).toHaveLength(0);
+    const requestReads = mockQuery.mock.calls.filter(([sql]) => String(sql).includes("ai_test_insight_requests"));
+    expect(requestReads).toHaveLength(1);
+    expect(String(requestReads[0][0])).not.toContain('JOIN "user"');
   });
 
   // Second review finding 5 (#573): the card asks for JSON and goes to the
@@ -311,6 +308,15 @@ describe("GET /api/ai-test-insights/students/[studentId]/requests/[requestKey]/p
     });
 
     it("answers 404 for a request key of another Student, and for an unknown key", async () => {
+      expect((await get("1001", OTHER_STUDENT_KEY)).status).toBe(404);
+      expect((await get("1001", "no-such-key")).status).toBe(404);
+    });
+
+    it("answers 404 before 503 when S3 settings are missing and the request is not completed or not theirs", async () => {
+      configureReader({ AI_TEST_INSIGHTS_S3_BUCKET: "" });
+      Object.assign(requests.get(KEY)!, { state: "running", inference_item_id: null, finished_at: null });
+
+      expect((await get("1001", KEY)).status).toBe(404);
       expect((await get("1001", OTHER_STUDENT_KEY)).status).toBe(404);
       expect((await get("1001", "no-such-key")).status).toBe(404);
     });

@@ -1,11 +1,9 @@
 "use client";
 
-// The performance card on the AI Test Insights Student page (#550, physical
-// centres only), so a Teacher can check an AI Summary against the numbers. It
-// reads the existing Student Report endpoint and draws that report's score
-// graph and per-test table, nothing else: no chapter sections, no
-// predicted-level header, no new chart. Every test the report lists shows,
-// Part tests and missed ones included. Its failures stay inside the card.
+// Performance card on the AI Test Insights Student page (physical centres
+// only): fetches the existing Student Report endpoint and renders only its
+// score graph and per-test table (including Part and missed tests), keeping
+// load failures contained inside the card.
 import { Card } from "@/components/ui";
 import { RetryAlert } from "@/components/ui/RetryAlert";
 import { ScoreGraph } from "@/components/performance/student-support/chips";

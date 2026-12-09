@@ -1,17 +1,7 @@
-// AI Test Insights (#550): delivery of an Insight Request to AI Mentorship
-// Guide, the generator. Server-only: it reads the enqueue secret.
-//
-// The LMS writes the request row first, then asks the generator to run it:
-// it wakes the generator (`POST {wake URL}/start`, unauthenticated, failures
-// ignored) and, at the same time, enqueues the request
-// (`POST {enqueue URL}/{request_key}/enqueue` with the bearer secret and
-// `{"environment": APP_ENV}`). Delivery may be repeated: the generator claims
-// a request with its own conditional update, as Holistic Profile regeneration
-// does. Local runs and e2e reach a fake generator (`e2e/helpers`) only through
-// these settings; there is no test-only branch here.
-//
-// Logs carry the request key, the HTTP status and an error name only, never
-// the secret or a URL.
+// Server-only delivery of Insight Requests to AI Mentorship Guide: wakes the
+// generator (best-effort) and posts the enqueue request in parallel. Delivery
+// is idempotent because the generator claims rows conditionally. Logs carry
+// only the request key, HTTP status and error name — never the secret or URLs.
 
 /** The settings a configured environment has. Every value is trimmed. */
 import { aiTestInsightsEnvironment, aiTestInsightsSetting, errorName, type AiTestInsightsEnvironment } from "@/lib/ai-test-insights-env";
