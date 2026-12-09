@@ -1,6 +1,6 @@
-// AI Test Insights (#550): how much attention each Student has had. The one
-// read the AI Test Insights Tab and the Student page both use, so the two can
-// never disagree. Server-only (uses `@/lib/db`).
+// AI Test Insights (#550): how much attention each Student has had, for the
+// AI Test Insights Tab. The session half is `readSubmittedSessionCounts`, which
+// the Student card also uses, so the two never disagree. Server-only.
 import { query } from "@/lib/db";
 import { readSubmittedSessionCounts } from "@/lib/ai-test-insights-session-notes";
 import type { AiTestInsightsCounts } from "@/lib/ai-test-insights-shared";

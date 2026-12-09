@@ -69,7 +69,8 @@ export async function readOwnDraft(studentId: number, authorUserId: number): Pro
 /**
  * Each Student's `submitted` Insight Sessions across all academic years: how
  * many, and the newest `session_date` (`YYYY-MM-DD`). Drafts never count. A
- * Student with none has no entry. Part 1's counts read (`readAiTestInsightsCounts`).
+ * Student with none has no entry. Used by the roster counts
+ * (`readAiTestInsightsCounts`) and the Student card.
  */
 export async function readSubmittedSessionCounts(
   studentIds: number[],
