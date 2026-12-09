@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import AlumniForm from "./AlumniForm";
-import { istDate } from "@/lib/alumni/config";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), info: vi.fn(), error: vi.fn() } }));
 // The college/branch search has its own test; here it's a plain text box.
@@ -154,24 +153,30 @@ describe("AlumniForm", () => {
     await waitFor(() => expect(fetchMock).toHaveBeenLastCalledWith("/api/alumni/8340"));
   });
 
-  it("clears a saved answer once the person confirms, and says so", async () => {
+  it("clears a saved answer once the person confirms in the clear dialog, and says so", async () => {
     server(
       context({
         kind: "edit", ids: { enrollmentUserId: "86655", studentId: "86544", alumniId: "8340" }, version: "v1",
         alumni: { ug_status: "Studying", college_id_ug: "C-1269" }, codeNames: { college_id_ug: "R V College Of Engineering" },
       }),
-      [json({ ok: true, action: "updated", alumniId: "8340", changed: [], cleared: ["College"], notCleared: [], version: "v2" })],
+      [json({ ok: true, action: "updated", alumniId: "8340", changed: [], cleared: ["College"], notCleared: [], version: "v2", remark: "College ID not found" })],
     );
     render(<AlumniForm entry={ALUMNUS} />);
     await screen.findByRole("heading", { name: "Ampoli Ram Charan" });
 
     fireEvent.change(screen.getByLabelText("picker f-college_id_ug"), { target: { value: "" } });
+    select("Call remark", "College ID not found");
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    expect(await screen.findByRole("alertdialog")).toHaveTextContent("This clears the saved College");
-    fireEvent.click(screen.getByRole("button", { name: /Yes, it's correct/ }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Clear this saved answer?");
+    expect(screen.getByRole("list", { name: "Answers to clear" })).toHaveTextContent("College: R V College Of Engineering → blank");
+    // Focus starts on Go back, so Enter doesn't clear.
+    expect(screen.getByRole("button", { name: "Go back" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "Clear and save" }));
 
     await waitFor(() => expect(posts()).toHaveLength(1));
     expect(postedBody()).toMatchObject({ values: { college_id_ug: "" }, confirmed: ["clear:college_id_ug"] });
+    // With a remark too, the message still lists what was cleared.
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith(
       "Updated in the alumni table — Ampoli Ram Charan",
       expect.objectContaining({ description: expect.stringContaining("Cleared: College.") }),
@@ -248,51 +253,34 @@ describe("AlumniForm", () => {
     await waitFor(() => expect(historyLoads()).toBe(2));
   });
 
-  it("shows the last saved remark; saved today, it isn't sent again unless changed", async () => {
+  it("shows the last remark as text beside an empty box; it is saved again only via Same as last call", async () => {
     const edit = context({
       kind: "edit", ids: { enrollmentUserId: "86655", studentId: "86544", alumniId: "8340" }, version: "v1",
       alumni: { ug_status: "Studying" },
-      lastRemark: { option: "College ID not found", details: "RV University Mysore", on: istDate(), by: "shweta@x" },
+      lastRemark: { option: "College ID not found", details: "RV University Mysore", on: "2026-12-08", by: "shweta@x" },
     });
     const saved = json({ ok: true, action: "updated", alumniId: "8340", changed: ["Undergraduate (UG) status"], notCleared: [], version: "v2" });
     server(edit, [saved, saved]);
     render(<AlumniForm entry={ALUMNUS} />);
     await screen.findByRole("heading", { name: "Ampoli Ram Charan" });
 
-    expect(screen.getByLabelText("Call remark")).toHaveValue("College ID not found");
-    expect(screen.getByLabelText("Details")).toHaveValue("RV University Mysore");
-    expect(screen.getByText(/Last saved on .* by shweta@x\. It isn't saved again/)).toBeInTheDocument();
+    const last = () => screen.getByText("Last remark:").parentElement!;
+    expect(last()).toHaveTextContent("College ID not found: RV University Mysore");
+    expect(last()).toHaveTextContent("shweta@x");
+    expect(screen.getByLabelText("Call remark")).toHaveValue("");
 
     select("Undergraduate (UG) status", "Graduated");
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(posts()).toHaveLength(1));
     expect(postedBody()).not.toHaveProperty("remark");
 
-    await waitFor(() => expect(screen.getByLabelText("Call remark")).toHaveValue("College ID not found"));
-    fireEvent.change(screen.getByLabelText("Details"), { target: { value: "RV University, Mysuru" } });
-    expect(screen.queryByText(/Last saved on/)).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Same as last call" }));
+    expect(screen.getByLabelText("Call remark")).toHaveValue("College ID not found");
+    expect(screen.getByLabelText("Details")).toHaveValue("RV University Mysore");
     select("Undergraduate (UG) status", "Studying");
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(posts()).toHaveLength(2));
-    expect(postedBody(1).remark).toEqual({ option: "College ID not found", details: "RV University, Mysuru" });
-  });
-
-  it("records a remark saved on an earlier day again with today's call", async () => {
-    server(
-      context({
-        kind: "edit", ids: { enrollmentUserId: "86655", studentId: "86544", alumniId: "8340" }, version: "v1",
-        alumni: { ug_status: "Studying" },
-        lastRemark: { option: "Wrong Phone number", details: "", on: "2020-01-01", by: "a@x" },
-      }),
-      [json({ ok: true, action: "updated", alumniId: "8340", changed: ["Undergraduate (UG) status"], notCleared: [], version: "v2" })],
-    );
-    render(<AlumniForm entry={ALUMNUS} />);
-    await screen.findByRole("heading", { name: "Ampoli Ram Charan" });
-    expect(screen.getByText(/Saving records it again with today's call/)).toBeInTheDocument();
-    select("Undergraduate (UG) status", "Graduated");
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    await waitFor(() => expect(posts()).toHaveLength(1));
-    expect(postedBody().remark).toEqual({ option: "Wrong Phone number", details: "" });
+    expect(postedBody(1).remark).toEqual({ option: "College ID not found", details: "RV University Mysore" });
   });
 
   it("version history: opens on the right, shows an old version read-only with its changes marked, and restores it", async () => {

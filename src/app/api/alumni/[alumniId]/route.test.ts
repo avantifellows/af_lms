@@ -113,7 +113,7 @@ describe("POST /api/alumni/[alumniId]", () => {
     });
   });
 
-  it("clears a blanked saved answer once confirmed, as a correction (the old value stays in history)", async () => {
+  it("clears a blanked saved answer once confirmed, in the call itself (the old value stays in history)", async () => {
     const values = { ug_status: "Studying", which_competitive_exam_did_you_appear_for: "" };
     const ask = await post({ values, version: "v1" });
     expect(ask.status).toBe(409);
@@ -125,10 +125,10 @@ describe("POST /api/alumni/[alumniId]", () => {
     expect(await res.json()).toMatchObject({ ok: true, changed: [], cleared: ["Admission through exam"] });
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("https://db.test/api/alumni/8340/journey");
-    expect(JSON.parse(init.body)).toMatchObject({ source: "correction", data: { which_competitive_exam_did_you_appear_for: "" } });
+    expect(JSON.parse(init.body)).toMatchObject({ source: "call", data: {}, clear: ["which_competitive_exam_did_you_appear_for"] });
   });
 
-  it("saves clears in a correction row of their own, then the call (answers and remark) as a call", async () => {
+  it("saves the clears, the changed answers and the remark as one call", async () => {
     vi.mocked(query).mockResolvedValue([{ id: "8340", version: "v1" }]);
     const values = { ug_status: "Graduated", which_competitive_exam_did_you_appear_for: "" };
     const res = await post({
@@ -136,15 +136,11 @@ describe("POST /api/alumni/[alumniId]", () => {
       remark: { option: "Updated by student", details: "" },
     });
     expect(await res.json()).toMatchObject({ ok: true, changed: ["Undergraduate (UG) status"], cleared: ["Admission through exam"] });
-    const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body));
-    expect(bodies).toHaveLength(2);
-    expect(bodies[0]).toMatchObject({
-      source: "correction", notes: "Cleared on a call: Admission through exam",
-      data: { which_competitive_exam_did_you_appear_for: "" },
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      source: "call", notes: "Updated by student",
+      data: { ug_status: "Graduated" }, clear: ["which_competitive_exam_did_you_appear_for"],
     });
-    expect(bodies[0].data).not.toHaveProperty("ug_status");
-    expect(bodies[1]).toMatchObject({ source: "call", notes: "Updated by student", data: { ug_status: "Graduated" } });
-    expect(bodies[1].data).not.toHaveProperty("which_competitive_exam_did_you_appear_for");
   });
 
   it("still opens the form when the last remark can't be read", async () => {
@@ -154,11 +150,11 @@ describe("POST /api/alumni/[alumniId]", () => {
     expect(await res.json()).not.toHaveProperty("lastRemark");
   });
 
-  it("clears only answers still shown: a UG degree hidden by clearing the UG status is kept", async () => {
+  it("clears answers the same save hides too: blanking the whole UG block clears all of it", async () => {
     vi.mocked(getAlumnusContext).mockResolvedValue(context({ alumni: { ug_status: "Studying", degree_ug: "BTech/BE" } }));
     const res = await post({ values: { ug_status: "", degree_ug: "" }, version: "v1" });
     expect(res.status).toBe(409);
-    expect((await res.json()).warnings.map((w: { id: string }) => w.id)).toEqual(["clear:ug_status"]);
+    expect((await res.json()).warnings.map((w: { id: string }) => w.id)).toEqual(["clear:degree_ug,ug_status"]);
   });
 
   it("passes the version through: a save made on an older version is refused (409)", async () => {

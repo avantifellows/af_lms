@@ -17,11 +17,10 @@ import {
 } from "@/lib/alumni/fields";
 import { needsConfirm, type Issue } from "@/lib/alumni/checks";
 import { CONTACT_FIELDS, contactFieldId, contactFromProfile, type Contact, type ContactKey } from "@/lib/alumni/contact-fields";
-import { istDate } from "@/lib/alumni/config";
 import { MAX_REMARK_DETAILS, REMARK_OPTIONS, remarkNote, type Remark, type SavedRemark } from "@/lib/alumni/remarks";
 import { allowedDegrees, isDegreeCompatible } from "@/lib/alumni/compat";
 import {
-  MAX_YEAR, MIN_YEAR, checkContext, degreeMismatchMessage, reviewSave,
+  MAX_YEAR, MIN_YEAR, answerLabel, checkContext, degreeMismatchMessage, isClearWarning, reviewSave,
 } from "@/lib/alumni/validation";
 
 interface EntryContext {
@@ -169,7 +168,7 @@ async function postSave(
 }
 
 function savedToast(name: string, entry: SavedEntry) {
-  if (!entry.changed.length && entry.remark) {
+  if (!entry.changed.length && !entry.cleared?.length && !entry.notCleared.length && entry.remark) {
     toast.success(`Remark saved — ${name || "student"}`, { description: entry.remark, duration: 8000 });
     return;
   }
@@ -295,7 +294,7 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
   const { review, warningsByField } = useReview(values, context);
   const flow = useSaveFlow();
   const { errors, dirty, saving, justSaved, formError, confirming, confirmed } = flow;
-  const remark = useCallRemark(context?.lastRemark);
+  const remark = useCallRemark();
   const contact = useContactEdit(flow.edited);
   const history = useHistoryView(context, version);
   useReportDirty(dirty, onDirtyChange);
@@ -418,6 +417,7 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
       {confirming && (
         <ConfirmDialog
           issues={confirming}
+          clears={clearsIn(confirming, context)}
           saving={saving}
           onCancel={flow.cancel}
           onConfirm={() => submit(withConfirmed(confirmed, confirming))}
@@ -431,24 +431,19 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
 
 const NO_REMARK: Remark = { option: "", details: "" };
 
-/** The saved remark is from an earlier day than today (India time): today's call records it again. */
-const fromEarlierDay = (saved: SavedRemark) => saved.on < istDate();
-
 /**
- * This call's remark, once the person changes the box. Until then (`changed`
- * null) the box shows the last saved remark: saved on an earlier day, it is
- * this call's remark too (the same outcome again); saved today, it isn't sent
- * again, so re-saving doesn't repeat it in the history.
+ * This call's remark. The box starts empty for every call; the last saved
+ * remark is shown beside it (RemarkBlock), and "Same as last call" copies it in.
  */
-function useCallRemark(saved?: SavedRemark) {
+function useCallRemark() {
   const [changed, set] = useState<Remark | null>(null);
-  const repeat = !changed && saved && fromEarlierDay(saved) ? { option: saved.option, details: saved.details } : null;
-  return { changed, set, sending: changed ?? repeat ?? NO_REMARK, reset: () => set(null) };
+  return { changed, set, sending: changed ?? NO_REMARK, reset: () => set(null) };
 }
 
 /**
  * What happened on this call (saved with the call's history row, not on the
- * alumni record). Until it's changed (`remark` null) it shows the last saved remark.
+ * alumni record). The last saved remark shows above the box, as text: nothing
+ * is saved again unless the person picks a remark or "Same as last call".
  */
 function RemarkBlock({
   remark: changed, saved, isNew, canEdit, error, onChange,
@@ -461,11 +456,11 @@ function RemarkBlock({
   onChange: (r: Remark) => void;
 }) {
   if (!canEdit) return null; // a remark is part of a save
-  const showingSaved = !changed && saved;
-  const remark = changed ?? saved ?? NO_REMARK;
+  const remark = changed ?? NO_REMARK;
   const option = REMARK_OPTIONS.find((o) => o.label === remark.option);
   return (
     <section className="rounded-xl border border-border bg-bg-card px-4 py-3">
+      {saved && <LastRemark saved={saved} onSame={() => onChange({ option: saved.option, details: saved.details })} />}
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
           <FormLabel htmlFor="f-remark">Call remark</FormLabel>
@@ -501,29 +496,28 @@ function RemarkBlock({
           <AlertTriangle className="mt-px h-3 w-3 shrink-0" aria-hidden /> {error}
         </p>
       ) : (
-        <RemarkHint saved={showingSaved ? saved : undefined} isNew={isNew} />
+        <p className="mt-1.5 text-xs text-text-muted">
+          Saved in this alumnus&apos;s history with today&apos;s call.
+          {!isNew && " You can save a remark even if nothing else changed."}
+        </p>
       )}
     </section>
   );
 }
 
-/** Under the remark box: when the shown remark was saved and whether it is saved again, or how a remark is saved. */
-function RemarkHint({ saved, isNew }: { saved?: SavedRemark; isNew: boolean }) {
-  if (!saved) {
-    return (
-      <p className="mt-1.5 text-xs text-text-muted">
-        Saved in this alumnus&apos;s history with today&apos;s call.
-        {!isNew && " You can save a remark even if nothing else changed."}
-      </p>
-    );
-  }
+/** The last call's remark, as text, with a button to record the same outcome for this call. */
+function LastRemark({ saved, onSame }: { saved: SavedRemark; onSame: () => void }) {
+  const text = saved.details ? `${saved.option}: ${saved.details}` : saved.option;
   return (
-    <p className="mt-1.5 text-xs text-text-muted">
-      Last saved on {formatDate(saved.on)}{saved.by && ` by ${saved.by}`}.{" "}
-      {fromEarlierDay(saved)
-        ? "Saving records it again with today's call — change it if today's call went differently."
-        : "It isn't saved again; change it to save a different remark."}
-    </p>
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-bg-card-alt px-3 py-2 text-sm">
+      <p className="text-text-secondary">
+        <span className="font-semibold text-text-primary">Last remark:</span> {text}
+        <span className="text-text-muted"> · {formatDate(saved.on)}{saved.by && ` · ${saved.by}`}</span>
+      </p>
+      <button type="button" onClick={onSame} className="text-xs font-semibold text-accent hover:underline">
+        Same as last call
+      </button>
+    </div>
   );
 }
 
@@ -889,14 +883,34 @@ function FormSkeleton() {
 }
 
 /** "These answers look unusual — save anyway?" Each one is listed with its reason. */
-function ConfirmDialog({ issues, saving, onCancel, onConfirm }: { issues: Issue[]; saving: boolean; onCancel: () => void; onConfirm: () => void }) {
+/** The answers a save will clear, with what's on record now (names for college/branch). */
+function clearsIn(issues: Issue[], context: EntryContext): { label: string; old: string }[] {
+  const columns = issues.filter(isClearWarning).flatMap((i) => i.fields);
+  return columns.map((c) => ({ label: answerLabel(c), old: context.codeNames[c] || context.alumni[c] || "" }));
+}
+
+/**
+ * Confirms a save: unusual answers, and answers it will clear. Clearing has
+ * its own wording, names each answer and its saved value, and starts on "Go
+ * back", so pressing Enter twice can't clear anything.
+ */
+function ConfirmDialog({ issues, clears, saving, onCancel, onConfirm }: {
+  issues: Issue[];
+  clears: { label: string; old: string }[];
+  saving: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
   const confirmRef = useRef<HTMLButtonElement>(null);
+  const backRef = useRef<HTMLButtonElement>(null);
+  const clearing = clears.length > 0;
+  const unusual = issues.filter((i) => !isClearWarning(i));
   useEffect(() => {
-    confirmRef.current?.focus();
+    (clearing ? backRef : confirmRef).current?.focus();
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCancel();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
+  }, [onCancel, clearing]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm" onClick={onCancel}>
@@ -914,31 +928,49 @@ function ConfirmDialog({ issues, saving, onCancel, onConfirm }: { issues: Issue[
           </span>
           <div className="min-w-0 flex-1">
             <h3 id="confirm-title" className="text-lg font-extrabold text-text-primary">
-              {issues.length === 1 ? "This answer looks unusual" : `${issues.length} answers look unusual`}
+              {clearing ? `Clear ${clears.length === 1 ? "this saved answer" : `${clears.length} saved answers`}?` : unusualTitle(unusual.length)}
             </h3>
-            <p className="mt-0.5 text-sm text-text-secondary">They&apos;re possible, so you can still save — please check them first.</p>
+            <p className="mt-0.5 text-sm text-text-secondary">
+              {clearing
+                ? `Saving removes ${clears.length === 1 ? "it" : "them"} from the record. The old ${clears.length === 1 ? "value stays" : "values stay"} in History.`
+                : "They're possible, so you can still save — please check them first."}
+            </p>
           </div>
           <button type="button" onClick={onCancel} className="rounded p-1 text-text-muted hover:bg-hover-bg" aria-label="Close">
             <X className="h-4 w-4" aria-hidden />
           </button>
         </div>
-        <ul className="mt-4 space-y-2">
-          {issues.map((w) => (
-            <li key={w.id} className="rounded-lg border border-warning-border/30 bg-warning-bg px-3 py-2 text-sm text-text-primary">
-              {w.message}
-            </li>
-          ))}
-        </ul>
+        {clearing && (
+          <ul className="mt-4 space-y-2" aria-label="Answers to clear">
+            {clears.map((c) => (
+              <li key={c.label} className="rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-sm text-text-primary">
+                <span className="font-semibold">{c.label}:</span> {c.old} <span className="text-text-muted">→ blank</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {unusual.length > 0 && (
+          <ul className="mt-4 space-y-2">
+            {clearing && <li className="text-sm font-semibold text-text-primary">{unusualTitle(unusual.length)}:</li>}
+            {unusual.map((w) => (
+              <li key={w.id} className="rounded-lg border border-warning-border/30 bg-warning-bg px-3 py-2 text-sm text-text-primary">
+                {w.message}
+              </li>
+            ))}
+          </ul>
+        )}
         <div className="mt-5 flex flex-wrap justify-end gap-2">
-          <Button type="button" variant="secondary" onClick={onCancel}>Go back and fix</Button>
-          <Button ref={confirmRef} type="button" onClick={onConfirm} disabled={saving}>
-            {saving ? "Saving…" : "Yes, it's correct — save"}
+          <Button ref={backRef} type="button" variant="secondary" onClick={onCancel}>{clearing ? "Go back" : "Go back and fix"}</Button>
+          <Button ref={confirmRef} type="button" variant={clearing ? "danger" : "primary"} onClick={onConfirm} disabled={saving}>
+            {saving ? "Saving…" : clearing ? "Clear and save" : "Yes, it's correct — save"}
           </Button>
         </div>
       </Card>
     </div>
   );
 }
+
+const unusualTitle = (n: number) => (n === 1 ? "This answer looks unusual" : `${n} answers look unusual`);
 
 /** The profile, minus the contact fields (editable above it). */
 const CONTACT_PROFILE = new Set(CONTACT_FIELDS.map((f) => f.profile));
@@ -1192,7 +1224,7 @@ function FieldNotes({
         <p className="mt-1.5 flex items-center gap-1 text-xs text-warning-text">
           <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden />
           {onRecord ? (
-            <>Doesn&apos;t match the answers above. It stays on record — saving never erases a saved value.</>
+            <>Doesn&apos;t match the answers above. It stays on record unless you clear it.</>
           ) : (
             <>
               Doesn&apos;t match the answers above.

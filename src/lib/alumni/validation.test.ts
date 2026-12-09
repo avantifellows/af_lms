@@ -142,16 +142,21 @@ describe("reviewSave with clear (one alumnus's form)", () => {
     ]);
   });
 
-  it("never clears an answer the new answers hide, or one that was blank already", () => {
+  it("clears every blanked saved answer, shown or not, but never one that was blank already", () => {
     const review = reviewSave({ ug_status: "", college_id_ug: "", branch_id_ug: "", degree_ug: "" }, previous, CTX, true);
-    expect(review.cleared).toEqual(["ug_status"]);
+    expect(review.cleared).toEqual(["ug_status", "college_id_ug", "branch_id_ug", "degree_ug"]);
     expect(reviewSave({ ...previous, pg_status: "" }, previous, CTX, true).cleared).toEqual([]);
+    // An old UG college the form shows only because it holds a value (no UG status).
+    expect(reviewSave({ college_id_ug: "" }, { college_id_ug: "C-1269" }, CTX, true).cleared).toEqual(["college_id_ug"]);
   });
 
-  it("never clears the contact status, and lists a blanked answer it keeps because it's hidden", () => {
+  it("never clears a saved answer the person didn't blank, even when new answers hide it", () => {
+    const review = reviewSave({ ...previous, ug_status: "Gap Year" }, previous, CTX, true);
+    expect(review.cleared).toEqual([]);
+  });
+
+  it("never clears the contact status", () => {
     const withStatus = { ...previous, contact_status: "Contacted - Positive Response" };
     expect(reviewSave({ ...withStatus, contact_status: "" }, withStatus, CTX, true).cleared).toEqual([]);
-    const review = reviewSave({ ug_status: "", college_id_ug: "", branch_id_ug: "", degree_ug: "" }, previous, CTX, true);
-    expect(review.kept).toEqual(["college_id_ug", "branch_id_ug", "degree_ug"]);
   });
 });
