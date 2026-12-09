@@ -197,6 +197,8 @@ export async function presignTestInsightPdf(studentId: number, requestKey: strin
         Bucket: resolved.settings.bucket,
         Key: resolved.file.s3Key,
         ResponseContentType: "application/pdf",
+        // Browsers ignore Content-Disposition on a redirect, so the name also
+        // travels in the presigned URL, where S3 answers with it.
         ResponseContentDisposition: `attachment; filename="${fileName}"`,
       }),
       { expiresIn: TEST_INSIGHT_PDF_URL_TTL_SECONDS },
