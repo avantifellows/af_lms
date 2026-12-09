@@ -10,6 +10,7 @@ import {
 } from "@/lib/permissions";
 import { runAsMcpCaller } from "@/lib/session";
 import { LMS_VIEWS, NOTES_PARAM, invokeView, matchView, programGuard, type LmsView } from "@/lib/mcp/views";
+import { MAX_PHOTO_STUDENTS, PHOTO_URL_TTL_SECONDS, getStudentPhotos } from "@/lib/mcp/student-photos";
 
 // The MCP caller, resolved by the route (OAuth bearer token) before the server
 // is built; tools only ever see this shape.
@@ -29,6 +30,7 @@ How to answer:
 - Curriculum: call /api/curriculum/options for a school first; it gives the program, exam tracks, grades and subjects the progress and chapters views require. Progress is keyed by chapter id; join it with /api/curriculum/chapters for chapter names.
 - Quiz analytics: /grades first (it lists the programs you may query; the other quiz views require one of them as the program parameter), then /batch-overview for the tests (each with a session_id), then /test-deep-dive; for a physical centre, /student-support for the cumulative report (Predicted vs Mode AL per student) and /student-report for one student.
 - Prefer aggregates (completion %, averages, counts) over per-student rows. Say which school, grade and program a figure covers.
+- Student photographs: get_student_photos returns short-lived links to the photos on students' Documents tabs. Use them for the task in hand (e.g. a frame or memento the user is making); never paste the links into documents or messages, they expire and they show a child's face.
 
 Student data: names and scores are visible to this user in the LMS, but don't copy per-student rows into documents, slides or messages unless the user explicitly asks for individual students.
 
@@ -223,6 +225,33 @@ export function buildLmsMcpServer(caller: McpCaller, baseUrl: string): McpServer
         );
       }
       return response.ok ? text(body) : text(`HTTP ${response.status}: ${body}`, true);
+    },
+  );
+
+  server.registerTool(
+    "get_student_photos",
+    {
+      title: "Get student photographs",
+      description:
+        `The photographs stored on students' LMS Documents tab ("Student Photograph"), as links that expire in ${PHOTO_URL_TTL_SECONDS / 60} minutes. Pass programme Student IDs (student.student_id, as on the Documents tab and in sheets), up to ${MAX_PHOTO_STUDENTS} at a time. A student can have several photos; \`variant\` (colour / bnw / cutout) and \`source\` say what each is, when the upload recorded it. Same access as the Documents tab: a student outside the user's scope comes back "forbidden".`,
+      inputSchema: {
+        student_ids: z
+          .array(z.string().min(1))
+          .min(1)
+          .max(MAX_PHOTO_STUDENTS)
+          .describe("Programme Student IDs"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ student_ids }) => {
+      const startedAt = Date.now();
+      const results = await getStudentPhotos(caller.email, student_ids);
+      logCall(caller, "get_student_photos", startedAt, {
+        status: 200,
+        students: results.length,
+        photos: results.reduce((n, r) => n + (r.status === "ok" ? r.photos.length : 0), 0),
+      });
+      return text(JSON.stringify({ expires_in_seconds: PHOTO_URL_TTL_SECONDS, students: results }, null, 2));
     },
   );
 

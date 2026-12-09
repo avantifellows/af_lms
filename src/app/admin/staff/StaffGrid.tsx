@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Building2, Edit2, Plus, Search, UserX, X } from "lucide-react";
 
 import StatCard from "@/components/StatCard";
@@ -106,6 +106,21 @@ function addKindFor(role: AddRole): "teacher" | "apc" | "staff" {
   return role === "teacher" || role === "apc" ? role : "staff";
 }
 
+// Today's date in the viewer's own timezone, as YYYY-MM-DD.
+function localToday(): string {
+  return new Date().toLocaleDateString("en-CA");
+}
+
+// A failed write's message: its first field error (e.g. a refused date), else
+// the error.
+function responseError(data: { error?: unknown; fields?: unknown }): string {
+  const fieldError =
+    data.fields && typeof data.fields === "object"
+      ? Object.values(data.fields as Record<string, string>)[0]
+      : undefined;
+  return fieldError || (typeof data.error === "string" ? data.error : "") || "Action failed";
+}
+
 function rowKey(row: StaffRosterRow): string {
   return `${row.kind}:${row.recordId}`;
 }
@@ -190,11 +205,18 @@ export default function StaffGrid({
   const [exitArmed, setExitArmed] = useState(false);
   const [seatCentreDraft, setSeatCentreDraft] = useState("");
   const [seatRoleDraft, setSeatRoleDraft] = useState<SeatRole>("physics");
+  // The date a seat change actually happened (payroll splits pay by it).
+  const [seatDateDraft, setSeatDateDraft] = useState("");
   // Create-teacher form (completing a pending_teacher): chosen subject + centre.
   const [subjects, setSubjects] = useState<SubjectOptionItem[]>([]);
   const [subjectDraft, setSubjectDraft] = useState("");
   const [createCentreDraft, setCreateCentreDraft] = useState("");
   const [actionError, setActionError] = useState("");
+  // The error sits at the bottom of a long edit window; bring it into view.
+  const actionErrorRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (actionError) actionErrorRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [actionError]);
   const [actionBusy, setActionBusy] = useState(false);
   // Seat id awaiting a "remove anyway" confirmation (the server flagged it as
   // the person's last seat). Null when no confirmation is pending.
@@ -212,6 +234,7 @@ export default function StaffGrid({
   const [addSubject, setAddSubject] = useState("");
   const [addCentre, setAddCentre] = useState("");
   const [addCode, setAddCode] = useState("");
+  const [addStartDate, setAddStartDate] = useState("");
 
   const modalRow = useMemo(
     () => (modalKey === null ? null : (rows.find((row) => rowKey(row) === modalKey) ?? null)),
@@ -298,9 +321,10 @@ export default function StaffGrid({
     setModalKey(rowKey(row));
     setNameDraft(row.name ?? "");
     setCodeDraft(row.employeeCode ?? "");
-    setExitDraft(new Date().toISOString().slice(0, 10));
+    setExitDraft(localToday());
     setExitArmed(false);
     setSeatCentreDraft("");
+    setSeatDateDraft(localToday());
     // Teacher-band rows never read the draft (their new seats inherit the
     // person's current role); "pm" is the default tier for staff rows.
     setSeatRoleDraft("pm");
@@ -453,6 +477,7 @@ export default function StaffGrid({
             subject_id: Number(subjectDraft),
             centre_id: Number(createCentreDraft),
             teacher_id: code || undefined,
+            effective_on: seatDateDraft,
           }),
         }),
       { closeOnSuccess: true }
@@ -466,6 +491,7 @@ export default function StaffGrid({
     setAddSubject("");
     setAddCentre("");
     setAddCode("");
+    setAddStartDate(localToday());
     setAddError("");
     setAddOpen(true);
   };
@@ -496,6 +522,7 @@ export default function StaffGrid({
               : Number(addSubject),
           role: addKind === "staff" ? addRole : undefined,
           af_id: addCode.trim() || undefined,
+          effective_on: addStartDate,
         }),
       });
       const data = await response.json().catch(() => ({}));
@@ -555,6 +582,7 @@ export default function StaffGrid({
           centre_id: Number(seatCentreDraft),
           role,
           user_id: row.userId,
+          effective_on: seatDateDraft,
         }),
       })
     );
@@ -568,7 +596,7 @@ export default function StaffGrid({
       fetch(`/api/admin/staff/positions`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ user_id: row.userId, role }),
+        body: JSON.stringify({ user_id: row.userId, role, effective_on: seatDateDraft }),
       })
     );
 
@@ -583,7 +611,7 @@ export default function StaffGrid({
       const response = await fetch(url, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ user_id: null }),
+        body: JSON.stringify({ user_id: null, effective_on: seatDateDraft }),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -591,7 +619,7 @@ export default function StaffGrid({
           setConfirmVacateSeatId(seatId);
           return false;
         }
-        throw new Error(data.error || "Action failed");
+        throw new Error(responseError(data));
       }
       setConfirmVacateSeatId(null);
       await fetchRoster(filters);
@@ -935,8 +963,36 @@ export default function StaffGrid({
                       ))}
                     </Select>
                   </label>
+                  <label>
+                    <span className="mb-1 block text-xs font-bold uppercase tracking-wide text-text-muted">
+                      Start date
+                    </span>
+                    <Input
+                      type="date"
+                      value={seatDateDraft}
+                      max={localToday()}
+                      onChange={(event) => setSeatDateDraft(event.target.value)}
+                      aria-label="Start date"
+                    />
+                  </label>
                 </div>
               </div>
+            )}
+
+            {/* One date for every role and centre change below: payroll splits
+                pay by when a change happened, not when it was entered. */}
+            {modalRow.userId !== null && modalRow.kind !== "pending_teacher" && (
+              <label className="mt-5 flex flex-wrap items-center gap-2 text-sm text-text-muted">
+                Role and centre changes below take effect on
+                <Input
+                  type="date"
+                  value={seatDateDraft}
+                  max={localToday()}
+                  onChange={(event) => setSeatDateDraft(event.target.value)}
+                  aria-label="Change effective date"
+                  className="w-auto"
+                />
+              </label>
             )}
 
             {modalRow.userId !== null &&
@@ -1152,6 +1208,7 @@ export default function StaffGrid({
                         <Input
                           type="date"
                           value={exitDraft}
+                          max={localToday()}
                           onChange={(event) => setExitDraft(event.target.value)}
                           aria-label="Exit date"
                         />
@@ -1188,7 +1245,7 @@ export default function StaffGrid({
               )}
 
             {actionError && (
-              <p className="mt-4 text-sm text-danger" role="alert">
+              <p ref={actionErrorRef} className="mt-4 text-sm text-danger" role="alert">
                 {actionError}
               </p>
             )}
@@ -1327,6 +1384,18 @@ export default function StaffGrid({
                 onChange={(event) => setAddCode(event.target.value)}
                 placeholder="AF123"
                 aria-label="AF id"
+              />
+            </label>
+            <label>
+              <span className="mb-1 block text-xs font-bold uppercase tracking-wide text-text-muted">
+                Start date at centre
+              </span>
+              <Input
+                type="date"
+                value={addStartDate}
+                max={localToday()}
+                onChange={(event) => setAddStartDate(event.target.value)}
+                aria-label="Start date at centre"
               />
             </label>
           </div>

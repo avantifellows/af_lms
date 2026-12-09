@@ -14,13 +14,51 @@ const { mockQuery, mockWithTransaction, mockClientQuery, mockGetUserPermission }
     };
   });
 
+// Staff Add's "is this email a returning person?" lookup is answered here, so
+// it doesn't consume the per-test query sequences. Tests set `returningUserId`.
+let returningUserId: number | null = null;
+function poolQuery(sql: unknown, params?: unknown) {
+  if (String(sql).includes(`SELECT id FROM "user" WHERE LOWER(email) = LOWER($1) ORDER BY id LIMIT 1`)) {
+    return Promise.resolve(returningUserId === null ? [] : [{ id: returningUserId }]);
+  }
+  return mockQuery(sql, params);
+}
 vi.mock("./db", () => ({
-  query: mockQuery,
+  query: (sql: unknown, params?: unknown) => poolQuery(sql, params),
   withTransaction: mockWithTransaction,
 }));
 vi.mock("./permissions", () => ({
   getUserPermission: mockGetUserPermission,
 }));
+
+// History writes are covered in staff-history.test.ts; here they are recorded
+// calls so the query sequences below stay about the staff writes themselves.
+const {
+  mockAppendSeatHistory,
+  mockWithPermissionHistory,
+  mockRecordPermissionGranted,
+  mockSeatDateConflict,
+  mockPersonCentreDateConflict,
+} = vi.hoisted(() => ({
+  mockAppendSeatHistory: vi.fn(),
+  mockWithPermissionHistory: vi.fn(),
+  mockRecordPermissionGranted: vi.fn(),
+  mockSeatDateConflict: vi.fn(),
+  mockPersonCentreDateConflict: vi.fn(),
+}));
+vi.mock("./staff-history", async () => {
+  const actual = await vi.importActual<typeof import("./staff-history")>("./staff-history");
+  return {
+    ...actual,
+    appendSeatHistory: mockAppendSeatHistory,
+    withPermissionHistory: mockWithPermissionHistory,
+    recordPermissionGranted: mockRecordPermissionGranted,
+    seatDateConflict: mockSeatDateConflict,
+    personCentreDateConflict: mockPersonCentreDateConflict,
+  };
+});
+
+const ACTOR = { by: "admin@avantifellows.org", source: "lms_ui" as const };
 
 import {
   STAFF_REQUIRED_COLUMNS,
@@ -49,18 +87,59 @@ const SCHEMA_ROWS = STAFF_REQUIRED_COLUMNS.map((c) => ({
   column_name: c.column,
 }));
 
+// Seat writes RETURN rows the history needs: a new seat's id, and the occupant
+// read under lock. Tests set `seatOccupant` to who held the seat being changed.
+let seatOccupant: number | null = null;
+function seatWriteRows(sql: string): { rows: unknown[] } | undefined {
+  if (sql.includes("INSERT INTO centre_positions")) return { rows: [{ id: 900 }] };
+  if (sql.includes("RETURNING prior.prior_user_id")) return { rows: [{ prior_user_id: seatOccupant }] };
+  if (sql.includes("SET deleted_at = now()") && sql.includes("RETURNING user_id")) {
+    return { rows: [{ user_id: seatOccupant }] };
+  }
+  return undefined;
+}
+
+// The email lock and the in-transaction "does this person already have a
+// permission row?" check (Staff Add) are answered here, so they don't consume
+// the per-test client query sequences. Tests set `permissionRowInTx`.
+let permissionRowInTx: { id: number; revoked: boolean } | null = null;
+// An exit's live access rows (matched by user_id or email). Tests set them.
+let livePermissionIds: number[] = [];
+function transactionClientQuery(sql: unknown, params?: unknown) {
+  const text = String(sql);
+  if (String(params).startsWith("user_permission_email:")) return Promise.resolve({ rows: [] });
+  if (text.includes("OR LOWER(up.email) = (SELECT LOWER(u.email)")) {
+    return Promise.resolve({ rows: livePermissionIds.map((id) => ({ id })) });
+  }
+  if (text.includes("revoked_at IS NOT NULL AS revoked") && text.includes("LIMIT 1")) {
+    return Promise.resolve({ rows: permissionRowInTx ? [permissionRowInTx] : [] });
+  }
+  return mockClientQuery(sql, params);
+}
+
 function mockSchemaReady() {
   mockQuery.mockResolvedValueOnce(SCHEMA_ROWS);
 }
 
 beforeEach(() => {
   vi.resetAllMocks();
+  seatOccupant = null;
+  permissionRowInTx = null;
+  livePermissionIds = [500];
+  returningUserId = null;
   resetStaffSchemaCheckForTests();
   mockWithTransaction.mockImplementation(
     async (fn: (client: { query: typeof mockClientQuery }) => Promise<unknown>) =>
-      fn({ query: mockClientQuery })
+      fn({ query: transactionClientQuery as unknown as typeof mockClientQuery })
   );
-  mockClientQuery.mockResolvedValue({ rows: [] });
+  mockClientQuery.mockImplementation(async (sql: unknown) => seatWriteRows(String(sql)) ?? { rows: [] });
+  mockAppendSeatHistory.mockResolvedValue(undefined);
+  mockRecordPermissionGranted.mockResolvedValue(undefined);
+  mockSeatDateConflict.mockResolvedValue(null);
+  mockPersonCentreDateConflict.mockResolvedValue(null);
+  mockWithPermissionHistory.mockImplementation(
+    (_client: unknown, _selector: unknown, _actor: unknown, write: () => Promise<unknown>) => write()
+  );
 });
 
 afterEach(() => {
@@ -321,6 +400,7 @@ describe("updateTeacherRecord — Teacher exit and access revoke", () => {
     if (text.includes("FROM teacher WHERE id = $1")) return teacherRows;
     if (text.includes("FROM teacher WHERE teacher_id = $1")) return clashRows;
     if (text.includes("RETURNING mapping.student_id")) return [{ student_id: 41 }];
+    if (text.includes("UPDATE centre_positions SET user_id = NULL")) return [{ id: 44 }];
     return [];
   }
 
@@ -352,7 +432,11 @@ describe("updateTeacherRecord — Teacher exit and access revoke", () => {
   });
 
   it("exits the Teacher, then ends Holistic Mappings, vacates seats and revokes access in one transaction", async () => {
-    const result = await updateTeacherRecord({ id: 1, body: { exit_date: EXIT_DATE } });
+    const result = await updateTeacherRecord({
+      actor: ACTOR,
+      id: 1,
+      body: { exit_date: EXIT_DATE },
+    });
 
     expect(result).toEqual({ ok: true });
     expect(mockFetch).toHaveBeenCalledOnce();
@@ -377,14 +461,54 @@ describe("updateTeacherRecord — Teacher exit and access revoke", () => {
     });
     expect(statements).toContainEqual({
       sql: expect.stringContaining("UPDATE user_permission SET revoked_at = now()"),
-      params: [70],
+      params: [[500]],
     });
+    expect(mockAppendSeatHistory).toHaveBeenCalledWith(
+      expect.anything(),
+      [44],
+      { action: "vacated", userId: 70, effectiveOn: EXIT_DATE, reason: "exit" },
+      ACTOR
+    );
+    expect(mockWithPermissionHistory).toHaveBeenCalledWith(
+      expect.anything(),
+      { ids: [500] },
+      ACTOR,
+      expect.any(Function),
+      "exit"
+    );
+  });
+
+  it("refuses a Teacher exit dated before a seat's last recorded change", async () => {
+    mockSeatDateConflict.mockResolvedValueOnce("2026-06-20");
+
+    const result = await updateTeacherRecord({
+      actor: ACTOR,
+      id: 1,
+      body: { exit_date: EXIT_DATE },
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: 422,
+      fields: { exit_date: expect.stringContaining("2026-06-20") },
+    });
+    expect(mockSeatDateConflict).toHaveBeenCalledWith(
+      expect.any(Function),
+      { userId: 70 },
+      EXIT_DATE
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockWithTransaction).not.toHaveBeenCalled();
   });
 
   it("exits a Teacher with no linked user without opening a transaction", async () => {
     teacherRows = [{ id: 1, user_id: null }];
 
-    const result = await updateTeacherRecord({ id: 1, body: { exit_date: EXIT_DATE } });
+    const result = await updateTeacherRecord({
+      actor: ACTOR,
+      id: 1,
+      body: { exit_date: EXIT_DATE },
+    });
 
     expect(result).toEqual({ ok: true });
     expect(patchedBody()).toEqual({ exit_date: EXIT_DATE });
@@ -392,7 +516,11 @@ describe("updateTeacherRecord — Teacher exit and access revoke", () => {
   });
 
   it("updates a non-clashing employee code without opening a transaction", async () => {
-    const result = await updateTeacherRecord({ id: 1, body: { teacher_id: "af1" } });
+    const result = await updateTeacherRecord({
+      actor: ACTOR,
+      id: 1,
+      body: { teacher_id: "af1" },
+    });
 
     expect(result).toEqual({ ok: true });
     expect(patchedBody()).toEqual({ teacher_id: "AF1" });
@@ -401,14 +529,14 @@ describe("updateTeacherRecord — Teacher exit and access revoke", () => {
 
   it("returns validation errors without exiting the Teacher", async () => {
     expect(
-      await updateTeacherRecord({ id: 1, body: { exit_date: "12-06-2026" } })
+      await updateTeacherRecord({ actor: ACTOR, id: 1, body: { exit_date: "12-06-2026" } })
     ).toEqual({
       ok: false,
       status: 422,
       error: "Validation failed",
       fields: { exit_date: "Exit date must be YYYY-MM-DD" },
     });
-    expect(await updateTeacherRecord({ id: 1, body: {} })).toEqual({
+    expect(await updateTeacherRecord({ actor: ACTOR, id: 1, body: {} })).toEqual({
       ok: false,
       status: 422,
       error: "Nothing to update",
@@ -421,7 +549,7 @@ describe("updateTeacherRecord — Teacher exit and access revoke", () => {
     teacherRows = [];
 
     expect(
-      await updateTeacherRecord({ id: 1, body: { exit_date: EXIT_DATE } })
+      await updateTeacherRecord({ actor: ACTOR, id: 1, body: { exit_date: EXIT_DATE } })
     ).toEqual({ ok: false, status: 404, error: "Teacher not found" });
     expect(mockFetch).not.toHaveBeenCalled();
     expect(mockWithTransaction).not.toHaveBeenCalled();
@@ -432,6 +560,7 @@ describe("updateTeacherRecord — Teacher exit and access revoke", () => {
 
     expect(
       await updateTeacherRecord({
+        actor: ACTOR,
         id: 1,
         body: { teacher_id: "af55", exit_date: EXIT_DATE },
       })
@@ -448,7 +577,7 @@ describe("updateTeacherRecord — Teacher exit and access revoke", () => {
     mockFetch.mockResolvedValue(new Response("changeset error", { status: 422 }));
 
     expect(
-      await updateTeacherRecord({ id: 1, body: { exit_date: EXIT_DATE } })
+      await updateTeacherRecord({ actor: ACTOR, id: 1, body: { exit_date: EXIT_DATE } })
     ).toEqual({
       ok: false,
       status: 422,
@@ -460,12 +589,12 @@ describe("updateTeacherRecord — Teacher exit and access revoke", () => {
   it("returns 502 when the DB Service is unreachable or not configured, and revokes nothing", async () => {
     mockFetch.mockRejectedValue(new Error("down"));
     expect(
-      await updateTeacherRecord({ id: 1, body: { exit_date: EXIT_DATE } })
+      await updateTeacherRecord({ actor: ACTOR, id: 1, body: { exit_date: EXIT_DATE } })
     ).toEqual({ ok: false, status: 502, error: "DB service is unreachable" });
 
     vi.stubEnv("DB_SERVICE_TOKEN", "");
     expect(
-      await updateTeacherRecord({ id: 1, body: { exit_date: EXIT_DATE } })
+      await updateTeacherRecord({ actor: ACTOR, id: 1, body: { exit_date: EXIT_DATE } })
     ).toEqual({
       ok: false,
       status: 502,
@@ -478,7 +607,7 @@ describe("updateTeacherRecord — Teacher exit and access revoke", () => {
 describe("createStaffMember", () => {
   it("validates the body", async () => {
     mockSchemaReady();
-    const result = await createStaffMember({ body: {} });
+    const result = await createStaffMember({ actor: ACTOR, body: {} });
     expect(result).toMatchObject({ ok: false, status: 422 });
     if (!result.ok && result.status === 422) {
       expect(result.fields).toHaveProperty("user_permission_id");
@@ -492,7 +621,7 @@ describe("createStaffMember", () => {
       { id: 5, email: "t@x.org", full_name: "T", role: "teacher", user_id: null },
     ]);
     expect(
-      await createStaffMember({
+      await createStaffMember({ actor: ACTOR,
         body: { user_permission_id: 5, employee_code: "AF7" },
       })
     ).toMatchObject({ ok: false, status: 404 });
@@ -513,7 +642,7 @@ describe("createStaffMember", () => {
     mockQuery.mockResolvedValueOnce([]); // existing-user-by-email lookup (none)
     mockClientQuery.mockResolvedValueOnce({ rows: [{ id: "99" }] }); // user insert
 
-    const result = await createStaffMember({
+    const result = await createStaffMember({ actor: ACTOR,
       body: { user_permission_id: 5, employee_code: "af7" },
     });
     expect(result).toEqual({ ok: true });
@@ -541,7 +670,7 @@ describe("createStaffMember", () => {
     mockQuery.mockResolvedValueOnce([{ id: "70" }]); // existing user found by email
     mockQuery.mockResolvedValueOnce([]); // staff clash check (none)
 
-    const result = await createStaffMember({
+    const result = await createStaffMember({ actor: ACTOR,
       body: { user_permission_id: 5, employee_code: "AF7" },
     });
     expect(result).toEqual({ ok: true });
@@ -570,7 +699,7 @@ describe("createStaffMember", () => {
     ]);
     mockQuery.mockResolvedValueOnce([{ id: 1 }]); // code clash
     expect(
-      await createStaffMember({
+      await createStaffMember({ actor: ACTOR,
         body: { user_permission_id: 5, employee_code: "AF7" },
       })
     ).toMatchObject({ ok: false, status: 409 });
@@ -581,7 +710,7 @@ describe("updateStaffMember", () => {
   it("updates fields and vacates on exit", async () => {
     mockSchemaReady();
     mockQuery.mockResolvedValueOnce([{ id: 3, user_id: 70 }]);
-    const result = await updateStaffMember({
+    const result = await updateStaffMember({ actor: ACTOR,
       id: 3,
       body: { exit_date: "2026-06-30" },
     });
@@ -595,7 +724,7 @@ describe("updateStaffMember", () => {
     mockSchemaReady();
     mockQuery.mockResolvedValueOnce([]);
     expect(
-      await updateStaffMember({ id: 3, body: { employee_code: "AF7" } })
+      await updateStaffMember({ actor: ACTOR, id: 3, body: { employee_code: "AF7" } })
     ).toMatchObject({ ok: false, status: 404 });
 
     resetStaffSchemaCheckForTests();
@@ -603,7 +732,7 @@ describe("updateStaffMember", () => {
     mockQuery.mockResolvedValueOnce([{ id: 3, user_id: 70 }]);
     mockQuery.mockResolvedValueOnce([{ id: 9 }]); // clash
     expect(
-      await updateStaffMember({ id: 3, body: { employee_code: "AF7" } })
+      await updateStaffMember({ actor: ACTOR, id: 3, body: { employee_code: "AF7" } })
     ).toMatchObject({ ok: false, status: 409 });
   });
 });
@@ -612,14 +741,14 @@ describe("updateStaffName", () => {
   it("rejects a blank name", async () => {
     mockSchemaReady();
     expect(
-      await updateStaffName({ body: { user_id: 70, full_name: "   " } })
+      await updateStaffName({ actor: ACTOR, body: { user_id: 70, full_name: "   " } })
     ).toMatchObject({ ok: false, status: 422 });
   });
 
   it("requires an identifier", async () => {
     mockSchemaReady();
     expect(
-      await updateStaffName({ body: { full_name: "Jane Doe" } })
+      await updateStaffName({ actor: ACTOR, body: { full_name: "Jane Doe" } })
     ).toMatchObject({ ok: false, status: 422 });
   });
 
@@ -628,7 +757,7 @@ describe("updateStaffName", () => {
     mockClientQuery
       .mockResolvedValueOnce({ rows: [], rowCount: 1 }) // UPDATE "user"
       .mockResolvedValueOnce({ rows: [], rowCount: 1 }); // UPDATE user_permission
-    const result = await updateStaffName({
+    const result = await updateStaffName({ actor: ACTOR,
       body: { user_id: 70, full_name: "  Jane  Kumari Doe " },
     });
     expect(result).toEqual({ ok: true });
@@ -642,7 +771,7 @@ describe("updateStaffName", () => {
   it("updates user_permission.full_name for a pending row", async () => {
     mockSchemaReady();
     mockClientQuery.mockResolvedValueOnce({ rows: [], rowCount: 1 });
-    const result = await updateStaffName({
+    const result = await updateStaffName({ actor: ACTOR,
       body: { permission_id: 12, full_name: "Asha" },
     });
     expect(result).toEqual({ ok: true });
@@ -657,7 +786,7 @@ describe("updateStaffName", () => {
       .mockResolvedValueOnce({ rows: [], rowCount: 0 })
       .mockResolvedValueOnce({ rows: [], rowCount: 0 });
     expect(
-      await updateStaffName({ body: { user_id: 999, full_name: "Ghost" } })
+      await updateStaffName({ actor: ACTOR, body: { user_id: 999, full_name: "Ghost" } })
     ).toMatchObject({ ok: false, status: 404 });
   });
 });
@@ -666,14 +795,14 @@ describe("positions", () => {
   it("createPosition validates role and centre", async () => {
     mockSchemaReady();
     expect(
-      await createPosition({ body: { centre_id: 1, role: "principal" } })
+      await createPosition({ actor: ACTOR, body: { centre_id: 1, role: "principal" } })
     ).toMatchObject({ ok: false, status: 422 });
 
     resetStaffSchemaCheckForTests();
     mockQuery.mockResolvedValueOnce(SCHEMA_ROWS);
     mockQuery.mockResolvedValueOnce([]); // centre lookup
     expect(
-      await createPosition({ body: { centre_id: 1, role: "pm" } })
+      await createPosition({ actor: ACTOR, body: { centre_id: 1, role: "pm" } })
     ).toMatchObject({ ok: false, status: 404 });
   });
 
@@ -681,7 +810,7 @@ describe("positions", () => {
     mockSchemaReady();
     mockQuery.mockResolvedValueOnce([{ id: 8 }]); // centre
     expect(
-      await createPosition({ body: { centre_id: 8, role: "physics" } })
+      await createPosition({ actor: ACTOR, body: { centre_id: 8, role: "physics" } })
     ).toEqual({ ok: true });
     // A vacant seat goes through the transaction client; no occupant → no clear.
     const insertCall = mockClientQuery.mock.calls.at(-1)!;
@@ -701,7 +830,7 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard (not level 2)
     mockQuery.mockResolvedValueOnce([]); // duplicate check (none)
     expect(
-      await createPosition({ body: { centre_id: 8, role: "physics", user_id: 70 } })
+      await createPosition({ actor: ACTOR, body: { centre_id: 8, role: "physics", user_id: 70 } })
     ).toEqual({ ok: true });
     const insertCall = mockClientQuery.mock.calls.find(([sql]) =>
       String(sql).includes("INSERT INTO centre_positions")
@@ -719,10 +848,10 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user
     mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard
     mockQuery.mockResolvedValueOnce([]); // duplicate check (none)
-    mockClientQuery.mockResolvedValueOnce({ rows: [] }); // INSERT centre_positions
+    mockClientQuery.mockResolvedValueOnce({ rows: [{ id: 900 }] }); // INSERT centre_positions
     mockClientQuery.mockResolvedValueOnce({ rows: [{ id: 2 }] }); // subject lookup → Chemistry
     expect(
-      await createPosition({ body: { centre_id: 8, role: "chemistry", user_id: 70 } })
+      await createPosition({ actor: ACTOR, body: { centre_id: 8, role: "chemistry", user_id: 70 } })
     ).toEqual({ ok: true });
     const subjectLookup = mockClientQuery.mock.calls.find(([sql]) =>
       String(sql).includes("FROM subject WHERE LOWER(name")
@@ -741,7 +870,7 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard
     mockQuery.mockResolvedValueOnce([]); // duplicate check (none)
     expect(
-      await createPosition({ body: { centre_id: 8, role: "pm", user_id: 70 } })
+      await createPosition({ actor: ACTOR, body: { centre_id: 8, role: "pm", user_id: 70 } })
     ).toEqual({ ok: true });
     expect(
       mockClientQuery.mock.calls.some(([sql]) =>
@@ -757,7 +886,7 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard (not level 2)
     mockQuery.mockResolvedValueOnce([{ id: 44 }]); // duplicate
     expect(
-      await createPosition({ body: { centre_id: 8, role: "physics", user_id: 70 } })
+      await createPosition({ actor: ACTOR, body: { centre_id: 8, role: "physics", user_id: 70 } })
     ).toMatchObject({ ok: false, status: 409 });
   });
 
@@ -767,7 +896,7 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user
     mockQuery.mockResolvedValueOnce([{ level: 2 }]); // region-level user → blocked
     expect(
-      await createPosition({ body: { centre_id: 8, role: "physics", user_id: 70 } })
+      await createPosition({ actor: ACTOR, body: { centre_id: 8, role: "physics", user_id: 70 } })
     ).toMatchObject({ ok: false, status: 422 });
     // No transaction / insert happened.
     expect(mockClientQuery).not.toHaveBeenCalled();
@@ -781,7 +910,7 @@ describe("positions", () => {
       mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user
       mockQuery.mockResolvedValueOnce([{ level: 3, role: pmuRole }]); // live permission row
       mockQuery.mockResolvedValueOnce([]); // duplicate check (none)
-      const result = await createPosition({
+      const result = await createPosition({ actor: ACTOR,
         body: { centre_id: 8, role: "physics", user_id: 70 },
       });
       expect(result).toMatchObject({
@@ -802,7 +931,7 @@ describe("positions", () => {
       mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user
       mockQuery.mockResolvedValueOnce([{ level: 1, role: blendedRole }]); // live permission row
       mockQuery.mockResolvedValueOnce([]); // duplicate check (none)
-      const result = await createPosition({
+      const result = await createPosition({ actor: ACTOR,
         body: { centre_id: 8, role: "physics", user_id: 70 },
       });
       expect(result).toMatchObject({
@@ -822,10 +951,11 @@ describe("positions", () => {
       mockQuery.mockResolvedValueOnce([
         { id: 44, centre_id: 8, role: "pm", user_id: null },
       ]); // vacant position
+      seatOccupant = null;
       mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user
       mockQuery.mockResolvedValueOnce([{ level: 1, role: blendedRole }]); // live permission row
       mockQuery.mockResolvedValueOnce([]); // duplicate check (none)
-      const result = await updatePosition({ id: 44, body: { user_id: 70 } });
+      const result = await updatePosition({ actor: ACTOR, id: 44, body: { user_id: 70 } });
       expect(result).toMatchObject({ ok: false, status: 409 });
       expect(mockWithTransaction).not.toHaveBeenCalled();
       expect(mockClientQuery).not.toHaveBeenCalled();
@@ -838,7 +968,7 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user
     mockQuery.mockResolvedValueOnce([{ level: 1, role: "alumni_manager" }]); // live permission row
     mockQuery.mockResolvedValueOnce([]); // duplicate check (none)
-    const result = await createPosition({
+    const result = await createPosition({ actor: ACTOR,
       body: { centre_id: 8, role: "physics", user_id: 70 },
     });
     expect(result).toMatchObject({
@@ -857,10 +987,11 @@ describe("positions", () => {
       mockQuery.mockResolvedValueOnce([
         { id: 44, centre_id: 8, role: "pm", user_id: null },
       ]); // vacant position
+      seatOccupant = null;
       mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user
       mockQuery.mockResolvedValueOnce([{ level: 3, role: pmuRole }]); // live permission row
       mockQuery.mockResolvedValueOnce([]); // duplicate check (none)
-      const result = await updatePosition({ id: 44, body: { user_id: 70 } });
+      const result = await updatePosition({ actor: ACTOR, id: 44, body: { user_id: 70 } });
       expect(result).toMatchObject({ ok: false, status: 409 });
       expect(mockWithTransaction).not.toHaveBeenCalled();
       expect(mockClientQuery).not.toHaveBeenCalled();
@@ -872,10 +1003,11 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([
       { id: 44, centre_id: 8, role: "pm", user_id: null },
     ]); // vacant position
+    seatOccupant = null;
     mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user
     mockQuery.mockResolvedValueOnce([{ level: 1, role: "alumni_manager" }]); // live permission row
     mockQuery.mockResolvedValueOnce([]); // duplicate check (none)
-    const result = await updatePosition({ id: 44, body: { user_id: 70 } });
+    const result = await updatePosition({ actor: ACTOR, id: 44, body: { user_id: 70 } });
     expect(result).toMatchObject({
       ok: false,
       status: 409,
@@ -926,7 +1058,7 @@ describe("positions", () => {
         const seen = seatUser70([
           { user_id: null, email: "pmu.lead@example.org", level: 3, role: pmuRole },
         ]);
-        const result = await createPosition({
+        const result = await createPosition({ actor: ACTOR,
           body: { centre_id: 8, role: "pm", user_id: 70 },
         });
         expect(result).toMatchObject({ ok: false, status: 409 });
@@ -941,7 +1073,7 @@ describe("positions", () => {
       seatUser70([
         { user_id: 70, email: "someone.else@example.org", level: 1, role: "pmu_manager" },
       ]);
-      const result = await createPosition({
+      const result = await createPosition({ actor: ACTOR,
         body: { centre_id: 8, role: "pm", user_id: 70 },
       });
       expect(result).toMatchObject({ ok: false, status: 409 });
@@ -953,12 +1085,13 @@ describe("positions", () => {
       mockQuery.mockResolvedValueOnce([
         { id: 44, centre_id: 8, role: "pm", user_id: null },
       ]); // vacant position
+      seatOccupant = null;
       mockQuery.mockResolvedValueOnce([{ id: 70, email: "Pmu.Lead@Example.org" }]); // user
       mockSeatGuard([
         { user_id: null, email: "PMU.LEAD@example.org", level: 3, role: "pmu_manager" },
       ]);
       mockQuery.mockResolvedValueOnce([]); // duplicate check (none)
-      const result = await updatePosition({ id: 44, body: { user_id: 70 } });
+      const result = await updatePosition({ actor: ACTOR, id: 44, body: { user_id: 70 } });
       expect(result).toMatchObject({ ok: false, status: 409 });
       expect(mockClientQuery).not.toHaveBeenCalled();
     });
@@ -968,7 +1101,7 @@ describe("positions", () => {
         { user_id: null, email: "pmu.lead@example.org", level: 1, role: "program_manager" },
       ]);
       expect(
-        await createPosition({ body: { centre_id: 8, role: "pm", user_id: 70 } })
+        await createPosition({ actor: ACTOR, body: { centre_id: 8, role: "pm", user_id: 70 } })
       ).toEqual({ ok: true });
     });
 
@@ -977,7 +1110,7 @@ describe("positions", () => {
         { user_id: null, email: "pmu.lead@example.org", level: 2, role: "program_manager" },
       ]);
       expect(
-        await createPosition({ body: { centre_id: 8, role: "pm", user_id: 70 } })
+        await createPosition({ actor: ACTOR, body: { centre_id: 8, role: "pm", user_id: 70 } })
       ).toEqual({ ok: true });
     });
   });
@@ -987,14 +1120,15 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([
       { id: 44, centre_id: 8, role: "pm", user_id: null },
     ]); // vacant position
+    seatOccupant = null;
     mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user
     mockQuery.mockResolvedValueOnce([{ level: 3, role: "program_manager" }]);
     mockQuery.mockResolvedValueOnce([]); // duplicate check (none)
-    expect(await updatePosition({ id: 44, body: { user_id: 70 } })).toEqual({
+    expect(await updatePosition({ actor: ACTOR, id: 44, body: { user_id: 70 } })).toEqual({
       ok: true,
     });
     const updateCall = mockClientQuery.mock.calls.find(([sql]) =>
-      String(sql).includes("UPDATE centre_positions SET user_id = $1")
+      String(sql).includes("UPDATE centre_positions cp SET user_id = $1")
     )!;
     expect(updateCall[1]).toEqual([70, 44]);
   });
@@ -1005,12 +1139,13 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([
       { id: 44, centre_id: 8, role: "physics", user_id: 70 },
     ]);
+    seatOccupant = 70;
     mockQuery.mockResolvedValueOnce([{ id: 99 }]); // isLastActiveSeat → not last
-    expect(await updatePosition({ id: 44, body: { user_id: null } })).toEqual({
+    expect(await updatePosition({ actor: ACTOR, id: 44, body: { user_id: null } })).toEqual({
       ok: true,
     });
     const updateCall = mockClientQuery.mock.calls.find(([sql]) =>
-      String(sql).includes("UPDATE centre_positions SET user_id = $1")
+      String(sql).includes("UPDATE centre_positions cp SET user_id = $1")
     )!;
     expect(updateCall[1]).toEqual([null, 44]);
     const holisticCleanup = mockClientQuery.mock.calls.find(([sql]) =>
@@ -1044,8 +1179,9 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([
       { id: 44, centre_id: 8, role: "physics", user_id: 70 },
     ]); // position
+    seatOccupant = 70;
     mockQuery.mockResolvedValueOnce([]); // isLastActiveSeat → no other seats → last
-    const blocked = await updatePosition({ id: 44, body: { user_id: null } });
+    const blocked = await updatePosition({ actor: ACTOR, id: 44, body: { user_id: null } });
     expect(blocked).toMatchObject({ ok: false, status: 409, code: "last_seat" });
     expect(mockClientQuery).not.toHaveBeenCalled();
 
@@ -1055,12 +1191,13 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([
       { id: 44, centre_id: 8, role: "physics", user_id: 70 },
     ]);
+    seatOccupant = 70;
     expect(
-      await updatePosition({ id: 44, body: { user_id: null }, force: true })
+      await updatePosition({ actor: ACTOR, id: 44, body: { user_id: null }, force: true })
     ).toEqual({ ok: true });
     expect(
       mockClientQuery.mock.calls.some(([sql]) =>
-        String(sql).includes("UPDATE centre_positions SET user_id = $1")
+        String(sql).includes("UPDATE centre_positions cp SET user_id = $1")
       )
     ).toBe(true);
   });
@@ -1070,10 +1207,11 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([
       { id: 44, centre_id: 8, role: "physics", user_id: null },
     ]); // position
+    seatOccupant = null;
     mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user lookup
     mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard (not level 2)
     mockQuery.mockResolvedValueOnce([]); // duplicate check (none)
-    expect(await updatePosition({ id: 44, body: { user_id: 70 } })).toEqual({
+    expect(await updatePosition({ actor: ACTOR, id: 44, body: { user_id: 70 } })).toEqual({
       ok: true,
     });
     const updateCall = mockClientQuery.mock.calls[0];
@@ -1086,15 +1224,24 @@ describe("positions", () => {
 
   it("setUserRole updates every active seat for the person", async () => {
     mockSchemaReady();
-    mockClientQuery.mockResolvedValueOnce({ rows: [{ id: 44 }, { id: 51 }] }); // 2 seats updated
+    mockClientQuery.mockResolvedValueOnce({
+      rows: [{ id: 44, old_role: "pm" }, { id: 51, old_role: "spm" }],
+    }); // 2 seats updated, one already spm
     expect(
-      await setUserRole({ body: { user_id: 70, role: "spm" } })
+      await setUserRole({ body: { user_id: 70, role: "spm" }, actor: ACTOR })
     ).toEqual({ ok: true });
     const updateCall = mockClientQuery.mock.calls.find(([sql]) =>
-      String(sql).includes("UPDATE centre_positions SET role = $1")
+      String(sql).includes("UPDATE centre_positions cp SET role = $1")
     )!;
     expect(updateCall[0]).toContain("WHERE user_id = $2 AND deleted_at IS NULL");
     expect(updateCall[1]).toEqual(["spm", 70]);
+    // Only the seat whose role actually changed gets a history entry.
+    expect(mockAppendSeatHistory).toHaveBeenCalledWith(
+      expect.anything(),
+      [44],
+      { action: "role_changed", userId: 70, effectiveOn: null },
+      ACTOR
+    );
     // spm is a PM tier, not a subject — no teacher.subject_id write.
     expect(
       mockClientQuery.mock.calls.some(([sql]) =>
@@ -1108,7 +1255,7 @@ describe("positions", () => {
     mockClientQuery.mockResolvedValueOnce({ rows: [{ id: 44 }] }); // seat updated
     mockClientQuery.mockResolvedValueOnce({ rows: [{ id: 1 }] }); // subject lookup → Maths
     expect(
-      await setUserRole({ body: { user_id: 70, role: "maths" } })
+      await setUserRole({ actor: ACTOR, body: { user_id: 70, role: "maths" } })
     ).toEqual({ ok: true });
     const teacherUpdate = mockClientQuery.mock.calls.find(([sql]) =>
       String(sql).includes("UPDATE teacher SET subject_id")
@@ -1119,12 +1266,12 @@ describe("positions", () => {
   it("setUserRole validates user_id and role", async () => {
     mockSchemaReady();
     expect(
-      await setUserRole({ body: { user_id: 0, role: "spm" } })
+      await setUserRole({ actor: ACTOR, body: { user_id: 0, role: "spm" } })
     ).toMatchObject({ ok: false, status: 422, fields: { user_id: expect.any(String) } });
     resetStaffSchemaCheckForTests();
     mockQuery.mockResolvedValueOnce(SCHEMA_ROWS);
     expect(
-      await setUserRole({ body: { user_id: 70, role: "principal" } })
+      await setUserRole({ actor: ACTOR, body: { user_id: 70, role: "principal" } })
     ).toMatchObject({ ok: false, status: 422, fields: { role: expect.any(String) } });
   });
 
@@ -1132,7 +1279,7 @@ describe("positions", () => {
     mockSchemaReady();
     mockQuery.mockResolvedValueOnce([]); // no seats updated
     expect(
-      await setUserRole({ body: { user_id: 70, role: "spm" } })
+      await setUserRole({ actor: ACTOR, body: { user_id: 70, role: "spm" } })
     ).toMatchObject({ ok: false, status: 404 });
   });
 
@@ -1151,11 +1298,11 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user
     mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard
     mockQuery.mockResolvedValueOnce([]); // duplicate check (none)
-    mockClientQuery.mockResolvedValueOnce({ rows: [] }); // INSERT centre_positions
+    mockClientQuery.mockResolvedValueOnce({ rows: [{ id: 900 }] }); // INSERT centre_positions
     mockClientQuery.mockResolvedValueOnce({ rows: [] }); // clearExplicitSchoolScope
     mockClientQuery.mockResolvedValueOnce({ rows: [{ n: 1 }] }); // has a PM-tier seat
     expect(
-      await createPosition({ body: { centre_id: 8, role: "apm", user_id: 70 } })
+      await createPosition({ actor: ACTOR, body: { centre_id: 8, role: "apm", user_id: 70 } })
     ).toEqual({ ok: true });
     const roleUpdate = appRoleUpdate()!;
     expect(roleUpdate[1]).toEqual([70, "program_manager"]);
@@ -1170,8 +1317,9 @@ describe("positions", () => {
     // removed); the role re-derive must not touch their pinned role.
     mockSchemaReady();
     mockQuery.mockResolvedValueOnce([{ id: 44, user_id: 70 }]); // position
+    seatOccupant = 70;
     mockQuery.mockResolvedValueOnce([{ id: 99 }]); // isLastActiveSeat → not last
-    expect(await deletePosition({ id: 44 })).toEqual({ ok: true });
+    expect(await deletePosition({ actor: ACTOR, id: 44 })).toEqual({ ok: true });
     const sql = String(appRoleUpdate()![0]);
     expect(sql).toContain("role IN ('teacher', 'program_manager')");
     expect(sql).not.toContain("pmu_");
@@ -1185,7 +1333,7 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([]); // duplicate check (none)
     // SELECT-has-PM-seat falls through to the default mock ({ rows: [] }) → none.
     expect(
-      await createPosition({ body: { centre_id: 8, role: "physics", user_id: 70 } })
+      await createPosition({ actor: ACTOR, body: { centre_id: 8, role: "physics", user_id: 70 } })
     ).toEqual({ ok: true });
     expect(appRoleUpdate()![1]).toEqual([70, "teacher"]);
   });
@@ -1195,7 +1343,7 @@ describe("positions", () => {
     mockClientQuery.mockResolvedValueOnce({ rows: [{ id: 44 }] }); // seats updated
     mockClientQuery.mockResolvedValueOnce({ rows: [{ n: 1 }] }); // has a PM-tier seat
     expect(
-      await setUserRole({ body: { user_id: 70, role: "spm" } })
+      await setUserRole({ actor: ACTOR, body: { user_id: 70, role: "spm" } })
     ).toEqual({ ok: true });
     expect(appRoleUpdate()![1]).toEqual([70, "program_manager"]);
   });
@@ -1206,7 +1354,7 @@ describe("positions", () => {
     mockClientQuery.mockResolvedValueOnce({ rows: [{ id: 4 }] }); // subject lookup (physics)
     // SELECT-has-PM-seat → default mock ({ rows: [] }) → no PM tier left.
     expect(
-      await setUserRole({ body: { user_id: 70, role: "physics" } })
+      await setUserRole({ actor: ACTOR, body: { user_id: 70, role: "physics" } })
     ).toEqual({ ok: true });
     expect(appRoleUpdate()![1]).toEqual([70, "teacher"]);
   });
@@ -1216,8 +1364,9 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([
       { id: 44, centre_id: 8, role: "pm", user_id: 70 },
     ]); // position (occupied by 70)
+    seatOccupant = 70;
     mockQuery.mockResolvedValueOnce([{ id: 99 }]); // isLastActiveSeat → not last
-    expect(await updatePosition({ id: 44, body: { user_id: null } })).toEqual({
+    expect(await updatePosition({ actor: ACTOR, id: 44, body: { user_id: null } })).toEqual({
       ok: true,
     });
     // 70 lost this PM seat; with no PM seat left (default mock) → teacher.
@@ -1227,15 +1376,17 @@ describe("positions", () => {
   it("deletePosition demotes the occupant when their last PM seat is removed", async () => {
     mockSchemaReady();
     mockQuery.mockResolvedValueOnce([{ id: 44, user_id: 70 }]); // position
+    seatOccupant = 70;
     mockQuery.mockResolvedValueOnce([{ id: 99 }]); // isLastActiveSeat → not last (subject seat remains)
-    expect(await deletePosition({ id: 44 })).toEqual({ ok: true });
+    expect(await deletePosition({ actor: ACTOR, id: 44 })).toEqual({ ok: true });
     expect(appRoleUpdate()![1]).toEqual([70, "teacher"]);
   });
 
   it("deletePosition of a vacant seat touches no app role", async () => {
     mockSchemaReady();
     mockQuery.mockResolvedValueOnce([{ id: 44, user_id: null }]); // vacant position
-    expect(await deletePosition({ id: 44 })).toEqual({ ok: true });
+    seatOccupant = null;
+    expect(await deletePosition({ actor: ACTOR, id: 44 })).toEqual({ ok: true });
     expect(appRoleUpdate()).toBeUndefined();
   });
 
@@ -1254,7 +1405,7 @@ describe("positions", () => {
       if (s.includes("SELECT DISTINCT c.program_id"))
         return Promise.resolve({ rows: programIds.map((program_id: number) => ({ program_id })) });
       if (s.includes("role = ANY")) return Promise.resolve({ rows: hasPmSeat ? [{ n: 1 }] : [] });
-      return Promise.resolve({ rows: [] });
+      return Promise.resolve(seatWriteRows(s) ?? { rows: [] });
     });
 
   it("createPosition sets program_ids to the union of the person's seat programs", async () => {
@@ -1265,7 +1416,7 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([]); // duplicate check
     routeClient([2, 1]); // active seats now span programs 1 and 2 (unsorted)
     expect(
-      await createPosition({ body: { centre_id: 8, role: "pm", user_id: 70 } })
+      await createPosition({ actor: ACTOR, body: { centre_id: 8, role: "pm", user_id: 70 } })
     ).toEqual({ ok: true });
     const upd = progUpdate()!;
     expect(upd[1].slice(0, 2)).toEqual([70, [1, 2]]); // sorted union
@@ -1278,9 +1429,10 @@ describe("positions", () => {
   it("program_ids sync skips PMU, Blended Learning and Alumni Manager rows so their fixed scope survives", async () => {
     mockSchemaReady();
     mockQuery.mockResolvedValueOnce([{ id: 44, user_id: 70 }]); // position
+    seatOccupant = 70;
     mockQuery.mockResolvedValueOnce([{ id: 99 }]); // isLastActiveSeat → not last
     routeClient([1]); // a remaining (legacy) seat in program 1
-    expect(await deletePosition({ id: 44 })).toEqual({ ok: true });
+    expect(await deletePosition({ actor: ACTOR, id: 44 })).toEqual({ ok: true });
     const upd = progUpdate()!;
     expect(String(upd[0])).toContain("role <> ALL($3::text[])");
     expect(upd[1][2]).toEqual([
@@ -1297,18 +1449,20 @@ describe("positions", () => {
   it("deletePosition recomputes program_ids from the remaining seats", async () => {
     mockSchemaReady();
     mockQuery.mockResolvedValueOnce([{ id: 44, user_id: 70 }]); // position
+    seatOccupant = 70;
     mockQuery.mockResolvedValueOnce([{ id: 99 }]); // isLastActiveSeat → not last
     routeClient([1]); // after removal only a program-1 seat remains
-    expect(await deletePosition({ id: 44 })).toEqual({ ok: true });
+    expect(await deletePosition({ actor: ACTOR, id: 44 })).toEqual({ ok: true });
     expect(progUpdate()![1].slice(0, 2)).toEqual([70, [1]]);
   });
 
   it("does not touch program_ids when the person has no active seat", async () => {
     mockSchemaReady();
     mockQuery.mockResolvedValueOnce([{ id: 44, user_id: 70 }]); // position
+    seatOccupant = 70;
     mockQuery.mockResolvedValueOnce([{ id: 99 }]); // isLastActiveSeat → not last
     routeClient([]); // no seats resolve to a program
-    expect(await deletePosition({ id: 44 })).toEqual({ ok: true });
+    expect(await deletePosition({ actor: ACTOR, id: 44 })).toEqual({ ok: true });
     expect(progUpdate()).toBeUndefined();
   });
 
@@ -1323,7 +1477,7 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([]); // reuse-by-email (no existing user)
     mockClientQuery.mockResolvedValueOnce({ rows: [{ id: 500 }] }); // INSERT user
     expect(
-      await createTeacher({
+      await createTeacher({ actor: ACTOR,
         body: { user_permission_id: 88, subject_id: 4, centre_id: 8, teacher_id: "af777" },
       })
     ).toEqual({ ok: true });
@@ -1334,8 +1488,7 @@ describe("positions", () => {
     const seatInsert = mockClientQuery.mock.calls.find((c) =>
       String(c[0]).includes("INSERT INTO centre_positions")
     );
-    expect(String(seatInsert![0])).toContain("'subject_tbd'");
-    expect(seatInsert![1]).toEqual([8, 500]);
+    expect(seatInsert![1]).toEqual([8, "subject_tbd", 500]);
     // seat-as-source-of-truth: explicit scope cleared on seat creation
     expect(
       mockClientQuery.mock.calls.some((c) =>
@@ -1353,7 +1506,7 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([{ id: 8 }]); // centre
     mockQuery.mockResolvedValueOnce([]); // teacher clash (none)
     expect(
-      await createTeacher({ body: { user_permission_id: 88, subject_id: 4, centre_id: 8 } })
+      await createTeacher({ actor: ACTOR, body: { user_permission_id: 88, subject_id: 4, centre_id: 8 } })
     ).toEqual({ ok: true });
     const teacherInsert = mockClientQuery.mock.calls.find((c) =>
       String(c[0]).includes("INSERT INTO teacher")
@@ -1364,7 +1517,7 @@ describe("positions", () => {
   it("createTeacher requires subject and centre", async () => {
     mockSchemaReady();
     expect(
-      await createTeacher({ body: { user_permission_id: 88 } })
+      await createTeacher({ actor: ACTOR, body: { user_permission_id: 88 } })
     ).toMatchObject({
       ok: false,
       status: 422,
@@ -1379,7 +1532,7 @@ describe("positions", () => {
       { id: 88, email: "t@x.org", full_name: "T", role: "teacher", level: 2, user_id: 70 },
     ]);
     expect(
-      await createTeacher({ body: { user_permission_id: 88, subject_id: 4, centre_id: 8 } })
+      await createTeacher({ actor: ACTOR, body: { user_permission_id: 88, subject_id: 4, centre_id: 8 } })
     ).toMatchObject({ ok: false, status: 422 });
     expect(mockClientQuery).not.toHaveBeenCalled();
   });
@@ -1393,7 +1546,7 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([{ id: 8 }]); // centre
     mockQuery.mockResolvedValueOnce([{ id: 999 }]); // teacher clash → exists
     expect(
-      await createTeacher({ body: { user_permission_id: 88, subject_id: 4, centre_id: 8 } })
+      await createTeacher({ actor: ACTOR, body: { user_permission_id: 88, subject_id: 4, centre_id: 8 } })
     ).toMatchObject({ ok: false, status: 409 });
     expect(mockClientQuery).not.toHaveBeenCalled();
   });
@@ -1408,7 +1561,7 @@ describe("positions", () => {
       .mockResolvedValueOnce({ rows: [] }) // SELECT user (none)
       .mockResolvedValueOnce({ rows: [{ id: 700 }] }); // INSERT user
     expect(
-      await createSeatedUser({
+      await createSeatedUser({ actor: ACTOR,
         body: {
           email: "new@x.org",
           full_name: "New Teach",
@@ -1443,7 +1596,7 @@ describe("positions", () => {
       .mockResolvedValueOnce({ rows: [] }) // SELECT user (none)
       .mockResolvedValueOnce({ rows: [{ id: 701 }] }); // INSERT user
     expect(
-      await createSeatedUser({
+      await createSeatedUser({ actor: ACTOR,
         body: { email: "pm@x.org", kind: "staff", role: "spm", centre_id: 8, af_id: "af1014" },
       })
     ).toEqual({ ok: true });
@@ -1479,7 +1632,7 @@ describe("positions", () => {
       .mockResolvedValueOnce({ rows: [] }) // UPDATE user_permission user_id
       .mockResolvedValueOnce({ rows: [{ id: 55 }] }); // dormant staff row exists
     expect(
-      await createSeatedUser({
+      await createSeatedUser({ actor: ACTOR,
         body: { email: "back@x.org", kind: "staff", role: "apm", centre_id: 8, af_id: "AF123" },
       })
     ).toEqual({ ok: true });
@@ -1492,7 +1645,7 @@ describe("positions", () => {
   it("createSeatedUser requires an AF id for PM/staff roles (staff.employee_code is NOT NULL)", async () => {
     mockSchemaReady();
     expect(
-      await createSeatedUser({
+      await createSeatedUser({ actor: ACTOR,
         body: { email: "apm@x.org", kind: "staff", role: "apm", centre_id: 8 },
       })
     ).toMatchObject({
@@ -1512,7 +1665,7 @@ describe("positions", () => {
       .mockResolvedValueOnce({ rows: [] }) // SELECT user (none)
       .mockResolvedValueOnce({ rows: [{ id: 702 }] }); // INSERT user
     expect(
-      await createSeatedUser({
+      await createSeatedUser({ actor: ACTOR,
         body: {
           email: "apc@x.org",
           full_name: "Apc Person",
@@ -1545,7 +1698,7 @@ describe("positions", () => {
       .mockResolvedValueOnce({ rows: [] }) // SELECT user (none)
       .mockResolvedValueOnce({ rows: [{ id: 703 }] }); // INSERT user
     expect(
-      await createSeatedUser({
+      await createSeatedUser({ actor: ACTOR,
         body: { email: "apc2@x.org", kind: "apc", centre_id: 8, subject_id: 2 },
       })
     ).toEqual({ ok: true });
@@ -1564,7 +1717,7 @@ describe("positions", () => {
     mockQuery.mockResolvedValueOnce([{ id: 8, program_id: 2 }]); // centre
     mockQuery.mockResolvedValueOnce([{ id: 593 }]); // existing permission → conflict
     expect(
-      await createSeatedUser({
+      await createSeatedUser({ actor: ACTOR,
         body: { email: "dup@x.org", kind: "teacher", centre_id: 8, subject_id: 4 },
       })
     ).toMatchObject({ ok: false, status: 409 });
@@ -1581,7 +1734,7 @@ describe("positions", () => {
       .mockResolvedValueOnce({ rows: [] }) // UPDATE user_permission user_id
       .mockResolvedValueOnce({ rows: [{ id: 3098 }] }); // dormant teacher row exists
     expect(
-      await createSeatedUser({
+      await createSeatedUser({ actor: ACTOR,
         body: { email: "orphan@x.org", kind: "teacher", centre_id: 8, subject_id: 4 },
       })
     ).toEqual({ ok: true });
@@ -1609,7 +1762,7 @@ describe("positions", () => {
       .mockResolvedValueOnce({ rows: [{ id: 3099 }] }); // dormant teacher row exists
 
     expect(
-      await createSeatedUser({
+      await createSeatedUser({ actor: ACTOR,
         body: { email: "dormant-apc@x.org", kind: "apc", centre_id: 8 },
       })
     ).toEqual({ ok: true });
@@ -1631,7 +1784,7 @@ describe("positions", () => {
     mockSchemaReady();
     mockQuery.mockResolvedValueOnce([{ id: 8, program_id: null }]); // no program
     expect(
-      await createSeatedUser({
+      await createSeatedUser({ actor: ACTOR,
         body: { email: "x@x.org", kind: "teacher", centre_id: 8, subject_id: 4 },
       })
     ).toMatchObject({ ok: false, status: 422, fields: { centre_id: expect.any(String) } });
@@ -1641,12 +1794,12 @@ describe("positions", () => {
   it("createSeatedUser requires a subject for teachers and a valid tier for staff", async () => {
     mockSchemaReady();
     expect(
-      await createSeatedUser({ body: { email: "x@x.org", kind: "teacher", centre_id: 8 } })
+      await createSeatedUser({ actor: ACTOR, body: { email: "x@x.org", kind: "teacher", centre_id: 8 } })
     ).toMatchObject({ ok: false, status: 422, fields: { subject_id: expect.any(String) } });
     resetStaffSchemaCheckForTests();
     mockQuery.mockResolvedValueOnce(SCHEMA_ROWS);
     expect(
-      await createSeatedUser({
+      await createSeatedUser({ actor: ACTOR,
         body: { email: "x@x.org", kind: "staff", role: "principal", centre_id: 8 },
       })
     ).toMatchObject({ ok: false, status: 422, fields: { role: expect.any(String) } });
@@ -1667,7 +1820,8 @@ describe("positions", () => {
   it("deletePosition soft-deletes a vacant seat", async () => {
     mockSchemaReady();
     mockQuery.mockResolvedValueOnce([{ id: 44, user_id: null }]); // vacant seat
-    expect(await deletePosition({ id: 44 })).toEqual({ ok: true });
+    seatOccupant = null;
+    expect(await deletePosition({ actor: ACTOR, id: 44 })).toEqual({ ok: true });
     // Soft-delete now runs inside the transaction (so the role re-derive is atomic).
     expect(
       mockClientQuery.mock.calls.some(([sql]) =>
@@ -1679,8 +1833,9 @@ describe("positions", () => {
   it("deletePosition refuses to delete an occupant's only seat unless forced", async () => {
     mockSchemaReady();
     mockQuery.mockResolvedValueOnce([{ id: 44, user_id: 70 }]); // occupied seat
+    seatOccupant = 70;
     mockQuery.mockResolvedValueOnce([]); // isLastActiveSeat → last
-    expect(await deletePosition({ id: 44 })).toMatchObject({
+    expect(await deletePosition({ actor: ACTOR, id: 44 })).toMatchObject({
       ok: false,
       status: 409,
       code: "last_seat",
@@ -1689,11 +1844,386 @@ describe("positions", () => {
     resetStaffSchemaCheckForTests();
     mockQuery.mockResolvedValueOnce(SCHEMA_ROWS);
     mockQuery.mockResolvedValueOnce([{ id: 44, user_id: 70 }]); // occupied seat (force skips the last-seat check)
-    expect(await deletePosition({ id: 44, force: true })).toEqual({ ok: true });
+    seatOccupant = 70;
+    expect(await deletePosition({ actor: ACTOR, id: 44, force: true })).toEqual({ ok: true });
     expect(
       mockClientQuery.mock.calls.some(([sql]) =>
         String(sql).includes("SET deleted_at = now()")
       )
     ).toBe(true);
+  });
+});
+
+describe("change history", () => {
+  it("records a seat swap as vacated (leaver) then assigned (new occupant) on the effective date", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([
+      { id: 44, centre_id: 8, role: "physics", user_id: 60 },
+    ]); // position, held by 60
+    seatOccupant = 60;
+    mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user lookup
+    mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard
+    mockQuery.mockResolvedValueOnce([]); // duplicate check
+    expect(
+      await updatePosition({
+        id: 44,
+        body: { user_id: 70, effective_on: "2026-11-15" },
+        actor: ACTOR,
+      })
+    ).toEqual({ ok: true });
+    expect(mockAppendSeatHistory.mock.calls.map((c) => c.slice(1))).toEqual([
+      [[44], { action: "vacated", userId: 60, effectiveOn: "2026-11-15" }, ACTOR],
+      [[44], { action: "assigned", userId: 70, effectiveOn: "2026-11-15" }, ACTOR],
+    ]);
+  });
+
+  it("refuses a malformed effective date before writing anything", async () => {
+    mockSchemaReady();
+    expect(
+      await updatePosition({ id: 44, body: { user_id: 70, effective_on: "15/11/2026" }, actor: ACTOR })
+    ).toMatchObject({ ok: false, status: 422, fields: { effective_on: expect.any(String) } });
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+    expect(mockAppendSeatHistory).not.toHaveBeenCalled();
+  });
+
+  it("createPosition records the new occupant as assigned; a vacant seat gets no entry", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 8 }]); // centre
+    expect(
+      await createPosition({ body: { centre_id: 8, role: "physics", user_id: null }, actor: ACTOR })
+    ).toEqual({ ok: true });
+    expect(mockAppendSeatHistory).not.toHaveBeenCalled();
+
+    // Schema check is cached after the first call.
+    mockQuery.mockResolvedValueOnce([{ id: 8 }]); // centre
+    mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user
+    mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard
+    mockQuery.mockResolvedValueOnce([]); // duplicate check
+    expect(
+      await createPosition({
+        body: { centre_id: 8, role: "physics", user_id: 70, effective_on: "2026-12-01" },
+        actor: ACTOR,
+      })
+    ).toEqual({ ok: true });
+    expect(mockAppendSeatHistory).toHaveBeenCalledWith(
+      expect.anything(),
+      [900],
+      { action: "assigned", userId: 70, effectiveOn: "2026-12-01" },
+      ACTOR
+    );
+  });
+
+  it("deletePosition records the deletion with the occupant", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 44, user_id: 70 }]); // position
+    seatOccupant = 70;
+    mockQuery.mockResolvedValueOnce([{ id: 45 }]); // not the last seat
+    expect(await deletePosition({ id: 44, actor: ACTOR })).toEqual({ ok: true });
+    expect(mockAppendSeatHistory).toHaveBeenCalledWith(
+      expect.anything(),
+      [44],
+      { action: "deleted", userId: 70, effectiveOn: null },
+      ACTOR
+    );
+  });
+
+  it("refuses (422) a seat change dated before the seat's last recorded change", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 44, centre_id: 8, role: "physics", user_id: 60 }]); // position
+    mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user lookup
+    mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard
+    mockQuery.mockResolvedValueOnce([]); // duplicate check
+    mockSeatDateConflict.mockResolvedValueOnce("2026-12-01");
+    expect(
+      await updatePosition({ id: 44, body: { user_id: 70, effective_on: "2026-11-01" }, actor: ACTOR })
+    ).toMatchObject({ ok: false, status: 422, fields: { effective_on: expect.stringContaining("2026-12-01") } });
+    expect(mockSeatDateConflict).toHaveBeenCalledWith(expect.any(Function), { seatId: 44 }, "2026-11-01");
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+  });
+
+  it("refuses an exit dated before a seat's last change, or outside the allowed range", async () => {
+    mockSchemaReady();
+    expect(
+      await updateStaffMember({ id: 5, body: { exit_date: "2999-01-01" }, actor: ACTOR })
+    ).toMatchObject({ ok: false, status: 422, fields: { exit_date: expect.stringContaining("Exit date") } });
+
+    mockQuery.mockResolvedValueOnce([{ id: 5, user_id: 70 }]); // staff row
+    mockSeatDateConflict.mockResolvedValueOnce("2026-12-01");
+    expect(
+      await updateStaffMember({ id: 5, body: { exit_date: "2026-11-30" }, actor: ACTOR })
+    ).toMatchObject({ ok: false, status: 422, fields: { exit_date: expect.stringContaining("2026-12-01") } });
+    expect(mockSeatDateConflict).toHaveBeenCalledWith(expect.any(Function), { userId: 70 }, "2026-11-30");
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+  });
+
+  it("updatePosition returns 404 when the seat is gone by the time it is locked", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 44, centre_id: 8, role: "physics", user_id: null }]); // position
+    mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user lookup
+    mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard
+    mockQuery.mockResolvedValueOnce([]); // duplicate check
+    mockClientQuery.mockImplementation(async () => ({ rows: [] })); // locked write matched no live seat
+    expect(
+      await updatePosition({ id: 44, body: { user_id: 70 }, actor: ACTOR })
+    ).toMatchObject({ ok: false, status: 404 });
+    expect(mockAppendSeatHistory).not.toHaveBeenCalled();
+  });
+
+  it("deletePosition returns 404 when the seat was already deleted", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 44, user_id: 70 }]); // position
+    mockQuery.mockResolvedValueOnce([{ id: 45 }]); // not the last seat
+    mockClientQuery.mockImplementation(async () => ({ rows: [] })); // soft-delete matched nothing
+    expect(await deletePosition({ id: 44, actor: ACTOR })).toMatchObject({ ok: false, status: 404 });
+    expect(mockAppendSeatHistory).not.toHaveBeenCalled();
+  });
+
+  it("setUserRole records the role change on the chosen date", async () => {
+    mockSchemaReady();
+    mockClientQuery.mockResolvedValueOnce({ rows: [{ id: 44, old_role: "pm" }] });
+    expect(
+      await setUserRole({ body: { user_id: 70, role: "spm", effective_on: "2026-11-01" }, actor: ACTOR })
+    ).toEqual({ ok: true });
+    expect(mockAppendSeatHistory).toHaveBeenCalledWith(
+      expect.anything(),
+      [44],
+      { action: "role_changed", userId: 70, effectiveOn: "2026-11-01" },
+      ACTOR
+    );
+  });
+
+  it("createStaffMember and createTeacher only complete a live (not revoked) permission row", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([]); // revoked row is not found
+    expect(
+      await createStaffMember({ body: { user_permission_id: 600, employee_code: "AF123" }, actor: ACTOR })
+    ).toMatchObject({ ok: false, status: 404 });
+    mockQuery.mockResolvedValueOnce([]);
+    expect(
+      await createTeacher({ body: { user_permission_id: 600, subject_id: 4, centre_id: 8 }, actor: ACTOR })
+    ).toMatchObject({ ok: false, status: 404 });
+    const lookups = mockQuery.mock.calls.filter(([sql]) =>
+      String(sql).includes("FROM user_permission WHERE id = $1")
+    );
+    expect(lookups).toHaveLength(2);
+    for (const [sql] of lookups) expect(String(sql)).toContain("revoked_at IS NULL");
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+  });
+
+  it("a staff exit vacates every seat as of the exit date and revokes access with history", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 5, user_id: 70 }]); // staff row
+    mockClientQuery.mockImplementation(async (sql: unknown) =>
+      String(sql).includes("UPDATE centre_positions SET user_id = NULL")
+        ? { rows: [{ id: 44 }, { id: 45 }] }
+        : { rows: [] }
+    );
+    expect(
+      await updateStaffMember({ id: 5, body: { exit_date: "2026-11-30" }, actor: ACTOR })
+    ).toEqual({ ok: true });
+    expect(mockAppendSeatHistory).toHaveBeenCalledWith(
+      expect.anything(),
+      [44, 45],
+      { action: "vacated", userId: 70, effectiveOn: "2026-11-30", reason: "exit" },
+      ACTOR
+    );
+    expect(mockWithPermissionHistory).toHaveBeenCalledWith(
+      expect.anything(),
+      { ids: [500] },
+      ACTOR,
+      expect.any(Function),
+      "exit"
+    );
+  });
+
+  it("an exit also revokes an access row matched only by email, and skips history when none is live", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 5, user_id: 70 }]); // staff row
+    livePermissionIds = [500, 501]; // 501: added in Admin → Users, user_id NULL
+    await updateStaffMember({ id: 5, body: { exit_date: "2026-11-30" }, actor: ACTOR });
+    const revoke = mockClientQuery.mock.calls.find(([sql]) =>
+      String(sql).includes("SET revoked_at = now()")
+    );
+    expect(revoke?.[0]).toContain("WHERE id = ANY($1::bigint[]) AND revoked_at IS NULL");
+    expect(revoke?.[1]).toEqual([[500, 501]]);
+
+    vi.clearAllMocks();
+    resetStaffSchemaCheckForTests();
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 5, user_id: 70 }]);
+    livePermissionIds = [];
+    await updateStaffMember({ id: 5, body: { exit_date: "2026-11-30" }, actor: ACTOR });
+    expect(mockWithPermissionHistory).not.toHaveBeenCalled();
+  });
+
+  it("createSeatedUser re-grants a revoked permission row instead of refusing or inserting", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 8, program_id: 2 }]); // centre
+    mockQuery.mockResolvedValueOnce([{ id: 600, revoked: true }]); // revoked row for this email
+    permissionRowInTx = { id: 600, revoked: true };
+    mockClientQuery
+      .mockResolvedValueOnce({ rows: [] }) // re-grant UPDATE (inside withPermissionHistory)
+      .mockResolvedValueOnce({ rows: [{ id: 700 }] }); // SELECT user (found)
+    expect(
+      await createSeatedUser({
+        body: { email: "back@x.org", full_name: "Back Again", kind: "teacher", centre_id: 8, subject_id: 4 },
+        actor: ACTOR,
+      })
+    ).toEqual({ ok: true });
+    expect(
+      mockClientQuery.mock.calls.some((c) => String(c[0]).includes("INSERT INTO user_permission"))
+    ).toBe(false);
+    const regrant = mockClientQuery.mock.calls.find((c) =>
+      String(c[0]).includes("revoked_at = NULL")
+    );
+    expect(regrant![1]).toEqual(["teacher", [2], "Back Again", 600]);
+    expect(mockRecordPermissionGranted).not.toHaveBeenCalled();
+  });
+
+  it("createSeatedUser still refuses an email with a live permission row", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 8, program_id: 2 }]); // centre
+    mockQuery.mockResolvedValueOnce([{ id: 600, revoked: false }]); // live row
+    expect(
+      await createSeatedUser({
+        body: { email: "live@x.org", full_name: "Live", kind: "teacher", centre_id: 8, subject_id: 4 },
+        actor: ACTOR,
+      })
+    ).toMatchObject({ ok: false, status: 409 });
+  });
+
+  it("createSeatedUser returns 409, writing nothing, when someone added the person meanwhile", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 8, program_id: 2 }]); // centre
+    mockQuery.mockResolvedValueOnce([{ id: 600, revoked: true }]); // revoked when checked
+    permissionRowInTx = { id: 600, revoked: false }; // re-granted by another admin before the lock
+    expect(
+      await createSeatedUser({
+        body: { email: "back@x.org", full_name: "Back", kind: "teacher", centre_id: 8, subject_id: 4 },
+        actor: ACTOR,
+      })
+    ).toMatchObject({ ok: false, status: 409 });
+    expect(mockClientQuery).not.toHaveBeenCalled();
+    expect(mockAppendSeatHistory).not.toHaveBeenCalled();
+  });
+
+  it("createSeatedUser records a brand-new permission row as granted", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 8, program_id: 2 }]); // centre
+    mockQuery.mockResolvedValueOnce([]); // no permission row
+    mockClientQuery
+      .mockResolvedValueOnce({ rows: [{ id: 600 }] }) // INSERT user_permission
+      .mockResolvedValueOnce({ rows: [] }) // SELECT user (none)
+      .mockResolvedValueOnce({ rows: [{ id: 700 }] }); // INSERT user
+    expect(
+      await createSeatedUser({
+        body: { email: "new@x.org", full_name: "New", kind: "teacher", centre_id: 8, subject_id: 4 },
+        actor: ACTOR,
+      })
+    ).toEqual({ ok: true });
+    expect(mockRecordPermissionGranted).toHaveBeenCalledWith(
+      expect.anything(),
+      600,
+      ACTOR,
+      "added in Staff Management"
+    );
+  });
+  it("refuses (422) seating a person before their last recorded change at that centre", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 8 }]); // centre
+    mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user
+    mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard
+    mockQuery.mockResolvedValueOnce([]); // duplicate check
+    mockPersonCentreDateConflict.mockResolvedValueOnce("2026-11-30");
+    expect(
+      await createPosition({
+        actor: ACTOR,
+        body: { centre_id: 8, role: "pm", user_id: 70, effective_on: "2026-11-20" },
+      })
+    ).toMatchObject({
+      ok: false,
+      status: 422,
+      fields: { effective_on: expect.stringContaining("at this centre (2026-11-30)") },
+    });
+    expect(mockPersonCentreDateConflict).toHaveBeenCalledWith(
+      expect.any(Function),
+      { userId: 70, centreId: 8 },
+      "2026-11-20"
+    );
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+  });
+
+  it("checks a returning person's earlier stint when Staff Add re-adds them", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 8, program_id: 2 }]); // centre
+    mockQuery.mockResolvedValueOnce([{ id: 600, revoked: true }]); // revoked row for this email
+    mockQuery.mockResolvedValueOnce([]); // AF id clash (none)
+    returningUserId = 70;
+    mockPersonCentreDateConflict.mockResolvedValueOnce("2026-11-30");
+    expect(
+      await createSeatedUser({
+        body: { email: "back@x.org", full_name: "Back", kind: "staff", role: "pm", centre_id: 8, af_id: "AF123", effective_on: "2026-11-20" },
+        actor: ACTOR,
+      })
+    ).toMatchObject({ ok: false, status: 422 });
+    expect(mockPersonCentreDateConflict).toHaveBeenCalledWith(
+      expect.any(Function),
+      { userId: 70, centreId: 8 },
+      "2026-11-20"
+    );
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+  });
+
+  it("checks the new occupant's earlier stint when a seat is filled, but not when it is vacated", async () => {
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 44, centre_id: 8, role: "pm", user_id: null }]); // position
+    mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user lookup
+    mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard
+    mockQuery.mockResolvedValueOnce([]); // duplicate check
+    mockPersonCentreDateConflict.mockResolvedValueOnce("2026-11-30");
+    expect(
+      await updatePosition({ id: 44, body: { user_id: 70, effective_on: "2026-11-20" }, actor: ACTOR })
+    ).toMatchObject({ ok: false, status: 422 });
+
+    resetStaffSchemaCheckForTests();
+    mockPersonCentreDateConflict.mockClear();
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 44, centre_id: 8, role: "pm", user_id: 70 }]); // position
+    mockQuery.mockResolvedValueOnce([{ id: 45 }]); // not the last seat
+    seatOccupant = 70;
+    expect(await updatePosition({ id: 44, body: { user_id: null }, actor: ACTOR })).toEqual({ ok: true });
+    expect(mockPersonCentreDateConflict).not.toHaveBeenCalled();
+  });
+
+  it("names a person-wide date conflict as the person's, not one seat's", async () => {
+    mockSchemaReady();
+    mockSeatDateConflict.mockResolvedValueOnce("2026-12-01");
+    expect(
+      await setUserRole({ body: { user_id: 70, role: "spm", effective_on: "2026-11-01" }, actor: ACTOR })
+    ).toMatchObject({ status: 422, error: expect.stringContaining("this person's seats'") });
+  });
+
+  it("only re-scopes and renames live access rows", async () => {
+    mockSchemaReady();
+    mockClientQuery.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+    expect(
+      await updateStaffName({ actor: ACTOR, body: { permission_id: 12, full_name: "Asha" } })
+    ).toMatchObject({ status: 404 });
+    expect(mockClientQuery.mock.calls[0][0]).toContain("WHERE id = $2 AND revoked_at IS NULL");
+
+    resetStaffSchemaCheckForTests();
+    mockSchemaReady();
+    mockQuery.mockResolvedValueOnce([{ id: 8 }]); // centre
+    mockQuery.mockResolvedValueOnce([{ id: 70 }]); // user
+    mockQuery.mockResolvedValueOnce([{ level: 1 }]); // region-level guard
+    mockQuery.mockResolvedValueOnce([]); // duplicate check
+    await createPosition({ actor: ACTOR, body: { centre_id: 8, role: "physics", user_id: 70 } });
+    expect(mockWithPermissionHistory).toHaveBeenCalledWith(
+      expect.anything(),
+      { userId: 70, liveOnly: true },
+      ACTOR,
+      expect.any(Function),
+      "seated: school scope comes from seats"
+    );
   });
 });

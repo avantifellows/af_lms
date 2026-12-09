@@ -94,21 +94,43 @@ export interface JourneyTest {
   retest: boolean;
 }
 
+/** A student's marks in one subject of a test. */
+export interface SubjectScore {
+  marks: number | null;
+  max: number | null;
+}
+
 /** A student's result on one test: the warehouse's per-test AL (M1 … Not
  *  Qualified) and marks. */
 export interface TestResult {
   level: string;
   marks: number | null;
   max: number | null;
+  /** Marks per subject (Physics, Chemistry, Maths, Biology), for the Score
+   *  journey's subject filter; a subject the paper didn't have is absent. */
+  subjects?: Record<string, SubjectScore>;
   /** The student's own retest: shown, not counted. */
   retest: boolean;
 }
 
 export interface ScoreJourneyData {
   /** Levelled major tests in date order, after the test-grade filter: only
-   *  the sessions `listedSessions` keeps (this year, ≥ 20% of the cohort). */
+   *  the sessions `listedSessions` keeps (this year, ≥ 20% of the cohort) that
+   *  some student sat in their own exam stream. */
   tests: JourneyTest[];
   students: ScoreJourneyRow[];
+}
+
+/** One AL cutoff: the marks a student of this category needs on a JEE Main
+ *  (out of 300) or NEET (out of 720) paper for this level. */
+export interface CutoffRow {
+  /** The cutoff's academic year (the latest year at or before this one). */
+  year: string;
+  /** "engineering" (JEE Main) or "medical" (NEET). */
+  stream: string;
+  category: string;
+  level: string;
+  marks: number;
 }
 
 export interface ChapterRow {

@@ -77,6 +77,7 @@ describe("PATCH /api/admin/staff/name", () => {
     expect(success.status).toBe(200);
     expect(mockUpdateStaffName).toHaveBeenCalledWith({
       body: { user_id: 70, full_name: "Jane Doe" },
+      actor: { by: "admin@avantifellows.org", source: "lms_ui" },
     });
   });
 });
