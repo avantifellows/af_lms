@@ -1135,7 +1135,7 @@ describe("PhasePlanSetup", () => {
       expect(await screen.findByRole("heading", { name: "Phase 5 - Mental Wellbeing" })).toBeInTheDocument();
     });
 
-    it("edits a saved Replacement Draft without the previously-opened prompt and keeps Delete draft enabled", async () => {
+    it("edits a saved Replacement Draft, disables Replace while dirty, and keeps Delete draft enabled", async () => {
       const user = userEvent.setup();
       const target = makePhase(30, 5, 12, "Old Phase 5", {
         state: "open",
@@ -1145,7 +1145,6 @@ describe("PhasePlanSetup", () => {
       const savedDraft = makePhase(31, 5, 12, "Waiting Draft", {
         state: "replacement_draft",
         replacesPhaseId: 30,
-        everOpened: true,
         revision: 4,
       });
       const fetchMock = vi.fn()
@@ -1159,7 +1158,6 @@ describe("PhasePlanSetup", () => {
       await user.click(await screen.findByRole("button", { name: /Waiting Draft/ }));
 
       expect(screen.getByRole("button", { name: "Delete draft" })).toBeEnabled();
-      expect(screen.queryByText(/cannot be deleted/i)).not.toBeInTheDocument();
 
       // Editing disables Replace while dirty, and saving never triggers the previously-opened confirmation.
       await user.type(screen.getByLabelText("Title"), "!");
@@ -1392,6 +1390,11 @@ describe("PhasePlanSetup", () => {
         confirmed: true,
       });
       expect(await screen.findByRole("heading", { name: "Phase 5 - Original Phase 5" })).toBeInTheDocument();
+
+      // After Undo, the draft is an ordinary Replacement Draft that can be deleted or used again.
+      await user.click(screen.getByRole("button", { name: /Mental Wellbeing/ }));
+      expect(screen.getByRole("button", { name: "Delete draft" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Replace Phase 5 now" })).toBeEnabled();
     });
 
     it("disables Return to Locked and Grade with reason when a regular Phase has a waiting draft", async () => {
@@ -1521,7 +1524,7 @@ describe("PhasePlanSetup", () => {
         label: "preparing a replacement (409 already exists)",
         phases: [makePhase(30, 5, 12, "Active Phase 5", { state: "open", active: true, everOpened: true, revision: 3 })],
         response: { ok: false, status: 409, json: async () => ({ error: HOLISTIC_REPLACEMENT_ALREADY_EXISTS_ERROR }) },
-        expectedAlert: HOLISTIC_REPLACEMENT_ALREADY_EXISTS_ERROR,
+        expectedAlert: `${HOLISTIC_REPLACEMENT_ALREADY_EXISTS_ERROR}. Copy your text, then reload the page to see the current Plan.`,
         expectedTitle: "Draft title+",
         prepare: async (user: ReturnType<typeof userEvent.setup>) => {
           await screen.findByRole("heading", { name: "Phase 5 - Active Phase 5" });
@@ -1532,6 +1535,22 @@ describe("PhasePlanSetup", () => {
           await user.paste("Q1");
         },
         typeWhilePending: "+",
+      },
+      {
+        label: "preparing a replacement (422 target no longer Active)",
+        phases: [makePhase(30, 5, 12, "Active Phase 5", { state: "open", active: true, everOpened: true, revision: 3 })],
+        response: { ok: false, status: 422, json: async () => ({ error: "Only a Grade's Active Phase can be replaced" }) },
+        expectedAlert: "Only a Grade's Active Phase can be replaced. Copy your text, then reload the page to see the current Plan.",
+        expectedTitle: "Draft title",
+        prepare: async (user: ReturnType<typeof userEvent.setup>) => {
+          await screen.findByRole("heading", { name: "Phase 5 - Active Phase 5" });
+          await user.click(screen.getByRole("button", { name: "Prepare a replacement" }));
+          await user.click(screen.getByLabelText("Title"));
+          await user.paste("Draft title");
+          await user.click(screen.getByLabelText("Question 1"));
+          await user.paste("Q1");
+        },
+        typeWhilePending: "",
       },
       {
         label: "updating a saved Replacement Draft (404 deleted)",
@@ -1565,7 +1584,7 @@ describe("PhasePlanSetup", () => {
       if (typeWhilePending) await user.type(screen.getByLabelText("Title"), typeWhilePending);
       await act(async () => { resolveSave(response); });
 
-      expect(await screen.findByRole("alert")).toHaveTextContent(expectedAlert);
+      expect((await screen.findByRole("alert")).textContent).toBe(expectedAlert);
       expect(screen.queryByText(/revision latest/i)).not.toBeInTheDocument();
       expect(fetchMock).toHaveBeenCalledTimes(2);
       const titleInput = screen.getByLabelText("Title");
@@ -1656,6 +1675,80 @@ describe("PhasePlanSetup", () => {
 
       expect(await screen.findByRole("alert")).toHaveTextContent("Phase changed. The Plan below is now up to date.");
       expect(screen.queryByRole("button", { name: "Delete draft" })).not.toBeInTheDocument();
+    });
+
+    it("keeps unsaved edits with the old revision after a Delete-draft 409 so a later Save cannot overwrite newer work", async () => {
+      const user = userEvent.setup();
+      const target = makePhase(30, 5, 12, "Active Phase 5", { state: "open", active: true, everOpened: true });
+      const draft = makePhase(31, 5, 12, "Draft 5", { state: "replacement_draft", replacesPhaseId: 30, revision: 2 });
+      const newerDraft = { ...draft, title: "Other Admin Draft", revision: 3 };
+      let resolveDelete!: (value: unknown) => void;
+      const pendingDelete = new Promise((resolve) => { resolveDelete = resolve; });
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(planOf([target, draft]))
+        .mockReturnValueOnce(pendingDelete)
+        .mockResolvedValueOnce(planOf([target, newerDraft]))
+        .mockResolvedValueOnce({ ok: false, status: 409, json: async () => ({ error: "Phase changed", currentRevision: 3 }) });
+      vi.stubGlobal("fetch", fetchMock);
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+      render(<PhasePlanSetup />);
+
+      await user.click(await screen.findByRole("button", { name: /Draft 5/ }));
+      await user.type(screen.getByLabelText("Title"), "!");
+      await user.click(screen.getByRole("button", { name: "Delete draft" }));
+      await user.type(screen.getByLabelText("Title"), "?");
+      await act(async () => {
+        resolveDelete({ ok: false, status: 409, json: async () => ({ error: "Phase changed", currentRevision: 3 }) });
+      });
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Phase changed. The Plan below is now up to date.");
+      expect(screen.getByLabelText("Title")).toHaveValue("Draft 5!?");
+
+      await user.click(screen.getByRole("button", { name: "Save draft" }));
+      expect(JSON.parse(fetchMock.mock.calls[3][1]?.body as string)).toMatchObject({
+        action: "update",
+        phase_id: 31,
+        expected_revision: 2,
+        title: "Draft 5!?",
+      });
+    });
+
+    it("keeps unsaved edits with the old revision after an Undo 409 so a later Save cannot overwrite newer work", async () => {
+      const user = userEvent.setup();
+      const archivedOld = makePhase(30, 5, 12, "Old Phase 5", { state: "archived", everOpened: true });
+      const liveReplacement = makePhase(31, 5, 12, "New Phase 5", {
+        state: "open", replacesPhaseId: 30, active: true, everOpened: true, revision: 3,
+      });
+      const newerLive = { ...liveReplacement, title: "Other Admin Live", revision: 4 };
+      let resolveUndo!: (value: unknown) => void;
+      const pendingUndo = new Promise((resolve) => { resolveUndo = resolve; });
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(planOf([archivedOld, liveReplacement]))
+        .mockReturnValueOnce(pendingUndo)
+        .mockResolvedValueOnce(planOf([archivedOld, newerLive]))
+        .mockResolvedValueOnce({ ok: false, status: 409, json: async () => ({ error: "Phase changed", currentRevision: 4 }) });
+      vi.stubGlobal("fetch", fetchMock);
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+      render(<PhasePlanSetup />);
+
+      await screen.findByRole("heading", { name: "Phase 5 - New Phase 5" });
+      await user.type(screen.getByLabelText("Title"), "!");
+      await user.click(screen.getByRole("button", { name: "Undo replacement" }));
+      await user.type(screen.getByLabelText("Title"), "?");
+      await act(async () => {
+        resolveUndo({ ok: false, status: 409, json: async () => ({ error: "Phase changed", currentRevision: 4 }) });
+      });
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Phase changed. The Plan below is now up to date.");
+      expect(screen.getByLabelText("Title")).toHaveValue("New Phase 5!?");
+
+      await user.click(screen.getByRole("button", { name: "Save Phase" }));
+      expect(JSON.parse(fetchMock.mock.calls[3][1]?.body as string)).toMatchObject({
+        action: "update",
+        phase_id: 31,
+        expected_revision: 3,
+        title: "New Phase 5!?",
+      });
     });
 
     it("prompts before discarding typed unsaved-replacement text or Active Phase edits", async () => {

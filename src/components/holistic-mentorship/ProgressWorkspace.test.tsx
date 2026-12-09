@@ -498,6 +498,18 @@ describe("ProgressWorkspace", () => {
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
   });
 
+  it("does not refetch when Clear filters or whitespace search leaves the query unchanged", async () => {
+    render(<ProgressWorkspace />);
+    await screen.findByText("Student One");
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    fireEvent.change(screen.getByLabelText("Search Students"), { target: { value: "   " } });
+
+    expect(screen.getByText("Student One")).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("clears year-specific selectors when the Academic Year changes", async () => {
     const view = render(<ProgressWorkspace academicYear="2026-2027" />);
     await screen.findByText("Student One");

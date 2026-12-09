@@ -112,8 +112,8 @@ async function readProgressResponse(response: Response): Promise<Payload> {
   return body;
 }
 
-function stalePhaseId(params: URLSearchParams, loaded: Payload): string | null {
-  const phaseId = params.get("phase_id");
+function stalePhaseId(queryString: string, loaded: Payload): string | null {
+  const phaseId = new URLSearchParams(queryString).get("phase_id");
   if (!phaseId) return null;
   return loaded.options.phases.some((item) => String(item.id) === phaseId) ? null : phaseId;
 }
@@ -127,17 +127,18 @@ function useProgressData(
   const [data, setData] = useState(EMPTY);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const queryString = params.toString();
   const load = useCallback(async (signal: AbortSignal) => {
     setData(EMPTY);
     setLoading(true);
     let clearingStale = false;
     try {
-      const response = await fetch(`/api/holistic-mentorship/progress?${params}`, { signal });
+      const response = await fetch(`/api/holistic-mentorship/progress?${queryString}`, { signal });
       const loaded = await readProgressResponse(response);
       if (signal.aborted) return;
       // If sessionStorage (or a stale view) holds a Phase id the server no longer offers
       // (e.g. a live replacement undone back to a hidden draft), clear it and reload page 1 (#614).
-      const stale = stalePhaseId(params, loaded);
+      const stale = stalePhaseId(queryString, loaded);
       if (stale) {
         clearingStale = true;
         onStalePhase(stale);
@@ -150,7 +151,7 @@ function useProgressData(
     } finally {
       if (!signal.aborted && !clearingStale) setLoading(false);
     }
-  }, [onStalePhase, params]);
+  }, [onStalePhase, queryString]);
 
   useEffect(() => {
     if (!ready) return;

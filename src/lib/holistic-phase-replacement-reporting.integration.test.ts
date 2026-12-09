@@ -755,8 +755,6 @@ describe.skipIf(!database)("Holistic Phase replacement reporting against disposa
       actorEmail: ADMIN_EMAIL,
     });
     expect(undone).toMatchObject({ ok: true });
-    await setTransitionTime(uDraftP5.draftId, "replacement_draft", "2026-07-04 10:00:00");
-    await setTransitionTime(uOldP5, "open", "2026-07-04 10:00:00");
 
     const studentD = await seedStudent(undoProgram, {
       name: "D During Undone Replace",

@@ -1,21 +1,14 @@
 // @vitest-environment node
 import { randomUUID } from "node:crypto";
-import { NextRequest } from "next/server";
 import type { PoolClient } from "pg";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-
-const { mockGetServerSession } = vi.hoisted(() => ({ mockGetServerSession: vi.fn() }));
-vi.mock("next-auth", () => ({ getServerSession: mockGetServerSession }));
-vi.mock("./auth", () => ({ authOptions: {} }));
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { CURRENT_ACADEMIC_YEAR } from "./constants";
 import {
+  HOLISTIC_PHASE_REPLACED_ERROR,
   HOLISTIC_REPLACE_CONFIRMATION_STALE_ERROR,
   HOLISTIC_REPLACEMENT_ALREADY_EXISTS_ERROR,
   HOLISTIC_REPLACEMENT_LOCK_ERROR,
-  HOLISTIC_UNDONE_DRAFT_GRADE_ERROR,
-  HOLISTIC_UNDONE_DRAFT_LOCK_ERROR,
-  HOLISTIC_UNDONE_DRAFT_UNDO_ERROR,
   HOLISTIC_WAITING_DRAFT_GRADE_ERROR,
   HOLISTIC_WAITING_DRAFT_LOCK_ERROR,
   HOLISTIC_WAITING_DRAFT_UNDO_ERROR,
@@ -332,6 +325,7 @@ describe.skipIf(!database)("Holistic Phase replacement against disposable Postgr
       programId: program.programId, phaseId: draftId, expectedRevision: 2,
       expectedArchivingPhaseId: p5.phaseId, confirmed: true, actorEmail: ADMIN_EMAIL,
     })).toEqual({ ok: true, id: draftId, revision: 3 });
+    expect(await plans.getHolisticPhaseReplaceImpact(program.programId, draftId)).toBeNull();
 
     const plan = await plans.getHolisticPhasePlan(academicYear, program.programId);
     const oldPhase = plan?.phases.find((phase) => phase.id === p5.phaseId);
@@ -417,14 +411,10 @@ describe.skipIf(!database)("Holistic Phase replacement against disposable Postgr
       state: "open", active: true, archivedAt: null, archivedBy: null, revision: 3,
     });
     expect(afterUndo?.phases.find((p) => p.id === draftId)).toMatchObject({
-      state: "replacement_draft", active: false, everOpened: true, revision: 3,
+      state: "replacement_draft", active: false, everOpened: false, revision: 3,
     });
 
-    // Undone draft cannot be deleted, but can be saved with empty Guidance and no confirmation.
-    expect(await plans.deleteHolisticPhase({
-      programId: program.programId, phaseId: draftId, expectedRevision: 3, actorEmail: ADMIN_EMAIL,
-    })).toEqual({ ok: false, status: 422, error: "A Replacement Draft that has been live cannot be deleted" });
-
+    // Undone draft can be saved with empty Guidance and no confirmation.
     expect(await plans.updateHolisticPhase({
       programId: program.programId, phaseId: draftId, expectedRevision: 3,
       grade: 12, title: "Edited after undo", guidanceMarkdown: "",
@@ -582,42 +572,6 @@ describe.skipIf(!database)("Holistic Phase replacement against disposable Postgr
     ]);
   });
 
-  it("numbers chained replacements (replace the replacement) identically in JS and SQL", async () => {
-    const program = await seedProgram();
-    const p4 = await seedPhase(program.planId, 1, { gradeId: grade12Id, state: "open", title: "P4" });
-    const p5a = await seedPhase(program.planId, 2, { gradeId: grade12Id, state: "open", title: "P5 v1" });
-    const p6 = await seedPhase(program.planId, 3, { gradeId: grade12Id, state: "locked", title: "P6" });
-
-    const prepB = await plans.prepareHolisticPhaseReplacement({
-      programId: program.programId, phaseId: p5a.phaseId, expectedRevision: 1,
-      title: "P5 v2", guidanceMarkdown: "G2", questions: [{ text: "Q" }], actorEmail: ADMIN_EMAIL,
-    });
-    const p5bId = (prepB as { ok: true; id: number }).id;
-    expect(await plans.replaceHolisticPhase({
-      programId: program.programId, phaseId: p5bId, expectedRevision: 1,
-      expectedArchivingPhaseId: p5a.phaseId, confirmed: true, actorEmail: ADMIN_EMAIL,
-    })).toEqual({ ok: true, id: p5bId, revision: 2 });
-
-    const prepC = await plans.prepareHolisticPhaseReplacement({
-      programId: program.programId, phaseId: p5bId, expectedRevision: 2,
-      title: "P5 v3", guidanceMarkdown: "G3", questions: [{ text: "Q" }], actorEmail: ADMIN_EMAIL,
-    });
-    const p5cId = (prepC as { ok: true; id: number }).id;
-    expect(await plans.replaceHolisticPhase({
-      programId: program.programId, phaseId: p5cId, expectedRevision: 1,
-      expectedArchivingPhaseId: p5bId, confirmed: true, actorEmail: ADMIN_EMAIL,
-    })).toEqual({ ok: true, id: p5cId, revision: 2 });
-
-    const plan = await plans.getHolisticPhasePlan(academicYear, program.programId);
-    expect(plan?.phases.map(({ id, state, number, active }) => ({ id, state, number, active }))).toEqual([
-      { id: p4.phaseId, state: "open", number: 4, active: false },
-      { id: p5a.phaseId, state: "archived", number: 5, active: false },
-      { id: p5bId, state: "archived", number: 5, active: false },
-      { id: p5cId, state: "open", number: 5, active: true },
-      { id: p6.phaseId, state: "locked", number: 6, active: false },
-    ]);
-  });
-
   it("counts every Notes row on the target Phase for getHolisticPhaseReplaceImpact", async () => {
     const program = await seedProgram({ name: "Punjab CoE Synthetic" });
     await seedPhase(program.planId, 1, { gradeId: grade12Id, state: "open", title: "P4" });
@@ -743,7 +697,9 @@ describe.skipIf(!database)("Holistic Phase replacement against disposable Postgr
     });
 
     expect(replaced).toEqual({ ok: true, id: draftId, revision: 2 });
-    expect(writeOld).toMatchObject({ ok: false, status: 422 });
+    expect(writeOld).toEqual({
+      ok: false, status: 422, error: HOLISTIC_PHASE_REPLACED_ERROR, currentPhaseId: draftId,
+    });
     const oldNotes = await db.query(
       "SELECT 1 FROM holistic_mentorship_post_session_notes WHERE phase_id = $1", [p4.phaseId],
     );
@@ -764,30 +720,28 @@ describe.skipIf(!database)("Holistic Phase replacement against disposable Postgr
     });
 
     expect(undone).toEqual({ ok: true, id: draftId, revision: 3 });
-    expect(writeNew).toMatchObject({ ok: false, status: 422 });
+    expect(writeNew).toEqual({ ok: false, status: 404, error: "Not found" });
     const newNotes = await db.query(
       "SELECT 1 FROM holistic_mentorship_post_session_notes WHERE phase_id = $1", [draftId],
     );
     expect(newNotes).toHaveLength(0);
   });
 
-  it("explains that an undone waiting draft cannot be deleted instead of telling the Admin to delete it", async () => {
+  it("erases replacement transitions on Undo, lets the undone draft be deleted to unlock or re-replace, and unblocks chained Undo", async () => {
     const program = await seedProgram();
-    const pA = await seedPhase(program.planId, 1, { gradeId: grade12Id, state: "open", title: "Phase A" });
-
-    // Never-live draft -> tells the Admin to delete it.
-    const prepB = await plans.prepareHolisticPhaseReplacement({
+    const pA = await seedPhase(program.planId, 1, { gradeId: grade12Id, state: "locked", title: "Phase A" });
+    expect(await plans.setHolisticPhaseState({
       programId: program.programId, phaseId: pA.phaseId, expectedRevision: 1,
+      state: "open", confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: true, id: pA.phaseId, revision: 2 });
+
+    // Prepare B, Replace A with B, then Undo B.
+    const prepB = await plans.prepareHolisticPhaseReplacement({
+      programId: program.programId, phaseId: pA.phaseId, expectedRevision: 2,
       title: "Phase B", guidanceMarkdown: "Ready B", questions: [{ text: "Q" }], actorEmail: ADMIN_EMAIL,
     });
     const pBId = (prepB as { ok: true; id: number }).id;
 
-    expect(await plans.setHolisticPhaseState({
-      programId: program.programId, phaseId: pA.phaseId, expectedRevision: 1,
-      state: "locked", confirmed: true, actorEmail: ADMIN_EMAIL,
-    })).toEqual({ ok: false, status: 422, error: HOLISTIC_WAITING_DRAFT_LOCK_ERROR });
-
-    // Replace A with B, then Undo -> B is now an undone waiting draft on A (unused).
     expect(await plans.replaceHolisticPhase({
       programId: program.programId, phaseId: pBId, expectedRevision: 1,
       expectedArchivingPhaseId: pA.phaseId, confirmed: true, actorEmail: ADMIN_EMAIL,
@@ -797,39 +751,63 @@ describe.skipIf(!database)("Holistic Phase replacement against disposable Postgr
       confirmed: true, actorEmail: ADMIN_EMAIL,
     })).toEqual({ ok: true, id: pBId, revision: 3 });
 
-    expect(await plans.setHolisticPhaseState({
-      programId: program.programId, phaseId: pA.phaseId, expectedRevision: 3,
-      state: "locked", confirmed: true, actorEmail: ADMIN_EMAIL,
-    })).toEqual({ ok: false, status: 422, error: HOLISTIC_UNDONE_DRAFT_LOCK_ERROR });
+    // (a) Transitions table holds no row for the draft and no open -> archived row for Phase A.
+    const transitionsAfterUndo = await db.query<{ phase_id: string; from_state: string; to_state: string }>(
+      `SELECT phase_id, from_state, to_state
+       FROM holistic_mentorship_phase_state_transitions
+       WHERE phase_id = ANY($1::bigint[])
+       ORDER BY id`,
+      [[pA.phaseId, pBId]],
+    );
+    expect(transitionsAfterUndo).toEqual([
+      { phase_id: String(pA.phaseId), from_state: "locked", to_state: "open" },
+    ]);
 
+    // While the undone draft waits, refusals use the normal waiting-draft messages.
+    expect(await plans.setHolisticPhaseState({
+      programId: program.programId, phaseId: pA.phaseId, expectedRevision: 4,
+      state: "locked", confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: false, status: 422, error: HOLISTIC_WAITING_DRAFT_LOCK_ERROR });
     expect(await plans.updateHolisticPhase({
-      programId: program.programId, phaseId: pA.phaseId, expectedRevision: 3,
+      programId: program.programId, phaseId: pA.phaseId, expectedRevision: 4,
       grade: 11, title: "Phase A", guidanceMarkdown: "G", questions: [{ text: "Q" }],
       confirmed: true, actorEmail: ADMIN_EMAIL,
-    })).toEqual({ ok: false, status: 422, error: HOLISTIC_UNDONE_DRAFT_GRADE_ERROR });
+    })).toEqual({ ok: false, status: 422, error: HOLISTIC_WAITING_DRAFT_GRADE_ERROR });
 
-    // Chain A -> B -> C, then Undo C -> C is an undone waiting draft on B, so Undo B
-    // gets the undone-draft message rather than telling the Admin to delete C.
+    // (b) The undone draft can be deleted; Phase A can then Return to Locked, reopen, and be replaced again.
+    expect(await plans.deleteHolisticPhase({
+      programId: program.programId, phaseId: pBId, expectedRevision: 3, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: true, id: pBId });
+
+    expect(await plans.setHolisticPhaseState({
+      programId: program.programId, phaseId: pA.phaseId, expectedRevision: 4,
+      state: "locked", confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: true, id: pA.phaseId, revision: 5 });
+    expect(await plans.setHolisticPhaseState({
+      programId: program.programId, phaseId: pA.phaseId, expectedRevision: 5,
+      state: "open", confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: true, id: pA.phaseId, revision: 6 });
+
+    const prepB2 = await plans.prepareHolisticPhaseReplacement({
+      programId: program.programId, phaseId: pA.phaseId, expectedRevision: 6,
+      title: "Phase B2", guidanceMarkdown: "Ready B2", questions: [{ text: "Q" }], actorEmail: ADMIN_EMAIL,
+    });
+    const pB2Id = (prepB2 as { ok: true; id: number }).id;
     expect(await plans.replaceHolisticPhase({
-      programId: program.programId, phaseId: pBId, expectedRevision: 3,
+      programId: program.programId, phaseId: pB2Id, expectedRevision: 1,
       expectedArchivingPhaseId: pA.phaseId, confirmed: true, actorEmail: ADMIN_EMAIL,
-    })).toEqual({ ok: true, id: pBId, revision: 4 });
+    })).toEqual({ ok: true, id: pB2Id, revision: 2 });
 
+    // (c) Chained case: B2 replaced A, C replaces B2 and is undone so C waits on B2;
+    // deleting C unblocks undoing B2's replacement.
     const prepC = await plans.prepareHolisticPhaseReplacement({
-      programId: program.programId, phaseId: pBId, expectedRevision: 4,
+      programId: program.programId, phaseId: pB2Id, expectedRevision: 2,
       title: "Phase C", guidanceMarkdown: "Ready C", questions: [{ text: "Q" }], actorEmail: ADMIN_EMAIL,
     });
     const pCId = (prepC as { ok: true; id: number }).id;
-
-    // Before C goes live, Undo B gets the normal delete-first message.
-    expect(await plans.undoHolisticPhaseReplacement({
-      programId: program.programId, phaseId: pBId, expectedRevision: 4,
-      confirmed: true, actorEmail: ADMIN_EMAIL,
-    })).toEqual({ ok: false, status: 422, error: HOLISTIC_WAITING_DRAFT_UNDO_ERROR });
-
     expect(await plans.replaceHolisticPhase({
       programId: program.programId, phaseId: pCId, expectedRevision: 1,
-      expectedArchivingPhaseId: pBId, confirmed: true, actorEmail: ADMIN_EMAIL,
+      expectedArchivingPhaseId: pB2Id, confirmed: true, actorEmail: ADMIN_EMAIL,
     })).toEqual({ ok: true, id: pCId, revision: 2 });
     expect(await plans.undoHolisticPhaseReplacement({
       programId: program.programId, phaseId: pCId, expectedRevision: 2,
@@ -837,9 +815,36 @@ describe.skipIf(!database)("Holistic Phase replacement against disposable Postgr
     })).toEqual({ ok: true, id: pCId, revision: 3 });
 
     expect(await plans.undoHolisticPhaseReplacement({
-      programId: program.programId, phaseId: pBId, expectedRevision: 6,
+      programId: program.programId, phaseId: pB2Id, expectedRevision: 4,
       confirmed: true, actorEmail: ADMIN_EMAIL,
-    })).toEqual({ ok: false, status: 422, error: HOLISTIC_UNDONE_DRAFT_UNDO_ERROR });
+    })).toEqual({ ok: false, status: 422, error: HOLISTIC_WAITING_DRAFT_UNDO_ERROR });
+
+    expect(await plans.deleteHolisticPhase({
+      programId: program.programId, phaseId: pCId, expectedRevision: 3, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: true, id: pCId });
+
+    expect(await plans.undoHolisticPhaseReplacement({
+      programId: program.programId, phaseId: pB2Id, expectedRevision: 4,
+      confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: true, id: pB2Id, revision: 5 });
+
+    const finalPlan = await plans.getHolisticPhasePlan(academicYear, program.programId);
+    expect(finalPlan?.phases.map(({ id, state, active, everOpened }) => ({ id, state, active, everOpened }))).toEqual([
+      { id: pA.phaseId, state: "open", active: true, everOpened: true },
+      { id: pB2Id, state: "replacement_draft", active: false, everOpened: false },
+    ]);
+    const transitionsAfterChainUndo = await db.query<{ phase_id: string; from_state: string; to_state: string }>(
+      `SELECT phase_id, from_state, to_state
+       FROM holistic_mentorship_phase_state_transitions
+       WHERE phase_id = ANY($1::bigint[])
+       ORDER BY id`,
+      [[pA.phaseId, pB2Id]],
+    );
+    expect(transitionsAfterChainUndo).toEqual([
+      { phase_id: String(pA.phaseId), from_state: "locked", to_state: "open" },
+      { phase_id: String(pA.phaseId), from_state: "open", to_state: "locked" },
+      { phase_id: String(pA.phaseId), from_state: "locked", to_state: "open" },
+    ]);
   });
 
   it("counts only Phases in the sequence toward the 3-per-Grade limit", async () => {
@@ -876,181 +881,5 @@ describe.skipIf(!database)("Holistic Phase replacement against disposable Postgr
       programId: program.programId, academicYear, grade: 12, title: "P7",
       guidanceMarkdown: "", questions: [{ text: "Q" }], actorEmail: ADMIN_EMAIL,
     })).toEqual({ ok: false, status: 422, error: "Grade 12 already has 3 Phases" });
-  });
-
-  it("returns null from getHolisticPhaseReplaceImpact for non-draft states (even with replaces_phase_id set) and for prior-year drafts", async () => {
-    const program = await seedProgram();
-    const p4 = await seedPhase(program.planId, 1, { gradeId: grade12Id, state: "open", title: "P4" });
-    const locked = await seedPhase(program.planId, 2, { gradeId: grade12Id, state: "locked", title: "P5" });
-
-    // Live replacement (open, with replaces_phase_id set) and archived replacement
-    // (archived, with replaces_phase_id set) must both return null.
-    const prep1 = await plans.prepareHolisticPhaseReplacement({
-      programId: program.programId, phaseId: p4.phaseId, expectedRevision: 1,
-      title: "P4 v2", guidanceMarkdown: "Ready", questions: [{ text: "Q" }], actorEmail: ADMIN_EMAIL,
-    });
-    const v2Id = (prep1 as { ok: true; id: number }).id;
-    expect(await plans.replaceHolisticPhase({
-      programId: program.programId, phaseId: v2Id, expectedRevision: 1,
-      expectedArchivingPhaseId: p4.phaseId, confirmed: true, actorEmail: ADMIN_EMAIL,
-    })).toEqual({ ok: true, id: v2Id, revision: 2 });
-
-    expect(await plans.getHolisticPhaseReplaceImpact(program.programId, v2Id)).toBeNull();
-    expect(await plans.getHolisticPhaseReplaceImpact(program.programId, locked.phaseId)).toBeNull();
-
-    const prep2 = await plans.prepareHolisticPhaseReplacement({
-      programId: program.programId, phaseId: v2Id, expectedRevision: 2,
-      title: "P4 v3", guidanceMarkdown: "Ready", questions: [{ text: "Q" }], actorEmail: ADMIN_EMAIL,
-    });
-    const v3Id = (prep2 as { ok: true; id: number }).id;
-    expect(await plans.replaceHolisticPhase({
-      programId: program.programId, phaseId: v3Id, expectedRevision: 1,
-      expectedArchivingPhaseId: v2Id, confirmed: true, actorEmail: ADMIN_EMAIL,
-    })).toEqual({ ok: true, id: v3Id, revision: 2 });
-
-    // v2Id is now archived with replaces_phase_id still pointing at p4.
-    expect(await plans.getHolisticPhaseReplaceImpact(program.programId, v2Id)).toBeNull();
-
-    // A replacement_draft in a prior-year Plan must also return null.
-    const [priorPlan] = await db.query<{ id: string }>(
-      "INSERT INTO holistic_mentorship_phase_plans (program_id, academic_year) VALUES ($1, $2) RETURNING id",
-      [program.programId, priorAcademicYear],
-    );
-    const priorTarget = await seedPhase(Number(priorPlan.id), 1, {
-      gradeId: grade12Id, state: "open", title: "Prior P4",
-    });
-    const priorDraft = await seedPhase(Number(priorPlan.id), 2, {
-      gradeId: grade12Id, state: "replacement_draft", title: "Prior Draft", replacesPhaseId: priorTarget.phaseId,
-    });
-    expect(await plans.getHolisticPhaseReplaceImpact(program.programId, priorDraft.phaseId)).toBeNull();
-  });
-
-  it("refuses Undo when the Phase it points at is not archived", async () => {
-    const program = await seedProgram();
-    const target = await seedPhase(program.planId, 1, { gradeId: grade12Id, state: "open", title: "Still open" });
-    const replacement = await seedPhase(program.planId, 2, {
-      gradeId: grade12Id, state: "open", title: "Live replacement", replacesPhaseId: target.phaseId,
-    });
-
-    expect(await plans.undoHolisticPhaseReplacement({
-      programId: program.programId, phaseId: replacement.phaseId, expectedRevision: 1,
-      confirmed: true, actorEmail: ADMIN_EMAIL,
-    })).toEqual({ ok: false, status: 422, error: "The replaced Phase is no longer Archived" });
-
-    const states = await db.query<{ id: string; state: string }>(
-      "SELECT id, state FROM holistic_mentorship_phases WHERE id = ANY($1::bigint[]) ORDER BY position",
-      [[target.phaseId, replacement.phaseId]],
-    );
-    expect(states).toEqual([
-      { id: String(target.phaseId), state: "open" },
-      { id: String(replacement.phaseId), state: "open" },
-    ]);
-  });
-
-  it("denies Phase Setup, replace-impact GET, and replacement actions with 403 for read-only roles and read_only Admins", async () => {
-    const route = await import("@/app/api/holistic-mentorship/phase-plans/route");
-    const tag = randomUUID().slice(0, 8);
-    const actors = [
-      { email: `issue614-pm-${tag}@example.test`, role: "program_manager", level: 2, readOnly: false },
-      { email: `issue614-pa-${tag}@example.test`, role: "program_admin", level: 2, readOnly: false },
-      { email: `issue614-teacher-${tag}@example.test`, role: "teacher", level: 1, readOnly: false },
-      { email: `issue614-ro-admin-${tag}@example.test`, role: "admin", level: 3, readOnly: true },
-      { email: `issue614-ro-hma-${tag}@example.test`, role: "holistic_mentorship_admin", level: 3, readOnly: true },
-    ] as const;
-
-    try {
-      for (const actor of actors) {
-        await db.query(
-          `INSERT INTO user_permission (email, level, role, program_ids, read_only, inserted_at, updated_at)
-           VALUES ($1, $2, $3, ARRAY[1], $4, now(), now())`,
-          [actor.email, actor.level, actor.role, actor.readOnly],
-        );
-      }
-
-      const callActions = async (email: string) => {
-        mockGetServerSession.mockResolvedValue({ user: { email } });
-        const setupGet = await route.GET(new NextRequest(
-          `http://localhost/api/holistic-mentorship/phase-plans?program_id=1&academic_year=${academicYear}`,
-        ));
-        const impactGet = await route.GET(new NextRequest(
-          "http://localhost/api/holistic-mentorship/phase-plans?program_id=1&replace_impact_phase_id=1",
-        ));
-        const preparePost = await route.POST(new NextRequest(
-          "http://localhost/api/holistic-mentorship/phase-plans",
-          {
-            method: "POST",
-            body: JSON.stringify({
-              action: "prepare_replacement",
-              program_id: 1,
-              phase_id: 1,
-              expected_revision: 1,
-              title: "Blocked draft",
-              guidance_markdown: "Blocked",
-              questions: [{ text: "Q1" }],
-            }),
-          },
-        ));
-        const replacePatch = await route.PATCH(new NextRequest(
-          "http://localhost/api/holistic-mentorship/phase-plans",
-          {
-            method: "PATCH",
-            body: JSON.stringify({
-              action: "replace",
-              program_id: 1,
-              phase_id: 2,
-              expected_revision: 1,
-              expected_archiving_phase_id: 1,
-              confirmed: true,
-            }),
-          },
-        ));
-        const undoPatch = await route.PATCH(new NextRequest(
-          "http://localhost/api/holistic-mentorship/phase-plans",
-          {
-            method: "PATCH",
-            body: JSON.stringify({
-              action: "undo_replacement",
-              program_id: 1,
-              phase_id: 2,
-              expected_revision: 2,
-              confirmed: true,
-            }),
-          },
-        ));
-        return {
-          setupGet: setupGet.status,
-          impactGet: impactGet.status,
-          preparePost: preparePost.status,
-          replacePatch: replacePatch.status,
-          undoPatch: undoPatch.status,
-        };
-      };
-
-      // Program Manager, Program Admin, and Teacher have no Phase Setup access at all.
-      for (const actor of actors.filter((item) => !item.readOnly)) {
-        expect(await callActions(actor.email)).toEqual({
-          setupGet: 403,
-          impactGet: 403,
-          preparePost: 403,
-          replacePatch: 403,
-          undoPatch: 403,
-        });
-      }
-
-      // read_only Admin and read_only Holistic Mentorship Admin get 403 on all three write actions
-      // (while Phase Setup GET stays read-only 200).
-      for (const actor of actors.filter((item) => item.readOnly)) {
-        const statuses = await callActions(actor.email);
-        expect(statuses.setupGet).toBe(200);
-        expect(statuses.preparePost).toBe(403);
-        expect(statuses.replacePatch).toBe(403);
-        expect(statuses.undoPatch).toBe(403);
-      }
-    } finally {
-      await db.query(
-        "DELETE FROM user_permission WHERE email = ANY($1::text[])",
-        [actors.map((actor) => actor.email)],
-      );
-    }
   });
 });

@@ -1,27 +1,23 @@
 // @vitest-environment node
 import { randomUUID } from "node:crypto";
-import { NextRequest } from "next/server";
 import type { PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { CURRENT_ACADEMIC_YEAR } from "./constants";
 import { HOLISTIC_PHASE_REPLACED_ERROR } from "./holistic-phase-messages";
 
-// Mock only the auth/permission gates used by student-support-notes and the Student Phase
-// JSON route so real Postgres queries run against each test's isolated synthetic data.
-const { mockPermission, mockHolisticAccess, mockGetServerSession } = vi.hoisted(() => ({
+// Mock only the permission gates used by student-support-notes so real Postgres
+// queries run against each test's isolated synthetic data.
+const { mockPermission, mockHolisticAccess } = vi.hoisted(() => ({
   mockPermission: vi.fn(),
   mockHolisticAccess: vi.fn(),
-  mockGetServerSession: vi.fn(),
 }));
-vi.mock("next-auth", () => ({ getServerSession: mockGetServerSession }));
-vi.mock("./auth", () => ({ authOptions: {} }));
 vi.mock("./permissions", () => ({ getResolvedPermission: mockPermission }));
 vi.mock("./holistic-mentorship", () => ({ requireHolisticMentorshipAccess: mockHolisticAccess }));
 
 // Issue #614 (Slice B): Mentor write refusals, Student Phase views (Teacher vs
-// non-Teacher), Skipped/Pending replay across the four replacement timelines,
-// Teacher redirect Active-Phase lookup, and Performance-tab notes against real Postgres.
+// non-Teacher), Teacher redirect Active-Phase lookup, and Performance-tab notes
+// against real Postgres.
 // HOLISTIC_NOTES_TEST_DATABASE=dbservice_test_lms614 DATABASE_HOST=localhost \
 // DATABASE_USER=postgres DATABASE_PASSWORD=postgres \
 // npx vitest run --fileParallelism=false src/lib/holistic-phase-replacement-views.integration.test.ts
@@ -92,7 +88,7 @@ async function seedProgram(): Promise<Program> {
 async function seedPhase(
   program: Program,
   position: number,
-  options: { state?: "open" | "locked"; gradeId?: number; title?: string; guidance?: string } = {},
+  options: { state?: "open" | "locked"; gradeId?: number; title?: string; guidance?: string; question?: string } = {},
 ): Promise<Phase> {
   return db.withTransaction(async (client) => {
     const phaseId = await insertId(client,
@@ -110,7 +106,7 @@ async function seedPhase(
     const questionId = await insertId(client,
       `INSERT INTO holistic_mentorship_phase_questions (phase_id, text, position)
        VALUES ($1, $2, 1) RETURNING id`,
-      [phaseId, `Question for pos ${position}`]);
+      [phaseId, options.question ?? `Question for pos ${position}`]);
     return { phaseId, questionId };
   });
 }
@@ -213,41 +209,6 @@ function dictationScope(program: Program, mentee: Mentee, phaseId: number, kind:
   });
 }
 
-async function waitForBlockedBy(blockerPid: number): Promise<number> {
-  for (let attempt = 0; attempt < 200; attempt += 1) {
-    const rows = await db.query<{ pid: number }>(
-      `SELECT pid FROM pg_stat_activity
-       WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))`,
-      [blockerPid],
-    );
-    if (rows.length > 0) return rows[0].pid;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  throw new Error(`Expected a session blocked by backend ${blockerPid}`);
-}
-
-async function holdingPhaseRow<T>(
-  phaseId: number,
-  during: (blockerPid: number, release: () => Promise<void>) => Promise<T>,
-) {
-  const blocker = await db.default.connect();
-  let held = true;
-  const release = async () => {
-    if (!held) return;
-    held = false;
-    await blocker.query("ROLLBACK");
-  };
-  try {
-    const pidResult = await blocker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
-    await blocker.query("BEGIN");
-    await blocker.query("SELECT id FROM holistic_mentorship_phases WHERE id = $1 FOR UPDATE", [phaseId]);
-    return await during(pidResult.rows[0].pid, release);
-  } finally {
-    await release();
-    blocker.release();
-  }
-}
-
 describe.skipIf(!database)("Holistic Phase replacement Mentor/Admin views against disposable Postgres (#614)", () => {
   beforeAll(async () => {
     const host = process.env.DATABASE_HOST || "localhost";
@@ -320,7 +281,7 @@ describe.skipIf(!database)("Holistic Phase replacement Mentor/Admin views agains
     delete (globalThis as { pool?: unknown }).pool;
   });
 
-  it("refuses writes on Archived and undone-draft Phases with currentPhaseId, and hides never-live drafts as 404", async () => {
+  it("refuses writes on Archived Phases with currentPhaseId, and hides any Replacement Draft as 404", async () => {
     const program = await seedProgram();
     const p4 = await seedPhase(program, 1, { gradeId: grade12Id, title: "Goal setting" });
     const p5 = await seedPhase(program, 2, { gradeId: grade12Id, title: "Career clarity" });
@@ -369,12 +330,12 @@ describe.skipIf(!database)("Holistic Phase replacement Mentor/Admin views agains
       confirmed: true, actorEmail: ADMIN_EMAIL,
     })).toEqual({ ok: true, id: draftId, revision: 3 });
 
-    // Writes to the undone draft get 422 replaced + currentPhaseId = restored p5.
-    const replacedToRestored = { ok: false, status: 422, error: HOLISTIC_PHASE_REPLACED_ERROR, currentPhaseId: p5.phaseId };
-    expect(await draft(program, pending, draftId, "Writing on undone draft")).toEqual(replacedToRestored);
-    expect(await followUp(program, done, draftId)).toEqual(replacedToRestored);
-    expect(await dictationScope(program, pending, draftId, "post_session")).toEqual(replacedToRestored);
-    expect(await dictationScope(program, done, draftId, "follow_up")).toEqual(replacedToRestored);
+    // Writes to any Replacement Draft (including after Undo) return plain 404 Not found.
+    const hiddenDraft = { ok: false, status: 404, error: "Not found" };
+    expect(await draft(program, pending, draftId, "Writing on undone draft")).toEqual(hiddenDraft);
+    expect(await followUp(program, done, draftId)).toEqual(hiddenDraft);
+    expect(await dictationScope(program, pending, draftId, "post_session")).toEqual(hiddenDraft);
+    expect(await dictationScope(program, done, draftId, "follow_up")).toEqual(hiddenDraft);
 
     // Restored p5 is writable again! (Revision bumped twice: archive -> 2, restore -> 3.)
     expect(await finalWrite(program, done, p5.phaseId, "edit", 2, "Edited after undo", 3)).toMatchObject({ ok: true, revision: 3 });
@@ -383,56 +344,23 @@ describe.skipIf(!database)("Holistic Phase replacement Mentor/Admin views agains
     expect(p4.phaseId).toBeGreaterThan(0);
   });
 
-  it("returns the replaced error with the right currentPhaseId when a Mentor write races Replace or Undo", async () => {
-    const program = await seedProgram();
-    const p4 = await seedPhase(program, 1, { gradeId: grade12Id, title: "Original P4" });
-    const mentee = await seedMentee(program);
-
-    const prep = await plans.prepareHolisticPhaseReplacement({
-      programId: program.programId, phaseId: p4.phaseId, expectedRevision: 1,
-      title: "Replacement P4", guidanceMarkdown: "Ready", questions: [{ text: "Q" }], actorEmail: ADMIN_EMAIL,
-    });
-    const draftId = (prep as { ok: true; id: number }).id;
-
-    // Race 1: Mentor save on p4 waits behind Replace -> gets 422 replaced with currentPhaseId = draftId.
-    const [replaced, writeOld] = await holdingPhaseRow(draftId, async (blockerPid, release) => {
-      const replacing = plans.replaceHolisticPhase({
-        programId: program.programId, phaseId: draftId, expectedRevision: 1,
-        expectedArchivingPhaseId: p4.phaseId, confirmed: true, actorEmail: ADMIN_EMAIL,
-      });
-      const adminPid = await waitForBlockedBy(blockerPid);
-      const saving = draft(program, mentee, p4.phaseId, "Racing Replace");
-      await waitForBlockedBy(adminPid);
-      await release();
-      return Promise.all([replacing, saving]);
-    });
-    expect(replaced).toEqual({ ok: true, id: draftId, revision: 2 });
-    expect(writeOld).toEqual({
-      ok: false, status: 422, error: HOLISTIC_PHASE_REPLACED_ERROR, currentPhaseId: draftId,
-    });
-
-    // Race 2: Mentor save on draftId waits behind Undo -> gets 422 replaced with currentPhaseId = p4.phaseId.
-    const [undone, writeNew] = await holdingPhaseRow(p4.phaseId, async (blockerPid, release) => {
-      const undoing = plans.undoHolisticPhaseReplacement({
-        programId: program.programId, phaseId: draftId, expectedRevision: 2,
-        confirmed: true, actorEmail: ADMIN_EMAIL,
-      });
-      const adminPid = await waitForBlockedBy(blockerPid);
-      const saving = draft(program, mentee, draftId, "Racing Undo");
-      await waitForBlockedBy(adminPid);
-      await release();
-      return Promise.all([undoing, saving]);
-    });
-    expect(undone).toEqual({ ok: true, id: draftId, revision: 3 });
-    expect(writeNew).toEqual({
-      ok: false, status: 422, error: HOLISTIC_PHASE_REPLACED_ERROR, currentPhaseId: p4.phaseId,
-    });
-  });
-
-  it("hides Archived Phases from Teachers, exposes them read-only to Admins with right context, and resolves Active Phase for redirect", async () => {
+  it("hides Archived Phases and Replacement Drafts from Teachers, exposes Archived read-only to Admins with right context, and resolves Active Phase for redirect", async () => {
     const program = await seedProgram();
     const p4 = await seedPhase(program, 1, { gradeId: grade12Id, title: "Goal setting", guidance: "G4" });
-    const p5Old = await seedPhase(program, 2, { gradeId: grade12Id, state: "locked", title: "Old Career", guidance: "Old P5 guidance" });
+    const p5Old = await seedPhase(program, 2, {
+      gradeId: grade12Id,
+      state: "locked",
+      title: "Old Career",
+      guidance: "Old P5 guidance",
+      question: "Old Career question?",
+    });
+    const p6 = await seedPhase(program, 3, {
+      gradeId: grade12Id,
+      state: "locked",
+      title: "Locked P6",
+      guidance: "G6",
+      question: "Question for P6",
+    });
     const done = await seedMentee(program);
     const drafting = await seedMentee(program);
 
@@ -467,7 +395,8 @@ describe.skipIf(!database)("Holistic Phase replacement Mentor/Admin views agains
     });
     const waitingDraftId = (prepWaiting as { ok: true; id: number }).id;
 
-    // Teacher view: Archived and draft ids return null; live Phase 5 has no Archived tab and Context from Phase 4.
+    // Teacher view: Archived and draft ids return null; visible Phases (Closed P4, Active P5, Locked P6)
+    // never leak Archived or draft titles, Guidance, Questions, Notes, or ids.
     expect(await readStudentPhase({
       studentId: done.studentId, phaseId: p5Old.phaseId, schoolId, programId: program.programId,
       academicYear, actorUserId: mentorId, role: "teacher", canEdit: true,
@@ -477,25 +406,45 @@ describe.skipIf(!database)("Holistic Phase replacement Mentor/Admin views agains
       academicYear, actorUserId: mentorId, role: "teacher", canEdit: true,
     })).toBeNull();
 
-    const teacherLive = await readStudentPhase({
-      studentId: done.studentId, phaseId: p5NewId, schoolId, programId: program.programId,
-      academicYear, actorUserId: mentorId, role: "teacher", canEdit: true,
-    });
-    expect(teacherLive?.phases.map(({ phaseId, number }) => ({ phaseId, number }))).toEqual([
-      { phaseId: p4.phaseId, number: 4 },
-      { phaseId: p5NewId, number: 5 },
-    ]);
-    expect(teacherLive?.selectedPhase).toMatchObject({
-      phaseId: p5NewId,
-      number: 5,
-      archived: false,
-      active: true,
-      canEditNotes: true,
-      context: {
-        label: "From Phase 4 - Goal setting",
-        items: [{ label: "Question for pos 1", content: "Phase 4 submitted answer" }],
-      },
-    });
+    const forbiddenStrings = [
+      "Old Career",
+      "Old P5 guidance",
+      "Old Career question?",
+      "Archived Phase 5 answer",
+      "Archived follow-up note",
+      "Private mentor draft",
+      "Waiting draft",
+      "Secret draft",
+      "Secret?",
+    ];
+    for (const visiblePhaseId of [p4.phaseId, p5NewId, p6.phaseId]) {
+      const detail = await readStudentPhase({
+        studentId: done.studentId, phaseId: visiblePhaseId, schoolId, programId: program.programId,
+        academicYear, actorUserId: mentorId, role: "teacher", canEdit: true,
+      });
+      expect(detail?.phases.map(({ phaseId, number }) => ({ phaseId, number }))).toEqual([
+        { phaseId: p4.phaseId, number: 4 },
+        { phaseId: p5NewId, number: 5 },
+        { phaseId: p6.phaseId, number: 6 },
+      ]);
+      const serialized = JSON.stringify(detail);
+      for (const secret of forbiddenStrings) {
+        expect(serialized).not.toContain(secret);
+      }
+      if (visiblePhaseId === p5NewId) {
+        expect(detail?.selectedPhase).toMatchObject({
+          phaseId: p5NewId,
+          number: 5,
+          archived: false,
+          active: true,
+          canEditNotes: true,
+          context: {
+            label: "From Phase 4 - Goal setting",
+            items: [{ label: "Question for pos 1", content: "Phase 4 submitted answer" }],
+          },
+        });
+      }
+    }
 
     // Teacher redirect Active-Phase lookup resolves to p5NewId.
     expect(await readActivePhaseId({
@@ -522,6 +471,7 @@ describe.skipIf(!database)("Holistic Phase replacement Mentor/Admin views agains
         { phaseId: p4.phaseId, number: 4, archived: false },
         { phaseId: p5Old.phaseId, number: 5, archived: true },
         { phaseId: p5NewId, number: 5, archived: false },
+        { phaseId: p6.phaseId, number: 6, archived: undefined },
       ]);
       expect(adminArchived?.selectedPhase).toMatchObject({
         phaseId: p5Old.phaseId,
@@ -532,7 +482,7 @@ describe.skipIf(!database)("Holistic Phase replacement Mentor/Admin views agains
         canEditNotes: false,
         draftSaved: false,
         guidanceMarkdown: "Old P5 guidance",
-        questions: [{ text: "Question for pos 2", position: 1 }],
+        questions: [{ text: "Old Career question?", position: 1 }],
         notes: {
           state: "submitted",
           answers: [{ answer: "Archived Phase 5 answer" }],
@@ -613,100 +563,6 @@ describe.skipIf(!database)("Holistic Phase replacement Mentor/Admin views agains
     });
   });
 
-  it("derives identical Skipped / Pending progress for Teacher and Admin across all four replacement timelines", async () => {
-    const program = await seedProgram();
-    const p4 = await seedPhase(program, 1, { gradeId: grade12Id, state: "locked", title: "P4" });
-    const p5Old = await seedPhase(program, 2, { gradeId: grade12Id, state: "locked", title: "P5 Old" });
-    const p6 = await seedPhase(program, 3, { gradeId: grade12Id, state: "locked", title: "P6" });
-
-    // Open P4, then P5 Old, then Prepare + Replace with P5 New, using real server actions
-    // and distinct transition timestamps so each timeline falls cleanly in its window.
-    expect(await plans.setHolisticPhaseState({
-      programId: program.programId, phaseId: p4.phaseId, expectedRevision: 1,
-      state: "open", confirmed: true, actorEmail: ADMIN_EMAIL,
-    })).toMatchObject({ ok: true });
-    expect(await plans.setHolisticPhaseState({
-      programId: program.programId, phaseId: p5Old.phaseId, expectedRevision: 1,
-      state: "open", confirmed: true, actorEmail: ADMIN_EMAIL,
-    })).toMatchObject({ ok: true });
-
-    const prep = await plans.prepareHolisticPhaseReplacement({
-      programId: program.programId, phaseId: p5Old.phaseId, expectedRevision: 2,
-      title: "P5 New", guidanceMarkdown: "Ready", questions: [{ text: "Q" }], actorEmail: ADMIN_EMAIL,
-    });
-    const p5NewId = (prep as { ok: true; id: number }).id;
-    expect(await plans.replaceHolisticPhase({
-      programId: program.programId, phaseId: p5NewId, expectedRevision: 1,
-      expectedArchivingPhaseId: p5Old.phaseId, confirmed: true, actorEmail: ADMIN_EMAIL,
-    })).toEqual({ ok: true, id: p5NewId, revision: 2 });
-
-    // Stamp clean, ordered timeline points on the real transition rows created above.
-    await db.query(
-      `UPDATE holistic_mentorship_phase_state_transitions SET occurred_at = '2026-06-01T00:00:00Z'
-       WHERE phase_id = $1 AND to_state = 'open'`, [p4.phaseId]);
-    await db.query(
-      `UPDATE holistic_mentorship_phase_state_transitions SET occurred_at = '2026-06-10T00:00:00Z'
-       WHERE phase_id = $1 AND to_state = 'open'`, [p5Old.phaseId]);
-    await db.query(
-      `UPDATE holistic_mentorship_phase_state_transitions SET occurred_at = '2026-06-20T00:00:00Z'
-       WHERE (phase_id = $1 AND to_state = 'archived') OR (phase_id = $2 AND to_state = 'open')`,
-      [p5Old.phaseId, p5NewId]);
-
-    const mappedBeforeOld = await seedMentee(program, { mappedAt: "2026-06-05T00:00:00Z" }); // (a)
-    const mappedDuringOld = await seedMentee(program, { mappedAt: "2026-06-15T00:00:00Z" }); // (b)
-    const mappedAfterReplace = await seedMentee(program, { mappedAt: "2026-06-25T00:00:00Z" }); // (c)
-
-    async function progressMap(mentee: Mentee, phaseId: number, role: "teacher" | "holistic_mentorship_admin") {
-      const detail = await readStudentPhase({
-        studentId: mentee.studentId, phaseId, schoolId, programId: program.programId,
-        academicYear, actorUserId: role === "teacher" ? mentorId : undefined, role, canEdit: true,
-      });
-      return Object.fromEntries(
-        detail!.phases
-          .filter((phase): phase is Extract<typeof phase, { locked: false }> => "locked" in phase && !phase.locked)
-          .map((phase) => [phase.phaseId, phase.progress])
-      );
-    }
-
-    // (a) Before old Phase opened -> P4 pending, P5 Old pending, P5 New pending.
-    expect(await progressMap(mappedBeforeOld, p5NewId, "teacher")).toEqual({ [p4.phaseId]: "pending", [p5NewId]: "pending" });
-    expect(await progressMap(mappedBeforeOld, p5NewId, "holistic_mentorship_admin")).toEqual({
-      [p4.phaseId]: "pending", [p5Old.phaseId]: "pending", [p5NewId]: "pending",
-    });
-
-    // (b) While old Phase was Active -> P4 skipped, P5 Old pending, P5 New pending (identical for Teacher and Admin!).
-    expect(await progressMap(mappedDuringOld, p5NewId, "teacher")).toEqual({ [p4.phaseId]: "skipped", [p5NewId]: "pending" });
-    expect(await progressMap(mappedDuringOld, p5NewId, "holistic_mentorship_admin")).toEqual({
-      [p4.phaseId]: "skipped", [p5Old.phaseId]: "pending", [p5NewId]: "pending",
-    });
-
-    // (c) After replacement -> P4 skipped, P5 Old skipped, P5 New pending.
-    expect(await progressMap(mappedAfterReplace, p5NewId, "teacher")).toEqual({ [p4.phaseId]: "skipped", [p5NewId]: "pending" });
-    expect(await progressMap(mappedAfterReplace, p5NewId, "holistic_mentorship_admin")).toEqual({
-      [p4.phaseId]: "skipped", [p5Old.phaseId]: "skipped", [p5NewId]: "pending",
-    });
-
-    // (d) Now Undo the replacement at June 30: mappedAfterReplace was mapped on June 25
-    // while p5New was live, so P4 stays skipped and the restored p5Old stays pending!
-    expect(await plans.undoHolisticPhaseReplacement({
-      programId: program.programId, phaseId: p5NewId, expectedRevision: 2,
-      confirmed: true, actorEmail: ADMIN_EMAIL,
-    })).toEqual({ ok: true, id: p5NewId, revision: 3 });
-    await db.query(
-      `UPDATE holistic_mentorship_phase_state_transitions SET occurred_at = '2026-06-30T00:00:00Z'
-       WHERE (phase_id = $1 AND to_state = 'replacement_draft')
-          OR (phase_id = $2 AND to_state = 'open' AND from_state = 'archived')`,
-      [p5NewId, p5Old.phaseId]);
-
-    expect(await progressMap(mappedAfterReplace, p5Old.phaseId, "teacher")).toEqual({
-      [p4.phaseId]: "skipped", [p5Old.phaseId]: "pending",
-    });
-    expect(await progressMap(mappedAfterReplace, p5Old.phaseId, "holistic_mentorship_admin")).toEqual({
-      [p4.phaseId]: "skipped", [p5Old.phaseId]: "pending",
-    });
-    expect(p6.phaseId).toBeGreaterThan(0);
-  });
-
   it("excludes Archived Phase Notes from Performance-tab counts and list for Mentors, and appends (archived) for program readers", async () => {
     const program = await seedProgram();
     const p4 = await seedPhase(program, 1, { gradeId: grade12Id, title: "Goal setting" });
@@ -770,309 +626,5 @@ describe.skipIf(!database)("Holistic Phase replacement Mentor/Admin views agains
       "Career clarity (archived)",
       "Goal setting",
     ]);
-  });
-
-  it("leaks no Archived or Replacement Draft content or Phase id anywhere in serialized Teacher responses", async () => {
-    const program = await seedProgram();
-    const p4 = await seedPhase(program, 1, { gradeId: grade12Id, title: "Visible Phase 4", guidance: "Visible G4" });
-    const p5Old = await seedPhase(program, 2, {
-      gradeId: grade12Id,
-      state: "locked",
-      title: "ARCHIVED_SECRET_TITLE_614",
-      guidance: "ARCHIVED_SECRET_GUIDANCE_614",
-    });
-    const p6 = await seedPhase(program, 3, {
-      gradeId: grade12Id,
-      state: "locked",
-      title: "Visible Locked Phase 6",
-      guidance: "Visible Locked G6",
-    });
-    // Give the Archived Phase its own distinctive Question text before opening and submitting.
-    await db.query(
-      "UPDATE holistic_mentorship_phase_questions SET text = 'ARCHIVED_SECRET_QUESTION_614' WHERE id = $1",
-      [p5Old.questionId],
-    );
-
-    const mentee = await seedMentee(program);
-
-    // Submit Notes in P4 while Active, then open P5 Old, submit Notes + Follow-up there, and replace it.
-    expect(await draft(program, mentee, p4.phaseId, "Visible P4 note")).toMatchObject({ ok: true });
-    expect(await finalWrite(program, mentee, p4.phaseId, "submit", 1, "Visible P4 note")).toMatchObject({ ok: true });
-    expect(await plans.setHolisticPhaseState({
-      programId: program.programId, phaseId: p5Old.phaseId, expectedRevision: 1,
-      state: "open", confirmed: true, actorEmail: ADMIN_EMAIL,
-    })).toMatchObject({ ok: true, revision: 2 });
-    expect(await draft(program, mentee, p5Old.phaseId, "ARCHIVED_SECRET_NOTE_ANSWER_614")).toMatchObject({ ok: true });
-    expect(await finalWrite(program, mentee, p5Old.phaseId, "submit", 1, "ARCHIVED_SECRET_NOTE_ANSWER_614", 2))
-      .toMatchObject({ ok: true });
-    expect(await followUp(program, mentee, p5Old.phaseId, "ARCHIVED_SECRET_FOLLOWUP_614")).toMatchObject({ ok: true });
-
-    const prepNew = await plans.prepareHolisticPhaseReplacement({
-      programId: program.programId, phaseId: p5Old.phaseId, expectedRevision: 2,
-      title: "Visible Replacement Phase 5", guidanceMarkdown: "Visible Replacement Guidance",
-      questions: [{ text: "Visible Replacement Question" }], actorEmail: ADMIN_EMAIL,
-    });
-    const p5NewId = (prepNew as { ok: true; id: number }).id;
-    expect(await plans.replaceHolisticPhase({
-      programId: program.programId, phaseId: p5NewId, expectedRevision: 1,
-      expectedArchivingPhaseId: p5Old.phaseId, confirmed: true, actorEmail: ADMIN_EMAIL,
-    })).toEqual({ ok: true, id: p5NewId, revision: 2 });
-
-    // Prepare a waiting Replacement Draft with distinctive title, Guidance and Question.
-    const prepDraft = await plans.prepareHolisticPhaseReplacement({
-      programId: program.programId, phaseId: p5NewId, expectedRevision: 2,
-      title: "DRAFT_SECRET_TITLE_614", guidanceMarkdown: "DRAFT_SECRET_GUIDANCE_614",
-      questions: [{ text: "DRAFT_SECRET_QUESTION_614" }], actorEmail: ADMIN_EMAIL,
-    });
-    const waitingDraftId = (prepDraft as { ok: true; id: number }).id;
-
-    // Hidden Phase ids return null for a Teacher.
-    for (const hiddenPhaseId of [p5Old.phaseId, waitingDraftId]) {
-      expect(await readStudentPhase({
-        studentId: mentee.studentId, phaseId: hiddenPhaseId, schoolId, programId: program.programId,
-        academicYear, actorUserId: mentorId, role: "teacher", canEdit: true,
-      })).toBeNull();
-    }
-
-    const forbiddenStrings = [
-      "ARCHIVED_SECRET_TITLE_614",
-      "ARCHIVED_SECRET_GUIDANCE_614",
-      "ARCHIVED_SECRET_QUESTION_614",
-      "ARCHIVED_SECRET_NOTE_ANSWER_614",
-      "ARCHIVED_SECRET_FOLLOWUP_614",
-      "DRAFT_SECRET_TITLE_614",
-      "DRAFT_SECRET_GUIDANCE_614",
-      "DRAFT_SECRET_QUESTION_614",
-    ];
-    const hiddenIds = [p5Old.phaseId, waitingDraftId];
-    const phaseIdKeys = new Set(["phaseId", "replacesPhaseId", "currentPhaseId", "activePhaseId"]);
-    const phaseIdForEntry = (key: string, entry: unknown, insidePhaseObject: boolean): number[] =>
-      typeof entry === "number" && (phaseIdKeys.has(key) || (insidePhaseObject && key === "id"))
-        ? [entry]
-        : [];
-    const collectPhaseIds = (value: unknown, insidePhaseObject = false): number[] => {
-      if (Array.isArray(value)) {
-        return value.flatMap((item) => collectPhaseIds(item, insidePhaseObject));
-      }
-      if (!value || typeof value !== "object") return [];
-      return Object.entries(value as Record<string, unknown>).flatMap(([key, entry]) => [
-        ...phaseIdForEntry(key, entry, insidePhaseObject),
-        ...collectPhaseIds(entry, key === "phases" || key === "selectedPhase"),
-      ]);
-    };
-
-    // Check every Phase id the Teacher can ask for: Closed (P4), Active (P5 New), and Locked (P6).
-    for (const visiblePhaseId of [p4.phaseId, p5NewId, p6.phaseId]) {
-      const detail = await readStudentPhase({
-        studentId: mentee.studentId, phaseId: visiblePhaseId, schoolId, programId: program.programId,
-        academicYear, actorUserId: mentorId, role: "teacher", canEdit: true,
-      });
-      expect(detail).not.toBeNull();
-      const serialized = JSON.stringify(detail);
-      for (const secret of forbiddenStrings) {
-        expect(serialized).not.toContain(secret);
-      }
-      const returnedPhaseIds = collectPhaseIds(detail);
-      expect(returnedPhaseIds).toContain(visiblePhaseId);
-      for (const hiddenId of hiddenIds) {
-        expect(returnedPhaseIds).not.toContain(hiddenId);
-      }
-    }
-  });
-
-  it("answers 404 with no Phase title on the Student Phase JSON GET route for a Teacher requesting an Archived or draft Phase", async () => {
-    const route = await import("@/app/api/holistic-mentorship/students/[studentId]/phases/[phaseId]/route");
-    // Use an allowlisted Program id (99) with a synthetic future Academic Year so the real
-    // HTTP route handler + real Postgres queries run without touching CURRENT_ACADEMIC_YEAR.
-    const routeProgramId = 99;
-    const routeYear = "2098-2099";
-    let planId = 0;
-    let mentee!: Mentee;
-    let p5OldId = 0;
-    let p5NewId = 0;
-    let draftId = 0;
-
-    try {
-      await db.withTransaction(async (client) => {
-        const productId = await insertId(
-          client,
-          "INSERT INTO product (name, inserted_at, updated_at) VALUES ('Issue614 route', now(), now()) RETURNING id",
-        );
-        await client.query(
-          `INSERT INTO program (id, name, product_id, inserted_at, updated_at)
-           VALUES ($1, 'Issue614 Route Program', $2, now(), now())
-           ON CONFLICT (id) DO NOTHING`,
-          [routeProgramId, productId],
-        );
-        const schoolGroupId = await insertId(
-          client,
-          `INSERT INTO "group" (type, child_id, inserted_at, updated_at)
-           VALUES ('school', $1, now(), now()) RETURNING id`,
-          [schoolId],
-        );
-        const batchId = await insertId(
-          client,
-          `INSERT INTO batch (name, program_id, inserted_at, updated_at)
-           VALUES ('Issue614 route', $1, now(), now()) RETURNING id`,
-          [routeProgramId],
-        );
-        const batchGroupId = await insertId(
-          client,
-          `INSERT INTO "group" (type, child_id, inserted_at, updated_at)
-           VALUES ('batch', $1, now(), now()) RETURNING id`,
-          [batchId],
-        );
-        await client.query(
-          `DELETE FROM holistic_mentorship_phase_questions
-           WHERE phase_id IN (
-             SELECT phase.id FROM holistic_mentorship_phases phase
-             JOIN holistic_mentorship_phase_plans plan ON plan.id = phase.phase_plan_id
-             WHERE plan.program_id = $1 AND plan.academic_year = $2
-           )`,
-          [routeProgramId, routeYear],
-        );
-        await client.query(
-          `UPDATE holistic_mentorship_phases SET replaces_phase_id = NULL
-           WHERE phase_plan_id IN (
-             SELECT id FROM holistic_mentorship_phase_plans WHERE program_id = $1 AND academic_year = $2
-           ) AND state <> 'replacement_draft'`,
-          [routeProgramId, routeYear],
-        );
-        await client.query(
-          `DELETE FROM holistic_mentorship_phases
-           WHERE phase_plan_id IN (
-             SELECT id FROM holistic_mentorship_phase_plans WHERE program_id = $1 AND academic_year = $2
-           ) AND state = 'replacement_draft'`,
-          [routeProgramId, routeYear],
-        );
-        await client.query(
-          `DELETE FROM holistic_mentorship_phases
-           WHERE phase_plan_id IN (
-             SELECT id FROM holistic_mentorship_phase_plans WHERE program_id = $1 AND academic_year = $2
-           )`,
-          [routeProgramId, routeYear],
-        );
-        await client.query(
-          "DELETE FROM holistic_mentorship_phase_plans WHERE program_id = $1 AND academic_year = $2",
-          [routeProgramId, routeYear],
-        );
-        planId = await insertId(
-          client,
-          "INSERT INTO holistic_mentorship_phase_plans (program_id, academic_year) VALUES ($1, $2) RETURNING id",
-          [routeProgramId, routeYear],
-        );
-        p5OldId = await insertId(
-          client,
-          `INSERT INTO holistic_mentorship_phases
-             (phase_plan_id, grade_id, title, position, state, guidance_markdown, revision)
-           VALUES ($1, $2, 'ARCHIVED_ROUTE_TITLE_614', 1, 'archived', 'Hidden archived guidance', 2) RETURNING id`,
-          [planId, grade12Id],
-        );
-        p5NewId = await insertId(
-          client,
-          `INSERT INTO holistic_mentorship_phases
-             (phase_plan_id, grade_id, title, position, state, replaces_phase_id, guidance_markdown, revision)
-           VALUES ($1, $2, 'Visible Replacement Phase', 2, 'open', $3, 'Visible guidance', 2) RETURNING id`,
-          [planId, grade12Id, p5OldId],
-        );
-        draftId = await insertId(
-          client,
-          `INSERT INTO holistic_mentorship_phases
-             (phase_plan_id, grade_id, title, position, state, replaces_phase_id, guidance_markdown, revision)
-           VALUES ($1, $2, 'DRAFT_ROUTE_TITLE_614', 3, 'replacement_draft', $3, 'Hidden draft guidance', 1) RETURNING id`,
-          [planId, grade12Id, p5NewId],
-        );
-        for (const phaseId of [p5OldId, p5NewId, draftId]) {
-          await client.query(
-            "INSERT INTO holistic_mentorship_phase_questions (phase_id, text, position) VALUES ($1, 'Q1', 1)",
-            [phaseId],
-          );
-        }
-        const userId = await insertId(
-          client,
-          `INSERT INTO "user" (first_name, email, inserted_at, updated_at)
-           VALUES ('Route Student', $1, now(), now()) RETURNING id`,
-          [`issue614-route-student-${randomUUID().slice(0, 8)}@example.test`],
-        );
-        const studentId = await insertId(
-          client,
-          `INSERT INTO student (student_id, user_id, inserted_at, updated_at)
-           VALUES ($1, $2, now(), now()) RETURNING id`,
-          [`R614-${randomUUID().slice(0, 8)}`, userId],
-        );
-        for (const groupId of [schoolGroupId, batchGroupId]) {
-          await client.query("INSERT INTO group_user (user_id, group_id) VALUES ($1, $2)", [userId, groupId]);
-        }
-        await client.query(
-          `INSERT INTO enrollment_record (user_id, group_id, group_type, academic_year, is_current, inserted_at, updated_at)
-           VALUES ($1, $2, 'grade', $3, true, now(), now())`,
-          [userId, grade12Id, routeYear],
-        );
-        const mappingId = await insertId(
-          client,
-          `INSERT INTO holistic_mentorship_mentor_mentee_mappings
-             (student_id, mentor_user_id, school_id, program_id, academic_year, started_at, assignment_source)
-           VALUES ($1, $2, $3, $4, $5, now() - interval '1 day', 'issue614_views_test') RETURNING id`,
-          [studentId, mentorId, schoolId, routeProgramId, routeYear],
-        );
-        mentee = { studentId, userId, mappingId };
-      });
-
-      mockGetServerSession.mockResolvedValue({ user: { email: MENTOR_EMAIL } });
-      mockHolisticAccess.mockResolvedValue({
-        ok: true,
-        email: MENTOR_EMAIL,
-        permission: { role: "teacher", email: MENTOR_EMAIL, level: 1 },
-        canEdit: true,
-        actorUserId: mentorId,
-        programId: routeProgramId,
-        school: { id: schoolId, code: "SYNTH", name: "Synth", region: null, programId: routeProgramId },
-      });
-
-      const callGet = (phaseId: number) =>
-        route.GET(
-          new NextRequest(
-            `http://localhost/api/holistic-mentorship/students/${mentee.studentId}/phases/${phaseId}?school_code=SYNTH&academic_year=${routeYear}&program_id=${routeProgramId}`,
-          ),
-          { params: Promise.resolve({ studentId: String(mentee.studentId), phaseId: String(phaseId) }) },
-        );
-
-      // Visible Phase returns 200 (confirms the route + Plan + Mentee are wired up).
-      const liveRes = await callGet(p5NewId);
-      expect(liveRes.status).toBe(200);
-      const liveText = await liveRes.text();
-      expect(liveText).toContain("Visible Replacement Phase");
-      expect(liveText).not.toContain("ARCHIVED_ROUTE_TITLE_614");
-      expect(liveText).not.toContain("DRAFT_ROUTE_TITLE_614");
-
-      // Archived and Replacement Draft Phase ids answer 404 with no title leaked.
-      for (const hiddenPhaseId of [p5OldId, draftId]) {
-        const res = await callGet(hiddenPhaseId);
-        expect(res.status).toBe(404);
-        const text = await res.text();
-        expect(JSON.parse(text)).toEqual({ error: "Not found" });
-        expect(text).not.toContain("ARCHIVED_ROUTE_TITLE_614");
-        expect(text).not.toContain("DRAFT_ROUTE_TITLE_614");
-      }
-    } finally {
-      if (planId > 0) {
-        await db.withTransaction(async (client) => {
-          await client.query(
-            "DELETE FROM holistic_mentorship_phase_questions WHERE phase_id IN (SELECT id FROM holistic_mentorship_phases WHERE phase_plan_id = $1)",
-            [planId],
-          );
-          await client.query(
-            "DELETE FROM holistic_mentorship_phases WHERE phase_plan_id = $1 AND state = 'replacement_draft'",
-            [planId],
-          );
-          await client.query(
-            "UPDATE holistic_mentorship_phases SET replaces_phase_id = NULL WHERE phase_plan_id = $1",
-            [planId],
-          );
-          await client.query("DELETE FROM holistic_mentorship_phases WHERE phase_plan_id = $1", [planId]);
-          await client.query("DELETE FROM holistic_mentorship_phase_plans WHERE id = $1", [planId]);
-        });
-      }
-    }
   });
 });

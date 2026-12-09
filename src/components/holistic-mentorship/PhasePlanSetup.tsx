@@ -309,11 +309,14 @@ const CLOSING_CHANGED_RELOAD_FAILED =
 const REPLACE_STALE_RELOAD_FAILED =
   "The Phase being replaced changed while you were confirming, so nothing was replaced. The Plan could not be reloaded. Reload the page before trying again.";
 
-function refusalMessage(status: number, data: { error?: string; currentRevision?: number }) {
-  if (status !== 409 || data.currentRevision === undefined) {
-    return data.error ?? "Could not save the Plan";
-  }
-  return `${data.error}. Reload to review revision ${data.currentRevision}; your unsaved text is preserved.`;
+const PREPARE_REFUSAL_NEXT_STEP = " Copy your text, then reload the page to see the current Plan.";
+
+function refusalMessage(status: number, data: { error?: string; currentRevision?: number }, action?: unknown) {
+  const base = status === 409 && data.currentRevision !== undefined
+    ? `${data.error}. Reload to review revision ${data.currentRevision}; your unsaved text is preserved.`
+    : (data.error ?? "Could not save the Plan");
+  if (action !== "prepare_replacement") return base;
+  return `${base.endsWith(".") ? base : `${base}.`}${PREPARE_REFUSAL_NEXT_STEP}`;
 }
 
 function hasTypedUnsavedDraft(draft: Draft | null, selectedPhase: Phase | undefined): boolean {
@@ -373,8 +376,7 @@ function draftMatchesSavedPhase(currentDraft: Draft | null, phase: Phase): boole
 }
 
 function confirmPreviouslyOpenedPhase(phase: Phase | null | undefined) {
-  // A Replacement Draft never triggers this prompt (#614).
-  if (!phase?.everOpened || phase.state === "replacement_draft") return true;
+  if (!phase?.everOpened) return true;
   return window.confirm("Save changes to this previously opened Phase?");
 }
 
@@ -533,25 +535,25 @@ export default function PhasePlanSetup({
       await showPlanAfterStateConflict(Number(payload.phase_id), conflict.errorMessage, conflict.reloadFailedMessage);
       return;
     }
-    setMessage(refusalMessage(status, data));
+    setMessage(refusalMessage(status, data, payload.action));
   }
 
   // Another Admin changed the Grade's Active Phase or a Mentor saved Notes while
   // this Admin was acting: reload the Plan so the screen shows the truth, preserve
-  // unsaved edits when the Phase is still editable, and keep the refusal visible.
+  // unsaved edits with their old revision when the Phase is still editable so a
+  // later Save cannot overwrite newer work, and keep the refusal visible.
   // If the reload fails, do not claim the Plan is up to date.
   async function showPlanAfterStateConflict(
     phaseId: number,
     errorMessage: string,
     reloadFailedMessage: string,
   ) {
-    const unsaved = draft?.id === phaseId && draftIsDirty(draft, selectedPhase) ? draft : null;
+    const currentDraft = draftRef.current;
+    const unsaved = currentDraft?.id === phaseId && draftIsDirty(currentDraft, selectedPhase) ? currentDraft : null;
     const reloaded = await load(academicYear, phaseId);
     if (reloaded && unsaved) {
       const reloadedPhase = reloaded.phases.find((phase) => phase.id === phaseId);
-      if (reloadedPhase && !isDefinitionReadOnly(reloaded, reloadedPhase)) {
-        updateDraft({ ...unsaved, revision: reloadedPhase.revision });
-      }
+      if (reloadedPhase && !isDefinitionReadOnly(reloaded, reloadedPhase)) updateDraft(unsaved);
     }
     setMessage(reloaded !== false ? errorMessage : reloadFailedMessage);
   }
@@ -590,11 +592,14 @@ export default function PhasePlanSetup({
 
   async function save() {
     if (!draft) return;
-    const preparingTarget = preparingReplacementTarget(plan, draft);
-    if (draft.replacesPhaseId && !preparingTarget) return;
     if (!confirmPreviouslyOpenedPhase(selectedPhase)) return;
-    const confirmed = !!selectedPhase?.everOpened && selectedPhase.state !== "replacement_draft";
-    const saved = await persistDraft(draft, preparingTarget, academicYear, confirmed, request);
+    const saved = await persistDraft(
+      draft,
+      preparingReplacementTarget(plan, draft),
+      academicYear,
+      !!selectedPhase?.everOpened,
+      request,
+    );
     if (!saved) return;
     await load(academicYear, savedPhaseIdFrom(draft, saved));
   }

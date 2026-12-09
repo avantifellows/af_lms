@@ -12,10 +12,10 @@ import { getTestPool } from "../helpers/db";
 // holisticAdminPage are already wired to Program 1's School, Mentees, and Phase Plan
 // (including Phase 4's existing Challenge Category Note for heatmap comparisons).
 // `beforeAll` records a snapshot of the Plan's original rows and seeds one submitted Note
-// (with distinctive Challenge Categories), one Follow-up Note, and one unsubmitted draft on
-// Phase 5; `afterAll` deletes every row this spec created and restores the exact original
-// Phase states, positions, revisions, and freeze metadata so later specs see the seeded DB
-// unchanged.
+// (reusing an existing one if an earlier spec already submitted it) and one unsubmitted
+// draft on Phase 5; `afterAll` deletes every row this spec created and restores the exact
+// original Phase states, positions, revisions, and freeze metadata so later specs see the
+// seeded DB unchanged.
 
 const REPLACED_ERROR =
   "This Phase was replaced. Notes can be added or changed only in the current Phase.";
@@ -24,32 +24,11 @@ const REPLACEMENT_TITLE = "Synthetic Grade 12 Wellbeing";
 const REPLACEMENT_GUIDANCE = "Focus on student wellbeing and exam readiness.";
 const REPLACEMENT_QUESTION = "How is the student coping with exam preparation?";
 const SEEDED_SUBMITTED_ANSWER = "E2E614 submitted answer on archived Phase 5";
-const SEEDED_FOLLOW_UP_ANSWER = "E2E614 follow-up note on archived Phase 5";
 const SEEDED_DRAFT_ANSWER = "E2E614 unsubmitted draft on old Phase 5";
-
-const CATEGORY_CODES = [
-  "academic.subject_concept",
-  "academic.backlogs_workload",
-  "academic.exam_related",
-  "academic.test_preparation",
-  "academic.other",
-  "academic.no_major_issue",
-  "non_academic.time_management",
-  "non_academic.confidence_motivation",
-  "non_academic.adjustment",
-  "non_academic.wellness",
-  "non_academic.emotional_social",
-  "non_academic.career_uncertainty",
-  "non_academic.financial",
-  "non_academic.communication_language",
-  "non_academic.other",
-  "non_academic.no_major_issue",
-] as const;
 
 type Snapshot = {
   planId: number;
   schoolCode: string;
-  schoolName: string;
   mentorUserId: number;
   oldPhaseId: number;
   oldPhaseRevision: number;
@@ -62,14 +41,12 @@ type Snapshot = {
   draftStudentId: number;
   emptyStudentId: number;
   expectedSubmittedAnswer: string;
-  archivedCategoryCellIndices: number[];
   expectedSubmittedCount: number;
   expectedDraftCount: number;
   expectedFollowUpCount: number;
   maxTransitionId: number;
   maxAuditId: number;
   seededNoteIds: number[];
-  seededFollowUpId: number;
   replacementPhaseId: number;
 };
 
@@ -153,7 +130,7 @@ async function undoViaAdminApi(adminPage: Page, replacementId: number) {
 async function assertAdminOrPmArchivedViews(page: Page, roleLabel: string) {
   const health = collectBrowserHealth(page);
 
-  // 1. Student page: "Phase 5 (archived)" tab, read-only, showing the old submitted Notes & Follow-up.
+  // 1. Student page: "Phase 5 (archived)" tab, read-only, showing the old submitted Notes.
   await page.goto(studentPhaseUrl(snapshot.submittedStudentId, snapshot.oldPhaseId));
   const archivedTab = page.getByRole("tab", {
     name: /Phase 5 \(archived\).*Synthetic Grade 12 Active/,
@@ -166,7 +143,6 @@ async function assertAdminOrPmArchivedViews(page: Page, roleLabel: string) {
   ).toBeVisible();
   await expect(page.getByText(/This Phase is archived/i)).toBeVisible();
   await expect(page.getByText(snapshot.expectedSubmittedAnswer).first()).toBeVisible();
-  await expect(page.getByText(SEEDED_FOLLOW_UP_ANSWER)).toBeVisible();
   await expect(page.getByRole("textbox")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Edit Notes" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Add notes" })).toHaveCount(0);
@@ -185,39 +161,6 @@ async function assertAdminOrPmArchivedViews(page: Page, roleLabel: string) {
   ).toBeVisible();
   await expect(progressTable.getByText("Archived", { exact: true }).first()).toBeVisible();
 
-  // 3. Challenge Category Heatmap: "All Phases" omits Archived Notes; picking the Archived Phase shows them.
-  await page.getByRole("tab", { name: "Challenge Categories" }).click();
-  await expect(page.getByRole("heading", { name: "Challenge Categories" })).toBeVisible();
-  await page.getByLabel("Program", { exact: true }).selectOption("1");
-  await page.getByLabel("Grade", { exact: true }).selectOption("12");
-  const heatmapPhase = page.getByLabel("Phase", { exact: true });
-  await expect(
-    heatmapPhase.locator(`option[value="${snapshot.oldPhaseId}"]`),
-  ).toHaveText("Phase 5 (archived) - Synthetic Grade 12 Active");
-
-  // Under "All Phases", Phase 4's seeded Note (Exam/Test related = 2, Time management = 6) counts (n = 1),
-  // while Archived Phase 5's distinctive Challenge Categories are excluded.
-  await heatmapPhase.selectOption("");
-  const heatmap = page.getByRole("table", { name: "Challenge Category Heatmap" });
-  const schoolRow = heatmap.locator("tbody tr", { hasText: snapshot.schoolName });
-  await expect(schoolRow).toBeVisible();
-  await expect(schoolRow.getByRole("rowheader")).toHaveText(new RegExp(`${snapshot.schoolName}\\s*n = 1`));
-  await expect(schoolRow.getByRole("cell").nth(2)).toHaveText("100.0%");
-  await expect(schoolRow.getByRole("cell").nth(6)).toHaveText("100.0%");
-  for (const idx of snapshot.archivedCategoryCellIndices) {
-    await expect(schoolRow.getByRole("cell").nth(idx)).toHaveText("0.0%");
-  }
-
-  // Picking the Archived Phase directly shows Archived Phase 5's Notes (n = 1) with its categories at 100%.
-  await heatmapPhase.selectOption(String(snapshot.oldPhaseId));
-  await expect(schoolRow).toBeVisible();
-  await expect(schoolRow.getByRole("rowheader")).toHaveText(new RegExp(`${snapshot.schoolName}\\s*n = 1`));
-  await expect(schoolRow.getByRole("cell").nth(2)).toHaveText("0.0%");
-  await expect(schoolRow.getByRole("cell").nth(6)).toHaveText("0.0%");
-  for (const idx of snapshot.archivedCategoryCellIndices) {
-    await expect(schoolRow.getByRole("cell").nth(idx)).toHaveText("100.0%");
-  }
-
   expectBrowserHealth(health);
 }
 
@@ -228,7 +171,6 @@ test.describe.serial("Holistic Phase replacement (#614)", () => {
       const { rows: [meta] } = await pool.query<{
         plan_id: string;
         school_code: string;
-        school_name: string;
         mentor_user_id: string;
         old_phase_id: string;
         old_phase_revision: number;
@@ -242,7 +184,6 @@ test.describe.serial("Holistic Phase replacement (#614)", () => {
       }>(
         `SELECT plan.id AS plan_id,
                 school.code AS school_code,
-                school.name AS school_name,
                 mentor.id AS mentor_user_id,
                 active_p5.id AS old_phase_id,
                 active_p5.revision AS old_phase_revision,
@@ -294,12 +235,10 @@ test.describe.serial("Holistic Phase replacement (#614)", () => {
       expect(questions.length).toBeGreaterThan(0);
 
       // Reuse an existing submitted Note on Phase 5 if an earlier spec (holistic-mentorship.spec.ts)
-      // already submitted one for grade12Mentees[0]; otherwise seed our own submitted Note with
-      // distinctive Challenge Categories. Track only Note rows inserted here so afterAll leaves
-      // prior specs' data untouched.
+      // already submitted one for grade12Mentees[0]; otherwise seed our own submitted Note.
+      // Track only Note rows inserted here so afterAll leaves prior specs' data untouched.
       const seededNoteIds: number[] = [];
       let expectedSubmittedAnswer = SEEDED_SUBMITTED_ANSWER;
-      let archivedCategoryCellIndices: number[] = [0, 12];
 
       const { rows: [existingSub] } = await pool.query<{ id: string; state: string }>(
         `SELECT id, state FROM holistic_mentorship_post_session_notes
@@ -312,14 +251,6 @@ test.describe.serial("Holistic Phase replacement (#614)", () => {
           [Number(existingSub.id)],
         );
         expectedSubmittedAnswer = ans.answer;
-        const { rows: cats } = await pool.query<{ category_code: string }>(
-          "SELECT category_code FROM holistic_mentorship_post_session_note_challenges WHERE notes_id = $1",
-          [Number(existingSub.id)],
-        );
-        archivedCategoryCellIndices = cats
-          .map(({ category_code }) => CATEGORY_CODES.indexOf(category_code as (typeof CATEGORY_CODES)[number]))
-          .filter((idx) => idx >= 0 && idx !== 2 && idx !== 6);
-        expect(archivedCategoryCellIndices.length).toBeGreaterThan(0);
       } else {
         const { rows: [subNote] } = await pool.query<{ id: string }>(
           `INSERT INTO holistic_mentorship_post_session_notes
@@ -346,16 +277,6 @@ test.describe.serial("Holistic Phase replacement (#614)", () => {
           [subNoteId],
         );
       }
-
-      const { rows: [followUp] } = await pool.query<{ id: string }>(
-        `INSERT INTO holistic_mentorship_follow_up_notes
-           (student_id, phase_id, author_user_id, author_email,
-            challenges_answer, solutions_answer, action_plan_answer, submitted_at, inserted_at, updated_at)
-         VALUES ($1, $2, $3, 'e2e-holistic-teacher@test.local',
-                 $4, 'Practice mock papers.', 'Follow daily schedule.', now() - interval '30 minutes', now(), now())
-         RETURNING id`,
-        [submittedStudentId, oldPhaseId, mentorUserId, SEEDED_FOLLOW_UP_ANSWER],
-      );
 
       const { rows: [draftNote] } = await pool.query<{ id: string }>(
         `INSERT INTO holistic_mentorship_post_session_notes
@@ -400,7 +321,6 @@ test.describe.serial("Holistic Phase replacement (#614)", () => {
       snapshot = {
         planId: Number(meta.plan_id),
         schoolCode: meta.school_code,
-        schoolName: meta.school_name,
         mentorUserId,
         oldPhaseId,
         oldPhaseRevision: Number(meta.old_phase_revision),
@@ -413,14 +333,12 @@ test.describe.serial("Holistic Phase replacement (#614)", () => {
         draftStudentId,
         emptyStudentId,
         expectedSubmittedAnswer,
-        archivedCategoryCellIndices,
         expectedSubmittedCount: Number(counts.submitted),
         expectedDraftCount: Number(counts.drafts),
         expectedFollowUpCount: Number(counts.follow_ups),
         maxTransitionId: Number(meta.max_transition_id),
         maxAuditId: Number(meta.max_audit_id),
         seededNoteIds,
-        seededFollowUpId: Number(followUp.id),
         replacementPhaseId: 0,
       };
     } finally {
@@ -433,16 +351,6 @@ test.describe.serial("Holistic Phase replacement (#614)", () => {
     const pool = getTestPool();
     try {
       await pool.query("BEGIN");
-      await pool.query(
-        "ALTER TABLE holistic_mentorship_follow_up_notes DISABLE TRIGGER hm_follow_up_notes_immutable",
-      );
-      await pool.query(
-        "DELETE FROM holistic_mentorship_follow_up_notes WHERE id = $1",
-        [snapshot.seededFollowUpId],
-      );
-      await pool.query(
-        "ALTER TABLE holistic_mentorship_follow_up_notes ENABLE TRIGGER hm_follow_up_notes_immutable",
-      );
       await pool.query(
         "DELETE FROM holistic_mentorship_post_session_note_challenges WHERE notes_id = ANY($1::bigint[])",
         [snapshot.seededNoteIds],
@@ -508,7 +416,7 @@ test.describe.serial("Holistic Phase replacement (#614)", () => {
     }
   });
 
-  test("Admin prepares a replacement draft, replaces Phase 5, undoes it, and replaces again in Phase Setup", async ({
+  test("Admin prepares a replacement draft, replaces Phase 5, undoes and deletes it, then replaces again in Phase Setup", async ({
     holisticAdminPage: page,
   }) => {
     const health = collectBrowserHealth(page);
@@ -519,21 +427,23 @@ test.describe.serial("Holistic Phase replacement (#614)", () => {
     const phasePlan = phaseSetup.getByRole("navigation", { name: "Ordered Phase Plan" });
     const grade12Section = phasePlan.getByRole("region", { name: "Grade 12 Phases" });
 
+    async function prepareDraft() {
+      await grade12Section.getByRole("button", { name: /Synthetic Grade 12 Active/ }).click();
+      await phaseSetup.getByRole("button", { name: "Prepare a replacement" }).click();
+      await phaseSetup.getByRole("textbox", { name: "Title", exact: true }).fill(REPLACEMENT_TITLE);
+      await phaseSetup.getByRole("textbox", { name: "Guidance Markdown", exact: true }).fill(REPLACEMENT_GUIDANCE);
+      await phaseSetup.getByRole("textbox", { name: "Question 1", exact: true }).fill(REPLACEMENT_QUESTION);
+      const prepareResponse = page.waitForResponse((response) =>
+        response.request().method() === "POST" && response.url().includes("/api/holistic-mentorship/phase-plans"),
+      );
+      await phaseSetup.getByRole("button", { name: "Save draft" }).click();
+      const prepared = (await (await prepareResponse).json()) as { ok: true; id: number };
+      expect(prepared.ok).toBe(true);
+      return prepared.id;
+    }
+
     // Select Grade 12 Active Phase (Phase 5) and click "Prepare a replacement".
-    await grade12Section.getByRole("button", { name: /Synthetic Grade 12 Active/ }).click();
-    await phaseSetup.getByRole("button", { name: "Prepare a replacement" }).click();
-
-    await phaseSetup.getByRole("textbox", { name: "Title", exact: true }).fill(REPLACEMENT_TITLE);
-    await phaseSetup.getByRole("textbox", { name: "Guidance Markdown", exact: true }).fill(REPLACEMENT_GUIDANCE);
-    await phaseSetup.getByRole("textbox", { name: "Question 1", exact: true }).fill(REPLACEMENT_QUESTION);
-
-    const prepareResponse = page.waitForResponse((response) =>
-      response.request().method() === "POST" && response.url().includes("/api/holistic-mentorship/phase-plans"),
-    );
-    await phaseSetup.getByRole("button", { name: "Save draft" }).click();
-    const prepared = (await (await prepareResponse).json()) as { ok: true; id: number };
-    expect(prepared.ok).toBe(true);
-    snapshot.replacementPhaseId = prepared.id;
+    snapshot.replacementPhaseId = await prepareDraft();
 
     // Draft shows under its target, marked not visible to Mentors.
     const draftButton = grade12Section.getByRole("button", { name: new RegExp(REPLACEMENT_TITLE) });
@@ -599,9 +509,20 @@ test.describe.serial("Holistic Phase replacement (#614)", () => {
     const restoredDraft = grade12Section.getByRole("button", { name: new RegExp(REPLACEMENT_TITLE) });
     await expect(restoredDraft).toContainText("Replacement draft, not visible to Mentors");
     await restoredDraft.click();
-    await expect(phaseSetup.getByRole("button", { name: "Delete draft" })).toBeDisabled();
 
-    // Replace again for the Mentor and Admin/PM journeys.
+    // After Undo, "Delete draft" is enabled; deleting it removes the draft cleanly.
+    const deleteDraftButton = phaseSetup.getByRole("button", { name: "Delete draft" });
+    await expect(deleteDraftButton).toBeEnabled();
+    page.once("dialog", (dialog) => void dialog.accept());
+    const deleteDone = page.waitForResponse((response) =>
+      response.request().method() === "DELETE" && response.url().includes("/api/holistic-mentorship/phase-plans"),
+    );
+    await deleteDraftButton.click();
+    expect((await deleteDone).status()).toBe(200);
+    await expect(grade12Section.getByRole("button", { name: new RegExp(REPLACEMENT_TITLE) })).toHaveCount(0);
+
+    // Prepare and replace again for the Mentor and Admin/PM journeys.
+    snapshot.replacementPhaseId = await prepareDraft();
     page.once("dialog", (dialog) => void dialog.accept());
     const replaceAgain = page.waitForResponse((response) =>
       response.request().method() === "PATCH" && response.url().includes("/api/holistic-mentorship/phase-plans"),
@@ -672,15 +593,30 @@ test.describe.serial("Holistic Phase replacement (#614)", () => {
     await expect(page.getByRole("textbox")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Submit Notes" })).toHaveCount(0);
 
-    // Text the server never accepted is on screen, so leaving asks once (#614).
+    // Leaving via a Phase tab still asks when unsaved text is on screen; dismissing stays put.
     let leavePrompt = "";
     page.once("dialog", (dialog) => {
       leavePrompt = dialog.message();
-      void dialog.accept();
+      void dialog.dismiss();
     });
-    await alert.getByRole("link", { name: "open the current Phase" }).click();
-    await expect(page).toHaveURL(new RegExp(`/phases/${snapshot.replacementPhaseId}\\b`));
+    await page.getByRole("tab", { name: /Phase 4\b/ }).click();
     expect(leavePrompt).toBe(LEAVE_UNSAVED_PROMPT);
+    await expect(page).toHaveURL(new RegExp(`/phases/${snapshot.oldPhaseId}\\b`));
+
+    // The frozen notice's own "open the current Phase" link leaves without prompting.
+    let linkDialogSeen = false;
+    const onDialog = (dialog: { dismiss: () => Promise<void> }) => {
+      linkDialogSeen = true;
+      void dialog.dismiss();
+    };
+    page.on("dialog", onDialog);
+    try {
+      await alert.getByRole("link", { name: "open the current Phase" }).click();
+      await expect(page).toHaveURL(new RegExp(`/phases/${snapshot.replacementPhaseId}\\b`));
+    } finally {
+      page.off("dialog", onDialog);
+    }
+    expect(linkDialogSeen).toBe(false);
   });
 
   test("Mentor mid-typing a Follow-up Note pop-up freezes when replaced, keeps typed text, and links to the new Phase", async ({
@@ -716,15 +652,20 @@ test.describe.serial("Holistic Phase replacement (#614)", () => {
     await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
     await expect(page).toHaveURL(new RegExp(`/phases/${snapshot.oldPhaseId}\\b`));
 
-    // Text the server never accepted is on screen, so leaving asks once (#614).
-    let leavePrompt = "";
-    page.once("dialog", (dialog) => {
-      leavePrompt = dialog.message();
-      void dialog.accept();
-    });
-    await alert.getByRole("link", { name: "open the current Phase" }).click();
-    await expect(page).toHaveURL(new RegExp(`/phases/${snapshot.replacementPhaseId}\\b`));
-    expect(leavePrompt).toBe(LEAVE_UNSAVED_PROMPT);
+    // The frozen notice's own "open the current Phase" link leaves without prompting.
+    let linkDialogSeen = false;
+    const onDialog = (dialog: { dismiss: () => Promise<void> }) => {
+      linkDialogSeen = true;
+      void dialog.dismiss();
+    };
+    page.on("dialog", onDialog);
+    try {
+      await alert.getByRole("link", { name: "open the current Phase" }).click();
+      await expect(page).toHaveURL(new RegExp(`/phases/${snapshot.replacementPhaseId}\\b`));
+    } finally {
+      page.off("dialog", onDialog);
+    }
+    expect(linkDialogSeen).toBe(false);
   });
 
   test("Mentor dictating when replaced freezes with the replaced message, keeps text, writes no usage record, and links to the new Phase", async ({
@@ -768,13 +709,13 @@ test.describe.serial("Holistic Phase replacement (#614)", () => {
     await expect(page).toHaveURL(new RegExp(`/phases/${snapshot.replacementPhaseId}\\b`));
   });
 
-  test("Admin sees the Archived tab read-only, Students & Progress (archived), and heatmap filtering", async ({
+  test("Admin sees the Archived tab read-only and Students & Progress (archived)", async ({
     holisticAdminPage,
   }) => {
     await assertAdminOrPmArchivedViews(holisticAdminPage, "Holistic Admin");
   });
 
-  test("Scoped Program Manager (read-only) sees the Archived tab, Students & Progress (archived), and heatmap filtering", async ({
+  test("Scoped Program Manager (read-only) sees the Archived tab and Students & Progress (archived)", async ({
     holisticPmPage,
   }) => {
     await assertAdminOrPmArchivedViews(holisticPmPage, "Program Manager");

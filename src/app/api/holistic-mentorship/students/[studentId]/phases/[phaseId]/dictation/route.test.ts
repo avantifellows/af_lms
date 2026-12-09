@@ -517,12 +517,11 @@ describe("Holistic Dictation API", () => {
     expectNoProviderCallOrRecord();
   });
 
-  // Issue #614: Dictation carries currentPhaseId on Archived and undone-draft refusals,
-  // and hides a never-live Replacement Draft as 404 Not found.
+  // Issue #614: Dictation carries currentPhaseId on Archived Phase refusals,
+  // and hides any Replacement Draft as 404 Not found.
   const replacedPhases: Array<[string, Record<string, unknown>, number | null]> = [
-    ["an Archived Phase with a live replacement", { phase_state: "archived", phase_ever_opened: true }, 88],
-    ["an Archived Phase with no Open Phase left", { phase_state: "archived", phase_ever_opened: true }, null],
-    ["an undone Replacement Draft", { phase_state: "replacement_draft", phase_ever_opened: true }, 72],
+    ["an Archived Phase with a live replacement", { phase_state: "archived" }, 88],
+    ["an Archived Phase with no Open Phase left", { phase_state: "archived" }, null],
   ];
   it.each(replacedPhases.flatMap(([label, scopeOverride, currentPhaseId]) =>
     (["post_session", "follow_up"] as const).map((kind) => [kind, label, scopeOverride, currentPhaseId] as const)))(
@@ -543,8 +542,8 @@ describe("Holistic Dictation API", () => {
     },
   );
 
-  it("hides a never-live Replacement Draft as 404 Not found before calling ElevenLabs", async () => {
-    db.scope = { ...openScope, phase_state: "replacement_draft", phase_ever_opened: false };
+  it("hides any Replacement Draft as 404 Not found before calling ElevenLabs", async () => {
+    db.scope = { ...openScope, phase_state: "replacement_draft" };
 
     const response = await post({ kind: "post_session" });
 

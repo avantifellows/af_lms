@@ -179,6 +179,25 @@ describe("Holistic Student Phase API", () => {
     },
   );
 
+  it("returns 404 Not found when the Student Phase lookup returns null", async () => {
+    mockAccess.mockResolvedValue({
+      ok: true,
+      actorUserId: 9,
+      permission: { role: "teacher" },
+      canEdit: false,
+      school: { id: 4 },
+    });
+    mockDetail.mockResolvedValue(null);
+
+    const response = await GET(
+      new Request("http://localhost/api/holistic-mentorship/students/41/phases/73?school_code=SCH001&academic_year=2026-2027&program_id=1") as never,
+      context,
+    );
+
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toEqual({ error: "Not found" });
+  });
+
   it("denies an out-of-scope Program Manager before reading direct Student detail", async () => {
     mockSession.mockResolvedValue({ user: { email: "manager@example.com" } });
     mockAccess.mockResolvedValue({ ok: false, status: 403, error: "Forbidden" });
