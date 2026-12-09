@@ -1106,6 +1106,35 @@ describe("canAccessStudent", () => {
     expect(result).toBe(false);
   });
 
+  describe("students feature gate (view)", () => {
+    // Every role, all-schools scope, so only the feature matrix decides.
+    const cases: Array<[string, boolean]> = [
+      ["admin", true],
+      ["program_admin", true],
+      ["program_manager", true],
+      ["teacher", true],
+      ["holistic_mentorship_admin", false],
+      ["blended_mentor", false],
+      ["blended_admin", false],
+      ["alumni_manager", false],
+    ];
+    it.each(cases)("%s → %s", async (role, expected) => {
+      mockQuery.mockResolvedValueOnce([{ code: "12345", region: null, program_id: null }]);
+      mockQuery.mockResolvedValueOnce([
+        { email: "u@af.org", level: 3, role, school_codes: null, regions: null, program_ids: null, read_only: false },
+      ]);
+      expect(await canAccessStudent({ user: { email: "u@af.org" } }, 42)).toBe(expected);
+    });
+
+    it("a read-only user still gets view access", async () => {
+      mockQuery.mockResolvedValueOnce([{ code: "12345", region: null, program_id: 1 }]);
+      mockQuery.mockResolvedValueOnce([
+        { email: "ro@af.org", level: 3, role: "program_admin", school_codes: null, regions: null, program_ids: [1], read_only: true },
+      ]);
+      expect(await canAccessStudent({ user: { email: "ro@af.org" } }, 42)).toBe(true);
+    });
+  });
+
   describe("requireEdit", () => {
     it("rejects a read-only user with school access (feature-edit gate)", async () => {
       mockQuery.mockResolvedValueOnce([{ code: "12345", region: null, program_id: 1 }]);
