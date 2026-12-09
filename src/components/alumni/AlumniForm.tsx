@@ -927,14 +927,8 @@ function ConfirmDialog({ issues, clears, saving, onCancel, onConfirm }: {
             <AlertTriangle className="h-5 w-5" aria-hidden />
           </span>
           <div className="min-w-0 flex-1">
-            <h3 id="confirm-title" className="text-lg font-extrabold text-text-primary">
-              {clearing ? `Clear ${clears.length === 1 ? "this saved answer" : `${clears.length} saved answers`}?` : unusualTitle(unusual.length)}
-            </h3>
-            <p className="mt-0.5 text-sm text-text-secondary">
-              {clearing
-                ? `Saving removes ${clears.length === 1 ? "it" : "them"} from the record. The old ${clears.length === 1 ? "value stays" : "values stay"} in History.`
-                : "They're possible, so you can still save — please check them first."}
-            </p>
+            <h3 id="confirm-title" className="text-lg font-extrabold text-text-primary">{dialogText(clears.length, unusual.length).title}</h3>
+            <p className="mt-0.5 text-sm text-text-secondary">{dialogText(clears.length, unusual.length).note}</p>
           </div>
           <button type="button" onClick={onCancel} className="rounded p-1 text-text-muted hover:bg-hover-bg" aria-label="Close">
             <X className="h-4 w-4" aria-hidden />
@@ -971,6 +965,13 @@ function ConfirmDialog({ issues, clears, saving, onCancel, onConfirm }: {
 }
 
 const unusualTitle = (n: number) => (n === 1 ? "This answer looks unusual" : `${n} answers look unusual`);
+
+/** The confirm dialog's heading and line under it: about the clears when there are any. */
+function dialogText(clears: number, unusual: number): { title: string; note: string } {
+  if (!clears) return { title: unusualTitle(unusual), note: "They're possible, so you can still save — please check them first." };
+  if (clears === 1) return { title: "Clear this saved answer?", note: "Saving removes it from the record. The old value stays in History." };
+  return { title: `Clear ${clears} saved answers?`, note: "Saving removes them from the record. The old values stay in History." };
+}
 
 /** The profile, minus the contact fields (editable above it). */
 const CONTACT_PROFILE = new Set(CONTACT_FIELDS.map((f) => f.profile));
