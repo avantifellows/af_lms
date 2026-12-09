@@ -59,18 +59,22 @@ export async function sendSessionNotes(
   return "failed";
 }
 
-/** One field checked alone under the draft rule: its message, or null when it is fine. */
-function fieldError(field: SessionNotesField, values: SessionNotesFormValues): string | null {
-  const alone: SessionNotesFields = { sessionDate: null, areasOfConcern: null, immediateActions: null, otherNotes: null };
-  const checked = validateSessionNotes({ ...alone, [field]: asSessionNotes(values)[field] }, "draft");
+const EMPTY_NOTES: SessionNotesFields = {
+  sessionDate: null,
+  areasOfConcern: null,
+  immediateActions: null,
+  otherNotes: null,
+};
+
+/** One text field checked alone under the draft rule: its message, or null when it is fine. */
+function fieldError(field: SessionNotesTextField, value: string): string | null {
+  const checked = validateSessionNotes({ ...EMPTY_NOTES, [field]: value }, "draft");
   return checked.ok ? null : checked.error;
 }
 
-/** The date's message: the draft rule's, else the final rule's (empty, or after today). */
-function dateError(values: SessionNotesFormValues, today: string): string | null {
-  const draftError = fieldError("sessionDate", values);
-  if (draftError) return draftError;
-  const checked = validateSessionNotes(asSessionNotes(values), "final", today);
+/** The date's message under the final rule (invalid, missing, or after today), independent of text fields. */
+function dateError(sessionDate: string, today: string): string | null {
+  const checked = validateSessionNotes({ ...EMPTY_NOTES, sessionDate: sessionDate || null }, "final", today);
   return !checked.ok && checked.field === "sessionDate" ? checked.error : null;
 }
 
@@ -170,7 +174,7 @@ export default function SessionNotesInputs({
       <DateField
         value={values.sessionDate}
         onChange={(value) => onChange("sessionDate", value)}
-        error={dateError(values, today)}
+        error={dateError(values.sessionDate, today)}
         disabled={disabled}
       />
       {SESSION_NOTES_TEXT_FIELDS.map((field) => (
@@ -179,7 +183,7 @@ export default function SessionNotesInputs({
           field={field}
           value={values[field]}
           onChange={(value) => onChange(field, value)}
-          error={fieldError(field, values)}
+          error={fieldError(field, values[field])}
           disabled={disabled}
         />
       ))}
