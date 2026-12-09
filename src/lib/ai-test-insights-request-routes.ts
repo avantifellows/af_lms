@@ -20,6 +20,11 @@ import { NOT_CONFIGURED_CODE, type InsightRequestView } from "@/lib/ai-test-insi
 export const NO_STORE = { "Cache-Control": "no-store" };
 
 type InsightRequestRouteContext = { params: Promise<{ studentId: string; requestKey: string }> };
+type InsightRequestAccessHandler = (
+  requestKey: string,
+  student: AiTestInsightsStudentContext,
+  request: NextRequest,
+) => Promise<Response>;
 type InsightRequestHandler = (
   found: InsightRequestView,
   student: AiTestInsightsStudentContext,
@@ -36,55 +41,33 @@ function requestReadFailed(studentId: number | null, error: unknown): NextRespon
 }
 
 /**
- * The Student access refusal, or the Student and their request (null when the
- * key is not theirs); a 500 when the database fails either read.
+ * Gates a per-request GET on Student access (with the page's `centre`) and
+ * turns any database or handler error into a curated 500.
  */
-async function openInsightRequest(
-  request: NextRequest,
-  params: InsightRequestRouteContext["params"],
-): Promise<Response | { student: AiTestInsightsStudentContext; found: InsightRequestView | null }> {
-  const { studentId, requestKey } = await params;
-  let resolvedStudentId: number | null = null;
-  try {
-    const access = await resolveAiTestInsightsStudentAccess(studentId, {
-      centre: request.nextUrl.searchParams.get("centre"),
-    });
-    if (!access.authorized) return access.response;
-    resolvedStudentId = access.student.studentId;
-    return { student: access.student, found: await requestByKey(access.student.studentId, requestKey) };
-  } catch (error) {
-    return requestReadFailed(resolvedStudentId, error);
-  }
+export function withInsightRequestAccess(handle: InsightRequestAccessHandler): InsightRequestRoute {
+  return async (request, { params }) => {
+    const { studentId, requestKey } = await params;
+    let resolvedStudentId: number | null = null;
+    try {
+      const access = await resolveAiTestInsightsStudentAccess(studentId, {
+        centre: request.nextUrl.searchParams.get("centre"),
+      });
+      if (!access.authorized) return access.response;
+      resolvedStudentId = access.student.studentId;
+      return await handle(requestKey, access.student, request);
+    } catch (error) {
+      return requestReadFailed(resolvedStudentId, error);
+    }
+  };
 }
 
 /** A GET of one Insight Request in any state; 404 `notFoundError` when the key is not the Student's. */
 export function withInsightRequest(notFoundError: string, handle: InsightRequestHandler): InsightRequestRoute {
-  return async (request, { params }) => {
-    const opened = await openInsightRequest(request, params);
-    if (opened instanceof Response) return opened;
-    if (!opened.found) return NextResponse.json({ error: notFoundError }, { status: 404 });
-    return handle(opened.found, opened.student, request);
-  };
-}
-
-/**
- * A GET of a file of one `completed` Insight Request, never cached: 404
- * `notFoundError` when the key is not the Student's or the request is not
- * `completed`, and a curated 500 when the handler throws.
- */
-export function withCompletedInsightRequest(notFoundError: string, handle: InsightRequestHandler): InsightRequestRoute {
-  return async (request, { params }) => {
-    const opened = await openInsightRequest(request, params);
-    if (opened instanceof Response) return opened;
-    if (!opened.found || opened.found.state !== "completed") {
-      return NextResponse.json({ error: notFoundError }, { status: 404, headers: NO_STORE });
-    }
-    try {
-      return await handle(opened.found, opened.student, request);
-    } catch (error) {
-      return requestReadFailed(opened.student.studentId, error);
-    }
-  };
+  return withInsightRequestAccess(async (requestKey, student, request) => {
+    const found = await requestByKey(student.studentId, requestKey);
+    if (!found) return NextResponse.json({ error: notFoundError }, { status: 404 });
+    return handle(found, student, request);
+  });
 }
 
 /** The 503 when this environment has no AI Summary reading settings. */

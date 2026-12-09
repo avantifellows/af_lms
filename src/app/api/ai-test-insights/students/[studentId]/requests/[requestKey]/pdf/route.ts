@@ -4,9 +4,9 @@ import { presignTestInsightPdf } from "@/lib/ai-test-insights-artifacts";
 import {
   NO_STORE,
   readingNotConfigured,
-  withCompletedInsightRequest,
+  withInsightRequestAccess,
 } from "@/lib/ai-test-insights-request-routes";
-import { aiTestInsightPdfFileName, type AiTestInsightsPdfResponse } from "@/lib/ai-test-insights-shared";
+import type { AiTestInsightsPdfResponse } from "@/lib/ai-test-insights-shared";
 
 // The AI Summary PDF of one completed Insight Request (#565, physical centres
 // only): the file AI Mentorship Guide made, which the card's "Download PDF"
@@ -28,9 +28,8 @@ import { aiTestInsightPdfFileName, type AiTestInsightsPdfResponse } from "@/lib/
 //
 // It only reads: no wake or enqueue call, no write. Logs carry the request
 // key, the Student's id, a reason and an error name, never a key or the URL.
-export const GET = withCompletedInsightRequest("AI Summary PDF not found", async (found, student, request) => {
-  const fileName = aiTestInsightPdfFileName(student.studentId, found.requestedAt);
-  const signed = await presignTestInsightPdf(student.studentId, found.requestKey, fileName);
+export const GET = withInsightRequestAccess(async (requestKey, student, request) => {
+  const signed = await presignTestInsightPdf(student.studentId, requestKey);
   switch (signed.status) {
     case "signed":
       if (request.headers.get("Accept")?.includes("application/json")) {
@@ -39,7 +38,7 @@ export const GET = withCompletedInsightRequest("AI Summary PDF not found", async
       }
       return NextResponse.redirect(signed.url, {
         status: 302,
-        headers: { ...NO_STORE, "Content-Disposition": `attachment; filename="${fileName}"` },
+        headers: { ...NO_STORE, "Content-Disposition": `attachment; filename="${signed.fileName}"` },
       });
     case "no_file":
       return NextResponse.json({ error: "AI Summary PDF not found" }, { status: 404, headers: NO_STORE });
@@ -47,7 +46,7 @@ export const GET = withCompletedInsightRequest("AI Summary PDF not found", async
       return readingNotConfigured();
     case "unreadable":
       console.error(
-        `AI Test Insights PDF unreadable: request=${found.requestKey} student=${student.studentId} reason=${
+        `AI Test Insights PDF unreadable: request=${requestKey} student=${student.studentId} reason=${
           signed.reason
         }${signed.errorName ? ` error=${signed.errorName}` : ""}`,
       );

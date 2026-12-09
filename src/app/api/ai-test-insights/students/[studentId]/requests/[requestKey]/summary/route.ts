@@ -4,7 +4,7 @@ import { readTestInsightText } from "@/lib/ai-test-insights-artifacts";
 import {
   NO_STORE,
   readingNotConfigured,
-  withCompletedInsightRequest,
+  withInsightRequestAccess,
 } from "@/lib/ai-test-insights-request-routes";
 import type { AiTestInsightsSummaryResponse } from "@/lib/ai-test-insights-shared";
 
@@ -19,8 +19,8 @@ import type { AiTestInsightsSummaryResponse } from "@/lib/ai-test-insights-share
 //
 // It only reads: no wake or enqueue call, no write. Logs carry the request
 // key, the Student's id, a reason and an error name, never the text or a key.
-export const GET = withCompletedInsightRequest("AI Summary not found", async (found, student) => {
-  const read = await readTestInsightText(student.studentId, found.requestKey);
+export const GET = withInsightRequestAccess(async (requestKey, student) => {
+  const read = await readTestInsightText(student.studentId, requestKey);
   switch (read.status) {
     case "read": {
       const body: AiTestInsightsSummaryResponse = { markdown: read.markdown };
@@ -32,7 +32,7 @@ export const GET = withCompletedInsightRequest("AI Summary not found", async (fo
       return readingNotConfigured();
     case "unreadable":
       console.error(
-        `AI Test Insights summary unreadable: request=${found.requestKey} student=${student.studentId} reason=${
+        `AI Test Insights summary unreadable: request=${requestKey} student=${student.studentId} reason=${
           read.reason
         }${read.errorName ? ` error=${read.errorName}` : ""}`,
       );
