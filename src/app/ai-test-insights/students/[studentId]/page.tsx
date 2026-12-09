@@ -1,6 +1,5 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { getServerSession } from "next-auth";
 
 import AiTestInsightsPerformanceCard from "@/components/ai-test-insights/AiTestInsightsPerformanceCard";
 import AiTestInsightsStudentSections from "@/components/ai-test-insights/AiTestInsightsStudentSections";
@@ -8,7 +7,6 @@ import PageHeader from "@/components/PageHeader";
 import { resolveAiTestInsightsStudentAccess } from "@/lib/ai-test-insights-access";
 import { latestRequest } from "@/lib/ai-test-insights-requests";
 import { readAiTestInsightsStudentCard } from "@/lib/ai-test-insights-student-card";
-import { authOptions } from "@/lib/auth";
 import { PROGRAM_ID_TO_LABEL } from "@/lib/constants";
 
 // The AI Test Insights Student page (#550, physical centres only). Student
@@ -42,10 +40,9 @@ export default async function AiTestInsightsStudentPage({ params, searchParams }
   }
 
   const { student } = access;
-  const [card, request, session] = await Promise.all([
+  const [card, request] = await Promise.all([
     readAiTestInsightsStudentCard(student),
     latestRequest(student.studentId),
-    getServerSession(authOptions),
   ]);
   if (!card) notFound();
 
@@ -55,7 +52,7 @@ export default async function AiTestInsightsStudentPage({ params, searchParams }
 
   return (
     <div className="min-h-screen bg-bg">
-      <PageHeader title="AI Test Insights" subtitle={student.school.code} userEmail={session?.user?.email ?? undefined} />
+      <PageHeader title="AI Test Insights" subtitle={student.school.code} userEmail={access.actor.email} />
       <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
         <Link
           href={backHref}
