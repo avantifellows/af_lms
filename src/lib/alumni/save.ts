@@ -7,7 +7,7 @@ import { lookupCodes, type CodeLookup } from "./reference";
 import { prepareContact, writeContact, type ContactEdit, type PreparedContact } from "./contact";
 import { contactNote, type Contact, type ContactChange } from "./contact-fields";
 import { postJourney, type JourneyNote } from "./journey";
-import { checkContext, reviewSave } from "./validation";
+import { answerLabel, checkContext, reviewSave } from "./validation";
 
 // Saving one student's alumni answers. Nothing from the browser is trusted
 // except the answers, and those are re-checked here; who the student is,
@@ -19,7 +19,11 @@ import { checkContext, reviewSave } from "./validation";
 //                         then the answers as below, so the history says who added them
 //   - row exists        → POST {DB_SERVICE_URL}/alumni/:id/journey { data: fields, ... }
 // Only fields that are filled in and differ from the record are sent, so a
-// blank never erases a saved value. Nothing is ever deleted.
+// blank keeps the saved value — except on one alumnus's form, where a saved
+// answer the person blanks (and confirms) is cleared: the call lists it in
+// `clear` (DB Service #911), so the clear and the call are one history row.
+// A save that only clears is a correction of the record, not a call.
+// The old value stays in the history; nothing is ever deleted.
 
 export type SaveResult =
   | {
@@ -28,6 +32,8 @@ export type SaveResult =
       action: "inserted" | "updated";
       changed: string[];
       notCleared: string[];
+      /** Saved answers this save cleared (labels). */
+      cleared?: string[];
       /** The record's new version, for the form's next save. */
       version: string;
       /** The call remark saved with the history row. */
@@ -69,7 +75,7 @@ async function resolveCodes(values: Values, fieldErrors: Record<string, string>)
 /** Why there is nothing to send, when no field changed. */
 function nothingToSave(context: EntryContext, notCleared: string[]): Failure {
   const error = notCleared.length
-    ? "Clearing a saved value isn't allowed here — nothing else changed."
+    ? `${fieldLabels(notCleared).join(", ")} can't be cleared here — nothing else changed.`
     : context.kind === "edit" ? "Nothing changed from the alumni record." : "Nothing filled in yet.";
   return { ok: false, status: 400, error, nothing: true, notCleared };
 }
@@ -127,8 +133,8 @@ async function sendAsCall(
     if (!created.ok) return created;
     alumniId = created.alumniId;
   }
-  // The call's outcome on every row, changed or not (reports count calls by it).
-  const contactStatus = String(fields.contact_status ?? context.alumni.contact_status ?? "");
+  // The call's outcome on every call row, changed or not (reports count calls by it).
+  const contactStatus = journey.source === "call" ? String(fields.contact_status ?? context.alumni.contact_status ?? "") : "";
   const written = await postJourney(alumniId, fields, { ...journey, contactStatus });
   if (written.ok) return { ok: true, alumniId, action: existingId ? "updated" : "inserted" };
   if (existingId) return written;
@@ -172,7 +178,7 @@ const CONFLICT: Failure = {
 
 /** What a save would send: the checked values and the fields that change. */
 export type PreparedSave =
-  | { ok: true; values: Values; changed: string[]; notCleared: string[]; codes: CodeLookup }
+  | { ok: true; values: Values; changed: string[]; notCleared: string[]; cleared: string[]; codes: CodeLookup }
   | Failure;
 
 /**
@@ -184,11 +190,12 @@ export async function prepareSave(
   submitted: Values,
   confirmed: string[] = [],
   version?: string,
+  clear = false,
 ): Promise<PreparedSave> {
   if (context.kind === "edit" && version !== context.version) return CONFLICT;
   const previous = context.alumni;
-  const review = reviewSave(submitted, previous, checkContext(context.profile));
-  const { values } = review;
+  const review = reviewSave(submitted, previous, checkContext(context.profile), clear);
+  const { values, cleared } = review;
   const codes = await resolveCodes(values, review.errors);
   if (Object.keys(review.errors).length) {
     return { ok: false, status: 400, error: "Some fields need fixing.", fieldErrors: review.errors };
@@ -200,9 +207,9 @@ export async function prepareSave(
   }
 
   const changed = Object.keys(values).filter((c) => values[c] && values[c] !== (previous[c] ?? ""));
-  const notCleared = Object.keys(values).filter((c) => !values[c] && previous[c]);
-  if (!changed.length) return nothingToSave(context, notCleared);
-  return { ok: true, values, changed, notCleared, codes };
+  const notCleared = Object.keys(values).filter((c) => !values[c] && previous[c] && !cleared.includes(c));
+  if (!changed.length && !cleared.length) return nothingToSave(context, notCleared);
+  return { ok: true, values, changed, notCleared, cleared, codes };
 }
 
 /** Field labels, for messages. */
@@ -240,6 +247,7 @@ const withContactNote = (journey: JourneyNote, changes: ContactChange[]): Journe
  * `contact`: the phone/WhatsApp/email as typed and as the person saw them
  * (contact.ts); changed ones are saved on the user record first, and noted in
  * the history row.
+ * `clear`: a blanked saved answer is cleared, not kept (one alumnus's form; see reviewSave).
  */
 export async function saveAlumni(
   context: EntryContext,
@@ -248,8 +256,9 @@ export async function saveAlumni(
   version: string | undefined,
   journey: JourneyNote,
   contact: ContactEdit = { typed: {} },
+  clear = false,
 ): Promise<SaveResult> {
-  const prepared = await prepareSave(context, submitted, confirmed, version);
+  const prepared = await prepareSave(context, submitted, confirmed, version, clear);
   const checkedContact = await prepareContact(context, contact, confirmed);
   const blocked = combineChecks(prepared, checkedContact);
   if (blocked) return blocked;
@@ -261,7 +270,21 @@ export async function saveAlumni(
   const saved = prepared.ok
     ? await saveAnswers(context, prepared, note)
     : await saveCallOnly(context, note, prepared, changes.length > 0);
+  if (!saved.ok) await keepOldContact(context, journey, changes);
   return withContactOutcome(saved, changes);
+}
+
+/**
+ * The contact was saved but the rest wasn't: a history row of its own keeps
+ * the old values (old → new), as the failed call's row would have. The remark
+ * is left for the retry.
+ */
+async function keepOldContact(context: EntryContext, journey: JourneyNote, changes: ContactChange[]): Promise<void> {
+  if (!changes.length || context.kind !== "edit") return;
+  const written = await postJourney(context.ids.alumniId, {}, {
+    ...journey, source: "call", notes: contactNote(changes), contactStatus: context.alumni.contact_status,
+  });
+  if (!written.ok) console.error("[alumni] contact saved, but its history row wasn't:", contactNote(changes));
 }
 
 /**
@@ -286,10 +309,13 @@ function withContactOutcome(saved: SaveResult, changes: ContactChange[]): SaveRe
   };
 }
 
-/** The changed answers, as a call through the DB Service. */
+/** The changed answers and the cleared ones, as one call through the DB Service. */
 async function saveAnswers(context: EntryContext, prepared: Extract<PreparedSave, { ok: true }>, journey: JourneyNote): Promise<SaveResult> {
-  const { values, changed, notCleared, codes } = prepared;
-  const sent = await sendToDbService(context, toDbFields(changed, values, codes), journey);
+  const { values, changed, notCleared, cleared, codes } = prepared;
+  // Only clearing (no answer, remark or contact change): a correction, not a call.
+  const onlyClears = !changed.length && !journey.notes;
+  const note: JourneyNote = cleared.length ? { ...journey, clear: cleared, ...(onlyClears ? { source: "correction" as const } : {}) } : journey;
+  const sent = await sendToDbService(context, toDbFields(changed, values, codes), note);
   if (!sent.ok) return sent;
   return {
     ...sent,
@@ -297,6 +323,7 @@ async function saveAnswers(context: EntryContext, prepared: Extract<PreparedSave
     version: await currentVersion(sent.alumniId),
     changed: fieldLabels(changed),
     notCleared: fieldLabels(notCleared),
+    ...(cleared.length ? { cleared: cleared.map(answerLabel) } : {}),
   };
 }
 

@@ -54,3 +54,23 @@ export function remarkNote(remark: Remark): { note: string | null } | { error: s
   if (details.length > MAX_REMARK_DETAILS) return { error: `Keep it under ${MAX_REMARK_DETAILS} characters.` };
   return { note: details ? `${option.label}: ${details}` : option.label };
 }
+
+/** The latest remark in an alumnus's history, with the call it was saved with. */
+export interface SavedRemark extends Remark {
+  /** The call's date (YYYY-MM-DD). */
+  on: string;
+  /** Who saved it. */
+  by: string;
+}
+
+/**
+ * The remark in a history row's `notes` (as remarkNote wrote it, maybe with
+ * the contact changes after a "·"), or null when the notes hold no remark.
+ */
+export function parseRemark(notes: string): Remark | null {
+  const note = notes.split("·")[0].trim();
+  if (BY_LABEL.has(note)) return { option: note, details: "" };
+  const colon = note.indexOf(": ");
+  const option = colon > 0 ? BY_LABEL.get(note.slice(0, colon)) : undefined;
+  return option?.details ? { option: option.label, details: note.slice(colon + 2) } : null;
+}
