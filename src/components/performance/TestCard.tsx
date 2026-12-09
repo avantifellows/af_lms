@@ -79,24 +79,20 @@ export default function TestCard({ test, enrolled, grade, latest, onClick }: Pro
           onClick();
         }
       }}
-      className="p-4 cursor-pointer transition-colors hover:border-accent/50 hover:bg-hover-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      className="p-4 h-full flex flex-col cursor-pointer transition-colors hover:border-accent/50 hover:bg-hover-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
     >
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h4 className="text-sm font-bold text-text-primary">{titleOf(test)}</h4>
-            <Badges test={test} latest={latest} />
-          </div>
-          <p className="text-xs text-text-muted mt-1">{metaOf(test, grade)}</p>
-          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-x-6 gap-y-2 mt-3">
-            <Metric label="Appeared" value={appeared} />
-            <Metric label="Avg score" value={scoreOf(test)} />
-            <Metric label="Avg accuracy" value={formatPct(test.avg_accuracy)} />
-            <Metric label="Avg attempt rate" value={formatPct(test.avg_attempt_rate)} />
-          </div>
-        </div>
-        <span className="text-xs font-bold uppercase tracking-wide text-accent shrink-0">Open report &rarr;</span>
+      <div className="flex flex-wrap items-center gap-2">
+        <h4 className="text-sm font-bold text-text-primary min-w-0">{titleOf(test)}</h4>
+        <Badges test={test} latest={latest} />
       </div>
+      <p className="text-xs text-text-muted mt-1">{metaOf(test, grade)}</p>
+      <div className="grid grid-cols-2 gap-x-6 gap-y-2 mt-3">
+        <Metric label="Appeared" value={appeared} />
+        <Metric label="Avg score" value={scoreOf(test)} />
+        <Metric label="Avg accuracy" value={formatPct(test.avg_accuracy)} />
+        <Metric label="Avg attempt rate" value={formatPct(test.avg_attempt_rate)} />
+      </div>
+      <span className="mt-auto pt-3 text-xs font-bold uppercase tracking-wide text-accent">Open report &rarr;</span>
     </Card>
   );
 }

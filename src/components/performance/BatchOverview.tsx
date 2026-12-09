@@ -126,7 +126,8 @@ function filterOptionsFor(data: BatchOverviewData | null, testCategory: TestCate
   };
 }
 
-/** The loaded overview: the empty state, or the test cards, newest first, one per row. */
+/** The loaded overview: the empty state, or the test cards, newest first, in a
+ *  grid that fits as many 22rem-wide cards per row as the space allows. */
 function OverviewBody({
   data,
   grade,
@@ -163,7 +164,7 @@ function OverviewBody({
   return (
     <div className="space-y-6">
       {showSummary && <OverviewSummary tests={tests} totalEnrolled={data.totalEnrolled} />}
-      <div className="space-y-3">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-3">
         {[...tests].reverse().map((t, i) => (
           <TestCard
             key={t.session_id}
