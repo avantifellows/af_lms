@@ -1,7 +1,7 @@
 "use client";
 
 import { changeDirection } from "@/lib/student-support-rules";
-import type { AlStatus, ChapterFlag, ScoreDirection, ScoreTrend, TestChange } from "@/types/student-support";
+import type { AlStatus, ChapterFlag, ScoreDirection, ScoreTrend, TestChange, ToNextLevel } from "@/types/student-support";
 
 const BASE = "inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-bold uppercase tracking-wide";
 
@@ -129,6 +129,35 @@ export function ChangeArrow({ change }: { change: TestChange }) {
   return (
     <span className={`text-[11px] tabular-nums ${style.className}`} title={`vs ${change.previous}`}>
       {style.arrow} {Math.abs(change.change).toFixed(1)}%
+    </span>
+  );
+}
+
+/**
+ * The two AL column groups, each with its own light tint and border, so they
+ * read as pairs: where the student is placed (Predicted AL, Mode AL) and where
+ * the latest test puts them (Latest AL, Questions to next AL).
+ */
+export type AlGroup = "placed" | "latest";
+export const AL_GROUP_CELL: Record<AlGroup, string> = {
+  placed: "bg-sky-50 border-sky-200",
+  latest: "bg-amber-50 border-amber-200",
+};
+
+export const formatMarks = (v: number) => String(Math.round(v));
+
+/** "Questions to next AL": extra correct answers, or Top / —. */
+export function ToNextCell({ value }: { value: ToNextLevel }) {
+  if (value.kind === "top") {
+    return <span className="text-text-muted text-xs" title="Already at the top level on the latest test">Top</span>;
+  }
+  if (value.kind === "none") return <span className="text-text-muted">—</span>;
+  const title =
+    `${value.gap} more marks to ${value.nextLevel} (cutoff ${value.cutoff}). ` +
+    `Latest test ${value.test} = ${formatMarks(value.marks)} marks. Counted at +4 per extra correct answer.`;
+  return (
+    <span className="tabular-nums" title={title}>
+      <b>{value.questions}</b> <span className="text-text-muted text-xs">→ {value.nextLevel}</span>
     </span>
   );
 }

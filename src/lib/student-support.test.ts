@@ -25,6 +25,7 @@ interface Reads {
   cutoffs?: object[];
   tests?: object[];
   chapters?: object[];
+  subjects?: object[];
 }
 
 /** Answers each BigQuery read by what it reads. */
@@ -34,6 +35,7 @@ function warehouse(reads: Reads) {
     if (query.includes("dim_test_cutoffs")) return [reads.cutoffs ?? []];
     if (query.includes("WITH results AS")) return [reads.tests ?? []];
     if (query.includes("WITH answers AS")) return [reads.chapters ?? []];
+    if (query.includes("WITH subject_marks AS")) return [reads.subjects ?? []];
     throw new Error(`unexpected read: ${query}`);
   });
 }
@@ -197,6 +199,66 @@ describe("getScoreJourney", () => {
     });
     // No usable stream: engineering, as dbt defaults it.
     expect(byUid["104"]).toMatchObject(engineering);
+  });
+
+  it("drops a paper of the other stream from the columns and the student's scores", async () => {
+    warehouse({ students: [{ ...ASHA, uid: "103", stream: "PCB" }, { ...ASHA, uid: "105", stream: "PCB" }], cutoffs: CUTOFFS });
+    cumulative.mockResolvedValue({
+      tests: [
+        { session_id: "pcm", test_name: "AIET PCM", start_date: "2026-07-01", stream: "engineering", course: "JEE Mains" },
+        { session_id: "neet", test_name: "NEET FT", start_date: "2026-07-02", stream: "medical", course: "NEET" },
+      ],
+      students: [
+        {
+          student_id: "103",
+          stream: null,
+          progression: [
+            { session_id: "pcm", academic_level: "Not Qualified", marks_scored: 0, max_marks_possible: 300 },
+            { session_id: "neet", academic_level: "B1", marks_scored: 600, max_marks_possible: 720 },
+          ],
+        },
+        { student_id: "105", stream: null, progression: [{ session_id: "neet", academic_level: "B2", marks_scored: 400, max_marks_possible: 720 }] },
+      ],
+    });
+    const data = await mod.getScoreJourney("70705", 12, "JNV CoE", "medical");
+    expect(data.tests.map((t) => t.sessionId)).toEqual(["neet"]);
+    expect(Object.keys(data.students.find((s) => s.uid === "103")!.results)).toEqual(["neet"]);
+  });
+
+  it("adds each student's subject marks to their results, for the subject filter", async () => {
+    warehouse({
+      students: [ASHA, { ...ASHA, uid: "102" }],
+      cutoffs: CUTOFFS,
+      subjects: [
+        { uid: "101", session_id: "ft", section: "Physics", marks_scored: "40", max_marks_possible: "100" },
+        { uid: "101", session_id: "ft", section: "Maths", marks_scored: -4, max_marks_possible: 100 },
+        // A session that isn't a column: dropped.
+        { uid: "101", session_id: "other", section: "Physics", marks_scored: 10, max_marks_possible: 100 },
+      ],
+    });
+    cumulative.mockResolvedValue({
+      tests: [{ session_id: "ft", test_name: "FT", start_date: "2026-07-01", stream: "engineering", course: "JEE Mains" }],
+      students: ["101", "102"].map((id) => ({
+        student_id: id,
+        stream: null,
+        progression: [{ session_id: "ft", academic_level: "M2", marks_scored: 100, max_marks_possible: 300 }],
+      })),
+    });
+    const data = await mod.getScoreJourney("70705", 12, "JNV CoE", "engineering");
+    const byUid = Object.fromEntries(data.students.map((s) => [s.uid, s]));
+    expect(byUid["101"].results.ft.subjects).toEqual({
+      Physics: { marks: 40, max: 100 },
+      Maths: { marks: -4, max: 100 },
+    });
+    expect(byUid["101"].results.other).toBeUndefined();
+    // No subject rows: no subjects key.
+    expect(byUid["102"].results.ft).not.toHaveProperty("subjects");
+    expect(callsTo("WITH subject_marks AS")[0].params).toEqual({
+      udise: "70705",
+      grade: 12,
+      program: "JNV CoE",
+      subjects: ["Physics", "Chemistry", "Maths", "Biology"],
+    });
   });
 
   it("orders tests on the same day by session id, whatever order the warehouse returns", async () => {
@@ -477,13 +539,26 @@ describe("getStudentReport", () => {
     const [chapters] = callsTo("WITH answers AS");
     expect(chapters.query).toContain("priority_engineering");
     // Only the sessions the student sat in their stream, baselines left out.
-    expect(chapters.params).toEqual({
+    const { legacy_chapters: legacy, ...params } = chapters.params;
+    expect(params).toEqual({
       uid: 101,
       courses: ["JEE Mains", "JEE Advanced"],
       formats: ["major_test", "mock_test", "chapter_test"],
       hashes: [14, 12, 11, 16],
       sessions: ["adv", "b", "a", "ch"],
     });
+    // Untagged old-CMS questions fall back to their chapter name through the
+    // legacy map, onto this year's chapter codes.
+    expect(chapters.query).toContain("LOWER(TRIM(chapter_name)) AS legacy_chapter");
+    expect(chapters.query).toContain("COALESCE(b.chapter_code, l.code)");
+    // Only within the question's own subject.
+    expect(chapters.query).toContain("l.subject = LOWER(a.section)");
+    expect(legacy).toContainEqual({ name: "biomolecules", subject: "Chemistry", code: "12C29" });
+    // One entry per name and subject, so the join can't fan out.
+    const keys = legacy.map((l: { name: string; subject: string }) => `${l.name}|${l.subject}`);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(legacy).toContainEqual({ name: "atomic structure", subject: "Chemistry", code: "11C2" });
+    expect(legacy.every((l: { code: string }) => /^1[12][PCMB]\d+$/.test(l.code))).toBe(true);
   });
 
   it("is null for a student who isn't enrolled in this grade", async () => {
@@ -574,10 +649,10 @@ describe("getStudentReport", () => {
     ]);
   });
 
-  it("lists only this year's tests that 20% of the cohort or the student sat", async () => {
+  it("lists tests of any date that 20% of the cohort or the student sat; the header stays this year's", async () => {
     const report = await reportWith([
       ...TEST_ROWS,
-      // Last year's AIET, tagged this academic year, sat by everyone: dropped.
+      // Last year's AIET, tagged this academic year, sat by everyone: listed.
       testRow({ session_id: "aiet", hashed_session_id: 30, test_name: "AIET", start_date: "2026-03-01",
         marks_scored: 290, academic_level: "M1" }),
       // One of ten sat a makeup, not this student: dropped, no "AB".
@@ -587,8 +662,10 @@ describe("getStudentReport", () => {
       testRow({ session_id: "own", hashed_session_id: 32, test_name: "Own makeup", start_date: "2026-08-11",
         taker_uids: ["101"] }),
     ]);
-    expect(report.tests.map((t) => t.sessionId)).toEqual(["adv", "c", "own", "b", "a", "base"]);
+    expect(report.tests.map((t) => t.sessionId)).toEqual(["adv", "c", "own", "b", "a", "base", "aiet"]);
     expect(report.student.latestAl?.test).toBe("Own makeup");
+    // Last year's M1 isn't in this year's Mode AL or score graph.
+    expect(report.student.trend?.points).not.toContain(96.7);
   });
 
   it("lists every full test newest first, with absences, subjects A–Z and change per exam", async () => {
@@ -635,6 +712,73 @@ describe("getStudentReport", () => {
 
     // Advanced has its own pass mark; 100% is not flagged.
     expect(chapters[1].subjects[0]).toMatchObject({ passMark: 30, chapters: [expect.objectContaining({ flag: null, score: 100 })] });
+  });
+
+  it("leaves the student's retests out of the chapter answers, by name or by flag", async () => {
+    retestIds.mockResolvedValue(new Set(["ch"]));
+    await reportWith([
+      ...TEST_ROWS,
+      // A second sitting of FT B: the same paper again.
+      testRow({ session_id: "b2", hashed_session_id: 18, test_name: "FT B", start_date: "2026-08-20",
+        marks_scored: 200, academic_level: "M1" }),
+    ]);
+    const [chapters] = callsTo("WITH answers AS");
+    expect(chapters.params.sessions).toEqual(["adv", "b", "a"]);
+    expect(chapters.params.hashes).toEqual([14, 12, 11]);
+  });
+
+  it("counts last academic year's tests in the chapter answers only, not before it, retests looked for per year", async () => {
+    const report = await reportWith([
+      ...TEST_ROWS,
+      // Last year's full test, filed under this year: in the chapters and the history.
+      testRow({ session_id: "old", hashed_session_id: 40, test_name: "FT A", start_date: "2025-11-01" }),
+      // Its retest the same year: left out.
+      testRow({ session_id: "old2", hashed_session_id: 41, test_name: "FT A", start_date: "2025-12-01" }),
+      // A chapter test from two years back: left out.
+      testRow({ session_id: "ch24", hashed_session_id: 42, test_name: "11P01 Units", test_format: "chapter_test",
+        test_stream: null, section: "Physics", start_date: "2024-07-20" }),
+    ]);
+    // Listed, with its same-year retest marked; this year's FT A is not a retest.
+    expect(report.tests.filter((t) => t.name === "FT A").map((t) => [t.sessionId, t.retest])).toEqual([
+      ["a", false],
+      ["old2", true],
+      ["old", false],
+    ]);
+    const [chapters] = callsTo("WITH answers AS");
+    // This year's FT A (same name as last year's) still counts.
+    expect(chapters.params.sessions).toEqual(["adv", "b", "a", "ch", "old"]);
+    expect(chapters.params.hashes).toEqual([14, 12, 11, 16, 40]);
+  });
+
+  it("counts a question the student met in two papers once, at its first sitting", async () => {
+    await reportWith(TEST_ROWS);
+    const [chapters] = callsTo("WITH answers AS");
+    // Keyed on the question's source id, so a paper re-used under another name counts once.
+    expect(chapters.query).toMatch(/first_answers AS \([\s\S]*PARTITION BY IF\(question_source_id IS NULL[\s\S]*ORDER BY start_date, session_id/);
+    expect(chapters.query).toContain("FROM first_answers a");
+  });
+
+  it("leaves a repeated chapter test out of the chapter answers", async () => {
+    await reportWith([
+      ...TEST_ROWS,
+      testRow({ session_id: "ch2", hashed_session_id: 43, test_name: "12P01 Electrostatics", test_format: "chapter_test",
+        test_stream: null, section: "Physics", start_date: "2026-08-15" }),
+    ]);
+    expect(callsTo("WITH answers AS")[0].params.sessions).toEqual(["adv", "b", "a", "ch"]);
+  });
+
+  it("orders the exams JEE Main, NEET, then JEE Advanced, whatever order the warehouse returns", async () => {
+    warehouse({ students: [ASHA], cutoffs: CUTOFFS, tests: TEST_ROWS, chapters: [...CHAPTER_ROWS].reverse() });
+    const { chapters } = (await mod.getStudentReport("70705", 12, "JNV CoE", "101"))!;
+    expect(chapters.map((e) => e.exam)).toEqual(["JEE Main", "JEE Advanced"]);
+  });
+
+  it("serves the AL cutoff table with each row's year, category trimmed", async () => {
+    warehouse({ cutoffs: CUTOFFS.map((c) => ({ ...c, academic_year: "2026-2027" })) });
+    await expect(mod.getCutoffTable()).resolves.toEqual([
+      { year: "2026-2027", stream: "engineering", category: "Gen", level: "M1", marks: 150 },
+      { year: "2026-2027", stream: "medical", category: "Gen", level: "B1", marks: 400 },
+    ]);
   });
 
   it("reads cutoffs and PYQ links once across reports", async () => {

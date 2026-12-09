@@ -19,7 +19,8 @@
  * corrected, occasionally a real seat gap) — surfaced so ops can tell them apart.
  * Idempotent: re-running clears nothing once scopes are already null.
  */
-import { query } from "./db";
+import { query, withTransaction } from "./db";
+import { SYSTEM_SCRIPT_ACTOR, withPermissionHistory } from "./staff-history";
 
 export type ClearSeatedScopeMode = "dry-run" | "apply";
 
@@ -102,20 +103,35 @@ export async function runClearSeatedScope(opts: {
 
   let usersCleared = toClear.length; // dry-run = would-clear count
   if (opts.mode === "apply" && toClear.length > 0) {
-    const cleared = await query<{ user_id: number }>(
-      `UPDATE user_permission up
-       SET school_codes = NULL, regions = NULL, updated_at = now()
-       WHERE up.revoked_at IS NULL
-         AND (up.school_codes IS NOT NULL OR up.regions IS NOT NULL)
-         AND EXISTS (
-           SELECT 1 FROM centre_positions cp
-           JOIN centres c ON c.id = cp.centre_id
-           WHERE cp.user_id = up.user_id AND cp.deleted_at IS NULL
-             AND c.school_id IS NOT NULL
-         )
-       RETURNING up.user_id`
-    );
-    usersCleared = cleared.length;
+    usersCleared = await withTransaction(async (client) => {
+      const targets = await client.query<{ id: number }>(
+        `SELECT up.id FROM user_permission up
+         WHERE up.revoked_at IS NULL
+           AND (up.school_codes IS NOT NULL OR up.regions IS NOT NULL)
+           AND EXISTS (
+             SELECT 1 FROM centre_positions cp
+             JOIN centres c ON c.id = cp.centre_id
+             WHERE cp.user_id = up.user_id AND cp.deleted_at IS NULL
+               AND c.school_id IS NOT NULL
+           )`
+      );
+      const ids = targets.rows.map((row) => Number(row.id));
+      if (ids.length === 0) return 0;
+      const cleared = await withPermissionHistory(
+        client,
+        { ids },
+        SYSTEM_SCRIPT_ACTOR,
+        () =>
+          client.query(
+            `UPDATE user_permission
+             SET school_codes = NULL, regions = NULL, updated_at = now()
+             WHERE id = ANY($1::bigint[])`,
+            [ids]
+          ),
+        "clear-seated-scope: school scope comes from seats"
+      );
+      return cleared.rowCount ?? 0;
+    });
   }
 
   return {

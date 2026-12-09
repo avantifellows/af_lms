@@ -1,6 +1,20 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-vi.mock("./db", () => ({ query: vi.fn() }));
+const { mockClientQuery, mockWithPermissionHistory } = vi.hoisted(() => ({
+  mockClientQuery: vi.fn(),
+  mockWithPermissionHistory: vi.fn(),
+}));
+vi.mock("./db", () => ({
+  query: vi.fn(),
+  withTransaction: vi.fn(async (fn: (client: unknown) => Promise<unknown>) =>
+    fn({ query: mockClientQuery })
+  ),
+}));
+// History writes are covered in staff-history.test.ts.
+vi.mock("./staff-history", async () => ({
+  ...(await vi.importActual<typeof import("./staff-history")>("./staff-history")),
+  withPermissionHistory: mockWithPermissionHistory,
+}));
 
 import { query } from "./db";
 import { runClearSeatedScope } from "./clear-seated-scope";
@@ -9,6 +23,11 @@ const mockQuery = vi.mocked(query);
 
 beforeEach(() => {
   mockQuery.mockReset();
+  mockClientQuery.mockReset();
+  mockWithPermissionHistory.mockReset();
+  mockWithPermissionHistory.mockImplementation(
+    (_client: unknown, _selector: unknown, _actor: unknown, write: () => Promise<unknown>) => write()
+  );
 });
 
 const SEATED_ROWS = [
@@ -45,16 +64,26 @@ describe("runClearSeatedScope", () => {
   });
 
   it("apply issues the bulk clear and reports the RETURNING count", async () => {
-    mockQuery
-      .mockResolvedValueOnce(SEATED_ROWS) // read
-      .mockResolvedValueOnce([{ user_id: 10 }, { user_id: 20 }]); // UPDATE ... RETURNING
+    mockQuery.mockResolvedValueOnce(SEATED_ROWS); // read
+    mockClientQuery
+      .mockResolvedValueOnce({ rows: [{ id: 1 }, { id: 2 }] }) // target rows
+      .mockResolvedValueOnce({ rows: [], rowCount: 2 }); // UPDATE
 
     const report = await runClearSeatedScope({ mode: "apply" });
 
-    expect(mockQuery).toHaveBeenCalledTimes(2);
-    const updateSql = mockQuery.mock.calls[1][0] as string;
+    expect(mockQuery).toHaveBeenCalledTimes(1);
+    const [updateSql, updateParams] = mockClientQuery.mock.calls[1] as [string, unknown[]];
     expect(updateSql).toContain("UPDATE user_permission");
     expect(updateSql).toContain("SET school_codes = NULL, regions = NULL");
+    expect(updateParams).toEqual([[1, 2]]);
+    // Recorded as a system change, with the reason.
+    expect(mockWithPermissionHistory).toHaveBeenCalledWith(
+      expect.anything(),
+      { ids: [1, 2] },
+      { by: "system", source: "script" },
+      expect.any(Function),
+      "clear-seated-scope: school scope comes from seats"
+    );
     expect(report.usersCleared).toBe(2);
     expect(report.strandedUsers).toHaveLength(1);
   });
@@ -111,8 +140,10 @@ describe("runClearSeatedScope", () => {
           regions: ["West"],
           seat_school_codes: ["70705"],
         },
-      ])
-      .mockResolvedValueOnce([{ user_id: 30 }]);
+      ]);
+    mockClientQuery
+      .mockResolvedValueOnce({ rows: [{ id: 3 }] })
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 });
 
     const report = await runClearSeatedScope({ mode: "apply" });
 

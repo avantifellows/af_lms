@@ -138,11 +138,29 @@ describe("ScoreJourney", () => {
     const [jee] = screen.getAllByRole("table");
     const headers = within(jee).getAllByRole("columnheader").map((h) => h.textContent);
     expect(headers).toEqual([
-      "Student", "Gender", "Stream", "Category", "Predicted", "Mode AL", "AL status", "Latest AL",
+      "Student", "Gender", "Stream", "Category", "Predicted AL", "Mode AL", "AL status", "Latest AL",
       "Questions to next AL", "Mentor notes", "Score graph",
       // Every test, newest first; no toggle.
       "FT 120 AugRetest · not in AL", "Common FT5 Aug", "FT 11 Jul",
     ]);
+    // Predicted AL + Mode AL share one tint, Latest AL + Questions to next AL another.
+    const cls = (label: string) => within(jee).getByRole("columnheader", { name: new RegExp(`^${label}`) }).className;
+    expect(cls("Predicted AL")).toContain("bg-sky-50");
+    expect(cls("Mode AL")).toContain("bg-sky-50");
+    expect(cls("Latest AL")).toContain("bg-amber-50");
+    expect(cls("Questions to next AL")).toContain("bg-amber-50");
+    // AL status joins Predicted AL and Mode AL in blue; the group's border is on its outer edges.
+    expect(cls("AL status")).toContain("bg-sky-50");
+    expect(cls("Predicted AL")).toContain("border-l");
+    expect(cls("Mode AL")).not.toMatch(/border-[lr]/);
+    expect(cls("AL status")).toContain("border-r");
+    // Only the Student column is frozen.
+    const th = (label: string) => within(jee).getByRole("columnheader", { name: new RegExp(`^${label}`) });
+    expect(th("Student")).toHaveClass("sticky", "left-0");
+    expect(th("Student").style.width).toBe("15rem");
+    for (const label of ["Gender", "Predicted AL", "AL status", "Latest AL"]) {
+      expect(th(label).className).not.toMatch(/sticky/);
+    }
     expect(screen.queryByRole("checkbox", { name: "All tests" })).not.toBeInTheDocument();
 
     const asha = within(rowOf("Asha"));
@@ -240,6 +258,85 @@ describe("ScoreJourney", () => {
     expect(within(cells[1]).getByTitle("vs FT 1")).toHaveClass("text-success");
     // Bala sat none of them.
     expect(within(rowOf("Bala")).getAllByText("AB")).toHaveLength(3);
+  });
+
+  it("switches the test columns to one subject's marks, leaving every column before them as it was", async () => {
+    const [asha, ...rest] = JOURNEY.students;
+    const withSubjects: ScoreJourneyData = {
+      ...JOURNEY,
+      students: [
+        {
+          ...asha,
+          results: {
+            t1: { ...asha.results.t1, subjects: { Physics: { marks: 30, max: 100 }, Maths: { marks: 40, max: 100 } } },
+            t2: { ...asha.results.t2, subjects: { Physics: { marks: -2, max: 100 }, Chemistry: { marks: 70, max: 100 } } },
+            t4: { ...asha.results.t4, subjects: { Physics: { marks: 90, max: 100 } } },
+          },
+        },
+        ...rest,
+      ],
+    };
+    mockFetch({ journey: ready(withSubjects) });
+    renderJourney();
+    await screen.findByText("JEE (Engineering)");
+    const filter = screen.getByRole("group", { name: "Subject" });
+    // Only subjects in the data, in a fixed order.
+    expect(within(filter).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Overall", "Physics", "Chemistry", "Maths",
+    ]);
+    const before = within(rowOf("Asha")).getAllByRole("cell").slice(0, 11).map((c) => c.textContent);
+
+    await userEvent.click(within(filter).getByRole("button", { name: "Physics" }));
+    const cells = within(rowOf("Asha")).getAllByRole("cell");
+    expect(cells.slice(0, 11).map((c) => c.textContent)).toEqual(before);
+    // Newest first: the retest (struck through), Common FT, FT 1. No level, no change arrow.
+    expect(cells.slice(11).map((c) => c.textContent)).toEqual(["90/100", "-2/100", "30/100"]);
+    expect(within(cells[11]).getByText("90/100")).toHaveClass("line-through");
+
+    await userEvent.click(within(filter).getByRole("button", { name: "Maths" }));
+    // A paper without the subject shows a dash; an absence is still AB.
+    expect(within(rowOf("Asha")).getAllByRole("cell").slice(11).map((c) => c.textContent)).toEqual(["—", "—", "40/100"]);
+    expect(within(rowOf("Bala")).getAllByText("AB")).toHaveLength(3);
+
+    await userEvent.click(within(filter).getByRole("button", { name: "Overall" }));
+    expect(within(rowOf("Asha")).getAllByRole("cell").slice(11).map((c) => c.textContent)).toEqual([
+      "200M1", "150NQ▲ 16.7%", "100M2",
+    ]);
+  });
+
+  it("offers only the subjects each section's papers have, and keeps a section on overall when its papers lack one", async () => {
+    const pcm = { Physics: { marks: 30, max: 100 }, Chemistry: { marks: 30, max: 100 }, Maths: { marks: 40, max: 100 } };
+    const [asha, bala, chitra, ...rest] = JOURNEY.students;
+    const data: ScoreJourneyData = {
+      ...JOURNEY,
+      students: [
+        // One stray Biology section among many engineering results: not offered.
+        { ...asha, results: { t1: { ...asha.results.t1, subjects: { ...pcm, Biology: { marks: 5, max: 10 } } }, t2: { ...asha.results.t2, subjects: pcm } } },
+        ...[1, 2, 3, 4, 5].map((i) => ({ ...bala, uid: `b${i}`, name: `Bala${i}`, results: { t1: { level: "M2", marks: 100, max: 300, retest: false, subjects: pcm } } })),
+        { ...chitra, results: { t3: { level: "B2", marks: 400, max: 720, retest: false, subjects: { Physics: { marks: 100, max: 180 }, Biology: { marks: 200, max: 360 } } } } },
+        ...rest,
+      ],
+    };
+    mockFetch({ journey: ready(data) });
+    renderJourney();
+    await screen.findByText("JEE (Engineering)");
+    const filter = screen.getByRole("group", { name: "Subject" });
+    // Maths from the engineering papers, Biology from the NEET ones.
+    expect(within(filter).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Overall", "Physics", "Chemistry", "Maths", "Biology",
+    ]);
+    await userEvent.click(within(filter).getByRole("button", { name: "Maths" }));
+    expect(screen.getByText(/No Maths in these papers · showing overall/)).toBeInTheDocument();
+    // The NEET section still shows the overall marks and level.
+    expect(within(rowOf("Chitra")).getAllByRole("cell").slice(11)[0]).toHaveTextContent("400B2");
+    await userEvent.click(within(filter).getByRole("button", { name: "Biology" }));
+    expect(within(rowOf("Chitra")).getAllByRole("cell").slice(11)[0]).toHaveTextContent("200/360");
+    expect(screen.getByText(/No Biology in these papers · showing overall/)).toBeInTheDocument();
+  });
+
+  it("has no subject filter when there are no subject marks", async () => {
+    await showJourney();
+    expect(screen.queryByRole("group", { name: "Subject" })).not.toBeInTheDocument();
   });
 
   it("greys a retest column, which is shown but not counted for anyone", async () => {
