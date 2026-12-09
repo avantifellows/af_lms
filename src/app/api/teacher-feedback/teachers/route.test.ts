@@ -89,6 +89,8 @@ describe("GET /api/teacher-feedback/teachers", () => {
     const json = await (await GET(req("40"))).json();
     expect(json.source).toBe("user_permission");
     expect(json.teachers[0]).toMatchObject({ id: "t1@avantifellows.org", name: "Teacher One" });
+    // Revoked (exited/deleted) teachers are not offered for feedback.
+    expect(String(mockQuery.mock.calls[2][0])).toContain("revoked_at IS NULL");
   });
 
   it("falls back when centre tables are absent (relation does not exist)", async () => {

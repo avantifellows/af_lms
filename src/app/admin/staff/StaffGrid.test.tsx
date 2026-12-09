@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import StaffGrid from "./StaffGrid";
+
+// Date inputs default to today in the viewer's timezone.
+const TODAY = new Date().toLocaleDateString("en-CA");
 import type {
   StaffRosterFilters,
   StaffRosterRow,
@@ -382,7 +385,7 @@ describe("StaffGrid", () => {
     });
   });
 
-  it("vacates a seat from the edit modal via PATCH with user_id null", async () => {
+  it("vacates a seat from the edit modal via PATCH with user_id null and the chosen effective date", async () => {
     const mockFetch = stubFetch((url, init) => {
       if (url === "/api/admin/staff/positions/44" && init?.method === "PATCH") {
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
@@ -392,6 +395,10 @@ describe("StaffGrid", () => {
 
     renderGrid();
     fireEvent.click(screen.getByLabelText("Edit Asha Teacher"));
+    // Defaults to today; the admin backdates the move.
+    const dateInput = screen.getByLabelText("Change effective date") as HTMLInputElement;
+    expect(dateInput.value).toBe(TODAY);
+    fireEvent.change(dateInput, { target: { value: "2026-11-15" } });
     fireEvent.click(
       screen.getByLabelText("Remove Physics assignment at JNV Adilabad - CoE")
     );
@@ -401,9 +408,35 @@ describe("StaffGrid", () => {
         "/api/admin/staff/positions/44",
         expect.objectContaining({
           method: "PATCH",
-          body: JSON.stringify({ user_id: null }),
+          body: JSON.stringify({ user_id: null, effective_on: "2026-11-15" }),
         })
       );
+    });
+  });
+
+  it("shows a refused date (422 field error) when vacating a seat, and caps the date at today", async () => {
+    const message = "The date can't be before this seat's last recorded change (2026-12-01)";
+    stubFetch((url, init) => {
+      if (url === "/api/admin/staff/positions/44" && init?.method === "PATCH") {
+        return new Response(
+          JSON.stringify({ error: message, fields: { effective_on: message } }),
+          { status: 422 }
+        );
+      }
+      return undefined;
+    });
+
+    renderGrid();
+    fireEvent.click(screen.getByLabelText("Edit Asha Teacher"));
+    const dateInput = screen.getByLabelText("Change effective date") as HTMLInputElement;
+    expect(dateInput.max).toBe(TODAY);
+    fireEvent.change(dateInput, { target: { value: "2026-11-15" } });
+    fireEvent.click(
+      screen.getByLabelText("Remove Physics assignment at JNV Adilabad - CoE")
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toBe(message);
     });
   });
 
@@ -451,7 +484,7 @@ describe("StaffGrid", () => {
         "/api/admin/staff/positions",
         expect.objectContaining({
           method: "PATCH",
-          body: JSON.stringify({ user_id: 80, role: "spm" }),
+          body: JSON.stringify({ user_id: 80, role: "spm", effective_on: TODAY }),
         })
       );
     });
@@ -484,7 +517,7 @@ describe("StaffGrid", () => {
         "/api/admin/staff/positions",
         expect.objectContaining({
           method: "PATCH",
-          body: JSON.stringify({ user_id: 70, role: "chemistry" }),
+          body: JSON.stringify({ user_id: 70, role: "chemistry", effective_on: TODAY }),
         })
       );
     });
@@ -527,7 +560,7 @@ describe("StaffGrid", () => {
         "/api/admin/staff/positions",
         expect.objectContaining({
           method: "PATCH",
-          body: JSON.stringify({ user_id: 70, role: "physics" }),
+          body: JSON.stringify({ user_id: 70, role: "physics", effective_on: TODAY }),
         })
       );
     });
@@ -562,7 +595,12 @@ describe("StaffGrid", () => {
         "/api/admin/staff/positions",
         expect.objectContaining({
           method: "POST",
-          body: JSON.stringify({ centre_id: 3, role: "physics", user_id: 70 }),
+          body: JSON.stringify({
+            centre_id: 3,
+            role: "physics",
+            user_id: 70,
+            effective_on: TODAY,
+          }),
         })
       );
     });
@@ -662,6 +700,7 @@ describe("StaffGrid", () => {
             kind: "teacher",
             centre_id: 8,
             subject_id: 4,
+            effective_on: TODAY,
           }),
         })
       );
@@ -705,6 +744,7 @@ describe("StaffGrid", () => {
             email: "apc@avantifellows.org",
             kind: "apc",
             centre_id: 8,
+            effective_on: TODAY,
           }),
         })
       );
@@ -760,6 +800,7 @@ describe("StaffGrid", () => {
             centre_id: 8,
             role: "spm",
             af_id: "AF1014",
+            effective_on: TODAY,
           }),
         })
       );
@@ -826,6 +867,7 @@ describe("StaffGrid", () => {
             subject_id: 4,
             centre_id: 8,
             teacher_id: "AF777",
+            effective_on: TODAY,
           }),
         })
       );

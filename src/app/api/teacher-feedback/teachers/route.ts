@@ -101,6 +101,7 @@ async function getPermissionTeachers(
     SELECT email, full_name
     FROM user_permission
     WHERE role = 'teacher'
+      AND revoked_at IS NULL
       AND (
         school_codes @> ARRAY[$1]::TEXT[]
         OR ($2::TEXT IS NOT NULL AND regions @> ARRAY[$2]::TEXT[])

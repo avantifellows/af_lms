@@ -366,16 +366,22 @@ test.describe("AI Test Insights tab", () => {
       const table = performance.getByRole("table");
       await expect(table.locator("tbody tr")).toHaveCount(3);
       expect(await table.locator("tbody tr td:first-child").allTextContents()).toEqual([
-        "▸2026-10-12 · Major Test 2",
-        "2026-09-20 · Part Test 3",
-        "▸2026-08-10 · Major Test 1",
+        "Major Test 2",
+        "Part Test 3",
+        "Major Test 1",
       ]);
+      expect(await table.locator("tbody tr td:nth-child(2)").allTextContents()).toEqual([
+        "12 Oct 2026",
+        expect.stringMatching(/^20 Sept? 2026$/),
+        "10 Aug 2026",
+      ]);
+      await expect(table.locator("tbody tr").nth(1)).toContainText("AB");
       await expect(performance.getByRole("img", { name: "Score trend: Improving over the last 2 tests" })).toBeVisible();
       await expect(performance.getByText("Predicted")).toHaveCount(0);
 
-      await performance.getByRole("button", { name: /Major Test 2/ }).click();
-      await expect(table.locator("tbody tr")).toHaveCount(4);
-      await expect(table.getByRole("cell", { name: "Physics" })).toBeVisible();
+      await performance.getByRole("group", { name: "Scores" }).getByRole("button", { name: "Physics" }).click();
+      await expect(table.locator("tbody tr").first()).toContainText("40/100");
+      await expect(table.getByRole("columnheader", { name: "Rank in centre" })).toHaveCount(0);
 
       // Esha opened from the Nodal centre: its School, her Grade, the Nodal Program and her user id.
       const userId = (await pool.query<{ user_id: string }>("SELECT user_id FROM student WHERE id = $1", [ids.studentIds.esha]))

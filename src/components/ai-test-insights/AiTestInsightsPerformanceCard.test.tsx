@@ -86,12 +86,14 @@ describe("AiTestInsightsPerformanceCard", () => {
 
     expect(await within(card).findByRole("img", { name: "Score trend: Improving over the last 3 tests" })).toBeInTheDocument();
     const rows = within(within(card).getByRole("table")).getAllByRole("row").slice(1);
-    expect(rows.map((row) => row.textContent)).toEqual([
-      expect.stringContaining("2026-10-12 · Major Test 2"),
-      expect.stringContaining("2026-09-20 · Part Test 3AB"),
-      expect.stringContaining("2026-08-10 · Major Test 1"),
+    expect(rows.map((row) => within(row).getAllByRole("cell").slice(0, 2).map((cell) => cell.textContent))).toEqual([
+      ["Major Test 2", "12 Oct 2026"],
+      ["Part Test 3", expect.stringMatching(/^20 Sept? 2026$/)],
+      ["Major Test 1", "10 Aug 2026"],
     ]);
-    expect(within(card).getByText("2 of 3 tests sat · average 41.5%")).toBeInTheDocument();
+    expect(within(rows[1]).getByText("AB")).toBeInTheDocument();
+    expect(within(card).getByText("Tests sat").nextElementSibling).toHaveTextContent("2 of 3");
+    expect(within(card).getByText("Average").nextElementSibling).toHaveTextContent("41.5%");
   });
 
   it("leaves out the chapter sections and the predicted-level header", async () => {
@@ -105,17 +107,26 @@ describe("AiTestInsightsPerformanceCard", () => {
     expect(within(card).queryByText("Esha Ekka")).not.toBeInTheDocument();
   });
 
-  it("expands a test to its subject rows", async () => {
+  it("switches the per-test table between overall and subject scores", async () => {
     stubFetch({ status: 200, body: REPORT });
     const card = renderCard();
-    const test = await within(card).findByRole("button", { name: /Major Test 2/ });
-    expect(within(card).queryByText("Physics")).not.toBeInTheDocument();
+    const scores = await within(card).findByRole("group", { name: "Scores" });
+    expect(within(scores).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Overall",
+      "Chemistry",
+      "Physics",
+    ]);
+    const major2 = within(card).getByText("Major Test 2").closest("tr")!;
+    expect(within(major2).getByText("135/300")).toBeInTheDocument();
+    expect(within(card).getByRole("columnheader", { name: "Rank in centre" })).toBeInTheDocument();
 
-    await userEvent.click(test);
+    await userEvent.click(within(scores).getByRole("button", { name: "Physics" }));
+    expect(within(major2).getByText("40/100")).toBeInTheDocument();
+    expect(within(card).queryByRole("columnheader", { name: "Rank in centre" })).not.toBeInTheDocument();
+    expect(within(within(card).getByText("Major Test 1").closest("tr")!).getByText("—")).toBeInTheDocument();
 
-    expect(test).toHaveAttribute("aria-expanded", "true");
-    expect(within(card).getByText("Physics")).toBeInTheDocument();
-    expect(within(card).getByText("Chemistry")).toBeInTheDocument();
+    await userEvent.click(within(scores).getByRole("button", { name: "Chemistry" }));
+    expect(within(major2).getByText("52/100")).toBeInTheDocument();
   });
 
   it('shows "No test results yet" when the endpoint does not find the Student', async () => {
