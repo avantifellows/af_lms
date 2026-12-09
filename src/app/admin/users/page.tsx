@@ -40,6 +40,7 @@ async function getUsers(): Promise<UserPermission[]> {
     `SELECT id, email, level, role, school_codes, regions, program_ids, read_only, full_name,
             ${CENTRE_ASSIGNMENTS_SUBQUERY}
      FROM user_permission
+     WHERE revoked_at IS NULL
      ORDER BY level DESC, role, email`
   );
 }

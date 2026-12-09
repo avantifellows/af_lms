@@ -120,6 +120,14 @@ describe("POST /api/quiz-sessions/from-cms quiz language", () => {
     }
   });
 
+  it("leaves the session marking_scheme blank: CMS marks live on each question", async () => {
+    const POST = await loadPost();
+
+    expect((await post(POST, {})).status).toBe(200);
+    const metaData = bodyOf("db-service.local/session").meta_data;
+    expect(metaData).toHaveProperty("marking_scheme", "");
+  });
+
   it("stores the creator's retest answer on the session", async () => {
     const POST = await loadPost();
 
