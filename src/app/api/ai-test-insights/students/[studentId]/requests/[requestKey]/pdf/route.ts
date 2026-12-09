@@ -8,26 +8,11 @@ import {
 } from "@/lib/ai-test-insights-request-routes";
 import type { AiTestInsightsPdfResponse } from "@/lib/ai-test-insights-shared";
 
-// The AI Summary PDF of one completed Insight Request (#565, physical centres
-// only): the file AI Mentorship Guide made, which the card's "Download PDF"
-// link fetches. Student access gates first, as a read, so viewers download it
-// too: 401 no session, 422 bad id, 403 no `ai_test_insights` view, 404
-// Student missing, not listed or out of scope. Then: 404 for a request key
-// that is not that Student's, a request that is not `completed`, or one whose
-// Item has no `report_pdf` file; 503 when reading is not configured; 502 when
-// the key fails the environment folder check or signing fails. Otherwise a
-// 302 to a presigned URL that lasts 60 seconds, as the document downloads do;
-// or, asked with `Accept: application/json` (the card's Download PDF), 200
-// `{ url }` with that same URL, so the card makes one call to this route and
-// sends the browser straight to the file (PR #573 review).
-//
-// The file name is built from the Student's `student.id` and the request's
-// date in India, never the Student's name. It travels in the presigned URL,
-// where S3 answers it as the download's `Content-Disposition` (a browser
-// ignores that header on a redirect), and on the 302 itself.
-//
-// It only reads: no wake or enqueue call, no write. Logs carry the request
-// key, the Student's id, a reason and an error name, never a key or the URL.
+// Read-only route returning a 60 s presigned PDF URL for a completed Insight
+// Request (302 redirect for browser visits; 200 `{ url }` for JSON requests so
+// the card handles signing errors in place). Precedence after Student access:
+// 404 -> 503 -> 502. Download filename uses `student.id` and IST date only,
+// never the Student's name; never log S3 keys or presigned URLs.
 export const GET = withInsightRequestAccess(async (requestKey, student, request) => {
   const signed = await presignTestInsightPdf(student.studentId, requestKey);
   switch (signed.status) {

@@ -1,14 +1,7 @@
-// AI Test Insights (#550): the opening every route of one Insight Request
-// shares (`/api/ai-test-insights/students/[studentId]/requests/[requestKey]`,
-// and its `summary` and `pdf`). Server-only.
-//
-// Student access gates first, as a read, with the page's `centre`: 401 no
-// session, 422 bad id, 403 no `ai_test_insights` view, 404 Student missing,
-// not listed or out of scope. Then the request by its key, which must be that
-// Student's; otherwise the route's own 404. A database error in either read
-// (or thrown by a completed-request handler) answers 500 and logs only the
-// Student's `student.id` (`unresolved` before access found the Student) and
-// the error name.
+// Server-only shared wrappers for per-request AI Test Insights GET routes
+// (`[requestKey]`, `summary`, `pdf`). Gates on read-level Student access (with
+// `centre`) first and turns any read error into a curated 500 logging only
+// `student.id` (or `unresolved`) and the error name.
 import { NextResponse, type NextRequest } from "next/server";
 
 import { resolveAiTestInsightsStudentAccess, type AiTestInsightsStudentContext } from "@/lib/ai-test-insights-access";

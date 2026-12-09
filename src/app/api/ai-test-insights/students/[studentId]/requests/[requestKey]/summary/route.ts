@@ -8,17 +8,10 @@ import {
 } from "@/lib/ai-test-insights-request-routes";
 import type { AiTestInsightsSummaryResponse } from "@/lib/ai-test-insights-shared";
 
-// The AI Summary text of one completed Insight Request (#564, physical
-// centres only), which the AI Summary card shows. Student access gates first,
-// as a read, so viewers read it too: 401 no session, 422 bad id, 403 no
-// `ai_test_insights` view, 404 Student missing, not listed or out of scope.
-// Then: 404 for a request key that is not that Student's, a request that is
-// not `completed`, or one whose Item has no report file; 503 when reading is
-// not configured; 502 when the key fails the environment folder check, the
-// text is larger than 1 MB, or the store read fails.
-//
-// It only reads: no wake or enqueue call, no write. Logs carry the request
-// key, the Student's id, a reason and an error name, never the text or a key.
+// Read-only route returning the Markdown text of a completed Insight Request
+// (viewers allowed; never cached, never wakes/enqueues). Precedence after
+// Student access: 404 (not completed / foreign / no file) -> 503 (unconfigured)
+// -> 502 (prefix/size/store error). Never log summary text or S3 keys.
 export const GET = withInsightRequestAccess(async (requestKey, student) => {
   const read = await readTestInsightText(student.studentId, requestKey);
   switch (read.status) {

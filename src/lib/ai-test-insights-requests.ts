@@ -1,10 +1,7 @@
-// AI Test Insights (#550): the Insight Request module, the one place that
-// reads and writes `ai_test_insight_requests`. Server-only (uses `@/lib/db`).
-//
-// The table is db-service's (#884); the LMS writes it directly through its
-// Postgres boundary with `$n` placeholders (ADR 0015). No DB Service HTTP
-// call. Times are written and compared with `now() AT TIME ZONE 'UTC'`, never
-// a plain `now()`, which uses the connection's local time.
+// Server-only persistence for `ai_test_insight_requests` (direct Postgres via
+// `@/lib/db` per ADR 0015). All timestamps are written and compared with
+// `now() AT TIME ZONE 'UTC'` so connection local time never shifts stall or
+// throttle windows.
 import { randomUUID } from "node:crypto";
 
 import type { AiTestInsightsStudentContext } from "@/lib/ai-test-insights-access";

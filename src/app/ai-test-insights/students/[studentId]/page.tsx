@@ -9,18 +9,11 @@ import { latestRequest } from "@/lib/ai-test-insights-requests";
 import { readAiTestInsightsStudentCard } from "@/lib/ai-test-insights-student-card";
 import { PROGRAM_ID_TO_LABEL } from "@/lib/constants";
 
-// The AI Test Insights Student page (#550, physical centres only). Student
-// access gates it: no session goes to the sign-in page, and any refusal —
-// bad id, no feature, a Student missing, not listed or out of scope — is the
-// same not-found page, so a hidden Student cannot be told from a missing one.
-// The optional `centre` value chooses the back link. For a Student listed by
-// two centres it also picks the centre whose School and Program this page and
-// a new Insight Request use: the centre the Teacher came from, else the lowest
-// centre id (owner decision, PR #573 review). Three cards: the
-// Student card, the performance card and the AI Summary card; the Student
-// card's newest test line and the AI Summary card's test picker share one read.
-// The Student's latest Insight Request is read here, on the server, so the AI
-// Summary card shows it on load and no "page data" route is needed.
+// AI Test Insights Student page (physical centres only). Unauthenticated
+// visitors redirect to `/`; every other access refusal renders `notFound()` so
+// hidden and missing Students are indistinguishable. Optional `?centre=` picks
+// the back link and, for multi-centre Students, which centre's School/Program
+// this page and new Insight Requests use.
 
 interface PageProps {
   params: Promise<{ studentId: string }>;

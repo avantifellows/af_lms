@@ -10,24 +10,10 @@ import {
   type AiTestInsightsCreateRequestResponse,
 } from "@/lib/ai-test-insights-shared";
 
-// Generate on the AI Summary card (#550, physical centres only): records an
-// Insight Request for the Student's ticked tests. Student access gates first,
-// as a write: 401 no session, 422 bad id, 403 no `ai_test_insights` view, 403
-// access not `edit` (before the Student lookup reveals anything), 404 Student
-// missing, not listed or out of scope. Then the body (422), then the actor's
-// User (409 `no_linked_user`). 201 created, 200 already running, 200
-// `existing` when a completed request of the Student has the same tests and
-// the body has no `generateAgain: true` (nothing written, nothing called), 503
-// `not_configured` when this environment has no delivery settings (#562), with
-// no row written. A created request has been delivered to AI Mentorship Guide
-// and is returned as it reads after delivery: `failed` with `enqueue_rejected`
-// if the generator refused it. A request still `queued` or `running` 20
-// minutes after it was made has stalled: it does not count as already
-// running, and this Generate closes it (`failed`, `timed_out`) in the same
-// transaction as the new insert.
-//
-// An optional `centre` query value, as on the Student page, picks the centre
-// whose School and Program the request records.
+// Creates and delivers an Insight Request (physical centres only). Gates on
+// write-level Student access first (edit check before Student lookup so 403
+// precedes 404), then validates the body (422) and linked User (409). Optional
+// `?centre=` selects the centre whose School and Program are recorded.
 
 const MAX_TESTS = 50;
 const TEST_ID = /^[A-Za-z0-9_-]{1,64}$/;

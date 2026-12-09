@@ -1,29 +1,8 @@
-// AI Test Insights (#550): the artifact reader. Server-only: it reads the
-// read-only S3 key and the database (`@/lib/db`).
-//
-// AI Mentorship Guide writes each Test Insight to S3 and records its files in
-// `acad_mentorship_inference_item_files` (db-service's table). The LMS finds a
-// completed request's file through the request's `inference_item_id` and the
-// file's `file_kind` (`report` for the Markdown text, `report_pdf` for the
-// PDF), and reads it with its own S3 client and read-only key, separate from
-// the documents client in `@/lib/s3`.
-//
-// All environments share one bucket, so before reading a key the reader
-// checks that it starts with `{prefix}/{APP_ENV}/items/{item id}/`: that check
-// is what stops a staging LMS from reading a production file, or one Item's
-// request from reading another Item's file.
-//
-// Settings (a value blank after trimming counts as unset):
-// - AI_TEST_INSIGHTS_S3_BUCKET, AI_TEST_INSIGHTS_S3_ACCESS_KEY_ID and
-//   AI_TEST_INSIGHTS_S3_SECRET_ACCESS_KEY: required.
-// - AI_TEST_INSIGHTS_S3_REGION: default `ap-south-1`.
-// - AI_TEST_INSIGHTS_S3_PREFIX: default `acad-mentorship`.
-// - AI_TEST_INSIGHTS_S3_ENDPOINT: only a local fake sets it (e2e and local
-//   QA); the deploy workflow never passes it. With it, path-style addressing.
-// - APP_ENV: `staging` or `production`, the environment folder of the keys.
-//
-// Logs carry the request key, `student.id`, a reason and an error name only,
-// never the text or an S3 key.
+// Server-only S3 artifact reader for completed AI Test Insights requests (uses
+// its own read-only key, separate from `@/lib/s3`). All environments share one
+// bucket, so every key must match `{prefix}/{APP_ENV}/items/{item id}/` without
+// `.` or `..` segments before reading or presigning. Never log summary text or
+// S3 keys.
 import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
