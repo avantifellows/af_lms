@@ -1,23 +1,29 @@
 /**
- * Last updated: 2026-12-08 (5add62e). One-off script: if the documents feature
- * has moved on since this date, review/update it before running.
+ * Last updated: 2026-12-09. One-off script: if the documents feature has moved
+ * on since this date, review/update it before running. Runbook:
+ * .mex/patterns/import-comms-portraits.md.
  *
- * Bulk-load student photographs into the LMS Documents feature, exactly as the
- * student's Documents tab stores them: one `student_photograph` document per
- * image, its bytes in S3 under buildKey(), its row written through the DB
- * Service (never straight to Postgres).
+ * Bulk-load Communications-team portraits into the LMS Documents store as
+ * `comms_portrait` documents: its bytes in S3 under buildKey(), its row written
+ * through the DB Service (never straight to Postgres). Not `student_photograph`:
+ * that is the centre's own photo, which the Documents tab's completeness check
+ * counts and staff upload by hand. `comms_portrait` stays out of the upload
+ * picker and the completeness count (OTHER_DOCUMENT_TYPE_LABELS).
  *
- * First use: the 2026 placement portraits the Communications team shot (one
- * Drive folder, several variants per student: colour original, black-and-white,
- * background-removed cutout). Every variant is loaded as its own document so a
- * person can pick the one they want; `metadata.variant` says which is which.
+ * First use: the 2026 placement portraits (one Drive folder, several variants
+ * per student: colour original, black-and-white, background-removed cutout).
+ * Every variant is loaded as its own document so a person can pick the one they
+ * want; `metadata.variant` says which is which.
  *
  * Differences from the Documents tab, on purpose:
  *   - Full resolution. The browser downscales a photo before upload; this
- *     script stores the original bytes. The tab's 10 MB raw-photo limit is
+ *     script keeps the original pixels. The tab's 10 MB raw-photo limit is
  *     still applied, and a larger file is skipped and reported, not resized.
+ *   - Metadata stripped losslessly (src/lib/image-metadata.ts): EXIF, XMP, IPTC and
+ *     comments go, which carry GPS and capture time from the camera. The tab
+ *     gets the same effect by re-encoding in the browser. JPEG and PNG only.
  *   - Idempotent. A file whose source id is already on one of the student's
- *     photographs (metadata.source_file_id) is skipped, so a re-run after a
+ *     portraits (metadata.source_file_id) is skipped, so a re-run after a
  *     partial failure only loads what is missing.
  *
  * Input (kept out of git: it lists students):
@@ -42,12 +48,14 @@ import { createHash, randomUUID } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import * as dotenv from "dotenv";
+import { ImageMetadataError, stripImageMetadata } from "../src/lib/image-metadata";
 
-const DOCUMENT_TYPE = "student_photograph";
+const DOCUMENT_TYPE = "comms_portrait";
 const SOURCE_DEFAULT = "comms-2026-placement-portraits";
-// Same ceiling and formats as the Documents tab (src/lib/document-upload.ts).
+// Same ceiling as the Documents tab (src/lib/document-upload.ts). Formats are
+// the two stripImageMetadata can clean without re-encoding.
 const MAX_PHOTO_SIZE_BYTES = 10 * 1024 * 1024;
-const ALLOWED_MIMES = new Set(["image/jpeg", "image/png", "image/webp", "image/heic"]);
+const ALLOWED_MIMES = new Set(["image/jpeg", "image/png"]);
 // Everything the DB lookup, the DB Service and S3 need. Checked before any
 // call: without it pg silently falls back to localhost and fails obscurely.
 export const REQUIRED_ENV = [
@@ -150,6 +158,7 @@ export function parseManifest(csv: string): ManifestRow[] {
       md5: (f[c.md5] ?? "").toLowerCase(),
     };
     if (!row.studentId || !row.sourceFileId) throw new Error(`manifest line ${n + 2}: student_id and source_file_id are required`);
+    if (!/^[0-9a-f]{32}$/.test(row.md5)) throw new Error(`manifest line ${n + 2}: md5 is required (32 hex characters)`);
     if (!/^[A-Za-z0-9_-]+$/.test(row.sourceFileId)) throw new Error(`manifest line ${n + 2}: bad source_file_id`);
     return row;
   });
@@ -164,7 +173,9 @@ type Outcome =
   | "md5_mismatch"
   | "too_large"
   | "bad_mime"
-  | "failed";
+  | "bad_image"
+  | "failed"
+  | "uncertain";
 
 async function main() {
   const cli = parseArgs(process.argv.slice(2));
@@ -176,7 +187,9 @@ async function main() {
   // Imported after dotenv: the pool and the S3 client read env when built.
   const { query } = await import("../src/lib/db");
   const { uploadDocumentPages, deleteDocumentObjects } = await import("../src/lib/s3");
-  const { listDocuments, createDocument } = await import("../src/lib/db-service-documents");
+  const { listDocuments, createDocument, DbServiceError, DbServiceConfigError } = await import(
+    "../src/lib/db-service-documents"
+  );
 
   let rows = parseManifest(fs.readFileSync(cli.manifest, "utf8"));
   if (cli.limit) rows = rows.slice(0, cli.limit);
@@ -189,6 +202,38 @@ async function main() {
   );
   const byProgrammeId = new Map<string, number[]>();
   for (const r of found) byProgrammeId.set(r.student_id, [...(byProgrammeId.get(r.student_id) ?? []), r.id]);
+
+  // School and current batch per matched student, printed in the dry run so a
+  // wrong programme ID in the manifest shows up before a photo lands on the
+  // wrong child. Same joins as getStudentSchool (src/lib/permissions.ts).
+  const placement = new Map<number, string>();
+  if (found.length) {
+    const rowsP = await query<{ id: number; school: string | null; batch: string | null }>(
+      `SELECT s.id,
+              (SELECT sch.name FROM group_user gu
+                 JOIN "group" g ON g.id = gu.group_id AND g.type = 'school'
+                 JOIN school sch ON sch.id = g.child_id
+                WHERE gu.user_id = s.user_id LIMIT 1) AS school,
+              (SELECT string_agg(b.name, ' + ' ORDER BY b.name) FROM enrollment_record er
+                 JOIN batch b ON b.id = er.group_id
+                WHERE er.user_id = s.user_id AND er.group_type = 'batch' AND er.is_current = true) AS batch
+         FROM student s WHERE s.id = ANY($1)`,
+      [found.map((r) => r.id)],
+    );
+    for (const r of rowsP) placement.set(r.id, `${r.school ?? "no school"} · ${r.batch ?? "no current batch"}`);
+  }
+
+  // When the DB Service's answer leaves it unclear whether the row was saved,
+  // look before deleting: a timeout after a commit must not leave a row that
+  // points at a deleted S3 object (every re-run would then skip it as loaded).
+  const rowExists = async (studentPk: number, s3Key: string) =>
+    (
+      await query<{ id: number }>(
+        `SELECT id FROM lms_student_documents
+          WHERE student_id = $1 AND document_type = $2 AND pages @> $3::jsonb LIMIT 1`,
+        [studentPk, DOCUMENT_TYPE, JSON.stringify([{ s3_key: s3Key }])],
+      )
+    ).length > 0;
 
   const outcomes: { row: ManifestRow; outcome: Outcome; documentId?: number; detail?: string }[] = [];
   const loadedByStudent = new Map<number, Set<string>>();
@@ -227,8 +272,8 @@ async function main() {
       record("missing_file");
       continue;
     }
-    const buffer = fs.readFileSync(file);
-    if (row.md5 && createHash("md5").update(buffer).digest("hex") !== row.md5) {
+    const original = fs.readFileSync(file);
+    if (createHash("md5").update(original).digest("hex") !== row.md5) {
       record("md5_mismatch");
       continue;
     }
@@ -236,12 +281,20 @@ async function main() {
       record("bad_mime", { detail: row.mimeType });
       continue;
     }
-    if (buffer.byteLength > MAX_PHOTO_SIZE_BYTES) {
-      record("too_large", { detail: `${(buffer.byteLength / 1048576).toFixed(1)} MB` });
+    if (original.byteLength > MAX_PHOTO_SIZE_BYTES) {
+      record("too_large", { detail: `${(original.byteLength / 1048576).toFixed(1)} MB` });
+      continue;
+    }
+    let buffer: Buffer;
+    try {
+      buffer = stripImageMetadata(original, row.mimeType);
+    } catch (err) {
+      if (!(err instanceof ImageMetadataError)) throw err;
+      record("bad_image", { detail: err.message });
       continue;
     }
     if (cli.mode === "dry-run") {
-      record("would_upload");
+      record("would_upload", { detail: placement.get(studentPk) });
       continue;
     }
 
@@ -272,10 +325,38 @@ async function main() {
       loaded.add(row.sourceFileId);
       record("uploaded", { documentId: doc.id });
     } catch (err) {
-      // Same cleanup as the Documents tab: no row, so no orphaned object.
-      await deleteDocumentObjects(pages.map((p) => p.s3_key));
+      // Mirrors store-exam-acknowledgement.ts. A definite refusal (config
+      // error, 4xx) means no row: delete the object. A gateway status or a
+      // network/timeout error may still commit: keep the object, report it.
+      // Anything else (500, unparseable body): delete only if no row exists.
+      const keys = pages.map((p) => p.s3_key);
+      const definite =
+        err instanceof DbServiceConfigError ||
+        (err instanceof DbServiceError && err.status >= 400 && err.status < 500);
+      const gateway = !(err instanceof DbServiceError) || [502, 503, 504].includes(err.status);
       console.error(`DB Service write failed for ${row.sourceFileId}:`, err);
-      record("failed", { detail: "db-service" });
+      if (definite) {
+        await deleteDocumentObjects(keys);
+        record("failed", { detail: "db-service refused" });
+      } else if (!(err instanceof DbServiceConfigError) && gateway) {
+        record("uncertain", { detail: `kept ${keys.join(" ")}; re-run after checking the student's documents` });
+      } else {
+        let exists: boolean | null = null;
+        try {
+          exists = await rowExists(studentPk, keys[0]);
+        } catch (lookupErr) {
+          console.error("Could not check whether the row was saved; keeping the S3 object:", lookupErr);
+        }
+        if (exists === false) {
+          await deleteDocumentObjects(keys);
+          record("failed", { detail: "db-service error, no row" });
+        } else if (exists) {
+          loaded.add(row.sourceFileId);
+          record("uploaded", { detail: "saved despite an error response" });
+        } else {
+          record("uncertain", { detail: `kept ${keys.join(" ")}` });
+        }
+      }
     }
     const done = outcomes.filter((o) => o.outcome === "uploaded").length;
     if (done % 25 === 0) console.log(`  ${done} uploaded…`);
@@ -292,16 +373,27 @@ async function main() {
   for (const o of outcomes.filter((x) => !["uploaded", "would_upload", "already_loaded"].includes(x.outcome))) {
     console.log(`  ${o.outcome}: ${o.row.studentId} ${o.row.sourceFileId}${o.detail ? ` (${o.detail})` : ""}`);
   }
+  if (cli.mode === "dry-run") {
+    // One line per student: check each school/batch against who the photo shows.
+    const seen = new Set<string>();
+    console.log("\nStudents to receive photos (check the school and batch):");
+    for (const o of outcomes.filter((x) => x.outcome === "would_upload")) {
+      if (seen.has(o.row.studentId)) continue;
+      seen.add(o.row.studentId);
+      console.log(`  ${o.row.studentId}  ${o.detail ?? ""}`);
+    }
+  }
 
   if (cli.results) {
     const lines = ["student_id,source_file_id,variant,outcome,document_id,detail"];
     for (const o of outcomes) {
-      lines.push([o.row.studentId, o.row.sourceFileId, o.row.variant, o.outcome, o.documentId ?? "", o.detail ?? ""].join(","));
+      const detail = (o.detail ?? "").replace(/[",\r\n]/g, ";");
+      lines.push([o.row.studentId, o.row.sourceFileId, o.row.variant, o.outcome, o.documentId ?? "", detail].join(","));
     }
     fs.writeFileSync(cli.results, lines.join("\n") + "\n");
     console.log(`\nPer-file results: ${cli.results}`);
   }
-  if (tally.get("failed")) process.exitCode = 1;
+  if (tally.get("failed") || tally.get("uncertain")) process.exitCode = 1;
 }
 
 if (require.main === module) {

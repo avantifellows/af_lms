@@ -1,7 +1,6 @@
-// Allowlist of document types accepted by the LMS document uploads feature.
-// Must stay in sync with db-service's `LmsStudentDocument.@document_types`
-// (manual sync — divergence is rare and crossing the Elixir/TS boundary with a
-// shared source-of-truth is more work than it's worth).
+// The document types staff can pick in the Documents tab's upload form. The
+// DB Service does not restrict `document_type` (any string of 1–64 characters),
+// so this list is the LMS's own rule, not a copy of one in db-service.
 
 export const DOCUMENT_TYPES = [
   { value: "student_undertaking", label: "Signed undertaking - Student" },
@@ -26,9 +25,12 @@ export function labelFor(type: DocumentType): string {
 }
 
 // Types other flows store in `lms_student_documents` without offering them in
-// the upload picker: the Blended Learning JEE form's confirmation page.
+// the upload picker, and outside the Documents completeness count: the Blended
+// Learning JEE form's confirmation page, and the Communications team's portraits
+// (scripts/import-student-photographs.ts).
 const OTHER_DOCUMENT_TYPE_LABELS: Readonly<Record<string, string>> = {
   jee_main_confirmation: "JEE Main confirmation page",
+  comms_portrait: "Communications portrait",
 };
 
 /** The Documents list's label for any stored type; unknown types show as stored. */
