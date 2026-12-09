@@ -185,13 +185,18 @@ export const SCREENER_RACE_MENTEE = {
 } as const satisfies FixtureMentee;
 // Mentor C's Mentees for the JEE form spec, never contacted, each with
 // the JEE_REMINDER Common Action Item open. "mentor" is recorded by Mentor C,
-// "mobile" by Mentor C at 360 px (and already has a yearless JEE Mains exam
+// "mobile" by Mentor C at 390 px (and already has a yearless JEE Mains exam
 // record, JEE_EXISTING_RECORD, as the Exams tab saves them), "admin" by a
-// Blended Learning Admin. The spec appends JEE form updates to them.
+// Blended Learning Admin, "noPassword" is recorded Filled without a password
+// (no exam record), and "takeoverClear" already has a 2026 JEE Mains record
+// holding a ciphertext (JEE_OLDER_CIPHERTEXT_RECORD) taken over without a
+// password. The spec appends JEE form updates to them.
 export const JEE_FORM_MENTEES = {
   mentor: { key: "K1", firstName: "Kiran", lastName: "Jee", gender: "Female", grade: 12, programId: 80 },
   mobile: { key: "K2", firstName: "Kunal", lastName: "Jee", gender: "Male", grade: 13, programId: 90 },
   admin: { key: "K3", firstName: "Lata", lastName: "Jee", gender: "Female", grade: 12, programId: 80 },
+  noPassword: { key: "K4", firstName: "Kavita", lastName: "Jee", gender: "Female", grade: 12, programId: 80 },
+  takeoverClear: { key: "K5", firstName: "Keshav", lastName: "Jee", gender: "Male", grade: 13, programId: 90 },
 } as const satisfies Record<string, FixtureMentee>;
 export const JEE_REMINDER_TEXT = "JEE Form Filling (Reminder)";
 // The hidden key the app finds the reminder by (db-service 20261124142920),
@@ -224,6 +229,13 @@ export const JEE_REMINDER_MENTEES = {
 // Synthetic only. The password is seeded to prove the card never reads,
 // changes or shows it.
 export const JEE_EXISTING_RECORD = { applicationNumber: "E2E-JEE-0002", password: "e2e-not-for-display" } as const;
+// Synthetic only. Seeded on takeoverClear (2026) with ciphertext and no legacy
+// plaintext to prove a takeover without a password clears it.
+export const JEE_OLDER_CIPHERTEXT_RECORD = {
+  examYear: 2026,
+  applicationNumber: "E2E-JEE-2026-01",
+  ciphertext: Buffer.from("e2e-old-registration-ciphertext").toString("base64"),
+} as const;
 
 export function screenerLink(mentee: { key: string }): string {
   return `https://forms.gle/e2e-screener-${mentee.key.toLowerCase()}`;
@@ -679,6 +691,17 @@ async function seedJeeForm(client: Client, studentIds: number[], mentorC: number
     `INSERT INTO student_exam_record (student_id, exam_id, application_number, application_password, inserted_at, updated_at)
      SELECT $1, exam.id, $2, $3, now(), now() FROM exam WHERE exam.name = 'JEE Mains'`,
     [studentIds[mentees.indexOf(JEE_FORM_MENTEES.mobile)], JEE_EXISTING_RECORD.applicationNumber, JEE_EXISTING_RECORD.password]
+  );
+  await client.query(
+    `INSERT INTO student_exam_record
+       (student_id, exam_id, exam_year, application_number, application_password_ciphertext, inserted_at, updated_at)
+     SELECT $1, exam.id, $2, $3, $4, now(), now() FROM exam WHERE exam.name = 'JEE Mains'`,
+    [
+      studentIds[mentees.indexOf(JEE_FORM_MENTEES.takeoverClear)],
+      JEE_OLDER_CIPHERTEXT_RECORD.examYear,
+      JEE_OLDER_CIPHERTEXT_RECORD.applicationNumber,
+      JEE_OLDER_CIPHERTEXT_RECORD.ciphertext,
+    ]
   );
 }
 

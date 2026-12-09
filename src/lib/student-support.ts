@@ -11,6 +11,7 @@ import {
   getCumulativeALData,
 } from "./bigquery";
 import { getRetestSessionIds } from "./quiz-session-retests";
+import legacyChapterMap from "./data/legacy-chapter-map.json";
 import { isAdvancedTest } from "./academic-level";
 import { CURRENT_ACADEMIC_YEAR } from "./constants";
 import { query } from "./db";
@@ -18,6 +19,7 @@ import { ttlCache } from "./ttl-cache";
 import {
   type JourneySitting,
   academicYearStart,
+  previousAcademicYearStart,
   alStatus,
   byDateThenSession,
   chapterFlag,
@@ -37,8 +39,10 @@ import {
 } from "./student-support-rules";
 import type {
   ChapterRow,
+  CutoffRow,
   JourneyTest,
   TopicRow,
+  SubjectScore,
   TestResult,
   ExamChapters,
   ScoreJourneyData,
@@ -58,6 +62,11 @@ const CHAPTER_DIM_TABLE = "`avantifellows.production_dbt_final.dim_chapter`";
 // (JM-/JA-/NE-), so the topic of the test's own exam wins, then the primary
 // or most confident tag, as in the prototype.
 const QUESTION_TOPIC_TABLE = "`avantifellows.production_dbt_final.bridge_question_topic`";
+// Old-CMS chapter name (lower-cased) + subject -> this year's chapter code, for
+// old-CMS questions with no per-question tag: the curated "Legacy Chapter Map"
+// of the AY 2026-27 question tagging (Sep 2026): 417 legacy spellings onto 115
+// chapters; names that aren't chapters, like "MOCK PAPERS", are left out.
+const LEGACY_CHAPTERS: { name: string; subject: string; code: string }[] = legacyChapterMap;
 const TOPIC_DIM_TABLE = "`avantifellows.production_dbt_final.dim_topic`";
 const LEGACY_TOPIC_TAGS_TABLE = "`avantifellows.curriculum.legacy_question_topic_tags`";
 const CUTOFF_TABLE = "`avantifellows.production_dbt_final.dim_test_cutoffs`";
@@ -89,7 +98,7 @@ const VIEW_TTL_MS = 15 * 60 * 1000;
 const REFERENCE_TTL_MS = 60 * 60 * 1000;
 const journeyCache = ttlCache<ScoreJourneyData>(VIEW_TTL_MS);
 const reportCache = ttlCache<StudentReportData | null>(VIEW_TTL_MS);
-const cutoffCache = ttlCache<Map<string, number>>(REFERENCE_TTL_MS, 1);
+const cutoffCache = ttlCache<CutoffRow[]>(REFERENCE_TTL_MS, 1);
 const pyqCache = ttlCache<Map<string, string[]>>(REFERENCE_TTL_MS, 1);
 const pct = (part: number, whole: number) => (whole > 0 ? (part / whole) * 100 : null);
 const dateString = (v: unknown) =>
@@ -144,24 +153,36 @@ async function getStudents(
  * Cutoff marks per stream + category + level, for the current year or the
  * latest earlier year that has them (the warehouse's own carry-forward rule).
  */
-function getCutoffs(): Promise<Map<string, number>> {
+async function getCutoffs(): Promise<Map<string, number>> {
+  const map = new Map<string, number>();
+  for (const r of await getCutoffTable()) map.set(cutoffKey(r.stream, r.category, r.level), r.marks);
+  return map;
+}
+
+/** The AL cutoff table the Student support "AL score table" shows: every
+ *  stream + category + level with its cutoff marks and year. */
+export function getCutoffTable(): Promise<CutoffRow[]> {
   return cutoffCache("cutoffs", loadCutoffs);
 }
 
-async function loadCutoffs(): Promise<Map<string, number>> {
+async function loadCutoffs(): Promise<CutoffRow[]> {
   const sql = `
-    SELECT test_stream, category, academic_level, cutoff_marks
+    SELECT academic_year, test_stream, category, academic_level, cutoff_marks
     FROM ${CUTOFF_TABLE}
     WHERE academic_year <= '${CURRENT_ACADEMIC_YEAR}'
       AND exam_name IN ('JEE Mains', 'NEET')
     QUALIFY academic_year = MAX(academic_year) OVER (PARTITION BY test_stream, exam_name)
   `;
   const [rows] = await getBigQueryClient().query({ query: sql });
-  const map = new Map<string, number>();
-  for (const r of rows as { test_stream: string; category: string; academic_level: string; cutoff_marks: number }[]) {
-    map.set(cutoffKey(r.test_stream, r.category, r.academic_level), Number(r.cutoff_marks));
-  }
-  return map;
+  return (
+    rows as { academic_year: string; test_stream: string; category: string; academic_level: string; cutoff_marks: number }[]
+  ).map((r) => ({
+    year: r.academic_year,
+    stream: r.test_stream,
+    category: r.category.trim(),
+    level: r.academic_level,
+    marks: Number(r.cutoff_marks),
+  }));
 }
 
 const cutoffKey = (stream: string, category: string, level: string) =>
@@ -205,6 +226,7 @@ function journeyRow(
 }
 
 const YEAR_START = academicYearStart(CURRENT_ACADEMIC_YEAR);
+const COMPETENCY_START = previousAcademicYearStart(CURRENT_ACADEMIC_YEAR);
 
 /** One levelled-test sitting as the cumulative AL read gives it. */
 interface Sitting {
@@ -250,6 +272,53 @@ function studentSittings(
   return sittings.sort(byDateThenSession);
 }
 
+/** The subjects the Score journey's filter can show, in its order. */
+const JOURNEY_SUBJECTS = ["Physics", "Chemistry", "Maths", "Biology"];
+
+/**
+ * Each student's marks per subject on the grade's full tests this academic
+ * year, by uid, then session id, then subject. Read beside the cumulative AL
+ * read and joined to the sessions it lists.
+ */
+async function getSubjectMarks(
+  udise: string,
+  grade: number,
+  program: string
+): Promise<Map<string, Map<string, Record<string, SubjectScore>>>> {
+  const formats = MAJOR_TEST_FORMATS.map((f) => `'${f}'`).join(",");
+  const sql = `
+    WITH subject_marks AS (
+      SELECT CAST(enrollment_user_id AS STRING) AS uid, session_id, section,
+             ANY_VALUE(marks_scored) AS marks_scored, ANY_VALUE(max_marks_possible) AS max_marks_possible
+      FROM ${FACT_TABLE}
+      WHERE student_school_udise_code = @udise
+        AND student_grade = @grade
+        AND student_program = @program
+        AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
+        AND test_format IN (${formats})
+        AND section IN UNNEST(@subjects)
+        AND enrollment_user_id IS NOT NULL
+        AND session_id IS NOT NULL
+        ${SUBMITTED_ONLY}
+      GROUP BY uid, session_id, section
+    )
+    SELECT * FROM subject_marks
+  `;
+  const [rows] = await getBigQueryClient().query({
+    query: sql,
+    params: { udise, grade, program, subjects: JOURNEY_SUBJECTS },
+  });
+  const byStudent = new Map<string, Map<string, Record<string, SubjectScore>>>();
+  for (const r of rows as { uid: string; session_id: string; section: string; marks_scored: unknown; max_marks_possible: unknown }[]) {
+    const sessions = byStudent.get(r.uid) ?? new Map<string, Record<string, SubjectScore>>();
+    const subjects = sessions.get(r.session_id) ?? {};
+    subjects[r.section] = { marks: num(r.marks_scored), max: num(r.max_marks_possible) };
+    sessions.set(r.session_id, subjects);
+    byStudent.set(r.uid, sessions);
+  }
+  return byStudent;
+}
+
 /**
  * Per student: their in-year levelled full-test sittings (Advanced excluded,
  * the same tests that decide dim_student.academic_level), plus their result
@@ -266,7 +335,10 @@ async function getProgressions(
   stream?: string,
   testGrade?: number
 ): Promise<{ tests: JourneyTest[]; byStudent: Map<string, { sittings: Sitting[]; results: Record<string, TestResult> }> }> {
-  const data = await getCumulativeALData(udise, grade, program, stream, testGrade);
+  const [data, subjectMarks] = await Promise.all([
+    getCumulativeALData(udise, grade, program, stream, testGrade),
+    getSubjectMarks(udise, grade, program),
+  ]);
   const flagged = await getRetestSessionIds(data.tests.map((t) => t.session_id));
   const testsById = new Map(data.tests.map((t) => [t.session_id, t]));
   const byStudent = new Map<string, { sittings: Sitting[]; results: Record<string, TestResult> }>();
@@ -280,7 +352,14 @@ async function getProgressions(
   );
   const stats = new Map<string, { max: number; sat: number; retests: number }>();
   for (const { uid, t } of all.filter(({ t }) => listed.has(t.sessionId))) {
-    byStudent.get(uid)!.results[t.sessionId] = { level: t.level, marks: t.marks, max: t.max, retest: t.retest };
+    const subjects = subjectMarks.get(uid)?.get(t.sessionId);
+    byStudent.get(uid)!.results[t.sessionId] = {
+      level: t.level,
+      marks: t.marks,
+      max: t.max,
+      retest: t.retest,
+      ...(subjects ? { subjects } : {}),
+    };
     const st = stats.get(t.sessionId) ?? { max: 0, sat: 0, retests: 0 };
     stats.set(t.sessionId, {
       max: Math.max(st.max, t.max ?? 0),
@@ -344,14 +423,20 @@ async function loadScoreJourney(
     getProgressions(udise, grade, program, stream, testGrade),
     getCutoffs(),
   ]);
-  return {
-    tests: progressions.tests,
-    students: students.map((s) => {
-      const p = progressions.byStudent.get(s.uid);
-      const sittings = journeySittings(p?.sittings ?? [], studentExamStream(s.stream));
-      return { ...journeyRow(s, sittings, cutoffs), results: p?.results ?? {} };
-    }),
-  };
+  // A student's scores are only from tests of their own exam stream, as their
+  // levels are; a test nobody sat in their stream (a PCM paper a medical
+  // student took) gets no column.
+  const rows = students.map((s) => {
+    const p = progressions.byStudent.get(s.uid);
+    const stream = studentExamStream(s.stream);
+    const own = new Set(
+      (p?.sittings ?? []).filter((t) => testInStream(t.testStream, stream)).map((t) => t.sessionId)
+    );
+    const results = Object.fromEntries(Object.entries(p?.results ?? {}).filter(([id]) => own.has(id)));
+    return { ...journeyRow(s, journeySittings(p?.sittings ?? [], stream), cutoffs), results };
+  });
+  const shown = new Set(rows.flatMap((r) => Object.keys(r.results)));
+  return { tests: progressions.tests.filter((t) => shown.has(t.sessionId)), students: rows };
 }
 
 interface ChapterRaw {
@@ -375,8 +460,12 @@ interface ChapterRaw {
  * One student's answers per exam × subject × chapter × topic, summed across tests.
  * Each question's chapter comes from bridge_question_chapter: the new-CMS
  * question's own chapter, or for an old-CMS question its chapter in Vishal's
- * per-question tags. An old-CMS question without a tag has no chapter and is
- * left out (the chapter fact's old-CMS codes use an older numbering). The
+ * per-question tags. An old-CMS question without a tag falls back to the
+ * chapter NAME the old CMS gave it (the fact's chapter_name; its old-CMS
+ * chapter ids use an older numbering), mapped to this year's chapter code by
+ * LEGACY_CHAPTERS. Its name and priority then come from dim_chapter (one row
+ * per code: the one with a priority). On a legacy chapter this year splits in
+ * two, the map names the first. A question with neither is left out. The
  * topic comes from the matching topic source; a question without one stays
  * in its chapter under a null topic.
  * The question table is partitioned on hashed_session_id: naming the
@@ -392,7 +481,8 @@ async function getChapterRows(
   const sql = `
     WITH answers AS (
       SELECT session_id, question_id, test_course, section, question_source, question_source_id,
-             is_answered, is_correct, marks_obtained, marking_scheme_correct
+             is_answered, is_correct, marks_obtained, marking_scheme_correct,
+             LOWER(TRIM(chapter_name)) AS legacy_chapter, start_date
       FROM ${FACT_QUESTION_LEVEL_TABLE}
       WHERE hashed_session_id IN UNNEST(@hashes)
         AND session_id IN UNNEST(@sessions)
@@ -401,6 +491,17 @@ async function getChapterRows(
         AND test_format IN UNNEST(@formats)
         AND section IS NOT NULL
       QUALIFY ROW_NUMBER() OVER (PARTITION BY session_id, question_id ORDER BY inserted_at_timestamp DESC) = 1
+    ),
+    -- A question the student met again in another paper (a paper re-used
+    -- under another name, or questions shared between papers) counts once, at
+    -- its first sitting, so the same question never counts twice.
+    first_answers AS (
+      SELECT * EXCEPT (start_date) FROM answers
+      QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY IF(question_source_id IS NULL, CONCAT(session_id, '|', question_id),
+                        CONCAT(IFNULL(question_source, ''), '|', question_source_id))
+        ORDER BY start_date, session_id
+      ) = 1
     ),
     candidate_topics AS (
       SELECT 'nex-gen-cms' AS question_source, CAST(q.fk_question_id AS STRING) AS question_source_id,
@@ -414,7 +515,7 @@ async function getChapterRows(
     ),
     answer_topics AS (
       SELECT a.*, tp.topic_code, tp.topic_name
-      FROM answers a
+      FROM first_answers a
       LEFT JOIN candidate_topics tp
         ON tp.question_source = a.question_source AND tp.question_source_id = a.question_source_id
       QUALIFY ROW_NUMBER() OVER (
@@ -423,14 +524,35 @@ async function getChapterRows(
                    WHEN 'JEE Advanced' THEN 'JA-' WHEN 'NEET' THEN 'NE-' END) DESC,
                  tp.is_primary DESC, tp.confidence DESC, tp.fk_chapter_id, tp.pk_topic_id
       ) = 1
+    ),
+    legacy_chapters AS (
+      SELECT name, LOWER(subject) AS subject, code FROM UNNEST(@legacy_chapters)
+    ),
+    chapter_by_code AS (
+      SELECT chapter_code, chapter_name, ${priority} AS priority
+      FROM ${CHAPTER_DIM_TABLE}
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY chapter_code ORDER BY ${priority} IS NULL, pk_chapter_id) = 1
+    ),
+    resolved AS (
+      SELECT a.*, COALESCE(b.chapter_code, l.code) AS chapter_code,
+             b.chapter_name AS tagged_name, c.${priority} AS tagged_priority
+      FROM answer_topics a
+      LEFT JOIN ${QUESTION_CHAPTER_TABLE} b
+        ON b.question_source = a.question_source AND b.question_source_id = a.question_source_id
+      LEFT JOIN ${CHAPTER_DIM_TABLE} c ON c.pk_chapter_id = b.fk_chapter_id
+      -- Matched in the question's own subject only, so a Chemistry question
+      -- named "Biomolecules" never lands on the Biology chapter.
+      LEFT JOIN legacy_chapters l
+        ON b.question_source IS NULL AND l.name = a.legacy_chapter AND l.subject = LOWER(a.section)
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY a.session_id, a.question_id ORDER BY b.fk_chapter_id) = 1
     )
     SELECT
       a.test_course,
       a.section,
-      b.chapter_code AS chapter_key,
-      ANY_VALUE(b.chapter_name) AS chapter_name,
-      b.chapter_code,
-      ANY_VALUE(c.${priority}) AS priority,
+      a.chapter_code AS chapter_key,
+      ANY_VALUE(COALESCE(a.tagged_name, d.chapter_name)) AS chapter_name,
+      a.chapter_code,
+      ANY_VALUE(COALESCE(a.tagged_priority, d.priority)) AS priority,
       a.topic_code,
       ANY_VALUE(a.topic_name) AS topic_name,
       COUNT(*) AS n,
@@ -439,11 +561,10 @@ async function getChapterRows(
       SUM(a.marks_obtained) AS marks,
       SUM(a.marking_scheme_correct) AS max_marks,
       ARRAY_AGG(DISTINCT a.session_id) AS sessions
-    FROM answer_topics a
-    JOIN ${QUESTION_CHAPTER_TABLE} b
-      ON b.question_source = a.question_source AND b.question_source_id = a.question_source_id
-    LEFT JOIN ${CHAPTER_DIM_TABLE} c ON c.pk_chapter_id = b.fk_chapter_id
-    GROUP BY a.test_course, a.section, b.chapter_code, a.topic_code
+    FROM resolved a
+    LEFT JOIN chapter_by_code d ON d.chapter_code = a.chapter_code
+    WHERE a.chapter_code IS NOT NULL
+    GROUP BY a.test_course, a.section, a.chapter_code, a.topic_code
   `;
   const [rows] = await getBigQueryClient().query({
     query: sql,
@@ -453,6 +574,7 @@ async function getChapterRows(
       formats: COMPETENCY_FORMATS,
       hashes: [...new Set(sessions.map((x) => x.hash))],
       sessions: sessions.map((x) => x.id),
+      legacy_chapters: LEGACY_CHAPTERS,
     },
   });
   return rows as ChapterRaw[];
@@ -489,6 +611,10 @@ function stats(rows: ChapterRaw[]) {
   };
 }
 
+// The report's exam order, so the Exam choices read the same on every load.
+const EXAM_ORDER = ["JEE Main", "NEET", "JEE Advanced"];
+const examRank = (exam: string) => (EXAM_ORDER.includes(exam) ? EXAM_ORDER.indexOf(exam) : EXAM_ORDER.length);
+
 function shapeChapters(rows: ChapterRaw[], pyq: Map<string, string[]>): ExamChapters[] {
   const exams = new Map<string, Map<string, ChapterRaw[]>>();
   for (const r of rows) {
@@ -497,7 +623,8 @@ function shapeChapters(rows: ChapterRaw[], pyq: Map<string, string[]>): ExamChap
     subjects.set(r.section, [...(subjects.get(r.section) ?? []), r]);
     exams.set(exam, subjects);
   }
-  return [...exams.entries()].map(([exam, subjects]) => ({
+  const ordered = [...exams.entries()].sort(([a], [b]) => examRank(a) - examRank(b) || a.localeCompare(b));
+  return ordered.map(([exam, subjects]) => ({
     exam,
     subjects: [...subjects.entries()]
       .map(([subject, raws]) => {
@@ -572,6 +699,13 @@ interface TestRaw {
  * is known. Full tests make the test history; the sessions the student sat
  * also scope the chapter read. Each row carries the session's takers, for
  * `listedSessions`.
+ *
+ * Assumption: the warehouse files a student's earlier sittings (grade 11,
+ * back to 2025) under the current academic year, so this one-year read still
+ * returns them. The chapter map's reach back to COMPETENCY_START and the
+ * report's full test history both rely on it: if the warehouse ever files
+ * those sittings under their own year instead, they drop out silently and
+ * this read needs to cover the previous academic year too.
  */
 async function getTestRows(udise: string, grade: number, program: string, uid: string): Promise<TestRaw[]> {
   const formats = COMPETENCY_FORMATS.map((f) => `'${f}'`).join(",");
@@ -635,8 +769,10 @@ function score(r: TestRaw): TestScore {
 const isFullTest = (r: TestRaw) => MAJOR_TEST_FORMATS.includes(r.test_format ?? "");
 const isOverall = (r: TestRaw) => r.section?.toLowerCase() === "overall";
 
-/** The full tests the report's history lists (see listedSessions): this
- *  year's, sat by ≥ 20% of the cohort or by the student. */
+/** The full tests the report's history lists (see listedSessions): any
+ *  date, sat by ≥ 20% of the cohort or by the student. The Score journey's
+ *  columns stay this year's; a student's own history goes back as far as
+ *  the warehouse files their tests. */
 function listedFullTests(rows: TestRaw[], uid: string): Set<string> {
   const seen = new Set<string>();
   const takers = [];
@@ -646,7 +782,7 @@ function listedFullTests(rows: TestRaw[], uid: string): Set<string> {
     const date = dateString(r.start_date);
     for (const u of r.taker_uids ?? []) takers.push({ uid: u, sessionId: r.session_id, date, stream: r.test_stream });
   }
-  return listedSessions(takers, YEAR_START, uid);
+  return listedSessions(takers, "", uid);
 }
 
 function emptyHistoryRow(r: TestRaw): TestHistoryRow {
@@ -692,6 +828,18 @@ function shapeTests(rows: TestRaw[], retests: Set<string>, changes: Map<string, 
     t.subjects.sort((a, b) => a.subject.localeCompare(b.subject));
   }
   return tests;
+}
+
+/** Ids of the student's own repeats among every full or chapter test they
+ *  sat in `rows` (one sitting per session), for the chapter map. */
+function satRetests(rows: TestRaw[]): Set<string> {
+  const sittings = new Map<string, { sessionId: string; name: string; date: string; stream: string | null }>();
+  for (const r of rows) {
+    if (r.section && !sittings.has(r.session_id)) {
+      sittings.set(r.session_id, { sessionId: r.session_id, name: r.test_name, date: dateString(r.start_date), stream: r.test_stream });
+    }
+  }
+  return studentRetests([...sittings.values()]);
 }
 
 /** Ids of the student's own retests among the full tests they sat. */
@@ -756,25 +904,48 @@ async function loadStudentReport(
   if (!student) return null;
   const stream = studentExamStream(student.stream);
   const listed = listedFullTests(allTestRows, uid);
-  const testRows = allTestRows.filter(
+  // The history lists tests of any date; the header (Mode AL, Latest AL, the
+  // score graph) reads this year's only, so it agrees with the Score journey.
+  const historyRows = allTestRows.filter(
     (r) => testInStream(r.test_stream, stream) && (!isFullTest(r) || listed.has(r.session_id))
   );
+  const testRows = historyRows.filter((r) => dateString(r.start_date) >= YEAR_START);
+  // Chapter competency reaches back a year further than the test lists: every
+  // full or chapter test in the student's stream since COMPETENCY_START (the
+  // warehouse files a student's earlier sittings under this academic year).
+  // Old questions land on chapters through the live question → chapter map.
+  const competencyRows = allTestRows.filter(
+    (r) => testInStream(r.test_stream, stream) && dateString(r.start_date) >= COMPETENCY_START
+  );
+  const lastYearRows = competencyRows.filter((r) => dateString(r.start_date) < YEAR_START);
+  // Retests first: a retest is a paper the student already sat, so its
+  // answers would count the same questions twice in the chapter map. Repeats
+  // by name are looked for within each year, so a test name reused across
+  // years is not taken for a retest.
+  const flagged = await getRetestSessionIds([...new Set([...historyRows, ...competencyRows].map((r) => r.session_id))]);
+  const retests = new Set([
+    ...reportRetests(historyRows.filter((r) => dateString(r.start_date) < YEAR_START)),
+    ...reportRetests(testRows),
+    ...flagged,
+  ]);
+  const thisYearRows = competencyRows.filter((r) => dateString(r.start_date) >= YEAR_START);
+  const competencyRetests = new Set([...retests, ...satRetests(lastYearRows), ...satRetests(thisYearRows)]);
   const sat = new Map<string, number>();
-  for (const r of testRows) {
-    if (r.section && r.hashed_session_id !== null && !NOT_COMPETENCY.test(r.test_name)) {
+  for (const r of competencyRows) {
+    if (
+      r.section &&
+      r.hashed_session_id !== null &&
+      !NOT_COMPETENCY.test(r.test_name) &&
+      !competencyRetests.has(r.session_id)
+    ) {
       sat.set(r.session_id, Number(r.hashed_session_id));
     }
   }
-  const [chapterRows, flagged] = await Promise.all([
-    getChapterRows(uid, stream, [...sat].map(([id, hash]) => ({ id, hash }))),
-    getRetestSessionIds(testRows.map((r) => r.session_id)),
-  ]);
-  const retests = reportRetests(testRows);
-  for (const id of flagged) retests.add(id);
+  const chapterRows = await getChapterRows(uid, stream, [...sat].map(([id, hash]) => ({ id, hash })));
   const sittings = sittingsFromTests(testRows, retests, stream);
   return {
     student: { ...journeyRow(student, sittings, cutoffs), results: {} },
     chapters: shapeChapters(chapterRows, pyq),
-    tests: shapeTests(testRows, retests, sittingChanges(sittings)),
+    tests: shapeTests(historyRows, retests, sittingChanges(sittingsFromTests(historyRows, retests, stream))),
   };
 }

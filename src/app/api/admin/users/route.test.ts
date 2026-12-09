@@ -6,7 +6,19 @@ vi.mock("@/lib/permissions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/permissions")>()),
   getUserPermission: vi.fn(),
 }));
-vi.mock("@/lib/db", () => ({ query: vi.fn() }));
+vi.mock("@/lib/db", async () => {
+  const query = vi.fn();
+  // Transaction writes go through the same mock, so SQL assertions see them.
+  const withTransaction = vi.fn(async (fn: (client: unknown) => Promise<unknown>) =>
+    fn({
+      query: async (sql: string, params?: unknown[]) => {
+        const rows = (await query(sql, params)) ?? [];
+        return { rows, rowCount: rows.length };
+      },
+    })
+  );
+  return { query, withTransaction };
+});
 
 import { getServerSession } from "next-auth";
 import { getUserPermission, type UserPermission } from "@/lib/permissions";
@@ -136,7 +148,7 @@ describe("POST /api/admin/users", () => {
   it("creates user with valid role", async () => {
     mockSession.mockResolvedValue(ADMIN_SESSION);
     mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
-    mockQuery.mockResolvedValue([{ id: 10 }]);
+    mockQuery.mockImplementation(async (sql: string) => (sql.includes("LOWER(email)") ? [] : [{ id: 10 }]));
     const req = jsonRequest("http://localhost/api/admin/users", {
       method: "POST",
       body: {
@@ -156,7 +168,7 @@ describe("POST /api/admin/users", () => {
   it("creates a Program 1-wide Holistic Mentorship Admin without a Centre seat", async () => {
     mockSession.mockResolvedValue(ADMIN_SESSION);
     mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
-    mockQuery.mockResolvedValue([{ id: 12 }]);
+    mockQuery.mockImplementation(async (sql: string) => (sql.includes("LOWER(email)") ? [] : [{ id: 12 }]));
     const req = jsonRequest("http://localhost/api/admin/users", {
       method: "POST",
       body: {
@@ -411,5 +423,113 @@ describe("POST /api/admin/users — Blended Learning roles", () => {
     expect(res.status).toBe(409);
     expect((await res.json()).error).toMatch(/centre assignments/i);
     expect(insertParams()).toBeUndefined();
+  });
+});
+
+describe("Admin users: revoked rows and change history", () => {
+  beforeEach(() => {
+    mockSession.mockResolvedValue(ADMIN_SESSION);
+    mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
+  });
+
+  it("GET lists only live (non-revoked) users", async () => {
+    mockQuery.mockResolvedValue([]);
+    await GET();
+    expect(String(mockQuery.mock.calls[0][0])).toContain("WHERE revoked_at IS NULL");
+  });
+
+  it("POST of a new email inserts and records a granted entry by the acting admin", async () => {
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes("WHERE LOWER(email) = LOWER($1)")) return [];
+      if (sql.includes("INSERT INTO user_permission")) return [{ id: 31 }];
+      if (sql.includes("SELECT id, email")) return [{ id: 31, email: "new@test.com", role: "program_admin" }];
+      return [];
+    });
+    const res = await POST(
+      jsonRequest("http://localhost/api/admin/users", {
+        method: "POST",
+        body: { email: "new@test.com", level: 2, role: "program_admin", program_ids: [1], school_codes: ["70705"] },
+      }) as never
+    );
+    expect(await res.json()).toEqual({ id: 31, success: true });
+    // The email is locked before the lookup, so two admins adding the same
+    // person can't both decide to INSERT.
+    const sqls = mockQuery.mock.calls.map(([sql]) => String(sql));
+    const lockAt = sqls.findIndex((sql) => sql.includes("pg_advisory_xact_lock"));
+    expect(lockAt).toBeGreaterThanOrEqual(0);
+    expect(lockAt).toBeLessThan(sqls.findIndex((sql) => sql.includes("WHERE LOWER(email) = LOWER($1)")));
+    const history = mockQuery.mock.calls.find(([sql]) => String(sql).includes("SET history = history ||"));
+    expect(history?.[1]).toEqual([
+      31,
+      "admin@avantifellows.org",
+      "lms_ui",
+      "granted",
+      expect.stringContaining('"email":"new@test.com"'),
+      "added in Admin → Users",
+    ]);
+  });
+
+  it("POST of a removed email, in any case, re-grants the same row (stored email kept) and records it", async () => {
+    let revoked = true;
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes("WHERE LOWER(email) = LOWER($1)")) return [{ id: 7, revoked: true }];
+      if (sql.includes("revoked_at = NULL")) {
+        revoked = false;
+        return [];
+      }
+      if (sql.includes("SELECT id, email")) {
+        return [{ id: 7, email: "back@test.com", revoked_at: revoked ? new Date("2026-11-01T00:00:00Z") : null }];
+      }
+      return [];
+    });
+    const res = await POST(
+      jsonRequest("http://localhost/api/admin/users", {
+        method: "POST",
+        body: { email: "Back@Test.com", level: 2, role: "program_admin", program_ids: [1], school_codes: ["70705"] },
+      }) as never
+    );
+    expect(await res.json()).toEqual({ id: 7, success: true });
+    expect(mockQuery.mock.calls.some(([sql]) => String(sql).includes("INSERT INTO user_permission"))).toBe(false);
+    const update = mockQuery.mock.calls.find(([sql]) => String(sql).includes("revoked_at = NULL"));
+    const updateParams = update?.[1] as unknown[];
+    expect(updateParams).not.toContain("Back@Test.com");
+    expect(updateParams[updateParams.length - 1]).toBe(7);
+    const history = mockQuery.mock.calls.find(([sql]) => String(sql).includes("SET history = history ||"));
+    const historyParams = history?.[1] as unknown[];
+    expect(historyParams[3]).toBe("regranted");
+    expect(JSON.parse(String(historyParams[4]))).toEqual({ revoked_at: null });
+  });
+
+  it("POST refuses (409) an email that already has live access, in any case, changing nothing", async () => {
+    mockQuery.mockImplementation(async (sql: string) =>
+      sql.includes("WHERE LOWER(email) = LOWER($1)") ? [{ id: 7, revoked: false }] : []
+    );
+    const res = await POST(
+      jsonRequest("http://localhost/api/admin/users", {
+        method: "POST",
+        body: { email: "TEACHER@test.com", level: 3, role: "admin", program_ids: [1] },
+      }) as never
+    );
+    expect(res.status).toBe(409);
+    expect(
+      mockQuery.mock.calls.some(([sql]) => /INSERT INTO user_permission|UPDATE user_permission/.test(String(sql)))
+    ).toBe(false);
+  });
+
+  it("POST trims the email before the lock, the lookup and the insert", async () => {
+    mockQuery.mockResolvedValue([]);
+    mockQuery.mockImplementation(async (sql: string) =>
+      sql.includes("INSERT INTO user_permission") ? [{ id: 9 }] : []
+    );
+    await POST(
+      jsonRequest("http://localhost/api/admin/users", {
+        method: "POST",
+        body: { email: "  new@test.com ", level: 1, role: "teacher", program_ids: [1] },
+      }) as never
+    );
+    const lookup = mockQuery.mock.calls.find(([sql]) => String(sql).includes("WHERE LOWER(email) = LOWER($1)"));
+    expect(lookup?.[1]).toEqual(["new@test.com"]);
+    const insert = mockQuery.mock.calls.find(([sql]) => String(sql).includes("INSERT INTO user_permission"));
+    expect((insert?.[1] as unknown[])[0]).toBe("new@test.com");
   });
 });
