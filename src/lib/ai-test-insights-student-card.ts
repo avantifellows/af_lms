@@ -3,14 +3,14 @@
 // Student is already listed and in the user's scope.
 import { query } from "@/lib/db";
 import type { AiTestInsightsStudentContext } from "@/lib/ai-test-insights-access";
-import { readAiTestInsightsCounts } from "@/lib/ai-test-insights-counts";
+import { readSubmittedSessionCounts } from "@/lib/ai-test-insights-session-notes";
 import type { AiTestInsightsStudentCardData } from "@/lib/ai-test-insights-shared";
 
 /**
  * Who the Student is: name, Student ID, gender, category and stream as
  * recorded (blank reads as missing), the names of their current batches in
  * the Program of the centre that lists them, the Grade from the context, and
- * their Insight Sessions from the same read the AI Test Insights Tab uses.
+ * their submitted Insight Sessions via `readSubmittedSessionCounts`.
  * Null when the Student no longer exists. A failed read throws.
  */
 export async function readAiTestInsightsStudentCard(
@@ -48,7 +48,7 @@ export async function readAiTestInsightsStudentCard(
   const row = rows[0];
   if (!row) return null;
 
-  const counts = (await readAiTestInsightsCounts([student.studentId])).get(student.studentId)!;
+  const [sessions] = await readSubmittedSessionCounts([student.studentId]);
   return {
     name: row.name,
     studentCode: row.student_code,
@@ -57,7 +57,7 @@ export async function readAiTestInsightsStudentCard(
     gender: row.gender,
     category: row.category,
     stream: row.stream,
-    insightSessionsCompleted: counts.insightSessionsCompleted,
-    lastInsightSessionDate: counts.lastInsightSessionDate,
+    insightSessionsCompleted: sessions?.completed ?? 0,
+    lastInsightSessionDate: sessions?.lastSessionDate ?? null,
   };
 }
