@@ -9,6 +9,8 @@ export const MAX_YEAR = 2035;
 const MAX_TEXT = 255;
 /** Number fields stored as integers in the alumni table. */
 const WHOLE_NUMBERS = new Set(["years_of_experience"]);
+/** Upper limits for number fields (the DB Service refuses an integer that overflows). */
+const MAX_NUMBER: Record<string, number> = { years_of_experience: 60 };
 
 /**
  * The values that will be saved: only fields that apply. Fields hidden by the
@@ -49,6 +51,8 @@ const yearRule: FieldRule = (_field, v) => {
 const numberRule: FieldRule = (field, v) => {
   const n = Number(v);
   if (!Number.isFinite(n) || n < 0) return "Enter a number (0 or more).";
+  const max = MAX_NUMBER[field.column];
+  if (max !== undefined && n > max) return `Enter a number up to ${max}.`;
   return WHOLE_NUMBERS.has(field.column) && !Number.isInteger(n) ? "Enter a whole number." : undefined;
 };
 
@@ -162,13 +166,40 @@ export function reviewSave(
 /** Answers a save never clears: a call always has an outcome. */
 const NEVER_CLEARED = new Set(["contact_status"]);
 
-const FIELD_LABEL = new Map(ALUMNI_SECTIONS.flatMap((s) => s.fields.map((f) => [f.column, f.label])));
+/** "College (UG)": the label, with the section's short name where UG and PG share labels. */
+const FIELD_LABEL = new Map(
+  ALUMNI_SECTIONS.flatMap((s) => {
+    const short = /\((UG|PG)\)/.exec(s.title)?.[1];
+    return s.fields.map((f) => [f.column, short ? `${f.label} (${short})` : f.label]);
+  }),
+);
 
 /** Is this warning the one asking to confirm cleared answers (its `fields`)? */
 export const isClearWarning = (issue: Issue) => issue.id.startsWith("clear:");
 
-/** An answer's label in the form ("College"). */
+/** An answer's label, with UG / PG where both have it ("College (UG)"). */
 export const answerLabel = (column: string) => FIELD_LABEL.get(column) ?? column;
+
+/** A branch belongs with its college: clearing the college leaves it, so it's named. */
+const COMPANION_OF: Record<string, string[]> = { branch_id_ug: ["college_id_ug"], branch_id_pg: ["college_id_pg"] };
+
+/**
+ * Saved answers that go with a cleared one but stay on record (the branch
+ * of a cleared college, the answers under a cleared status), so the
+ * confirm can name them.
+ */
+export function staysAfterClear(cleared: string[], previous: Values): string[] {
+  const gone = new Set(cleared);
+  const stays: string[] = [];
+  for (const section of ALUMNI_SECTIONS) {
+    for (const field of section.fields) {
+      if (gone.has(field.column) || !(previous[field.column] ?? "").trim()) continue;
+      const parents = [...(section.dependsOn ?? []), ...(field.dependsOn ?? []), ...(COMPANION_OF[field.column] ?? [])];
+      if (parents.some((p) => gone.has(p))) stays.push(field.column);
+    }
+  }
+  return stays;
+}
 
 /** Asks to confirm clearing saved answers (the old values stay in the history). */
 function clearWarning(cleared: string[]): Issue {

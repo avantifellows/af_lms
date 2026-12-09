@@ -157,9 +157,10 @@ describe("AlumniForm", () => {
     server(
       context({
         kind: "edit", ids: { enrollmentUserId: "86655", studentId: "86544", alumniId: "8340" }, version: "v1",
-        alumni: { ug_status: "Studying", college_id_ug: "C-1269" }, codeNames: { college_id_ug: "R V College Of Engineering" },
+        alumni: { ug_status: "Studying", college_id_ug: "C-1269", branch_id_ug: "B-12" },
+        codeNames: { college_id_ug: "R V College Of Engineering", branch_id_ug: "Computer Science" },
       }),
-      [json({ ok: true, action: "updated", alumniId: "8340", changed: [], cleared: ["College"], notCleared: [], version: "v2", remark: "College ID not found" })],
+      [json({ ok: true, action: "updated", alumniId: "8340", changed: [], cleared: ["College (UG)"], notCleared: [], version: "v2", remark: "College ID not found" })],
     );
     render(<AlumniForm entry={ALUMNUS} />);
     await screen.findByRole("heading", { name: "Ampoli Ram Charan" });
@@ -169,7 +170,9 @@ describe("AlumniForm", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog).toHaveTextContent("Clear this saved answer?");
-    expect(screen.getByRole("list", { name: "Answers to clear" })).toHaveTextContent("College: R V College Of Engineering → blank");
+    expect(screen.getByRole("list", { name: "Answers to clear" })).toHaveTextContent("College (UG): R V College Of Engineering → blank");
+    // The branch that goes with it stays, and is named.
+    expect(dialog).toHaveTextContent("Stays on record: Branch (UG): Computer Science. Blank it too if wrong.");
     // Focus starts on Go back, so Enter doesn't clear.
     expect(screen.getByRole("button", { name: "Go back" })).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "Clear and save" }));
@@ -179,7 +182,7 @@ describe("AlumniForm", () => {
     // With a remark too, the message still lists what was cleared.
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith(
       "Updated in the alumni table — Ampoli Ram Charan",
-      expect.objectContaining({ description: expect.stringContaining("Cleared: College.") }),
+      expect.objectContaining({ description: "alumni_id 8340 Cleared: College (UG). Remark: College ID not found." }),
     ));
   });
 
@@ -336,7 +339,7 @@ describe("AlumniForm", () => {
     expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
   });
 
-  it("contact: sends what it showed, closes the confirm when the save fails, and doesn't resend a contact that was saved", async () => {
+  it("contact: asks before replacing, sends what it showed, closes the confirm when the save fails, and doesn't resend a contact that was saved", async () => {
     const edit = context({
       kind: "edit",
       ids: { enrollmentUserId: "86655", studentId: "86544", alumniId: "8340" },
@@ -344,9 +347,7 @@ describe("AlumniForm", () => {
       profile: { ...context().profile as object, user_phone: "9812345678", user_whatsapp_phone: "9603239393", user_email: "" },
       alumni: { ug_status: "Studying", current_status: "Studying" },
     });
-    const replace = { id: "contact-replace-whatsapp_phone", level: "warning", field: "contact_whatsapp_phone", fields: [], message: "Replace WhatsApp 9603239393 with 9798765432?" };
     server(edit, [
-      json({ error: "confirm", warnings: [replace] }, 409),
       json({ error: "Couldn't save this call to the history. Try again. The contact details were saved.", contactSaved: { whatsapp_phone: "9798765432" } }, 502),
       json({ error: "Nothing changed from the alumni record." }, 400),
     ]);
@@ -355,19 +356,23 @@ describe("AlumniForm", () => {
 
     fireEvent.change(screen.getByLabelText("WhatsApp"), { target: { value: "9798765432" } });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    fireEvent.click(await screen.findByRole("button", { name: /Yes, it's correct/ }));
+    // Asked in the form, before anything is sent.
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("Replace WhatsApp 9603239393 with 9798765432?");
+    expect(posts()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: /Yes, it's correct/ }));
 
     expect(await screen.findByText(/The contact details were saved/)).toBeInTheDocument();
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     expect(postedBody(0)).toMatchObject({
       contact: { whatsapp_phone: "9798765432" },
       contactBefore: { phone: "9812345678", whatsapp_phone: "9603239393", email: "" },
+      confirmed: ["contact-replace-whatsapp_phone"],
     });
     // The saved number now counts as on record: no "changed" mark, and a retry doesn't send it again.
     expect(screen.getByLabelText("WhatsApp")).toHaveValue("9798765432");
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    await waitFor(() => expect(posts()).toHaveLength(3));
-    expect(postedBody(2)).not.toHaveProperty("contact");
+    await waitFor(() => expect(posts()).toHaveLength(2));
+    expect(postedBody(1)).not.toHaveProperty("contact");
   });
 
   it("history: the newest version opens when it changed contact details, to put them back", async () => {
@@ -543,5 +548,20 @@ describe("AlumniForm", () => {
     select("Undergraduate (UG) status", "Gap Year");
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     expect(screen.queryByLabelText("Start year")).not.toBeInTheDocument();
+  });
+
+  it("puts a saved value back, not blank, when a typed change no longer fits", async () => {
+    server(context({
+      kind: "edit", ids: { enrollmentUserId: "86655", studentId: "86544", alumniId: "8340" }, version: "v1",
+      alumni: { ug_status: "Studying", start_year_ug: "2022" },
+    }));
+    render(<AlumniForm entry={ALUMNUS} />);
+    await screen.findByRole("heading", { name: "Ampoli Ram Charan" });
+
+    fireEvent.change(screen.getByLabelText("Start year"), { target: { value: "2023" } });
+    select("Undergraduate (UG) status", "Gap Year");
+    fireEvent.click(screen.getByRole("button", { name: "Undo change" }));
+    expect(screen.getByLabelText("Start year")).toHaveValue(2022);
+    expect(screen.getByText(/It stays on record unless you clear it/)).toBeInTheDocument();
   });
 });

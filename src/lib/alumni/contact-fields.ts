@@ -3,6 +3,8 @@
 // alumni answers). Shared by the form (browser) and the save (server); no
 // server imports here.
 
+import type { Issue } from "./checks";
+
 export type ContactKey = "phone" | "whatsapp_phone" | "email";
 
 export const CONTACT_FIELDS: readonly { key: ContactKey; label: string; profile: string }[] = [
@@ -71,6 +73,26 @@ export interface ContactChange {
   label: string;
   before: string;
   after: string;
+}
+
+/**
+ * Replacing a value on record is confirmed first. The form asks before it
+ * sends (in the same dialog as any other confirm), the save checks again.
+ */
+export function replaceWarning(c: ContactChange): Issue | null {
+  if (!c.before) return null;
+  const field = contactFieldId(c.key);
+  return { id: `contact-replace-${c.key}`, level: "warning", field, fields: [field], message: `Replace ${c.label} ${c.before} with ${c.after}?` };
+}
+
+/** The replace warnings for what's typed, against what the person saw on record. */
+export function replaceWarnings(typed: Contact, before: Contact): Issue[] {
+  const changed = changedContact(typed, before);
+  return CONTACT_FIELDS.flatMap(({ key, label }) => {
+    const after = changed[key];
+    const warning = after ? replaceWarning({ key, label, before: (before[key] ?? "").trim(), after }) : null;
+    return warning ? [warning] : [];
+  });
 }
 
 // The history note for contact changes, after the call's remark (" · "):

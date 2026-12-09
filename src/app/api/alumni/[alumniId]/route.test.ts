@@ -113,7 +113,7 @@ describe("POST /api/alumni/[alumniId]", () => {
     });
   });
 
-  it("clears a blanked saved answer once confirmed, in the call itself (the old value stays in history)", async () => {
+  it("clears a blanked saved answer once confirmed; a save that only clears is a correction, not a call", async () => {
     const values = { ug_status: "Studying", which_competitive_exam_did_you_appear_for: "" };
     const ask = await post({ values, version: "v1" });
     expect(ask.status).toBe(409);
@@ -125,7 +125,9 @@ describe("POST /api/alumni/[alumniId]", () => {
     expect(await res.json()).toMatchObject({ ok: true, changed: [], cleared: ["Admission through exam"] });
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("https://db.test/api/alumni/8340/journey");
-    expect(JSON.parse(init.body)).toMatchObject({ source: "call", data: {}, clear: ["which_competitive_exam_did_you_appear_for"] });
+    expect(JSON.parse(init.body)).toMatchObject({
+      source: "correction", data: {}, contact_status: null, clear: ["which_competitive_exam_did_you_appear_for"],
+    });
   });
 
   it("saves the clears, the changed answers and the remark as one call", async () => {

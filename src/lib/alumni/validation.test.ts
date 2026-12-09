@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { afterSave, reviewSave, visibleValues } from "./validation";
+import { afterSave, answerLabel, reviewSave, staysAfterClear, validateValues, visibleValues } from "./validation";
 
 // The review runs on the record as it will be after the save: a blank is
 // never sent, so the saved value stays and the checks must still see it.
@@ -158,5 +158,24 @@ describe("reviewSave with clear (one alumnus's form)", () => {
   it("never clears the contact status", () => {
     const withStatus = { ...previous, contact_status: "Contacted - Positive Response" };
     expect(reviewSave({ ...withStatus, contact_status: "" }, withStatus, CTX, true).cleared).toEqual([]);
+  });
+
+  it("names saved answers that go with a cleared one but stay: a college's branch, the answers under a status", () => {
+    const saved = { ug_status: "Studying", college_id_ug: "C-1", branch_id_ug: "B-1", degree_ug: "BTech/BE" };
+    expect(staysAfterClear(["college_id_ug"], saved)).toEqual(["branch_id_ug"]);
+    expect(staysAfterClear(["college_id_ug", "branch_id_ug"], saved)).toEqual([]);
+    expect(staysAfterClear(["ug_status"], saved)).toEqual(["college_id_ug", "branch_id_ug", "degree_ug"]);
+  });
+
+  it("labels UG and PG answers apart", () => {
+    expect(answerLabel("college_id_ug")).toBe("College (UG)");
+    expect(answerLabel("college_id_pg")).toBe("College (PG)");
+  });
+});
+
+describe("number limits", () => {
+  it("caps years of experience", () => {
+    expect(validateValues({ years_of_experience: "60" })).toEqual({});
+    expect(validateValues({ years_of_experience: "99999999999" })).toEqual({ years_of_experience: "Enter a number up to 60." });
   });
 });

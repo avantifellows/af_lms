@@ -16,11 +16,11 @@ import {
   type FieldDef, type SectionDef, type Values,
 } from "@/lib/alumni/fields";
 import { needsConfirm, type Issue } from "@/lib/alumni/checks";
-import { CONTACT_FIELDS, contactFieldId, contactFromProfile, type Contact, type ContactKey } from "@/lib/alumni/contact-fields";
+import { CONTACT_FIELDS, contactFieldId, contactFromProfile, replaceWarnings, type Contact, type ContactKey } from "@/lib/alumni/contact-fields";
 import { MAX_REMARK_DETAILS, REMARK_OPTIONS, remarkNote, type Remark, type SavedRemark } from "@/lib/alumni/remarks";
 import { allowedDegrees, isDegreeCompatible } from "@/lib/alumni/compat";
 import {
-  MAX_YEAR, MIN_YEAR, answerLabel, checkContext, degreeMismatchMessage, isClearWarning, reviewSave,
+  MAX_YEAR, MIN_YEAR, answerLabel, checkContext, degreeMismatchMessage, isClearWarning, reviewSave, staysAfterClear,
 } from "@/lib/alumni/validation";
 
 interface EntryContext {
@@ -172,11 +172,11 @@ function savedToast(name: string, entry: SavedEntry) {
     toast.success(`Remark saved — ${name || "student"}`, { description: entry.remark, duration: 8000 });
     return;
   }
-  const fields = `${entry.changed.length} field${entry.changed.length === 1 ? "" : "s"} written.`;
+  const fields = entry.changed.length || !entry.cleared?.length ? `${entry.changed.length} field${entry.changed.length === 1 ? "" : "s"} written.` : "";
   const cleared = entry.cleared?.length ? `Cleared: ${entry.cleared.join(", ")}.` : "";
   const kept = entry.notCleared.length ? `Kept on record (blank in form): ${entry.notCleared.join(", ")}.` : "";
   toast.success(`${entry.action === "inserted" ? "Added to" : "Updated in"} the alumni table — ${name || "student"}`, {
-    description: [`alumni_id ${entry.alumniId} · ${fields}`, cleared, entry.remark && `Remark: ${entry.remark}.`, kept].filter(Boolean).join(" "),
+    description: [`alumni_id ${entry.alumniId}${fields ? ` · ${fields}` : ""}`, cleared, entry.remark && `Remark: ${entry.remark}.`, kept].filter(Boolean).join(" "),
     duration: 8000,
   });
 }
@@ -335,9 +335,12 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
 
   const save = () => {
     // Same review the server runs — catch problems without a round trip.
-    const fieldErrors = withContactErrors(withRemarkError(review.errors, remark.sending), contact.typed, contact.onRecord(context.profile));
+    const onRecord = contact.onRecord(context.profile);
+    const fieldErrors = withContactErrors(withRemarkError(review.errors, remark.sending), contact.typed, onRecord);
+    // Replacing a phone / WhatsApp / email is asked here too, so a clear and a replace are one confirm.
+    const warnings = [...review.warnings, ...replaceWarnings(contact.typed, onRecord)];
     flow.reviewed(fieldErrors);
-    runStep(nextStep({ ...review, errors: fieldErrors }), { fix: scrollToField, confirm: flow.setConfirming, send: () => submit([]) });
+    runStep(nextStep({ errors: fieldErrors, warnings }), { fix: scrollToField, confirm: flow.setConfirming, send: () => submit([]) });
   };
 
   /** After a restore: the record reloads, so typed changes, errors and the remark go. */
@@ -382,6 +385,7 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
           values={values}
           previous={context.alumni}
           names={names}
+          previousNames={context.codeNames}
           errors={errors}
           warnings={warningsByField}
           onValue={setValue}
@@ -417,7 +421,7 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
       {confirming && (
         <ConfirmDialog
           issues={confirming}
-          clears={clearsIn(confirming, context)}
+          {...clearsIn(confirming, context)}
           saving={saving}
           onCancel={flow.cancel}
           onConfirm={() => submit(withConfirmed(confirmed, confirming))}
@@ -883,10 +887,17 @@ function FormSkeleton() {
 }
 
 /** "These answers look unusual — save anyway?" Each one is listed with its reason. */
-/** The answers a save will clear, with what's on record now (names for college/branch). */
-function clearsIn(issues: Issue[], context: EntryContext): { label: string; old: string }[] {
+type SavedAnswer = { column: string; label: string; old: string };
+
+/**
+ * The answers a save will clear, and the saved ones that go with them but
+ * stay (a cleared college's branch), with what's on record now (names for
+ * college/branch).
+ */
+function clearsIn(issues: Issue[], context: EntryContext): { clears: SavedAnswer[]; stays: SavedAnswer[] } {
+  const saved = (column: string) => ({ column, label: answerLabel(column), old: context.codeNames[column] || context.alumni[column] || "" });
   const columns = issues.filter(isClearWarning).flatMap((i) => i.fields);
-  return columns.map((c) => ({ label: answerLabel(c), old: context.codeNames[c] || context.alumni[c] || "" }));
+  return { clears: columns.map(saved), stays: staysAfterClear(columns, context.alumni).map(saved) };
 }
 
 /**
@@ -894,9 +905,11 @@ function clearsIn(issues: Issue[], context: EntryContext): { label: string; old:
  * its own wording, names each answer and its saved value, and starts on "Go
  * back", so pressing Enter twice can't clear anything.
  */
-function ConfirmDialog({ issues, clears, saving, onCancel, onConfirm }: {
+function ConfirmDialog({ issues, clears, stays, saving, onCancel, onConfirm }: {
   issues: Issue[];
-  clears: { label: string; old: string }[];
+  clears: SavedAnswer[];
+  /** Saved answers that go with a cleared one but stay on record. */
+  stays: SavedAnswer[];
   saving: boolean;
   onCancel: () => void;
   onConfirm: () => void;
@@ -937,11 +950,16 @@ function ConfirmDialog({ issues, clears, saving, onCancel, onConfirm }: {
         {clearing && (
           <ul className="mt-4 space-y-2" aria-label="Answers to clear">
             {clears.map((c) => (
-              <li key={c.label} className="rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-sm text-text-primary">
+              <li key={c.column} className="rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-sm text-text-primary">
                 <span className="font-semibold">{c.label}:</span> {c.old} <span className="text-text-muted">→ blank</span>
               </li>
             ))}
           </ul>
+        )}
+        {clearing && stays.length > 0 && (
+          <p className="mt-2 text-sm text-text-secondary">
+            Stays on record: {stays.map((c) => `${c.label}: ${c.old}`).join("; ")}. Blank {stays.length === 1 ? "it" : "them"} too if wrong.
+          </p>
         )}
         {unusual.length > 0 && (
           <ul className="mt-4 space-y-2">
@@ -1010,6 +1028,8 @@ interface SectionProps {
   /** Values on record when the form opened. */
   previous: Values;
   names: Record<string, string>;
+  /** College/branch names for the values on record. */
+  previousNames?: Record<string, string>;
   errors: Record<string, string>;
   warnings: Record<string, Issue[]>;
   /** Fields to mark (a version's changes, in version history). */
@@ -1019,7 +1039,7 @@ interface SectionProps {
 }
 
 /** One form section with its fields; bulk edit (BulkEditPanel) uses it too. */
-export function FormSectionBlock({ step, section, values, previous, names, errors, warnings, highlight, onValue, onName }: SectionProps) {
+export function FormSectionBlock({ step, section, values, previous, names, previousNames, errors, warnings, highlight, onValue, onName }: SectionProps) {
   const fields = section.fields.filter((f) => isFieldShown(section, f, values));
   const body = (
     <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">
@@ -1039,6 +1059,8 @@ export function FormSectionBlock({ step, section, values, previous, names, error
             stale={isFieldStale(section, field, values)}
             highlighted={highlight?.includes(field.column)}
             onRecord={!!value && value === (previous[field.column] ?? "")}
+            saved={previous[field.column] ?? ""}
+            savedName={previousNames?.[field.column] ?? ""}
             onValue={(v) => onValue(field.column, v)}
             onName={(n) => onName(field.column, n)}
           />
@@ -1110,6 +1132,9 @@ interface FieldProps {
   highlighted?: boolean;
   /** The value is what's already saved in the database. */
   onRecord: boolean;
+  /** The value on record (and its college/branch name), for undoing a change. */
+  saved: string;
+  savedName: string;
   onValue: (value: string) => void;
   onName: (name: string) => void;
 }
@@ -1201,7 +1226,7 @@ function EnumSelect({
 
 /** Messages under a field: its error, unusual-answer warnings, notes on old records, a hint, or a stale value. */
 function FieldNotes({
-  error, hint, stale, onRecord, onValue, onName, live, noted,
+  error, hint, stale, onRecord, saved, savedName, onValue, onName, live, noted,
 }: FieldProps & { live: Issue[]; noted: Issue[] }) {
   return (
     <>
@@ -1229,8 +1254,9 @@ function FieldNotes({
           ) : (
             <>
               Doesn&apos;t match the answers above.
-              <button type="button" className="font-bold underline" onClick={() => { onValue(""); onName(""); }}>
-                Clear
+              {/* Drops the typed change: back to the saved value (which a save keeps), or blank when none. */}
+              <button type="button" className="font-bold underline" onClick={() => { onValue(saved); onName(savedName); }}>
+                {saved ? "Undo change" : "Clear"}
               </button>
             </>
           )}

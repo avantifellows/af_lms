@@ -193,14 +193,19 @@ describe("saveAlumni with contact details", () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  it("when the answers then fail, says the contact was saved and sends the new values back", async () => {
+  it("when the answers then fail, says the contact was saved, sends the new values back, and keeps the old ones in a history row", async () => {
     mockFetch.mockResolvedValueOnce(ok()).mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({}), text: async () => "x" });
-    const result = await saveAlumni(EDIT, EDIT.alumni, [], "v1", NOTE, edit({ whatsapp_phone: "9798765432" }));
+    const result = await saveAlumni(EDIT, EDIT.alumni, [], "v1", { ...NOTE, notes: "Updated by student" }, edit({ whatsapp_phone: "9798765432" }));
     expect(result).toMatchObject({
       ok: false,
       error: expect.stringMatching(/history[^]*contact details were saved/),
       contactSaved: { whatsapp_phone: "9798765432" },
     });
+    // Its own row: the contact only, not the remark (the retry sends that).
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+    const [url, init] = mockFetch.mock.calls[2];
+    expect(url).toBe("https://db.test/api/alumni/8340/journey");
+    expect(JSON.parse(init.body)).toMatchObject({ source: "call", data: {}, notes: "Contact: WhatsApp (blank) → 9798765432" });
   });
 
   it("writes nothing when the DB Service refuses the contact, and says why", async () => {

@@ -7,7 +7,7 @@ import { lookupCodes, type CodeLookup } from "./reference";
 import { prepareContact, writeContact, type ContactEdit, type PreparedContact } from "./contact";
 import { contactNote, type Contact, type ContactChange } from "./contact-fields";
 import { postJourney, type JourneyNote } from "./journey";
-import { checkContext, reviewSave } from "./validation";
+import { answerLabel, checkContext, reviewSave } from "./validation";
 
 // Saving one student's alumni answers. Nothing from the browser is trusted
 // except the answers, and those are re-checked here; who the student is,
@@ -22,6 +22,7 @@ import { checkContext, reviewSave } from "./validation";
 // blank keeps the saved value — except on one alumnus's form, where a saved
 // answer the person blanks (and confirms) is cleared: the call lists it in
 // `clear` (DB Service #911), so the clear and the call are one history row.
+// A save that only clears is a correction of the record, not a call.
 // The old value stays in the history; nothing is ever deleted.
 
 export type SaveResult =
@@ -132,8 +133,8 @@ async function sendAsCall(
     if (!created.ok) return created;
     alumniId = created.alumniId;
   }
-  // The call's outcome on every row, changed or not (reports count calls by it).
-  const contactStatus = String(fields.contact_status ?? context.alumni.contact_status ?? "");
+  // The call's outcome on every call row, changed or not (reports count calls by it).
+  const contactStatus = journey.source === "call" ? String(fields.contact_status ?? context.alumni.contact_status ?? "") : "";
   const written = await postJourney(alumniId, fields, { ...journey, contactStatus });
   if (written.ok) return { ok: true, alumniId, action: existingId ? "updated" : "inserted" };
   if (existingId) return written;
@@ -269,7 +270,21 @@ export async function saveAlumni(
   const saved = prepared.ok
     ? await saveAnswers(context, prepared, note)
     : await saveCallOnly(context, note, prepared, changes.length > 0);
+  if (!saved.ok) await keepOldContact(context, journey, changes);
   return withContactOutcome(saved, changes);
+}
+
+/**
+ * The contact was saved but the rest wasn't: a history row of its own keeps
+ * the old values (old → new), as the failed call's row would have. The remark
+ * is left for the retry.
+ */
+async function keepOldContact(context: EntryContext, journey: JourneyNote, changes: ContactChange[]): Promise<void> {
+  if (!changes.length || context.kind !== "edit") return;
+  const written = await postJourney(context.ids.alumniId, {}, {
+    ...journey, source: "call", notes: contactNote(changes), contactStatus: context.alumni.contact_status,
+  });
+  if (!written.ok) console.error("[alumni] contact saved, but its history row wasn't:", contactNote(changes));
 }
 
 /**
@@ -297,7 +312,9 @@ function withContactOutcome(saved: SaveResult, changes: ContactChange[]): SaveRe
 /** The changed answers and the cleared ones, as one call through the DB Service. */
 async function saveAnswers(context: EntryContext, prepared: Extract<PreparedSave, { ok: true }>, journey: JourneyNote): Promise<SaveResult> {
   const { values, changed, notCleared, cleared, codes } = prepared;
-  const note: JourneyNote = cleared.length ? { ...journey, clear: cleared } : journey;
+  // Only clearing (no answer, remark or contact change): a correction, not a call.
+  const onlyClears = !changed.length && !journey.notes;
+  const note: JourneyNote = cleared.length ? { ...journey, clear: cleared, ...(onlyClears ? { source: "correction" as const } : {}) } : journey;
   const sent = await sendToDbService(context, toDbFields(changed, values, codes), note);
   if (!sent.ok) return sent;
   return {
@@ -306,7 +323,7 @@ async function saveAnswers(context: EntryContext, prepared: Extract<PreparedSave
     version: await currentVersion(sent.alumniId),
     changed: fieldLabels(changed),
     notCleared: fieldLabels(notCleared),
-    ...(cleared.length ? { cleared: fieldLabels(cleared) } : {}),
+    ...(cleared.length ? { cleared: cleared.map(answerLabel) } : {}),
   };
 }
 

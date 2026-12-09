@@ -2,7 +2,7 @@ import { query } from "@/lib/db";
 import { getDbServiceConfig } from "@/lib/db-service-config";
 import type { Issue } from "./checks";
 import {
-  CONTACT_FIELDS, changedContact, contactError, contactFieldId, sameContact,
+  CONTACT_FIELDS, changedContact, contactError, contactFieldId, replaceWarning, sameContact,
   type Contact, type ContactChange, type ContactKey,
 } from "./contact-fields";
 import type { EntryContext } from "./entry";
@@ -99,7 +99,8 @@ async function contactErrors(context: EntryContext, changed: Contact): Promise<R
 async function contactWarnings(changes: ContactChange[], userId: string): Promise<Issue[]> {
   const warnings: Issue[] = [];
   for (const c of changes) {
-    if (c.before) warnings.push(issue(c.key, `contact-replace-${c.key}`, `Replace ${c.label} ${c.before} with ${c.after}?`));
+    const replace = replaceWarning(c);
+    if (replace) warnings.push(replace);
     if (c.key !== "email" && (await phoneTaken(c.after, userId))) {
       warnings.push(issue(c.key, `contact-taken-${c.key}`, `${c.after} is already the number of another student. Save it here too?`));
     }
