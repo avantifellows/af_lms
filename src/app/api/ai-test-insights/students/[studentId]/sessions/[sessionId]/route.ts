@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { parseAiTestInsightsId } from "@/lib/ai-test-insights-access";
-import { saveSessionNotes } from "@/lib/ai-test-insights-session-notes";
+import { editSubmitted } from "@/lib/ai-test-insights-session-notes";
 import {
   parseSessionNotesEditRequest,
   type SessionNotesEditRequest,
@@ -38,7 +38,7 @@ export const PATCH = withAiTestInsightsStudentWrite<SessionNotesEditRequest, Par
     const sessionId = parseAiTestInsightsId(params.sessionId);
     if (sessionId === null) return notFound();
     const { expectedRevision, ...notes } = body;
-    const result = await saveSessionNotes({ mode: "edit", student, actorUserId, notes, expectedRevision, sessionId });
+    const result = await editSubmitted({ student, actorUserId, notes, expectedRevision, sessionId });
     if (result.outcome === "not_found") return notFound();
     if (result.outcome === "not_author") {
       return NextResponse.json({ error: "Only the author can edit these notes." }, { status: 403 });

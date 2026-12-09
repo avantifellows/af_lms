@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { actorUserId } from "@/lib/actor-user";
 import { readTimeline } from "@/lib/ai-test-insights-history";
 import { NO_STORE } from "@/lib/ai-test-insights-request-routes";
-import { readOwnDraft, saveSessionNotes } from "@/lib/ai-test-insights-session-notes";
+import { readOwnDraft, submitDraft } from "@/lib/ai-test-insights-session-notes";
 import {
   parseSessionNotesSubmitRequest,
   type AiTestInsightsSessionsResponse,
@@ -71,8 +71,7 @@ export const POST = withAiTestInsightsStudentWrite(
   (raw) => parseSessionNotesSubmitRequest(raw, getTodayIST()),
   async ({ student, actorUserId: author, body }) => {
     const { expectedRevision, draftId, openRequestKey, ...notes } = body;
-    const result = await saveSessionNotes({
-      mode: "submit",
+    const result = await submitDraft({
       student,
       actorUserId: author,
       notes,

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { saveSessionNotes } from "@/lib/ai-test-insights-session-notes";
+import { saveDraft } from "@/lib/ai-test-insights-session-notes";
 import { parseSessionNotesRequest, type SessionNotesDraftResponse } from "@/lib/ai-test-insights-session-notes-rules";
 import { sessionNotesRefusalResponse, withAiTestInsightsStudentWrite } from "@/lib/ai-test-insights-student-routes";
 
@@ -24,7 +24,7 @@ export const PUT = withAiTestInsightsStudentWrite(
   (raw) => parseSessionNotesRequest(raw, "draft"),
   async ({ student, actorUserId, body }) => {
     const { expectedRevision, draftId, ...notes } = body;
-    const result = await saveSessionNotes({ mode: "draft", student, actorUserId, notes, expectedRevision, draftId });
+    const result = await saveDraft({ student, actorUserId, notes, expectedRevision, draftId });
     if (result.outcome !== "saved") return sessionNotesRefusalResponse(result);
     const saved: SessionNotesDraftResponse = { draftId: result.draftId, revision: result.revision };
     return NextResponse.json(saved);

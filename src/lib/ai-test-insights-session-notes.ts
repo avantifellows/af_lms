@@ -9,23 +9,20 @@
 // the Holistic notes save (`saveHolisticNotes`): one transaction per save,
 // and a revision check on every update.
 //
-// Modes: `draft` (#574), `submit` (#575) and `edit` (#578, the author only).
-// It also lists a Student's submitted sessions for the History timeline (#576),
-// and builds the notes copy a new Insight Request carries (#579, SQL the
-// Insight Request module's insert embeds).
+// Writes: `saveDraft`, `submitDraft`, and `editSubmitted` (author only) take
+// notes already checked by the route's parser. Also lists a Student's submitted
+// sessions for the History timeline, and builds the notes copy a new Insight
+// Request carries (SQL the Insight Request module's insert embeds).
 // A submit checks its open request key against `ai_test_insight_requests`
 // in its own SQL.
 import type { AiTestInsightsStudentContext } from "@/lib/ai-test-insights-access";
 import {
   isBlankNote,
   SESSION_NOTES_TEXT_FIELDS,
-  validateSessionNotes,
   type SessionNotesDraft,
-  type SessionNotesField,
   type SessionNotesFields,
 } from "@/lib/ai-test-insights-session-notes-rules";
 import { CURRENT_ACADEMIC_YEAR } from "@/lib/constants";
-import { getTodayIST } from "@/lib/curriculum-date-helpers";
 import { query, withTransaction } from "@/lib/db";
 
 const UTC_NOW = "(now() AT TIME ZONE 'UTC')";
@@ -215,102 +212,48 @@ export function notesCopySql(studentIdParam: string, academicYearParam: string):
            ) c)`;
 }
 
+/** A save refused because another tab saved first. */
+type StaleRefusal = { outcome: "stale"; currentRevision: number };
+
 /** A save the module refused: the route maps it to 409 `stale` or 422. */
 export type SessionNotesRefusal =
-  | { outcome: "stale"; currentRevision: number }
-  | { outcome: "invalid"; field: SessionNotesField | "openRequestKey"; error: string };
+  | StaleRefusal
+  | { outcome: "invalid"; field: "openRequestKey"; error: string };
 
 /** What a draft save did: the draft's id (null while nothing is stored) and revision now. */
-type DraftSaveResult = { outcome: "saved"; draftId: number | null; revision: number } | SessionNotesRefusal;
+type DraftSaveResult = { outcome: "saved"; draftId: number | null; revision: number } | StaleRefusal;
 /** What a submit did. */
 type SubmitResult = { outcome: "submitted"; sessionId: number; revision: number } | SessionNotesRefusal;
 /**
  * What an edit did: saved (the revision now, and whether anything changed),
  * not found (no submitted session of this Student by that id), not the
- * author, or refused (stale, invalid).
+ * author, or stale.
  */
 type EditResult =
   | { outcome: "saved"; revision: number; changed: boolean }
   | { outcome: "not_found" }
   | { outcome: "not_author" }
-  | SessionNotesRefusal;
+  | StaleRefusal;
 
 function isOneDraftConflict(error: unknown): boolean {
   const pgError = error as { code?: string; constraint?: string } | null;
   return pgError?.code === "23505" && pgError.constraint === ONE_DRAFT_INDEX;
 }
 
-async function stale(studentId: number, authorUserId: number): Promise<SessionNotesRefusal> {
+async function stale(studentId: number, authorUserId: number): Promise<StaleRefusal> {
   return { outcome: "stale", currentRevision: (await readOwnDraft(studentId, authorUserId))?.revision ?? 0 };
 }
 
 type SaveBase = {
   student: AiTestInsightsStudentContext;
   actorUserId: number;
-  notes: unknown;
+  notes: SessionNotesFields;
   expectedRevision: number;
 };
 /** `draftId`: the id of the draft the caller last saw (null with revision 0). */
-type DraftParams = SaveBase & { mode: "draft"; draftId: number | null };
-type SubmitParams = SaveBase & { mode: "submit"; draftId: number; openRequestKey: string | null };
-type EditParams = SaveBase & { mode: "edit"; sessionId: number };
-
-/**
- * Saves the acting Teacher's Session Notes for a Student, in one transaction.
- *
- * `draft` mode, by `expectedRevision`:
- *
- * - 0: inserts the author's draft at revision 1 with the Student context's
- *   School and Program and the current academic year. While all three text
- *   fields are blank nothing is written and the revision is 0. When the
- *   author already has a draft (the one-draft unique index), stale with that
- *   draft's revision.
- * - 1 or more: updates the author's draft of that Student with that id
- *   (`draftId`) at that revision to the next one. No row updated is stale,
- *   with the current revision (0 when the author has no draft). The id
- *   matters: every new draft starts at revision 1, so a tab still holding a
- *   draft submitted elsewhere would otherwise save over the next one.
- *
- * Text is stored as typed; a blank field is stored as null. No audit row.
- *
- * `submit` mode (the final rule, with today in India from the server's
- * clock): turns the author's draft of that Student with that id at `expectedRevision` into
- * a `submitted` Insight Session at the next revision, with the text trimmed (a
- * blank Other notes is null), `submitted_at`, the School, Program and current
- * academic year of the Student context, and the open request linked; and
- * writes one `submitted` audit row (the acting User and the new revision, no
- * note text). The open request key is null or the key of a `completed`
- * Insight Request of the same Student; anything else is invalid and nothing
- * is stored. No draft at that revision (none saved, another revision, already
- * submitted) is stale, so a second press of Submit never makes a second
- * session.
- *
- * `edit` mode (the final rule, as a submit): the author's correction of a
- * `submitted` Insight Session of that Student, by its id, at
- * `expectedRevision`. The text is trimmed (a blank Other notes is null) and
- * saved at the next revision with `updated_at`, with one `submitted_edited`
- * audit row (the acting User and the new revision, no note text). The date of
- * conversation may change; `submitted_at`, the linked request, the School,
- * Program, academic year and author are kept. No submitted session of that
- * Student by that id (a draft's id included) is not found; another author's is
- * not the author; another revision is stale, with the current one. Notes that
- * read the same after trim write nothing and keep the revision.
- */
-export async function saveSessionNotes(params: DraftParams): Promise<DraftSaveResult>;
-export async function saveSessionNotes(params: SubmitParams): Promise<SubmitResult>;
-export async function saveSessionNotes(params: EditParams): Promise<EditResult>;
-export async function saveSessionNotes(
-  params: DraftParams | SubmitParams | EditParams,
-): Promise<DraftSaveResult | SubmitResult | EditResult> {
-  const checked =
-    params.mode === "draft"
-      ? validateSessionNotes(params.notes, "draft")
-      : validateSessionNotes(params.notes, "final", getTodayIST());
-  if (!checked.ok) return { outcome: "invalid", field: checked.field, error: checked.error };
-  if (params.mode === "submit") return submitDraft(params, checked.notes);
-  if (params.mode === "edit") return editSubmitted(params, checked.notes);
-  return saveDraft(params, checked.notes);
-}
+type DraftParams = SaveBase & { draftId: number | null };
+type SubmitParams = SaveBase & { draftId: number; openRequestKey: string | null };
+type EditParams = SaveBase & { sessionId: number };
 
 /** The three text fields as a submit or an edit stores them: trimmed, a blank one null. */
 function trimmedText(notes: SessionNotesFields): Array<string | null> {
@@ -320,8 +263,19 @@ function trimmedText(notes: SessionNotesFields): Array<string | null> {
   });
 }
 
-async function saveDraft(params: DraftParams, notes: SessionNotesFields): Promise<DraftSaveResult> {
-  const { student, actorUserId, expectedRevision } = params;
+/**
+ * Saves the acting Teacher's draft for a Student, in one transaction.
+ * Expects `notes` already checked by `parseSessionNotesRequest`.
+ *
+ * - `expectedRevision === 0`: inserts at revision 1 (or writes nothing while
+ *   all three text fields are blank). A one-draft unique conflict returns stale.
+ * - `expectedRevision >= 1`: updates the author's draft by `draftId` and
+ *   revision; no matching row returns stale with the current revision.
+ *
+ * Text is stored as typed; a blank field is stored as null. No audit row.
+ */
+export async function saveDraft(params: DraftParams): Promise<DraftSaveResult> {
+  const { student, actorUserId, notes, expectedRevision } = params;
   const { sessionDate } = notes;
   const text = SESSION_NOTES_TEXT_FIELDS.map((field) => {
     const value = notes[field];
@@ -368,8 +322,14 @@ async function saveDraft(params: DraftParams, notes: SessionNotesFields): Promis
   return { outcome: "saved", draftId: params.draftId, revision };
 }
 
-async function submitDraft(params: SubmitParams, notes: SessionNotesFields): Promise<SubmitResult> {
-  const { student, actorUserId, expectedRevision, draftId, openRequestKey } = params;
+/**
+ * Submits the acting Teacher's draft as a `submitted` Insight Session, with
+ * one `submitted` audit row. Expects `notes` already checked by
+ * `parseSessionNotesSubmitRequest`. Checks `openRequestKey` against a
+ * `completed` request of this Student inside the transaction.
+ */
+export async function submitDraft(params: SubmitParams): Promise<SubmitResult> {
+  const { student, actorUserId, notes, expectedRevision, draftId, openRequestKey } = params;
   const text = trimmedText(notes);
 
   const result = await withTransaction(async (client): Promise<SubmitResult | null> => {
@@ -432,8 +392,14 @@ async function submitDraft(params: SubmitParams, notes: SessionNotesFields): Pro
 
 type StoredSubmittedRow = Omit<DraftRow, "id"> & { author_user_id: string | number };
 
-async function editSubmitted(params: EditParams, notes: SessionNotesFields): Promise<EditResult> {
-  const { student, actorUserId, expectedRevision, sessionId } = params;
+/**
+ * Saves the author's edit of a `submitted` Insight Session at
+ * `expectedRevision`, with one `submitted_edited` audit row (or writes nothing
+ * when the trimmed fields are unchanged). Expects `notes` already checked by
+ * `parseSessionNotesEditRequest`.
+ */
+export async function editSubmitted(params: EditParams): Promise<EditResult> {
+  const { student, actorUserId, notes, expectedRevision, sessionId } = params;
   const text = trimmedText(notes);
 
   return withTransaction(async (client): Promise<EditResult> => {
