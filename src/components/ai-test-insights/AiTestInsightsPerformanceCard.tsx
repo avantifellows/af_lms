@@ -80,7 +80,9 @@ export default function AiTestInsightsPerformanceCard({
   return (
     <section aria-label="Performance">
       <Card elevation="sm" className="p-4 sm:p-6">
-        <h2 className="mb-4 text-lg font-bold text-text-primary">Performance</h2>
+        <h2 className="mb-4 border-b border-border pb-3 text-sm font-bold uppercase tracking-wide text-text-primary">
+          Performance
+        </h2>
         <CardBody state={url ? state : NO_RESULTS} retry={retry} />
       </Card>
     </section>
