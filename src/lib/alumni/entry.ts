@@ -1,6 +1,7 @@
 import { query } from "@/lib/db";
 import { ALUMNI_PROGRAM_ORDER, academicYearEnd } from "./config";
 import { ALUMNI_FIELDS, type Values } from "./fields";
+import { parseRemark, type SavedRemark } from "./remarks";
 import { cohortCte, cohortParams } from "./students";
 
 /** Shown when a student has no school enrollment at all. */
@@ -41,6 +42,8 @@ export interface EntryContext {
    * silently undo another's.
    */
   version: string;
+  /** The latest call remark in the alumnus's history: set by the form's GET route only (loadLastRemark). */
+  lastRemark?: SavedRemark;
 }
 
 /** Flattens a Postgres value (Date, boolean, number, null) to the string the form uses. */
@@ -203,6 +206,30 @@ async function loadAlumni(studentPk: string) {
   );
   if (!r) return null;
   return { alumniId: str(r.id), version: str(r.row_version), alumni: alumniValues(r), codeNames: codeNamesOf(r) };
+}
+
+/**
+ * The latest call remark in the alumnus's history (alumni_journey notes; a
+ * remark isn't an alumni column). Null when there is none, or no history table yet.
+ */
+export async function loadLastRemark(alumniId: string): Promise<SavedRemark | null> {
+  let rows: { notes: string; reported_on: string; actor_email: string | null }[];
+  try {
+    rows = await query(
+      `SELECT notes, reported_on::text AS reported_on, actor_email FROM alumni_journey
+       WHERE alumni_id = $1 AND notes <> ''
+       ORDER BY id DESC LIMIT 20`,
+      [alumniId],
+    );
+  } catch (error) {
+    if ((error as { code?: string })?.code === "42P01") return null; // the table isn't created yet
+    throw error;
+  }
+  for (const row of rows) {
+    const remark = parseRemark(row.notes);
+    if (remark) return { ...remark, on: row.reported_on, by: row.actor_email ?? "" };
+  }
+  return null;
 }
 
 /** Several alumni records by alumni.id: their answers (codes for college/branch) and code names. */

@@ -2,10 +2,11 @@ import { query } from "@/lib/db";
 import { getDbServiceConfig } from "@/lib/db-service-config";
 import type { Issue } from "./checks";
 import {
-  CONTACT_FIELDS, changedContact, contactError, contactFieldId, sameContact,
+  CONTACT_FIELDS, changedContact, contactError, contactFieldId, replaceWarning, sameContact,
   type Contact, type ContactChange, type ContactKey,
 } from "./contact-fields";
 import type { EntryContext } from "./entry";
+import { forgetAlumniTables } from "./table";
 
 // Saving the student's phone, WhatsApp and email from the alumni form (the
 // alumni team collects them on calls). They live on the `user` record, so
@@ -98,7 +99,8 @@ async function contactErrors(context: EntryContext, changed: Contact): Promise<R
 async function contactWarnings(changes: ContactChange[], userId: string): Promise<Issue[]> {
   const warnings: Issue[] = [];
   for (const c of changes) {
-    if (c.before) warnings.push(issue(c.key, `contact-replace-${c.key}`, `Replace ${c.label} ${c.before} with ${c.after}?`));
+    const replace = replaceWarning(c);
+    if (replace) warnings.push(replace);
     if (c.key !== "email" && (await phoneTaken(c.after, userId))) {
       warnings.push(issue(c.key, `contact-taken-${c.key}`, `${c.after} is already the number of another student. Save it here too?`));
     }
@@ -152,7 +154,10 @@ export async function writeContact(userId: string, changes: ContactChange[]): Pr
     headers: dbService.headers,
     body: JSON.stringify(Object.fromEntries(changes.map((c) => [c.key, c.after]))),
   });
-  if (response.ok) return { ok: true };
+  if (response.ok) {
+    forgetAlumniTables(); // the table shows phones; its stamp misses a contact saved without answers
+    return { ok: true };
+  }
   const text = await response.text();
   console.error("[alumni/contact] DB service error:", response.status, text.slice(0, 500));
   const why = refusal(text);
