@@ -115,7 +115,7 @@ describe("Holistic Mentor-Mentee Mappings", () => {
     expect(sql).toContain("active_notes.author_user_id = $7");
     expect(sql).toContain("mapping.mentor_user_id = $7");
     expect(sql).not.toContain("active_notes.state AS active_notes_state");
-    expect(sql).not.toMatch(/profile|historical|academic_mentorship/i);
+    expect(sql).not.toMatch(/profile|historical/i);
     expect(sql).not.toContain("LIMIT 100");
     expect(params).toEqual([4, "2026-2027", 1, "%asha%", 11, false, null]);
     expect(mockReconcile).toHaveBeenCalledWith({

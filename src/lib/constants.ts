@@ -166,8 +166,6 @@ export function isHolisticHistoricalImportProgramId(
     HOLISTIC_HISTORICAL_IMPORT_PROGRAM_IDS.some((programId) => programId === value);
 }
 
-export const ACADEMIC_MENTORSHIP_PROGRAM_ALLOWLIST = ["*"] as const;
-
 /** At a physical centre, the students an engineering (medical) test leaves out:
  *  the medical (engineering) stream. Null for any other test, and for JNV NVS,
  *  which counts everyone. The JS side of bigquery.ts testCohort. */
