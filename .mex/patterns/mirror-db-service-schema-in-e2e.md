@@ -12,7 +12,7 @@ edges:
     condition: when the e2e run itself fails
   - target: context/data-access.md
     condition: for which tables LMS reads and writes directly
-last_updated: 2026-11-24
+last_updated: 2026-11-27
 ---
 
 # Mirror db-service schema in e2e
@@ -64,6 +64,11 @@ and `20261030120000_add_blended_learning_screener_feedback.sql`, 2026-10-28; col
   2026-11-24). Apply it twice to the SQL scratch DB before the diff to prove it. To run only the new
   `.exs` files, point the migrate snippet's `Path.wildcard` at the temp dir holding them; the base
   for both scratch DBs can be the stub parents plus the earlier fixture SQL files the table needs.
+- A later migration that replaces a CHECK (as db-service `20260616173000` does for
+  `am_eval_benchmarks_status_check`) goes in the same fixture file after the table, in a `DO` block
+  that drops and re-adds the CHECK only while `pg_get_constraintdef` still lacks the new value, so a
+  second run changes nothing (`20261127120000_add_ai_test_insights_schema.sql`, #554). Confirm which
+  migrations touch the tables with `git -C ../db-service grep -l <table prefix> <ref> -- priv/repo/migrations`.
 
 ## Verify
 - [ ] `diff` of the two schema dumps is empty.

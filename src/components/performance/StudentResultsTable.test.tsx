@@ -467,10 +467,12 @@ describe("StudentResultsTable", () => {
       render(<StudentResultsTable {...props} program="JNV NVS" students={[student]} />);
       fireEvent.click(screen.getByText("Asha Rao"));
       fireEvent.click(screen.getByText("Physics"));
-      fireEvent.click(await screen.findByText("Kinematics"));
-      const q1Row = (await screen.findByText("Q1")).closest("tr") as HTMLElement;
+      // The default 1 s wait is too short on a busy CI runner (this test failed there
+      // several times on unrelated branches); wait longer for each async step.
+      fireEvent.click(await screen.findByText("Kinematics", {}, { timeout: 5000 }));
+      const q1Row = (await screen.findByText("Q1", {}, { timeout: 5000 })).closest("tr") as HTMLElement;
       expect(q1Row.querySelector("td[colspan]")).toHaveAttribute("colspan", "5");
-    });
+    }, 15000);
 
     it("sorts by time with nulls last in both directions, keeping unsubmitted below", () => {
       render(
