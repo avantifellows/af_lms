@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import StatCard from "../../StatCard";
 import PriorityBadge from "../PriorityBadge";
 import type { ChapterTestReportData } from "@/types/question-analytics";
-import { appearedLine, formatLongDate } from "./format";
+import { appearedLine, formatLongDate, sessionParams } from "./format";
 import { InsightsSection, QuestionBreakdownSection, QuestionRankingsSection } from "./QuestionSections";
 import { GenderSplitSection, SchoolComparisonSection } from "./CohortSections";
 import { useJsonFetch } from "./useJsonFetch";
@@ -24,13 +24,6 @@ interface Props {
    *  is not a single-chapter test (combined chapter tests, homework keep the
    *  general report's chapter analysis). */
   fallback?: ReactNode;
-}
-
-function sessionParams(grade: number, sessionId: string, program?: string, stream?: string): string {
-  const query = new URLSearchParams({ grade: String(grade), sessionId });
-  if (program) query.set("program", program);
-  if (stream) query.set("stream", stream);
-  return query.toString();
 }
 
 function PdfLink({ href, children }: { href: string; children: ReactNode }) {

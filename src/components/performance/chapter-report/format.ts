@@ -1,16 +1,25 @@
 // Display helpers shared by the chapter-test card and report.
 
-/** "2026-10-14" → "October 14, 2026"; unparseable input is returned as is. */
-export function formatLongDate(date: string | null): string {
+/** "2026-10-14" → "October 14, 2026" (or "Oct 14, 2026" with `month: "short"`);
+ *  unparseable input is returned as is. */
+export function formatLongDate(date: string | null, month: "long" | "short" = "long"): string {
   if (!date) return "";
   const d = new Date(`${date.slice(0, 10)}T00:00:00Z`);
   if (Number.isNaN(d.getTime())) return date;
   return d.toLocaleDateString("en-US", {
-    month: "long",
+    month,
     day: "numeric",
     year: "numeric",
     timeZone: "UTC",
   });
+}
+
+/** The query naming one session in a School's grade (and program, stream). */
+export function sessionParams(grade: number, sessionId: string, program?: string, stream?: string): string {
+  const query = new URLSearchParams({ grade: String(grade), sessionId });
+  if (program) query.set("program", program);
+  if (stream) query.set("stream", stream);
+  return query.toString();
 }
 
 /** 45.8 → "45.8%"; null → "—". */

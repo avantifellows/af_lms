@@ -57,6 +57,21 @@ function nvsProgramView({
 
 export type { TestCategory, FullTestView };
 
+/** Which report a test opens: a physical centre's single-chapter test the
+ *  chapter-test report, a full test (and any NVS mandated test, all full tests;
+ *  without the centre comparison, Pritam, 8 Dec) the four-tab report. Combined
+ *  chapter tests and homework keep the general report; an unknown format
+ *  (reached by URL) lets the chapter report decide from its data. */
+function deepDiveReport(
+  testCategory: TestCategory,
+  isNvs: boolean,
+  testFormat: string | null | undefined
+): { chapterReport: boolean; fullReport: boolean } {
+  if (isNvs || testCategory === "full") return { chapterReport: false, fullReport: true };
+  const singleChapter = testFormat == null || testFormat.toLowerCase() === "chapter_test";
+  return { chapterReport: testCategory === "chapter" && singleChapter, fullReport: false };
+}
+
 export default function PerformanceTab({ schoolUdise, lockedProgram, nvsView }: Props) {
   // Held as one object rather than destructured: the tab reads two dozen of
   // these, and re-listing them here was literally a copy of the hook's return
@@ -123,14 +138,7 @@ export default function PerformanceTab({ schoolUdise, lockedProgram, nvsView }: 
           testName={f.deepDiveSession.testName}
           scope={f.scope}
           gradeControl={gradeControl}
-          chapterReport={
-            f.testCategory === "chapter" &&
-            !f.isNvs &&
-            // Combined chapter tests and homework keep the general report. Unknown
-            // (reached by URL): the chapter report decides from its data.
-            (f.deepDiveSession.testFormat == null ||
-              f.deepDiveSession.testFormat.toLowerCase() === "chapter_test")
-          }
+          {...deepDiveReport(f.testCategory, f.isNvs, f.deepDiveSession.testFormat)}
           onBack={f.handleBack}
           onDataLoaded={f.handleDeepDiveData}
         />

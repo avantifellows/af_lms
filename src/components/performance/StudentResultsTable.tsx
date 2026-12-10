@@ -121,12 +121,10 @@ function ChapterRow({
   ch,
   studentQuestions,
   qStatus,
-  showTimeColumn,
 }: {
   ch: StudentChapterScore;
   studentQuestions: StudentQuestionRow[] | undefined;
   qStatus: QStatus;
-  showTimeColumn: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   // Drill-down to questions is only meaningful once the fetch has data.
@@ -175,7 +173,7 @@ function ChapterRow({
           {Math.round(ch.attempt_rate * 10) / 10}%
         </td>
         {/* No chapter-level time; the blank cell keeps the columns aligned. */}
-        {showTimeColumn && <td className="px-3 py-1" />}
+        <td className="px-3 py-1" />
       </tr>
       {expanded &&
         questions.map((q) => (
@@ -185,7 +183,7 @@ function ChapterRow({
             </td>
             <td
               className={`px-3 py-1 text-[11px] font-semibold ${STATUS_CLASS[q.status]}`}
-              colSpan={showTimeColumn ? 5 : 4}
+              colSpan={5}
             >
               {STATUS_LABEL[q.status]}
             </td>
@@ -199,12 +197,10 @@ function SubjectWithChapters({
   ss,
   studentQuestions,
   qStatus,
-  showTimeColumn,
 }: {
   ss: StudentSubjectScore;
   studentQuestions: StudentQuestionRow[] | undefined;
   qStatus: QStatus;
-  showTimeColumn: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const hasChapters = ss.chapters && ss.chapters.length > 0;
@@ -235,11 +231,9 @@ function SubjectWithChapters({
         <td className="px-3 py-1.5 text-xs font-mono text-text-primary">
           {Math.round(ss.attempt_rate * 10) / 10}%
         </td>
-        {showTimeColumn && (
-          <td className="px-3 py-1.5 text-xs font-mono text-text-primary">
-            {formatMinutes(ss.time_spent_seconds)}
-          </td>
-        )}
+        <td className="px-3 py-1.5 text-xs font-mono text-text-primary">
+          {formatMinutes(ss.time_spent_seconds)}
+        </td>
       </tr>
       {expanded &&
         ss.chapters!.map((ch) => (
@@ -248,7 +242,6 @@ function SubjectWithChapters({
             ch={ch}
             studentQuestions={studentQuestions}
             qStatus={qStatus}
-            showTimeColumn={showTimeColumn}
           />
         ))}
     </>
@@ -257,6 +250,147 @@ function SubjectWithChapters({
 
 const TH = "px-4 py-3 text-left text-xs uppercase tracking-wider font-bold bg-bg-card-alt text-text-muted";
 const SORTABLE_TH = `${TH} cursor-pointer hover:text-text-primary`;
+
+/** One student's row: rank, who they are, level, and their scores; click to expand. */
+function StudentRow({
+  s,
+  rank,
+  expanded,
+  showALColumns,
+  onToggle,
+}: {
+  s: StudentDeepDiveRow;
+  rank: string | undefined;
+  expanded: boolean;
+  showALColumns: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <tr
+      className="border-b border-border/25 cursor-pointer transition-colors hover:bg-hover-bg"
+      onClick={onToggle}
+    >
+      <td className="px-4 py-3 whitespace-nowrap text-sm font-bold text-accent">
+        {rank ?? "—"}
+      </td>
+      <td className="px-4 py-3 whitespace-nowrap text-sm font-semibold text-text-primary">
+        {s.student_name}
+        {s.subject_scores.length > 0 && (
+          <span className="ml-1 text-xs text-text-muted">
+            {expanded ? "▼" : "▶"}
+          </span>
+        )}
+        {s.has_quiz_ended === false && (
+          <span
+            className="ml-2 inline-flex items-center px-2 py-0.5 text-xs font-semibold rounded bg-danger text-white"
+            title="This student never submitted the test, so their marks are only what was saved before they left."
+          >
+            Test Incomplete
+          </span>
+        )}
+      </td>
+      <td className="px-4 py-3 whitespace-nowrap text-sm text-text-secondary">
+        {s.gender || "-"}
+      </td>
+      <td className="px-4 py-3 whitespace-nowrap text-sm">
+        <span
+          className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${getCategoryColor(s.category)}`}
+        >
+          {s.category || "—"}
+        </span>
+      </td>
+      {showALColumns && (
+        <>
+          <td className="px-4 py-3 whitespace-nowrap text-sm">
+            {s.academic_level ? (
+              <span
+                className={`inline-flex items-center px-2 py-0.5 text-xs font-bold uppercase tracking-wide rounded border ${alChipColor(s.academic_level)}`}
+              >
+                {alShortLabel(s.academic_level)}
+              </span>
+            ) : (
+              <span className="text-text-muted">NA</span>
+            )}
+          </td>
+          <td className="px-4 py-3 whitespace-nowrap text-sm">
+            <OnTrackCell status={s.qualification_status} />
+          </td>
+        </>
+      )}
+      <td className="px-4 py-3 whitespace-nowrap text-sm font-mono text-text-primary">
+        {s.marks_scored}/{s.max_marks}
+      </td>
+      <td className="px-4 py-3 whitespace-nowrap text-sm font-bold font-mono text-accent">
+        {Math.round(s.percentage * 10) / 10}%
+      </td>
+      <td className="px-4 py-3 whitespace-nowrap text-sm font-mono text-text-primary">
+        {Math.round(s.accuracy * 10) / 10}%
+      </td>
+      <td className="px-4 py-3 whitespace-nowrap text-sm font-mono text-text-primary">
+        {Math.round(s.attempt_rate * 10) / 10}%
+      </td>
+      <td className="px-4 py-3 whitespace-nowrap text-sm font-mono text-text-primary">
+        {formatMinutes(s.time_spent_seconds)}
+      </td>
+    </tr>
+  );
+}
+
+/** The expanded row: the student's score per subject, each opening onto its chapters. */
+function SubjectBreakdown({
+  s,
+  colSpan,
+  studentQuestions,
+  qStatus,
+}: {
+  s: StudentDeepDiveRow;
+  colSpan: number;
+  studentQuestions: StudentQuestionRow[] | undefined;
+  qStatus: QStatus;
+}) {
+  return (
+    <tr>
+      <td colSpan={colSpan} className="px-4 py-2 bg-bg">
+        <div className="overflow-x-auto">
+          <table className="w-full">
+            <thead>
+              <tr className="border-b border-border">
+                <th className="px-3 py-1 text-left text-xs font-bold uppercase tracking-wider text-accent">
+                  Subject
+                </th>
+                <th className="px-3 py-1 text-left text-xs font-bold uppercase tracking-wider text-accent">
+                  Marks
+                </th>
+                <th className="px-3 py-1 text-left text-xs font-bold uppercase tracking-wider text-accent">
+                  Percentage
+                </th>
+                <th className="px-3 py-1 text-left text-xs font-bold uppercase tracking-wider text-accent">
+                  Accuracy
+                </th>
+                <th className="px-3 py-1 text-left text-xs font-bold uppercase tracking-wider text-accent">
+                  Attempt Rate
+                </th>
+                <th className="px-3 py-1 text-left text-xs font-bold uppercase tracking-wider text-accent">
+                  Time Spent (min)
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {s.subject_scores.map((ss) => (
+                <SubjectWithChapters
+                  key={ss.subject}
+                  ss={ss}
+                  studentQuestions={studentQuestions}
+                  qStatus={qStatus}
+                />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </td>
+    </tr>
+  );
+}
 
 export default function StudentResultsTable({
   students,
@@ -280,8 +414,6 @@ export default function StudentResultsTable({
   // JNV NVS does not use Academic Level or On Track, so both are hidden there too.
   const isNvs = isNvsProgram(program);
   const showALColumns = !isAdvancedTest(testName) && !isNvs;
-  // NVS time spent comes from BigQuery via the deep-dive route.
-  const showTimeColumn = isNvs;
   const [sortKey, setSortKey] = useState<SortKey>("percentage");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
@@ -395,17 +527,10 @@ export default function StudentResultsTable({
     <th key="attempt-rate" className={SORTABLE_TH} onClick={() => handleSort("attempt_rate")}>
       Attempt Rate{sortIcon("attempt_rate")}
     </th>,
-    ...(showTimeColumn
-      ? [
-          <th
-            key="time-spent"
-            className={SORTABLE_TH}
-            onClick={() => handleSort("time_spent_seconds")}
-          >
-            Time Spent (min){sortIcon("time_spent_seconds")}
-          </th>,
-        ]
-      : []),
+    // Time spent comes from BigQuery via the deep-dive route, for every program.
+    <th key="time-spent" className={SORTABLE_TH} onClick={() => handleSort("time_spent_seconds")}>
+      Time Spent (min){sortIcon("time_spent_seconds")}
+    </th>,
   ];
 
   const toggleStudent = (key: string) => {
@@ -443,123 +568,20 @@ export default function StudentResultsTable({
               const isExpanded = expandedKey === key;
               return (
                 <Fragment key={key}>
-                  <tr
-                    className="border-b border-border/25 cursor-pointer transition-colors hover:bg-hover-bg"
-                    onClick={() => toggleStudent(key)}
-                  >
-                    <td className="px-4 py-3 whitespace-nowrap text-sm font-bold text-accent">
-                      {rankByKey.get(key) ?? "—"}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap text-sm font-semibold text-text-primary">
-                      {s.student_name}
-                      {s.subject_scores.length > 0 && (
-                        <span className="ml-1 text-xs text-text-muted">
-                          {isExpanded ? "▼" : "▶"}
-                        </span>
-                      )}
-                      {s.has_quiz_ended === false && (
-                        <span
-                          className="ml-2 inline-flex items-center px-2 py-0.5 text-xs font-semibold rounded bg-danger text-white"
-                          title="This student never submitted the test, so their marks are only what was saved before they left."
-                        >
-                          Test Incomplete
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap text-sm text-text-secondary">
-                      {s.gender || "-"}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap text-sm">
-                      <span
-                        className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${getCategoryColor(s.category)}`}
-                      >
-                        {s.category || "—"}
-                      </span>
-                    </td>
-                    {showALColumns && (
-                      <>
-                        <td className="px-4 py-3 whitespace-nowrap text-sm">
-                          {s.academic_level ? (
-                            <span
-                              className={`inline-flex items-center px-2 py-0.5 text-xs font-bold uppercase tracking-wide rounded border ${alChipColor(s.academic_level)}`}
-                            >
-                              {alShortLabel(s.academic_level)}
-                            </span>
-                          ) : (
-                            <span className="text-text-muted">NA</span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 whitespace-nowrap text-sm">
-                          <OnTrackCell status={s.qualification_status} />
-                        </td>
-                      </>
-                    )}
-                    <td className="px-4 py-3 whitespace-nowrap text-sm font-mono text-text-primary">
-                      {s.marks_scored}/{s.max_marks}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap text-sm font-bold font-mono text-accent">
-                      {Math.round(s.percentage * 10) / 10}%
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap text-sm font-mono text-text-primary">
-                      {Math.round(s.accuracy * 10) / 10}%
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap text-sm font-mono text-text-primary">
-                      {Math.round(s.attempt_rate * 10) / 10}%
-                    </td>
-                    {showTimeColumn && (
-                      <td className="px-4 py-3 whitespace-nowrap text-sm font-mono text-text-primary">
-                        {formatMinutes(s.time_spent_seconds)}
-                      </td>
-                    )}
-                  </tr>
+                  <StudentRow
+                    s={s}
+                    rank={rankByKey.get(key)}
+                    expanded={isExpanded}
+                    showALColumns={showALColumns}
+                    onToggle={() => toggleStudent(key)}
+                  />
                   {isExpanded && s.subject_scores.length > 0 && (
-                    <tr>
-                      <td colSpan={headerCells.length} className="px-4 py-2 bg-bg">
-                        <div className="overflow-x-auto">
-                          <table className="w-full">
-                            <thead>
-                              <tr className="border-b border-border">
-                                <th className="px-3 py-1 text-left text-xs font-bold uppercase tracking-wider text-accent">
-                                  Subject
-                                </th>
-                                <th className="px-3 py-1 text-left text-xs font-bold uppercase tracking-wider text-accent">
-                                  Marks
-                                </th>
-                                <th className="px-3 py-1 text-left text-xs font-bold uppercase tracking-wider text-accent">
-                                  Percentage
-                                </th>
-                                <th className="px-3 py-1 text-left text-xs font-bold uppercase tracking-wider text-accent">
-                                  Accuracy
-                                </th>
-                                <th className="px-3 py-1 text-left text-xs font-bold uppercase tracking-wider text-accent">
-                                  Attempt Rate
-                                </th>
-                                {showTimeColumn && (
-                                  <th className="px-3 py-1 text-left text-xs font-bold uppercase tracking-wider text-accent">
-                                    Time Spent (min)
-                                  </th>
-                                )}
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {s.subject_scores.map((ss) => (
-                                <SubjectWithChapters
-                                  key={ss.subject}
-                                  ss={ss}
-                                  studentQuestions={
-                                    s.enrollment_user_id
-                                      ? questionsByStudent.get(s.enrollment_user_id)
-                                      : undefined
-                                  }
-                                  qStatus={qStatus}
-                                  showTimeColumn={showTimeColumn}
-                                />
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      </td>
-                    </tr>
+                    <SubjectBreakdown
+                      s={s}
+                      colSpan={headerCells.length}
+                      studentQuestions={s.enrollment_user_id ? questionsByStudent.get(s.enrollment_user_id) : undefined}
+                      qStatus={qStatus}
+                    />
                   )}
                 </Fragment>
               );

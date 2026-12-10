@@ -1,11 +1,11 @@
 import { NextResponse } from "next/server";
-import { authorizeSessionRead } from "@/lib/performance-session-request";
+import { withSessionRead } from "@/lib/performance-session-request";
 import { getTestDeepDiveFromDynamo } from "@/lib/dynamodb";
 import { getStudentTimeSpentData, type StudentTimeSpent } from "@/lib/bigquery";
-import { isNvsProgram } from "@/lib/constants";
 import type { TestDeepDiveData } from "@/types/quiz";
 
-// JNV NVS only: time spent comes from BigQuery, not the DynamoDB report doc.
+// Time spent comes from BigQuery, not the DynamoDB report doc, for every program:
+// Student Results' time column and the full-test report's subject times.
 // A failed lookup must not block the scores, so it degrades to "no times".
 // Time spent is optional detail; a slow BigQuery must not hold back the scores.
 const TIME_SPENT_TIMEOUT_MS = 5000;
@@ -53,42 +53,20 @@ function withTimeSpent(
   };
 }
 
-export async function GET(
-  request: Request,
-  { params }: { params: Promise<{ udise: string }> }
-) {
-  const { udise } = await params;
-  const read = await authorizeSessionRead(request, udise);
-  if (!read.ok) return read.response;
-  const { auth, program, programFilter, grade, sessionId, stream } = read;
-
-  try {
-    const nvs = isNvsProgram(program);
+export const GET = withSessionRead(
+  "Test deep dive",
+  "Failed to fetch test deep dive data",
+  async ({ auth, programFilter, grade, sessionId, stream }, udise) => {
     const [data, times] = await Promise.all([
-      getTestDeepDiveFromDynamo(
-        auth.school.id,
-        auth.school.name,
-        grade,
-        sessionId,
-        programFilter,
-        stream
-      ),
-      nvs ? lookupTimeSpent(udise, grade, sessionId, program, stream) : null,
+      getTestDeepDiveFromDynamo(auth.school.id, auth.school.name, grade, sessionId, programFilter, stream),
+      lookupTimeSpent(udise, grade, sessionId, programFilter, stream),
     ]);
-
     if (!data) {
       return NextResponse.json(
         { error: "No results available for this test yet. Please check back in a few hours." },
         { status: 404 }
       );
     }
-
-    return NextResponse.json(times ? withTimeSpent(data, times) : data);
-  } catch (error) {
-    console.error("Test deep dive error:", error);
-    return NextResponse.json(
-      { error: "Failed to fetch test deep dive data" },
-      { status: 500 }
-    );
-  }
-}
+    return NextResponse.json(withTimeSpent(data, times));
+  },
+);

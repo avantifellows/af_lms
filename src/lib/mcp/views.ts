@@ -95,7 +95,7 @@ export const LMS_VIEWS: LmsView[] = [
   },
   {
     path: "/api/quiz-analytics/[udise]/batch-overview",
-    description: "Test-by-test summary for a grade at a school: attendance, average scores, the list of tests (with sessionId).",
+    description: "Test-by-test summary for a grade at a school: students who appeared (submitted; at a physical centre a JEE test leaves out NEET students and vice versa), average scores, the list of tests (with sessionId).",
     query: { grade: "required — integer", ...QUIZ_FILTERS },
     feature: "performance",
     handler: handler(quizBatchOverview.GET),
@@ -104,11 +104,12 @@ export const LMS_VIEWS: LmsView[] = [
   {
     path: "/api/quiz-analytics/[udise]/student-support",
     description:
-      "The cumulative report (Score journey) for a grade at a physical centre (not JNV NVS): per student, Predicted AL (grade-10 model, JEE Main only), Mode AL, AL status (Sliding / Same / Improving), Latest AL (newest test with a level that isn't the student's own retest), questions to the level above the Latest AL from that test's marks (`toNext`), the score % trend over levelled non-retest tests (`trend`: Improving / Same / Declining over the last 5), the change in score % points on the latest test vs the previous one of the same exam (`change`), and this year's major tests sat by at least 20% of the cohort with each student's AL and marks (`tests`, flagged `retest` when every sitting is a retest, + `results`, each flagged `retest`).",
+      "The cumulative report (Score journey) for a grade (JNV NVS too, for a full test's Academic Levels): per student, Predicted AL (grade-10 model, JEE Main only), Mode AL, AL status (Sliding / Same / Improving), Latest AL (newest test with a level that isn't the student's own retest), questions to the level above the Latest AL from that test's marks (`toNext`), the score % trend over levelled non-retest tests (`trend`: Improving / Same / Declining over the last 5), the change in score % points on the latest test vs the previous one of the same exam (`change`), and this year's major tests sat by at least 20% of the cohort with each student's AL and marks (`tests`, flagged `retest` when every sitting is a retest, + `results`, each flagged `retest`).",
     query: {
       grade: "required — integer",
       ...QUIZ_FILTERS,
       testGrade: "optional — integer; only tests set for this grade",
+      sessionId: "optional — a test's sessionId; without testGrade, only tests set for that test's grade",
     },
     feature: "performance",
     handler: handler(quizStudentSupport.GET),

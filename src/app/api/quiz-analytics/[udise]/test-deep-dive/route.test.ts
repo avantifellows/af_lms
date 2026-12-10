@@ -32,6 +32,8 @@ const mockSessionPin = vi.mocked(isSessionOnlyForProgram);
 
 beforeEach(() => {
   vi.resetAllMocks();
+  // Every program looks up time; no times unless a test says otherwise.
+  mockGetTimeSpent.mockResolvedValue(new Map());
 });
 
 const SCHOOL = { id: "42", code: "70705", name: "Test School", region: "North" };
@@ -357,19 +359,18 @@ describe("GET /api/quiz-analytics/[udise]/test-deep-dive", () => {
       expect(res.status).toBe(404);
     });
 
-    it("never calls the time lookup for a non-NVS program and adds no time values", async () => {
+    it("looks up time for a physical centre too", async () => {
       mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL });
       mockGetDeepDive.mockResolvedValue(nvsDeepDive());
+      mockGetTimeSpent.mockResolvedValue(new Map());
 
       const res = await GET(
         makeRequest({ grade: "11", sessionId: "s1", program: "JNV CoE" }),
         routeParams({ udise: "1234" })
       );
       expect(res.status).toBe(200);
-      const json = await res.json();
-      expect(mockGetTimeSpent).not.toHaveBeenCalled();
-      expect(json.students[0]).not.toHaveProperty("time_spent_seconds");
-      expect(json.students[0].subject_scores[0]).not.toHaveProperty("time_spent_seconds");
+      expect(mockGetTimeSpent).toHaveBeenCalledWith("1234", 11, "s1", "JNV CoE", undefined);
+      expect((await res.json()).students[0].time_spent_seconds).toBeNull();
     });
   });
 });

@@ -193,7 +193,8 @@ describe("StudentResultsTable", () => {
         students={[{ ...STUDENTS[0], category: null }]}
       />
     );
-    expect(screen.getByText("—")).toBeInTheDocument();
+    // The category badge's dash (the time cell, empty here, has its own).
+    expect(screen.getAllByText("—").some((el) => el.tagName === "SPAN")).toBe(true);
   });
 
   it("shortens the long AL values so they fit a table cell", () => {
@@ -286,10 +287,10 @@ describe("StudentResultsTable", () => {
   // The expanded row must span the whole table in every column variant, so the
   // subject breakdown never leaves a ragged gap under the trailing columns.
   it.each([
-    // NVS: no AL / On Track, plus Time Spent.
+    // Every program has Time Spent; NVS has no AL / On Track.
     ["JNV NVS", { program: "JNV NVS", testName: "Major Test 4" }, 9],
-    ["non-NVS", { program: "CoE", testName: "Major Test 4" }, 10],
-    ["Advanced", { program: "CoE", testName: "Advanced MoT 2 (Paper-1)-PB" }, 8],
+    ["non-NVS", { program: "CoE", testName: "Major Test 4" }, 11],
+    ["Advanced", { program: "CoE", testName: "Advanced MoT 2 (Paper-1)-PB" }, 9],
   ])("spans every header column in the expanded row (%s)", (_label, extra, columns) => {
     const { container } = render(<StudentResultsTable {...props} {...extra} />);
     const headerCells = container.querySelectorAll(":scope table > thead > tr > th");
@@ -506,14 +507,12 @@ describe("StudentResultsTable", () => {
       ]);
     });
 
-    it("has no time column outside NVS", () => {
+    it("has the time column for a physical centre too", () => {
       render(
         <StudentResultsTable {...props} program="JNV CoE" students={[nvsStudent("Asha Rao", 1530)]} />
       );
-      expect(screen.queryByText("Time Spent (min)")).not.toBeInTheDocument();
-      expect(screen.queryByText("26")).not.toBeInTheDocument();
-      fireEvent.click(screen.getByText("Asha Rao"));
-      expect(screen.queryByText("Time Spent (min)")).not.toBeInTheDocument();
+      expect(screen.getByText("Time Spent (min)")).toBeInTheDocument();
+      expect(screen.getByText("26")).toBeInTheDocument();
     });
   });
 });

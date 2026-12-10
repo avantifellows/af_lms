@@ -67,7 +67,7 @@ export const GET = withPerformanceRead(async ({ url, program, programFilter, hid
     const testsCount = tests.length;
     const avgParticipation =
       testsCount > 0
-        ? Math.round(tests.reduce((s, t) => s + t.student_count, 0) / testsCount)
+        ? Math.round(tests.reduce((s, t) => s + t.appeared_count, 0) / testsCount)
         : 0;
 
     const summary: BatchSummary = {

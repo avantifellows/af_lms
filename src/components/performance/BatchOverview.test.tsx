@@ -10,7 +10,7 @@ function test(overrides: Partial<TestTrendPoint>): TestTrendPoint {
     test_name: "Test",
     start_date: "2026-07-01",
     student_count: 0,
-    stream_student_count: 0,
+   
     appeared_count: 0,
     test_format: null,
     test_stream: null,
@@ -19,6 +19,8 @@ function test(overrides: Partial<TestTrendPoint>): TestTrendPoint {
     avg_attempt_rate: null,
     avg_accuracy: null,
     avg_score: null,
+    avg_marks: null,
+    max_marks: null,
     cms_test_id: null,
     exam: null,
     chapter: null,
@@ -35,12 +37,11 @@ function mockOverview(data: Omit<BatchOverviewData, "summary">) {
   return fetchMock;
 }
 
-// Hand-written: three mandated tests spanning formats and target grades, none
-// with a test stream, so attendance is the plain student count.
+// Hand-written: three mandated tests spanning formats and target grades.
 const MANDATED_TESTS: TestTrendPoint[] = [
-  test({ session_id: "m1", test_name: "Mandated Chapter Test", test_format: "chapter_test", test_grade: 11, student_count: 40, subjects: ["Physics"] }),
-  test({ session_id: "m2", test_name: "Mandated Full Test", test_format: "full_test", test_grade: 12, student_count: 50 }),
-  test({ session_id: "m3", test_name: "Mandated Homework", test_format: "homework", test_grade: null, student_count: 30 }),
+  test({ session_id: "m1", test_name: "Mandated Chapter Test", test_format: "chapter_test", test_grade: 11, appeared_count: 40, subjects: ["Physics"] }),
+  test({ session_id: "m2", test_name: "Mandated Full Test", test_format: "full_test", test_grade: 12, appeared_count: 50 }),
+  test({ session_id: "m3", test_name: "Mandated Homework", test_format: "homework", test_grade: null, appeared_count: 30 }),
 ];
 
 const noop = () => {};
@@ -69,9 +70,9 @@ describe("BatchOverview", () => {
     expect(await screen.findByText("Mandated Chapter Test")).toBeInTheDocument();
     expect(screen.getByText("Mandated Full Test")).toBeInTheDocument();
     expect(screen.getByText("Mandated Homework")).toBeInTheDocument();
-    // Stat cards count the listed tests: 3 tests, (40 + 50 + 30) / 3 = 40.
+    // Stat cards count the listed tests: 3 tests, (40 + 50 + 30) / 3 = 40 appeared.
     expect(screen.getByText("Tests Conducted").parentElement).toHaveTextContent("3");
-    expect(screen.getByText("Avg Attendance").parentElement).toHaveTextContent("40");
+    expect(screen.getByText("Avg Appeared").parentElement).toHaveTextContent("40");
   });
 
   it("NVS shows the mandated-test empty state when no tests come back", async () => {
@@ -118,20 +119,20 @@ describe("BatchOverview", () => {
     ).toBeInTheDocument();
   });
 
-  it("physical centres' chapter tests show the chapter-test cards and no attendance", async () => {
+  it("physical centres' chapter tests use the same test card, with the chapter, and no summary tiles", async () => {
     mockOverview({
       tests: [
         test({
           session_id: "c1", test_name: "12P24 - Wave Optics - JEE Main", test_format: "chapter_test",
           start_date: "2026-10-14", test_grade: 12, test_stream: "engineering", student_count: 50,
-          stream_student_count: 49, appeared_count: 48, subjects: ["Physics"], avg_attempt_rate: 45.8, avg_accuracy: 63.1,
-          avg_score: 25.2, cms_test_id: "9330", exam: "JEE Mains",
+          appeared_count: 48, subjects: ["Physics"], avg_attempt_rate: 45.8, avg_accuracy: 63.1,
+          avg_score: 25.2, avg_marks: 25.2, max_marks: 100, cms_test_id: "9330", exam: "JEE Mains",
           chapter: { code: "12P24", name: "Wave Optics", subject: "Physics", priority: "Medium" },
         }),
       ],
       totalEnrolled: 60,
-      enrolledByStream: { engineering: 53 },
-      streams: ["engineering"],
+      enrolledByStream: { engineering: 50, medical: 5, "": 3, PCM: 2 },
+      streams: ["engineering", "medical", "pcm"],
     });
     const onTestClick = vi.fn();
 
@@ -142,15 +143,48 @@ describe("BatchOverview", () => {
     expect(await screen.findByText("12P24 – Wave Optics · Physics")).toBeInTheDocument();
     expect(screen.getByText("Medium priority")).toBeInTheDocument();
     expect(screen.getByText("JEE Mains")).toBeInTheDocument();
-    expect(screen.getByText("Grade 12 · October 14, 2026 · 48 of 53 students appeared")).toBeInTheDocument();
-    expect(screen.getByText("Attempt").nextElementSibling).toHaveTextContent("45.8%");
-    expect(screen.getByText("Accuracy").nextElementSibling).toHaveTextContent("63.1%");
-    expect(screen.getByText("Score").nextElementSibling).toHaveTextContent("25.2%");
-    expect(screen.queryByText(/Attendance/)).not.toBeInTheDocument();
+    expect(screen.getByText("Grade 12 · Oct 14, 2026")).toBeInTheDocument();
+    // Counted against everyone but the medical stream: 60 − 5.
+    expect(screen.getByText("Appeared").nextElementSibling).toHaveTextContent("48 of 55");
+    expect(screen.getByText("Avg score").nextElementSibling).toHaveTextContent("25.2 / 100");
+    expect(screen.getByText("Avg accuracy").nextElementSibling).toHaveTextContent("63.1%");
+    expect(screen.getByText("Avg attempt rate").nextElementSibling).toHaveTextContent("45.8%");
+    expect(screen.queryByText("Avg Appeared")).not.toBeInTheDocument();
     expect(screen.queryByText("Tests Conducted")).not.toBeInTheDocument();
 
     act(() => screen.getByText("Open report →").click());
     expect(onTestClick).toHaveBeenCalledWith("c1", "12P24 - Wave Optics - JEE Main", "chapter_test");
+  });
+
+  it("physical centres' full tests show the full-test cards, newest first and marked latest", async () => {
+    const full = (session_id: string, test_name: string, start_date: string, avg_marks: number) =>
+      test({
+        session_id, test_name, start_date, test_format: "major_test", test_grade: 12, test_stream: "engineering",
+        student_count: 50, appeared_count: 48, avg_accuracy: 57.6, avg_marks, max_marks: 300,
+        exam: "JEE Main",
+      });
+    mockOverview({
+      tests: [full("a3", "AIAT-03", "2026-08-29", 51.2), full("a4", "AIAT-04", "2026-10-19", 43.7)],
+      totalEnrolled: 60,
+      enrolledByStream: { engineering: 52, medical: 8 },
+      streams: ["engineering", "medical"],
+    });
+    const onTestClick = vi.fn();
+    render(
+      <BatchOverview schoolUdise="12345" grade={12} testCategory="full" program="EMRS CoE" onTestClick={onTestClick} />
+    );
+
+    const titles = await screen.findAllByRole("heading", { level: 4 });
+    expect(titles.map((h) => h.textContent)).toEqual(["AIAT-04 · JEE Main", "AIAT-03 · JEE Main"]);
+    expect(screen.getAllByText("Latest")).toHaveLength(1);
+    expect(screen.getByText("Grade 12 · Oct 19, 2026")).toBeInTheDocument();
+    expect(screen.getAllByText("Appeared")[0].nextElementSibling).toHaveTextContent("48 of 52");
+    expect(screen.getAllByText("Avg score")[0].nextElementSibling).toHaveTextContent("43.7 / 300");
+    expect(screen.getAllByText("Avg accuracy")[0].nextElementSibling).toHaveTextContent("57.6%");
+    expect(screen.queryByText("Attendance")).not.toBeInTheDocument();
+
+    act(() => screen.getAllByText("Open report →")[0].click());
+    expect(onTestClick).toHaveBeenCalledWith("a4", "AIAT-04", "major_test");
   });
 
   it("an old-CMS chapter test falls back to its name with no priority", async () => {
@@ -162,9 +196,23 @@ describe("BatchOverview", () => {
     });
     render(<BatchOverview schoolUdise="12345" grade={11} testCategory="chapter" program="JNV CoE" onTestClick={noop} />);
     expect(await screen.findByText("CT_Adv_11P1 Units")).toBeInTheDocument();
-    expect(screen.getByText(/44 students appeared/)).toBeInTheDocument();
+    // No test stream: counted against everyone enrolled.
+    expect(screen.getByText("Appeared").nextElementSibling).toHaveTextContent("44 of 60");
     expect(screen.queryByText(/priority/)).not.toBeInTheDocument();
-    expect(screen.getByText("Attempt").nextElementSibling).toHaveTextContent("—");
+    expect(screen.getByText("Avg attempt rate").nextElementSibling).toHaveTextContent("—");
+    expect(screen.getByText("Avg score").nextElementSibling).toHaveTextContent("—");
+  });
+
+  it("NVS counts a test against everyone enrolled, whatever its stream", async () => {
+    mockOverview({
+      tests: [test({ session_id: "n1", test_name: "AIET-03", test_format: "major_test", test_stream: "engineering", appeared_count: 40 })],
+      totalEnrolled: 60,
+      enrolledByStream: { engineering: 30, medical: 20, cet: 10 },
+      streams: [],
+    });
+    render(<BatchOverview schoolUdise="12345" grade={12} testCategory="full" program="JNV NVS" isNvs onTestClick={noop} />);
+    expect(await screen.findByText("AIET-03")).toBeInTheDocument();
+    expect(screen.getByText("Appeared").nextElementSibling).toHaveTextContent("40 of 60");
   });
 
   it("non-NVS keeps its no-data copy", async () => {

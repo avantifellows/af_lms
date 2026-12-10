@@ -17,14 +17,29 @@ export const cohortParams = () => [currentAcademicYear(), ALUMNI_COHORT_GRADE, A
 // One row per pass-out: last Grade 12 year before the current academic year,
 // in no class this year (e.g. repeating Class 12), in an alumni program that
 // year. Carries the pass-out year, the school that year, and whether an alumni
-// row exists. `userFilter` narrows `er.user_id` in the first step.
+// row exists. `userFilter` narrows `er.user_id` in the first step (program_users).
+//
+// It starts from the students ever in an alumni-program batch (thousands), not
+// from everyone who was ever in Grade 12 (hundreds of thousands, NVS too), and
+// finds each one's last Grade 12 year by their own enrollments: the same rows,
+// in a fraction of the time.
 export function cohortCte(userFilter = "") {
   return `
+  program_users AS MATERIALIZED (
+    SELECT DISTINCT er.user_id
+    FROM enrollment_record er
+    WHERE er.group_type = 'batch'
+      AND er.group_id = ANY(ARRAY(SELECT b.id FROM batch b WHERE b.program_id = ANY($3::int[]))) ${userFilter}
+  ),
   g12 AS (
-    SELECT er.user_id, MAX(er.academic_year) AS passout_year
-    FROM enrollment_record er JOIN grade gr ON gr.id = er.group_id
-    WHERE er.group_type = 'grade' AND gr.number = $2 AND er.academic_year < $1 ${userFilter}
-    GROUP BY er.user_id
+    SELECT pu.user_id, last_g12.passout_year
+    FROM program_users pu
+    CROSS JOIN LATERAL (
+      SELECT MAX(er.academic_year) AS passout_year
+      FROM enrollment_record er JOIN grade gr ON gr.id = er.group_id
+      WHERE er.user_id = pu.user_id AND er.group_type = 'grade' AND gr.number = $2 AND er.academic_year < $1
+    ) last_g12
+    WHERE last_g12.passout_year IS NOT NULL
   ),
   cohort AS (
     SELECT DISTINCT ON (g.user_id) g.user_id, g.passout_year, p.name AS program
@@ -190,10 +205,26 @@ export const MAX_FIND_LENGTH = 100;
 
 const likeEscape = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
-/** "AFID starts with" for digits, else every word in the name. */
+/**
+ * A typed number as phones and AFIDs are stored: digits only, without spaces,
+ * dashes or brackets, and without India's +91 / 0 before a 10-digit phone.
+ * Null when the text isn't a number of at least 4 digits.
+ */
+export function searchDigits(text: string): string | null {
+  const digits = text.replace(/[\s()+-]/g, "");
+  if (!/^\d{4,}$/.test(digits)) return null;
+  if (digits.length === 12 && digits.startsWith("91")) return digits.slice(2);
+  if (digits.length === 11 && digits.startsWith("0")) return digits.slice(1);
+  return digits;
+}
+
+/** A number: AFID (the sheets' UUID), phone or WhatsApp starting with it. Else every word in the name. */
 function findFilter(q: string): { where: string; params: string[] } | null {
   const text = q.trim();
-  if (/^\d{4,}$/.test(text)) return { where: "s.student_id LIKE $1", params: [`${text}%`] };
+  const digits = searchDigits(text);
+  if (digits) {
+    return { where: "(s.student_id LIKE $1 OR u.phone LIKE $1 OR u.whatsapp_phone LIKE $1)", params: [`${digits}%`] };
+  }
   const words = text.toLowerCase().split(/\s+/).filter((w) => w.length >= 2).slice(0, MAX_NAME_WORDS);
   if (!words.length) return null;
   return {
@@ -203,7 +234,7 @@ function findFilter(q: string): { where: string; params: string[] } | null {
 }
 
 /**
- * Existing alumni by AFID (digits, prefix) or name (every word), in the
+ * Existing alumni by AFID, phone or WhatsApp (digits, prefix) or name (every word), in the
  * person's alumni scope. The scope is applied in SQL before the LIMIT, so a
  * common name can't push the person's own alumni out of the results. Alumni
  * with no School on record are found only by all-schools (level 3) access,

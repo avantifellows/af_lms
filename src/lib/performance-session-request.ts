@@ -22,6 +22,8 @@ export type SessionReadRequest =
     }
   | { ok: false; response: NextResponse };
 
+export type AuthorizedSessionRead = Extract<SessionReadRequest, { ok: true }>;
+
 // The shared gate for Performance routes that read one caller-named test
 // session's results (test-deep-dive, test-questions, student-questions), in
 // order: School access, the PMU program pin, grade/sessionId validation, then
@@ -65,30 +67,23 @@ function refuse(error: string): SessionReadRequest {
   return { ok: false, response: NextResponse.json({ error }, { status: 400 }) };
 }
 
-type QuestionRead = (
-  udise: string,
-  grade: number,
-  sessionId: string,
-  program: ProgramFilter,
-  stream: string | undefined,
-) => Promise<unknown[]>;
-
 /**
- * A GET handler that answers `{ questions }` from one session's question-level
- * read (test-questions, student-questions): the session gate above, then the
- * read with its program filter; a failed read is a 500 with `failure`, logged
- * under `logLabel`.
+ * A session-read GET handler: the gate above, then `handler`; anything it
+ * throws is logged under `label` and answered 500 with `failure`.
  */
-export function questionLevelGet(read: QuestionRead, logLabel: string, failure: string) {
-  return async (request: Request, { params }: { params: Promise<{ udise: string }> }): Promise<NextResponse> => {
+export function withSessionRead(
+  label: string,
+  failure: string,
+  handler: (read: AuthorizedSessionRead, udise: string) => Promise<NextResponse>,
+): (request: Request, context: { params: Promise<{ udise: string }> }) => Promise<NextResponse> {
+  return async (request, { params }) => {
     const { udise } = await params;
-    const session = await authorizeSessionRead(request, udise);
-    if (!session.ok) return session.response;
-    const { programFilter, grade, sessionId, stream } = session;
+    const read = await authorizeSessionRead(request, udise);
+    if (!read.ok) return read.response;
     try {
-      return NextResponse.json({ questions: await read(udise, grade, sessionId, programFilter, stream) });
+      return await handler(read, udise);
     } catch (error) {
-      console.error(`${logLabel}:`, error);
+      console.error(`${label} error:`, error);
       return NextResponse.json({ error: failure }, { status: 500 });
     }
   };

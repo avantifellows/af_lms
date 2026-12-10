@@ -3,7 +3,7 @@ import type { UserPermission } from "@/lib/permissions";
 import { ALUMNI_PROGRAM_ORDER } from "./config";
 import { alumniValues } from "./entry";
 import { schoolScopeSql, type ScopeSql } from "./scope";
-import { cohortCte, cohortParams } from "./students";
+import { cohortCte, cohortParams, searchDigits } from "./students";
 import { visibleValues } from "./validation";
 
 // The alumni team's "missing data" table: everyone who has passed out from the
@@ -157,19 +157,78 @@ async function alumnusRows(permission: UserPermission, schoolCode?: string): Pro
 export async function loadAlumniTable(permission: UserPermission, schoolCode?: string): Promise<AlumniTableRow[]> {
   const [passOuts, alumni] = await Promise.all([passOutRows(permission, schoolCode), alumnusRows(permission, schoolCode)]);
   return [...passOuts, ...alumni].sort(
-    (a, b) => b.cohortYear.localeCompare(a.cohortYear) || a.kind.localeCompare(b.kind) * -1 || a.name.localeCompare(b.name),
+    (a, b) =>
+      b.cohortYear.localeCompare(a.cohortYear) || a.kind.localeCompare(b.kind) * -1 || a.name.localeCompare(b.name) ||
+      a.id.localeCompare(b.id),
   );
+}
+
+// The table's pages, filters and searches all start from every row in view,
+// which takes seconds to build for all schools. So a built table is kept for a
+// few minutes per view (scope + school) and reused while nothing was saved:
+// any save moves the alumni count or latest updated_at, or adds a history row
+// (a form save always does, phone/WhatsApp/email changes too), and the next
+// request rebuilds it. Pass-outs come from enrollments, and contact details can
+// be edited outside the alumni pages; the time limit covers those. Bulk edit's
+// scope check doesn't use this (it must be fresh).
+const TABLE_CACHE_MS = 5 * 60_000;
+const TABLE_CACHE_SIZE = 20;
+const tableCache = new Map<string, { at: number; stamp: string; rows: AlumniTableRow[] }>();
+
+const ALUMNI_STAMP = `count(*)::text || '|' || COALESCE(max(updated_at)::text, '')`;
+
+/** Moves with any alumni save (rows are never deleted); without the history table, with the alumni rows alone. */
+async function alumniStamp(): Promise<string> {
+  try {
+    const [row] = await query<{ stamp: string }>(
+      `SELECT ${ALUMNI_STAMP} || '|' || COALESCE((SELECT max(id) FROM alumni_journey)::text, '') AS stamp FROM alumni`,
+    );
+    return row?.stamp ?? "";
+  } catch (error) {
+    if ((error as { code?: string })?.code !== "42P01") throw error; // alumni_journey isn't created yet
+    const [row] = await query<{ stamp: string }>(`SELECT ${ALUMNI_STAMP} AS stamp FROM alumni`);
+    return row?.stamp ?? "";
+  }
+}
+
+/**
+ * Drops every kept table, after a phone/WhatsApp/email save: if the answers
+ * then fail, no history row is written and the stamp doesn't move. Other
+ * servers' copies expire with the time limit.
+ */
+export function forgetAlumniTables(): void {
+  tableCache.clear();
+}
+
+/** loadAlumniTable, reused while nothing changed (see above). For the table view (the Excel download loads fresh). */
+export async function loadAlumniTableCached(permission: UserPermission, schoolCode?: string): Promise<AlumniTableRow[]> {
+  const scope = schoolScopeSql(permission, "sc.code", "sc.region", 1);
+  const key = JSON.stringify([scope.sql, scope.params, schoolCode ?? ""]);
+  const stamp = await alumniStamp();
+  const hit = tableCache.get(key);
+  if (hit && hit.stamp === stamp && Date.now() - hit.at < TABLE_CACHE_MS) return hit.rows;
+  const rows = await loadAlumniTable(permission, schoolCode);
+  tableCache.delete(key);
+  tableCache.set(key, { at: Date.now(), stamp, rows });
+  if (tableCache.size > TABLE_CACHE_SIZE) tableCache.delete(tableCache.keys().next().value!);
+  return rows;
 }
 
 /** Rows matching everything but the field filters (the base the summary counts). */
 function matchesBase(row: AlumniTableRow, f: TableFilters): boolean {
-  const q = (f.q ?? "").trim().toLowerCase();
   return (
     (!f.years?.length || f.years.includes(row.cohortYear)) &&
     (!f.record || (f.record === "added") === (row.kind === "alumnus")) &&
     (!f.school || row.schoolCode === f.school) &&
-    (!q || row.name.toLowerCase().includes(q) || row.afid.includes(q))
+    matchesSearch(row, (f.q ?? "").trim().toLowerCase())
   );
+}
+
+/** Name or AFID, any part; a number also matches the phone or WhatsApp. */
+function matchesSearch(row: AlumniTableRow, q: string): boolean {
+  if (!q || row.name.toLowerCase().includes(q) || row.afid.includes(q)) return true;
+  const digits = searchDigits(q);
+  return digits !== null && (row.afid.includes(digits) || row.phone.includes(digits) || row.whatsapp.includes(digits));
 }
 
 function matchesFields(row: AlumniTableRow, fields: TableFilters["fields"] = {}): boolean {

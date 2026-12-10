@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { afterSave, reviewSave, visibleValues } from "./validation";
+import { afterSave, answerLabel, reviewSave, staysAfterClear, validateValues, visibleValues } from "./validation";
 
 // The review runs on the record as it will be after the save: a blank is
 // never sent, so the saved value stays and the checks must still see it.
@@ -121,5 +121,61 @@ describe("checks run on what applies after the merge (second review)", () => {
   it("still blocks MBBS on a saved CS branch that was cleared in the form", () => {
     const previous = { ug_status: "Studying", current_status: "Studying", degree_ug: "BTech/BE", branch_id_ug: "CSIT013" };
     expect(errorsOf({ ...previous, degree_ug: "MBBS", branch_id_ug: "" }, previous)).toHaveProperty("degree_ug");
+  });
+});
+
+describe("reviewSave with clear (one alumnus's form)", () => {
+  const previous = { ug_status: "Studying", college_id_ug: "C-1269", branch_id_ug: "AIML024", degree_ug: "BTech/BE" };
+
+  it("keeps a blanked saved answer without clear (bulk edit)", () => {
+    const review = reviewSave({ ...previous, college_id_ug: "" }, previous, CTX);
+    expect(review.cleared).toEqual([]);
+    expect(review.warnings).toEqual([]);
+  });
+
+  it("clears a blanked saved answer, asking to confirm, and checks the record as it will be", () => {
+    const review = reviewSave({ ...previous, college_id_ug: "" }, previous, CTX, true);
+    expect(review.cleared).toEqual(["college_id_ug"]);
+    expect(review.values.college_id_ug).toBe("");
+    expect(review.warnings).toEqual([
+      expect.objectContaining({ id: "clear:college_id_ug", level: "warning", field: "college_id_ug", message: expect.stringMatching(/clears the saved College/) }),
+    ]);
+  });
+
+  it("clears every blanked saved answer, shown or not, but never one that was blank already", () => {
+    const review = reviewSave({ ug_status: "", college_id_ug: "", branch_id_ug: "", degree_ug: "" }, previous, CTX, true);
+    expect(review.cleared).toEqual(["ug_status", "college_id_ug", "branch_id_ug", "degree_ug"]);
+    expect(reviewSave({ ...previous, pg_status: "" }, previous, CTX, true).cleared).toEqual([]);
+    // An old UG college the form shows only because it holds a value (no UG status).
+    expect(reviewSave({ college_id_ug: "" }, { college_id_ug: "C-1269" }, CTX, true).cleared).toEqual(["college_id_ug"]);
+  });
+
+  it("never clears a saved answer the person didn't blank, even when new answers hide it", () => {
+    const review = reviewSave({ ...previous, ug_status: "Gap Year" }, previous, CTX, true);
+    expect(review.cleared).toEqual([]);
+  });
+
+  it("never clears the contact status", () => {
+    const withStatus = { ...previous, contact_status: "Contacted - Positive Response" };
+    expect(reviewSave({ ...withStatus, contact_status: "" }, withStatus, CTX, true).cleared).toEqual([]);
+  });
+
+  it("names saved answers that go with a cleared one but stay: a college's branch, the answers under a status", () => {
+    const saved = { ug_status: "Studying", college_id_ug: "C-1", branch_id_ug: "B-1", degree_ug: "BTech/BE" };
+    expect(staysAfterClear(["college_id_ug"], saved)).toEqual(["branch_id_ug"]);
+    expect(staysAfterClear(["college_id_ug", "branch_id_ug"], saved)).toEqual([]);
+    expect(staysAfterClear(["ug_status"], saved)).toEqual(["college_id_ug", "branch_id_ug", "degree_ug"]);
+  });
+
+  it("labels UG and PG answers apart", () => {
+    expect(answerLabel("college_id_ug")).toBe("College (UG)");
+    expect(answerLabel("college_id_pg")).toBe("College (PG)");
+  });
+});
+
+describe("number limits", () => {
+  it("caps years of experience", () => {
+    expect(validateValues({ years_of_experience: "60" })).toEqual({});
+    expect(validateValues({ years_of_experience: "99999999999" })).toEqual({ years_of_experience: "Enter a number up to 60." });
   });
 });

@@ -6,6 +6,8 @@ vi.mock("@/lib/db", () => ({ query: vi.fn() }));
 vi.mock("@/lib/bigquery", () => ({
   getAvailableGrades: vi.fn().mockResolvedValue([11, 12]),
   getAvailablePrograms: vi.fn().mockResolvedValue(["JNV CoE", "JNV NVS"]),
+  // The test deep dive looks up time spent for every program.
+  getStudentTimeSpentData: vi.fn().mockResolvedValue(new Map()),
 }));
 vi.mock("@/lib/dynamodb", () => ({ getTestDeepDiveFromDynamo: vi.fn() }));
 vi.mock("@/lib/student-support", () => ({ getScoreJourney: vi.fn(), getStudentReport: vi.fn() }));
@@ -102,6 +104,7 @@ describe("/api/mcp", () => {
       "list_my_schools",
       "list_views",
       "get_view",
+      "get_student_photos",
     ]);
   });
 
@@ -274,7 +277,7 @@ describe("/api/mcp", () => {
     });
 
     it("runs the view for an allowed program", async () => {
-      vi.mocked(getTestDeepDiveFromDynamo).mockResolvedValue({ summary: {} } as never);
+      vi.mocked(getTestDeepDiveFromDynamo).mockResolvedValue({ summary: {}, students: [] } as never);
       const result = await deepDive("JNV CoE");
       expect(result.isError).toBeUndefined();
       expect(getTestDeepDiveFromDynamo).toHaveBeenCalledWith("1", "JNV One", 11, "s1", "JNV CoE", undefined);
