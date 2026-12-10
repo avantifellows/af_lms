@@ -1,5 +1,12 @@
 import { defineConfig } from "@playwright/test";
 
+import {
+  FAKE_AI_MENTORSHIP_GUIDE_APP_ENV,
+  FAKE_AI_MENTORSHIP_GUIDE_DATABASE_ENV,
+  FAKE_AI_MENTORSHIP_GUIDE_ORIGIN,
+  FAKE_AI_MENTORSHIP_GUIDE_PORT,
+  FAKE_AI_MENTORSHIP_GUIDE_SCRIPT,
+} from "./e2e/helpers/fake-ai-mentorship-guide";
 import { FAKE_ELEVENLABS_PRELOAD } from "./e2e/helpers/fake-elevenlabs";
 
 const TEST_PORT = 3001;
@@ -122,6 +129,33 @@ export default defineConfig({
         EXAM_PASSWORD_KMS_REGION: "ap-south-1",
         EXAM_PASSWORD_KMS_ACCESS_KEY_ID: "e2e-fake-access-key",
         EXAM_PASSWORD_KMS_SECRET_ACCESS_KEY: "e2e-fake-secret-key",
+        // AI Test Insights delivers every Generate to the fake generator
+        // started below, never to AI Mentorship Guide: the enqueue URL, secret
+        // and wake URL all point at it, and so do the artifact reader's
+        // settings (bucket, region, prefix, read-only key and the endpoint
+        // override): the text is read from the fake's object store on
+        // 127.0.0.1, never from S3. APP_ENV is set here (to "staging", which
+        // generation needs) so a value in .env.local is never used. The other
+        // readers of APP_ENV are unchanged by it: the Blended Learning wake is
+        // off above, Holistic Profile regeneration also needs its ETL URL and
+        // token (and its spec answers the request in the browser), and SNS
+        // publishing already read a missing APP_ENV as "production".
+        ...FAKE_AI_MENTORSHIP_GUIDE_APP_ENV,
+      },
+    },
+    {
+      // The fake generator: one Node process on 127.0.0.1. Its database side
+      // claims, completes and ends request rows in the e2e database, like AI
+      // Mentorship Guide, and serves the files it "uploaded". It runs in
+      // steered mode, which specs drive; it refuses any database host but
+      // localhost.
+      command: `node "${FAKE_AI_MENTORSHIP_GUIDE_SCRIPT}"`,
+      url: `${FAKE_AI_MENTORSHIP_GUIDE_ORIGIN}/__fake/health`,
+      reuseExistingServer: false,
+      timeout: 10_000,
+      env: {
+        FAKE_AI_MENTORSHIP_GUIDE_PORT: String(FAKE_AI_MENTORSHIP_GUIDE_PORT),
+        ...FAKE_AI_MENTORSHIP_GUIDE_DATABASE_ENV,
       },
     },
   ],

@@ -426,18 +426,23 @@ export async function getCumulativeALData(
   return { students: students.sort(byLevelThenTests), tests };
 }
 
-/** The grade a session's test targets at this School (test_grade), or null when
- *  the warehouse has none. Lets a test's Academic Levels read the Score journey
- *  for that grade without waiting on another report for it. */
-export async function getSessionTestGrade(udise: string, sessionId: string): Promise<number | null> {
+/** The grade a session's test targets at this School for `program` (`test_grade`),
+ *  or null when the warehouse has none. Scoped to `student_program` so a caller
+ *  cannot probe another program's session at a mixed School. */
+export async function getSessionTestGrade(
+  udise: string,
+  sessionId: string,
+  program: string
+): Promise<number | null> {
   const query = `
     SELECT MAX(test_grade) AS test_grade
     FROM ${FACT_TABLE}
     WHERE session_id = @sessionId
       AND student_school_udise_code = @udise
+      AND student_program = @program
       AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
   `;
-  const [rows] = await getBigQueryClient().query({ query, params: { udise, sessionId } });
+  const [rows] = await getBigQueryClient().query({ query, params: { udise, sessionId, program } });
   const grade = (rows as { test_grade: number | string | null }[])[0]?.test_grade;
   return grade == null ? null : Number(grade);
 }

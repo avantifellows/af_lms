@@ -485,7 +485,7 @@ describe("AddUserModal — role descriptions", () => {
     renderModal();
     // #553: Performance for physical-centre programs only — never JNV NVS.
     expect(screen.getByText(
-      "Teachers can view and manage students, and view Performance for physical-centre programs (not JNV NVS), in their assigned schools",
+      "Teachers can view and manage students, view Performance for physical-centre programs (not JNV NVS), and generate AI Test Insights and write Session Notes for the JEE students of their physical centres",
     )).toBeInTheDocument();
   });
 
@@ -497,7 +497,7 @@ describe("AddUserModal — role descriptions", () => {
     await user.selectOptions(roleSelect, "program_manager");
 
     expect(screen.getByText(
-      "Program Managers can conduct school visits, view all visits and the Visit Summary for centres where they hold an APM/PM/SPM/PH seat, view assigned schools and their Performance for physical-centre programs (not JNV NVS), and monitor scoped Holistic Mentorship progress",
+      "Program Managers can conduct school visits, view all visits and the Visit Summary for centres where they hold an APM/PM/SPM/PH seat, view assigned schools and their Performance for physical-centre programs (not JNV NVS), monitor scoped Holistic Mentorship progress, and view AI Test Insights",
     )).toBeInTheDocument();
   });
 
@@ -509,7 +509,7 @@ describe("AddUserModal — role descriptions", () => {
     await user.selectOptions(roleSelect, "admin");
 
     expect(screen.getByText(
-      "Admins have access to all features, all schools, and all programs, including authoring Curriculum Plans — full edit unless marked read-only",
+      "Admins have access to all features, all schools, and all programs, including authoring Curriculum Plans — full edit unless marked read-only. AI Test Insights is view-only: only Teachers generate AI Summaries and write Session Notes",
     )).toBeInTheDocument();
   });
 
@@ -541,7 +541,7 @@ describe("AddUserModal — role descriptions", () => {
 
     expect(
       screen.getByText(
-        "Program Admins can oversee scoped schools and their Performance for physical-centre programs (not JNV NVS), manage their own school visits, and monitor scoped Holistic Mentorship progress",
+        "Program Admins can oversee scoped schools and their Performance for physical-centre programs (not JNV NVS), manage their own school visits, monitor scoped Holistic Mentorship progress, and view AI Test Insights",
       ),
     ).toBeInTheDocument();
   });
