@@ -17,7 +17,10 @@ const entry = (overrides: Partial<JourneyEntry>): JourneyEntry => ({
 });
 
 const ENTRIES = [
-  entry({ id: "7", source: "bulk_upload", changes: [{ column: "current_ctc", label: "Current CTC", before: "4.5", after: "45" }], matchesCurrent: true }),
+  entry({ id: "7", source: "bulk_upload", changes: [
+    { column: "current_ctc", label: "Current CTC", before: "4.5", after: "45" },
+    { column: "organization", label: "Organisation", before: "Org A", after: "" },
+  ], matchesCurrent: true }),
   entry({ id: "3", reportedOn: "2026-06-10", recordedAt: "2026-11-12T05:00:00Z", notes: "Wrong Phone number" }),
   entry({ id: "1", reportedOn: "2025-12-01", source: "initial", recordedBy: "Automatic" }),
 ];
@@ -37,7 +40,7 @@ describe("HistoryPanel", () => {
     expect(items).toHaveLength(3);
     expect(items[0]).toHaveTextContent("Bulk edit");
     expect(items[0]).toHaveTextContent("Current");
-    expect(items[0]).toHaveTextContent("Changed: Current CTC");
+    expect(items[0]).toHaveTextContent("Changed: Current CTC. Cleared: Organisation");
     expect(items[1]).toHaveTextContent("“Wrong Phone number”");
     expect(items[1]).toHaveTextContent("logged 12 Nov 2026");
     expect(items[2]).toHaveTextContent("The record as it was first saved");

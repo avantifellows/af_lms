@@ -174,7 +174,7 @@ async function restoreOne(
     : { alumniId, name, result: "error", message: written.error, changed: [] };
 }
 
-const SOURCE_NAMES: Record<string, string> = { call: "calls", form: "saves", bulk_upload: "bulk edit", correction: "restore" };
+const SOURCE_NAMES: Record<string, string> = { call: "calls", form: "saves", bulk_upload: "bulk edit", correction: "corrections" };
 
 /**
  * Undoes the step for these alumni, re-read now: one changed again since the
