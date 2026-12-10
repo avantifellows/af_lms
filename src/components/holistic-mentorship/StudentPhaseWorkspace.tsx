@@ -94,6 +94,7 @@ type PhaseRefreshState = {
 type PhaseRefreshCoordinator = {
   setSectionBusy: (section: PhaseSection, busy: boolean) => void;
   resetSectionBusy: (section: PhaseSection) => void;
+  isAnySectionBusy: () => boolean;
   requestRefresh: () => void;
   finishSectionAndRefresh: (caller: PhaseSection) => void;
 };
@@ -135,6 +136,11 @@ function usePhaseRefreshCoordinator(
     stateRef.current.busy[section] = false;
   }, []);
 
+  const isAnySectionBusy = useCallback(
+    () => stateRef.current.busy.notes || stateRef.current.busy.follow_up,
+    [],
+  );
+
   const requestRefresh = useCallback(() => {
     stateRef.current.owed = true;
     flush();
@@ -146,8 +152,8 @@ function usePhaseRefreshCoordinator(
   }, [requestRefresh]);
 
   return useMemo(() => ({
-    setSectionBusy, resetSectionBusy, requestRefresh, finishSectionAndRefresh,
-  }), [setSectionBusy, resetSectionBusy, requestRefresh, finishSectionAndRefresh]);
+    setSectionBusy, resetSectionBusy, isAnySectionBusy, requestRefresh, finishSectionAndRefresh,
+  }), [setSectionBusy, resetSectionBusy, isAnySectionBusy, requestRefresh, finishSectionAndRefresh]);
 }
 
 function useSyncSectionBusy(refresh: PhaseRefreshCoordinator, section: PhaseSection, busy: boolean) {
@@ -424,6 +430,10 @@ function useBeforeUnloadWarning(active: boolean) {
   }, [active]);
 }
 
+// Shared across concurrent guards (Notes + Follow-up pop-up) so one approved
+// browser Back replay does not trigger the other guard's prompt (#614).
+let replayingBrowserHistory = false;
+
 function useNotesNavigationGuard({
   beforeNavigation, guardNeeded, draftEditor, router,
 }: {
@@ -433,7 +443,6 @@ function useNotesNavigationGuard({
   router: NotesRouter;
 }) {
   const historyGuardInFlight = useRef(false);
-  const replayingHistory = useRef(false);
   const guardNeededRef = useRef(guardNeeded);
   const beforeNavigationRef = useRef(beforeNavigation);
   const draftEditorRef = useRef(draftEditor);
@@ -449,7 +458,7 @@ function useNotesNavigationGuard({
     if (!navigation) return;
     const handleHistoryNavigation = (rawEvent: Event) => {
       const event = rawEvent as BrowserNavigateEvent;
-      const cannotGuard = [replayingHistory.current, !guardNeededRef.current,
+      const cannotGuard = [replayingBrowserHistory, event.defaultPrevented, !guardNeededRef.current,
         !event.cancelable, !event.destination.key].some(Boolean);
       if (event.navigationType !== "traverse" || cannotGuard) return;
       event.preventDefault();
@@ -461,17 +470,17 @@ function useNotesNavigationGuard({
           return;
         }
         if (draftEditorRef.current) markCurrentNotesForRefresh();
-        replayingHistory.current = true;
+        replayingBrowserHistory = true;
         window.setTimeout(() => {
           try {
             void navigation.traverseTo(event.destination.key).committed.then(() => {
               router.refresh();
             }).catch(() => undefined).finally(() => {
-              replayingHistory.current = false;
+              replayingBrowserHistory = false;
               historyGuardInFlight.current = false;
             });
           } catch {
-            replayingHistory.current = false;
+            replayingBrowserHistory = false;
             historyGuardInFlight.current = false;
           }
         }, 0);
@@ -664,7 +673,10 @@ function useNotesHydration({ props, apiUrl, state, refs, localDirty }: {
     hydrateServerNotes({ notes: props.notes, notesRevision: props.notesRevision });
   }, [finalWriting, localDirty, props.notes, props.notesRevision]);
 
-  const canReload = useEffectEvent(() => !localDirty && !finalWriting && !props.phaseReplaced);
+  const canReload = useEffectEvent(
+    () => !localDirty && !finalWriting && !props.phaseReplaced
+      && !props.isPhaseReplaced() && !props.refresh.isAnySectionBusy(),
+  );
   useEffect(() => {
     if (!notesRefreshPending()) return;
     const controller = new AbortController();
@@ -783,7 +795,7 @@ function useNotesDictation(
   const applyDictation = (target: string, text: string) => {
     // Words that arrive once the form is frozen (even before it re-renders) or the
     // page shows the Phase closed are dropped, like every late word after discard().
-    if (phase.stopped || phase.frozenRef.current) return null;
+    if (phase.stopped || phase.frozenRef.current || props.isPhaseReplaced()) return null;
     const questionId = Number(target);
     const appended = appendDictation(answers[questionId] ?? "", text);
     if (!appended.ok) return DICTATION_TOO_LONG;
@@ -2658,7 +2670,13 @@ function useFollowUpModalController(props: AddFollowUpModalProps) {
   const [saving, setSaving] = useState(false);
   const freeze = useFollowUpFreezeState(props, setError, router);
   const hasAnyText = Object.values(draft).some(Boolean);
-  useBeforeUnloadWarning(props.open && freeze.frozenReplaced && hasAnyText);
+  const confirmLeaveReplaced = useCallback(() => window.confirm(REPLACED_LEAVE_CONFIRM), []);
+  useNotesNavigationGuard({
+    beforeNavigation: confirmLeaveReplaced,
+    guardNeeded: props.open && freeze.frozenReplaced && hasAnyText,
+    draftEditor: false,
+    router,
+  });
   // The Phase closed or was replaced under this note (its Save or a clip was refused):
   // the text stays read-only for copying, and the recorder is dropped as when the modal closes.
   // Once the page shows the Phase closed (a refresh) the text stays editable, as
@@ -2667,7 +2685,7 @@ function useFollowUpModalController(props: AddFollowUpModalProps) {
   // The words land at the end of the box as it is when they arrive, through
   // the same setDraft path typing uses.
   const applyDictation = (target: string, text: string) => {
-    if (dictationStopped || freeze.frozenRef.current) return null;
+    if (dictationStopped || freeze.frozenRef.current || props.isPhaseReplaced()) return null;
     const key = target as HolisticFollowUpQuestionKey;
     const appended = appendDictation(draft[key], text);
     if (!appended.ok) return DICTATION_TOO_LONG;
