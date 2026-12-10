@@ -4,9 +4,10 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import {
   requireStaffAdmin,
-  safeStaffApiError,
   updateStaffMember,
 } from "@/lib/staff-admin";
+import { historyActor } from "@/lib/staff-history";
+import { staffMutationResponse } from "../../mutation-response";
 
 export async function PATCH(
   request: NextRequest,
@@ -34,12 +35,7 @@ export async function PATCH(
   const result = await updateStaffMember({
     id: staffId,
     body: (body ?? {}) as Record<string, unknown>,
+    actor: historyActor(access.email),
   });
-  if (!result.ok) {
-    return NextResponse.json(safeStaffApiError(result), {
-      status: result.status,
-    });
-  }
-
-  return NextResponse.json({ ok: true });
+  return staffMutationResponse(result);
 }

@@ -4,7 +4,7 @@ vi.mock("@/lib/db", () => ({ query: vi.fn() }));
 
 import { query } from "@/lib/db";
 import type { UserPermission } from "@/lib/permissions";
-import { cohortParams, findAlumni, listAlumniForSchool, listPendingForSchool } from "./students";
+import { cohortParams, findAlumni, listAlumniForSchool, listPendingForSchool, searchDigits } from "./students";
 
 const mockQuery = vi.mocked(query);
 const SCHOOL = { id: "7", code: "59525" };
@@ -74,12 +74,25 @@ describe("findAlumni", () => {
     { alumni_id: "3", afid: "2632401173", first_name: "Asha", last_name: "K", cohort_year: null, school_code: null, school_name: null, school_region: null },
   ];
 
-  it("searches the AFID by prefix when the query is digits, within the School codes", async () => {
+  it("searches the AFID, phone and WhatsApp by prefix when the query is digits, within the School codes", async () => {
     mockQuery.mockResolvedValue([] as never);
     await findAlumni(scoped, " 26324 ");
     const [sql, params] = mockQuery.mock.calls[0];
-    expect(sql).toContain("s.student_id LIKE $1 AND (sch.code = ANY($2::text[]) OR sch.region = ANY($3::text[]))");
+    expect(sql).toContain(
+      "(s.student_id LIKE $1 OR u.phone LIKE $1 OR u.whatsapp_phone LIKE $1) AND (sch.code = ANY($2::text[]) OR sch.region = ANY($3::text[]))",
+    );
     expect(params).toEqual(["26324%", ["59525"], []]);
+    await findAlumni(scoped, "+91 98765-43210");
+    expect(mockQuery.mock.calls[1][1]).toEqual(["9876543210%", ["59525"], []]);
+  });
+
+  it("reads a typed number as stored: digits only, without +91 or 0 before a phone", () => {
+    expect(searchDigits("+91 98765 43210")).toBe("9876543210");
+    expect(searchDigits("098765-43210")).toBe("9876543210");
+    expect(searchDigits("(987) 654 3210")).toBe("9876543210");
+    expect(searchDigits("2631108292")).toBe("2631108292");
+    expect(searchDigits("987")).toBeNull();
+    expect(searchDigits("asha 98765")).toBeNull();
   });
 
   it("matches every name word, with % and _ taken literally", async () => {

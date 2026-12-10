@@ -9,6 +9,8 @@ export const MAX_YEAR = 2035;
 const MAX_TEXT = 255;
 /** Number fields stored as integers in the alumni table. */
 const WHOLE_NUMBERS = new Set(["years_of_experience"]);
+/** Upper limits for number fields (the DB Service refuses an integer that overflows). */
+const MAX_NUMBER: Record<string, number> = { years_of_experience: 60 };
 
 /**
  * The values that will be saved: only fields that apply. Fields hidden by the
@@ -49,6 +51,8 @@ const yearRule: FieldRule = (_field, v) => {
 const numberRule: FieldRule = (field, v) => {
   const n = Number(v);
   if (!Number.isFinite(n) || n < 0) return "Enter a number (0 or more).";
+  const max = MAX_NUMBER[field.column];
+  if (max !== undefined && n > max) return `Enter a number up to ${max}.`;
   return WHOLE_NUMBERS.has(field.column) && !Number.isInteger(n) ? "Enter a whole number." : undefined;
 };
 
@@ -132,14 +136,81 @@ export interface Review {
  * - a typed value that doesn't apply to the merged record (an organisation
  *   while the saved Employment is Not Employed) isn't sent.
  * `values` is what will be sent: the submitted fields that still apply.
+ *
+ * With `clear` (one alumnus's form, not bulk edit), a saved answer the person
+ * blanked is cleared instead of kept (`cleared`), after a warning they
+ * confirm — including one the form shows only because it holds a value (an
+ * old UG college under a blank status). Contact status is never cleared
+ * (every call keeps an outcome), and phone/WhatsApp/email aren't answers here:
+ * their own rule never lets them be blanked (contact-fields.ts).
  */
-export function reviewSave(submitted: Values, previous: Values, ctx: CheckContext): Review & { values: Values } {
+export function reviewSave(
+  submitted: Values,
+  previous: Values,
+  ctx: CheckContext,
+  clear = false,
+): Review & { values: Values; cleared: string[] } {
   const typed: Values = {};
   for (const [column, v] of Object.entries(submitted)) typed[column] = (v ?? "").trim();
-  const after = visibleValues(afterSave(typed, previous));
+  const merged = afterSave(typed, previous);
+  const cleared = clear ? Object.keys(typed).filter((c) => !typed[c] && previous[c] && !NEVER_CLEARED.has(c)) : [];
+  for (const column of cleared) merged[column] = "";
+  const after = visibleValues(merged);
   const values: Values = {};
   for (const column of Object.keys(after)) if (column in typed) values[column] = typed[column];
-  return { values, ...reviewValues(after, previous, ctx) };
+  const review = reviewValues(after, previous, ctx);
+  if (cleared.length) review.warnings.push(clearWarning(cleared));
+  return { values, cleared, ...review };
+}
+
+/** Answers a save never clears: a call always has an outcome. */
+const NEVER_CLEARED = new Set(["contact_status"]);
+
+/** "College (UG)": the label, with the section's short name where UG and PG share labels. */
+const FIELD_LABEL = new Map(
+  ALUMNI_SECTIONS.flatMap((s) => {
+    const short = /\((UG|PG)\)/.exec(s.title)?.[1];
+    return s.fields.map((f) => [f.column, short ? `${f.label} (${short})` : f.label]);
+  }),
+);
+
+/** Is this warning the one asking to confirm cleared answers (its `fields`)? */
+export const isClearWarning = (issue: Issue) => issue.id.startsWith("clear:");
+
+/** An answer's label, with UG / PG where both have it ("College (UG)"). */
+export const answerLabel = (column: string) => FIELD_LABEL.get(column) ?? column;
+
+/** A branch belongs with its college: clearing the college leaves it, so it's named. */
+const COMPANION_OF: Record<string, string[]> = { branch_id_ug: ["college_id_ug"], branch_id_pg: ["college_id_pg"] };
+
+/**
+ * Saved answers that go with a cleared one but stay on record (the branch
+ * of a cleared college, the answers under a cleared status), so the
+ * confirm can name them.
+ */
+export function staysAfterClear(cleared: string[], previous: Values): string[] {
+  const gone = new Set(cleared);
+  const stays: string[] = [];
+  for (const section of ALUMNI_SECTIONS) {
+    for (const field of section.fields) {
+      if (gone.has(field.column) || !(previous[field.column] ?? "").trim()) continue;
+      const parents = [...(section.dependsOn ?? []), ...(field.dependsOn ?? []), ...(COMPANION_OF[field.column] ?? [])];
+      if (parents.some((p) => gone.has(p))) stays.push(field.column);
+    }
+  }
+  return stays;
+}
+
+/** Asks to confirm clearing saved answers (the old values stay in the history). */
+function clearWarning(cleared: string[]): Issue {
+  const labels = cleared.map(answerLabel).join(", ");
+  return {
+    id: `clear:${[...cleared].sort().join(",")}`,
+    level: "warning",
+    field: cleared[0],
+    fields: cleared,
+    message: `This clears the saved ${labels}. The old value stays in History.`,
+  };
 }
 
 /** The checks on one set of values (normally the record after the save, see `reviewSave`). */

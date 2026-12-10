@@ -8,6 +8,7 @@ import {
   requireStaffAdmin,
   safeStaffApiError,
 } from "@/lib/staff-admin";
+import { historyActor } from "@/lib/staff-history";
 
 export async function GET(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -53,6 +54,7 @@ export async function POST(request: NextRequest) {
   try {
     result = await createSeatedUser({
       body: (body ?? {}) as Record<string, unknown>,
+    actor: historyActor(access.email),
     });
   } catch (error) {
     // The create runs in one transaction, so a failure here leaves nothing

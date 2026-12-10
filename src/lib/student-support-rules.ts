@@ -69,6 +69,13 @@ export function academicYearStart(year: string): string {
   return `${year.slice(0, 4)}-04-01`;
 }
 
+/** The first day of the academic year before this one ("2026-2027" →
+ *  "2025-04-01"): chapter competency reaches back to here, so a grade-12
+ *  student's map keeps their grade-11 tests. */
+export function previousAcademicYearStart(year: string): string {
+  return `${Number(year.slice(0, 4)) - 1}-04-01`;
+}
+
 /** A session is listed when at least this share of its cohort sat it. */
 const MIN_TAKER_SHARE = 0.2;
 
@@ -278,6 +285,10 @@ export function passMark(exam: string, subject: string): number {
   return 35;
 }
 
+/** A chapter needs this many answers to be flagged or called on track;
+ *  below it the report lists it under "Too few questions". */
+export const MIN_CHAPTER_ANSWERS = 4;
+
 /**
  * C (concept gap) or S (skipping), only for a chapter with at least 4 answers
  * scoring below the pass mark: nothing attempted → S; accuracy under 60 → C;
@@ -287,7 +298,7 @@ export function chapterFlag(
   c: { n: number; attempt: number | null; accuracy: number | null; score: number | null },
   pass: number
 ): ChapterFlag | null {
-  if (c.n < 4 || c.score === null || c.score >= pass) return null;
+  if (c.n < MIN_CHAPTER_ANSWERS || c.score === null || c.score >= pass) return null;
   if (!c.attempt) return "S";
   if (c.accuracy !== null && c.accuracy < 60) return "C";
   if (c.attempt < 70) return "S";

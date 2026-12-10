@@ -4,9 +4,10 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import {
   requireStaffAdmin,
-  safeStaffApiError,
   updateStaffName,
 } from "@/lib/staff-admin";
+import { historyActor } from "@/lib/staff-history";
+import { staffMutationResponse } from "../mutation-response";
 
 // Update a roster person's display name. Writes the `user` table (first/last)
 // and mirrors it to user_permission.full_name so the name is consistent across
@@ -27,12 +28,7 @@ export async function PATCH(request: NextRequest) {
 
   const result = await updateStaffName({
     body: (body ?? {}) as Record<string, unknown>,
+    actor: historyActor(access.email),
   });
-  if (!result.ok) {
-    return NextResponse.json(safeStaffApiError(result), {
-      status: result.status,
-    });
-  }
-
-  return NextResponse.json({ ok: true });
+  return staffMutationResponse(result);
 }

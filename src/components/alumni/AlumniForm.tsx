@@ -16,11 +16,11 @@ import {
   type FieldDef, type SectionDef, type Values,
 } from "@/lib/alumni/fields";
 import { needsConfirm, type Issue } from "@/lib/alumni/checks";
-import { CONTACT_FIELDS, contactFieldId, contactFromProfile, type Contact, type ContactKey } from "@/lib/alumni/contact-fields";
-import { MAX_REMARK_DETAILS, REMARK_OPTIONS, remarkNote, type Remark } from "@/lib/alumni/remarks";
+import { CONTACT_FIELDS, contactFieldId, contactFromProfile, replaceWarnings, type Contact, type ContactKey } from "@/lib/alumni/contact-fields";
+import { MAX_REMARK_DETAILS, REMARK_OPTIONS, remarkNote, type Remark, type SavedRemark } from "@/lib/alumni/remarks";
 import { allowedDegrees, isDegreeCompatible } from "@/lib/alumni/compat";
 import {
-  MAX_YEAR, MIN_YEAR, checkContext, degreeMismatchMessage, reviewSave,
+  MAX_YEAR, MIN_YEAR, answerLabel, checkContext, degreeMismatchMessage, isClearWarning, reviewSave, staysAfterClear,
 } from "@/lib/alumni/validation";
 
 interface EntryContext {
@@ -38,6 +38,8 @@ interface EntryContext {
   version: string;
   /** The phone is the student's login (it can't be changed here). */
   phoneLocked?: boolean;
+  /** The latest call remark in their history. */
+  lastRemark?: SavedRemark;
 }
 
 interface SavedEntry {
@@ -45,6 +47,8 @@ interface SavedEntry {
   alumniId: string;
   changed: string[];
   notCleared: string[];
+  /** Saved answers this save cleared. */
+  cleared?: string[];
   /** The record's version after this save. */
   version: string;
   /** The call remark saved with it. */
@@ -117,7 +121,7 @@ function useEntry(url: string, version: number) {
 /** The same review the server runs, live — unusual answers show under their field while typing. */
 function useReview(values: Values, context: EntryContext | null) {
   const review = useMemo(
-    () => (context ? reviewSave(values, context.alumni, checkContext(context.profile)) : null),
+    () => (context ? reviewSave(values, context.alumni, checkContext(context.profile), context.kind === "edit") : null),
     [values, context],
   );
   const warningsByField = useMemo(() => {
@@ -164,14 +168,15 @@ async function postSave(
 }
 
 function savedToast(name: string, entry: SavedEntry) {
-  if (!entry.changed.length && entry.remark) {
+  if (!entry.changed.length && !entry.cleared?.length && !entry.notCleared.length && entry.remark) {
     toast.success(`Remark saved — ${name || "student"}`, { description: entry.remark, duration: 8000 });
     return;
   }
-  const fields = `${entry.changed.length} field${entry.changed.length === 1 ? "" : "s"} written.`;
+  const fields = entry.changed.length || !entry.cleared?.length ? `${entry.changed.length} field${entry.changed.length === 1 ? "" : "s"} written.` : "";
+  const cleared = entry.cleared?.length ? `Cleared: ${entry.cleared.join(", ")}.` : "";
   const kept = entry.notCleared.length ? `Kept on record (blank in form): ${entry.notCleared.join(", ")}.` : "";
   toast.success(`${entry.action === "inserted" ? "Added to" : "Updated in"} the alumni table — ${name || "student"}`, {
-    description: [`alumni_id ${entry.alumniId} · ${fields}`, entry.remark && `Remark: ${entry.remark}.`, kept].filter(Boolean).join(" "),
+    description: [`alumni_id ${entry.alumniId}${fields ? ` · ${fields}` : ""}`, cleared, entry.remark && `Remark: ${entry.remark}.`, kept].filter(Boolean).join(" "),
     duration: 8000,
   });
 }
@@ -289,8 +294,7 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
   const { review, warningsByField } = useReview(values, context);
   const flow = useSaveFlow();
   const { errors, dirty, saving, justSaved, formError, confirming, confirmed } = flow;
-  /** This call's remark; starts empty for every call. */
-  const [remark, setRemark] = useState<Remark>(NO_REMARK);
+  const remark = useCallRemark();
   const contact = useContactEdit(flow.edited);
   const history = useHistoryView(context, version);
   useReportDirty(dirty, onDirtyChange);
@@ -316,11 +320,11 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
 
   const submit = async (ids: string[]) => {
     flow.start(ids);
-    const outcome = await postSave(url, values, ids, flow.versionFor(context), remark, contact.sending(context.profile));
+    const outcome = await postSave(url, values, ids, flow.versionFor(context), remark.sending, contact.sending(context.profile));
     contact.after(outcome);
     const saved = flow.finish(outcome, context);
     if (!saved) return;
-    setRemark(NO_REMARK);
+    remark.reset();
     contact.clear();
     // Reload what's now in the database, as the alumnus (a saved pass-out now is one).
     setRef({ kind: "alumnus", id: saved.alumniId });
@@ -331,16 +335,19 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
 
   const save = () => {
     // Same review the server runs — catch problems without a round trip.
-    const fieldErrors = withContactErrors(withRemarkError(review.errors, remark), contact.typed, contact.onRecord(context.profile));
+    const onRecord = contact.onRecord(context.profile);
+    const fieldErrors = withContactErrors(withRemarkError(review.errors, remark.sending), contact.typed, onRecord);
+    // Replacing a phone / WhatsApp / email is asked here too, so a clear and a replace are one confirm.
+    const warnings = [...review.warnings, ...replaceWarnings(contact.typed, onRecord)];
     flow.reviewed(fieldErrors);
-    runStep(nextStep({ ...review, errors: fieldErrors }), { fix: scrollToField, confirm: flow.setConfirming, send: () => submit([]) });
+    runStep(nextStep({ errors: fieldErrors, warnings }), { fix: scrollToField, confirm: flow.setConfirming, send: () => submit([]) });
   };
 
   /** After a restore: the record reloads, so typed changes, errors and the remark go. */
   const reload = () => {
     history.select(null);
     flow.reset();
-    setRemark(NO_REMARK);
+    remark.reset();
     contact.clear();
     setVersion((v) => v + 1);
     onSaved?.();
@@ -378,6 +385,7 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
           values={values}
           previous={context.alumni}
           names={names}
+          previousNames={context.codeNames}
           errors={errors}
           warnings={warningsByField}
           onValue={setValue}
@@ -386,12 +394,13 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
       ))}
 
       <RemarkBlock
-        remark={remark}
+        remark={remark.changed}
+        saved={context.lastRemark}
         isNew={context.kind === "new"}
         canEdit={canEdit}
         error={errors.remark}
         onChange={(next) => {
-          setRemark(next);
+          remark.set(next);
           flow.edited("remark");
         }}
       />
@@ -412,6 +421,7 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
       {confirming && (
         <ConfirmDialog
           issues={confirming}
+          {...clearsIn(confirming, context)}
           saving={saving}
           onCancel={flow.cancel}
           onConfirm={() => submit(withConfirmed(confirmed, confirming))}
@@ -425,14 +435,36 @@ export default function AlumniForm({ entry, onSaved, canEdit = true, onDirtyChan
 
 const NO_REMARK: Remark = { option: "", details: "" };
 
-/** What happened on this call (saved with the call's history row, not on the alumni record). */
+/**
+ * This call's remark. The box starts empty for every call; the last saved
+ * remark is shown beside it (RemarkBlock), and "Same as last call" copies it in.
+ */
+function useCallRemark() {
+  const [changed, set] = useState<Remark | null>(null);
+  return { changed, set, sending: changed ?? NO_REMARK, reset: () => set(null) };
+}
+
+/**
+ * What happened on this call (saved with the call's history row, not on the
+ * alumni record). The last saved remark shows above the box, as text: nothing
+ * is saved again unless the person picks a remark or "Same as last call".
+ */
 function RemarkBlock({
-  remark, isNew, canEdit, error, onChange,
-}: { remark: Remark; isNew: boolean; canEdit: boolean; error?: string; onChange: (r: Remark) => void }) {
+  remark: changed, saved, isNew, canEdit, error, onChange,
+}: {
+  remark: Remark | null;
+  saved?: SavedRemark;
+  isNew: boolean;
+  canEdit: boolean;
+  error?: string;
+  onChange: (r: Remark) => void;
+}) {
   if (!canEdit) return null; // a remark is part of a save
+  const remark = changed ?? NO_REMARK;
   const option = REMARK_OPTIONS.find((o) => o.label === remark.option);
   return (
     <section className="rounded-xl border border-border bg-bg-card px-4 py-3">
+      {saved && <LastRemark saved={saved} onSame={() => onChange({ option: saved.option, details: saved.details })} />}
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
           <FormLabel htmlFor="f-remark">Call remark</FormLabel>
@@ -457,7 +489,7 @@ function RemarkBlock({
               value={remark.details}
               maxLength={MAX_REMARK_DETAILS}
               placeholder={option.details.placeholder}
-              onChange={(e) => onChange({ ...remark, details: e.target.value })}
+              onChange={(e) => onChange({ option: remark.option, details: e.target.value })}
               aria-invalid={!!error}
             />
           </div>
@@ -474,6 +506,22 @@ function RemarkBlock({
         </p>
       )}
     </section>
+  );
+}
+
+/** The last call's remark, as text, with a button to record the same outcome for this call. */
+function LastRemark({ saved, onSame }: { saved: SavedRemark; onSame: () => void }) {
+  const text = saved.details ? `${saved.option}: ${saved.details}` : saved.option;
+  return (
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-bg-card-alt px-3 py-2 text-sm">
+      <p className="text-text-secondary">
+        <span className="font-semibold text-text-primary">Last remark:</span> {text}
+        <span className="text-text-muted"> · {formatDate(saved.on)}{saved.by && ` · ${saved.by}`}</span>
+      </p>
+      <button type="button" onClick={onSame} className="text-xs font-semibold text-accent hover:underline">
+        Same as last call
+      </button>
+    </div>
   );
 }
 
@@ -502,13 +550,14 @@ function scrollToField(column: string) {
   document.getElementById(`f-${column}`)?.scrollIntoView?.({ behavior: "smooth", block: "center" });
 }
 
-/** For an existing record: saving never erases what's on record. */
+/** For an existing record: what saving writes, and that a cleared answer is asked about first. */
 function EditNote({ kind }: { kind: EntryContext["kind"] }) {
   if (kind !== "edit") return null;
   return (
     <p className="flex items-start gap-2 rounded-lg bg-info-bg px-3 py-2 text-xs text-text-secondary">
       <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-text-muted" aria-hidden />
-      Saving writes only the fields you fill in or change. Leaving a field blank never erases what&apos;s on record.
+      Saving writes the fields you fill in or change. Clearing a saved answer removes it once you confirm (the old
+      value stays in History). Phone, WhatsApp and email can&apos;t be left blank.
     </p>
   );
 }
@@ -838,14 +887,43 @@ function FormSkeleton() {
 }
 
 /** "These answers look unusual — save anyway?" Each one is listed with its reason. */
-function ConfirmDialog({ issues, saving, onCancel, onConfirm }: { issues: Issue[]; saving: boolean; onCancel: () => void; onConfirm: () => void }) {
+type SavedAnswer = { column: string; label: string; old: string };
+
+/**
+ * The answers a save will clear, and the saved ones that go with them but
+ * stay (a cleared college's branch), with what's on record now (names for
+ * college/branch).
+ */
+function clearsIn(issues: Issue[], context: EntryContext): { clears: SavedAnswer[]; stays: SavedAnswer[] } {
+  const saved = (column: string) => ({ column, label: answerLabel(column), old: context.codeNames[column] || context.alumni[column] || "" });
+  const columns = issues.filter(isClearWarning).flatMap((i) => i.fields);
+  return { clears: columns.map(saved), stays: staysAfterClear(columns, context.alumni).map(saved) };
+}
+
+/**
+ * Confirms a save: unusual answers, and answers it will clear. Clearing has
+ * its own wording, names each answer and its saved value, and starts on "Go
+ * back", so pressing Enter twice can't clear anything.
+ */
+function ConfirmDialog({ issues, clears, stays, saving, onCancel, onConfirm }: {
+  issues: Issue[];
+  clears: SavedAnswer[];
+  /** Saved answers that go with a cleared one but stay on record. */
+  stays: SavedAnswer[];
+  saving: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
   const confirmRef = useRef<HTMLButtonElement>(null);
+  const backRef = useRef<HTMLButtonElement>(null);
+  const clearing = clears.length > 0;
+  const unusual = issues.filter((i) => !isClearWarning(i));
   useEffect(() => {
-    confirmRef.current?.focus();
+    (clearing ? backRef : confirmRef).current?.focus();
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCancel();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
+  }, [onCancel, clearing]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm" onClick={onCancel}>
@@ -862,31 +940,55 @@ function ConfirmDialog({ issues, saving, onCancel, onConfirm }: { issues: Issue[
             <AlertTriangle className="h-5 w-5" aria-hidden />
           </span>
           <div className="min-w-0 flex-1">
-            <h3 id="confirm-title" className="text-lg font-extrabold text-text-primary">
-              {issues.length === 1 ? "This answer looks unusual" : `${issues.length} answers look unusual`}
-            </h3>
-            <p className="mt-0.5 text-sm text-text-secondary">They&apos;re possible, so you can still save — please check them first.</p>
+            <h3 id="confirm-title" className="text-lg font-extrabold text-text-primary">{dialogText(clears.length, unusual.length).title}</h3>
+            <p className="mt-0.5 text-sm text-text-secondary">{dialogText(clears.length, unusual.length).note}</p>
           </div>
           <button type="button" onClick={onCancel} className="rounded p-1 text-text-muted hover:bg-hover-bg" aria-label="Close">
             <X className="h-4 w-4" aria-hidden />
           </button>
         </div>
-        <ul className="mt-4 space-y-2">
-          {issues.map((w) => (
-            <li key={w.id} className="rounded-lg border border-warning-border/30 bg-warning-bg px-3 py-2 text-sm text-text-primary">
-              {w.message}
-            </li>
-          ))}
-        </ul>
+        {clearing && (
+          <ul className="mt-4 space-y-2" aria-label="Answers to clear">
+            {clears.map((c) => (
+              <li key={c.column} className="rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-sm text-text-primary">
+                <span className="font-semibold">{c.label}:</span> {c.old} <span className="text-text-muted">→ blank</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {clearing && stays.length > 0 && (
+          <p className="mt-2 text-sm text-text-secondary">
+            Stays on record: {stays.map((c) => `${c.label}: ${c.old}`).join("; ")}. Blank {stays.length === 1 ? "it" : "them"} too if wrong.
+          </p>
+        )}
+        {unusual.length > 0 && (
+          <ul className="mt-4 space-y-2">
+            {clearing && <li className="text-sm font-semibold text-text-primary">{unusualTitle(unusual.length)}:</li>}
+            {unusual.map((w) => (
+              <li key={w.id} className="rounded-lg border border-warning-border/30 bg-warning-bg px-3 py-2 text-sm text-text-primary">
+                {w.message}
+              </li>
+            ))}
+          </ul>
+        )}
         <div className="mt-5 flex flex-wrap justify-end gap-2">
-          <Button type="button" variant="secondary" onClick={onCancel}>Go back and fix</Button>
-          <Button ref={confirmRef} type="button" onClick={onConfirm} disabled={saving}>
-            {saving ? "Saving…" : "Yes, it's correct — save"}
+          <Button ref={backRef} type="button" variant="secondary" onClick={onCancel}>{clearing ? "Go back" : "Go back and fix"}</Button>
+          <Button ref={confirmRef} type="button" variant={clearing ? "danger" : "primary"} onClick={onConfirm} disabled={saving}>
+            {saving ? "Saving…" : clearing ? "Clear and save" : "Yes, it's correct — save"}
           </Button>
         </div>
       </Card>
     </div>
   );
+}
+
+const unusualTitle = (n: number) => (n === 1 ? "This answer looks unusual" : `${n} answers look unusual`);
+
+/** The confirm dialog's heading and line under it: about the clears when there are any. */
+function dialogText(clears: number, unusual: number): { title: string; note: string } {
+  if (!clears) return { title: unusualTitle(unusual), note: "They're possible, so you can still save — please check them first." };
+  if (clears === 1) return { title: "Clear this saved answer?", note: "Saving removes it from the record. The old value stays in History." };
+  return { title: `Clear ${clears} saved answers?`, note: "Saving removes them from the record. The old values stay in History." };
 }
 
 /** The profile, minus the contact fields (editable above it). */
@@ -926,6 +1028,8 @@ interface SectionProps {
   /** Values on record when the form opened. */
   previous: Values;
   names: Record<string, string>;
+  /** College/branch names for the values on record. */
+  previousNames?: Record<string, string>;
   errors: Record<string, string>;
   warnings: Record<string, Issue[]>;
   /** Fields to mark (a version's changes, in version history). */
@@ -935,7 +1039,7 @@ interface SectionProps {
 }
 
 /** One form section with its fields; bulk edit (BulkEditPanel) uses it too. */
-export function FormSectionBlock({ step, section, values, previous, names, errors, warnings, highlight, onValue, onName }: SectionProps) {
+export function FormSectionBlock({ step, section, values, previous, names, previousNames, errors, warnings, highlight, onValue, onName }: SectionProps) {
   const fields = section.fields.filter((f) => isFieldShown(section, f, values));
   const body = (
     <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">
@@ -955,6 +1059,8 @@ export function FormSectionBlock({ step, section, values, previous, names, error
             stale={isFieldStale(section, field, values)}
             highlighted={highlight?.includes(field.column)}
             onRecord={!!value && value === (previous[field.column] ?? "")}
+            saved={previous[field.column] ?? ""}
+            savedName={previousNames?.[field.column] ?? ""}
             onValue={(v) => onValue(field.column, v)}
             onName={(n) => onName(field.column, n)}
           />
@@ -1026,6 +1132,9 @@ interface FieldProps {
   highlighted?: boolean;
   /** The value is what's already saved in the database. */
   onRecord: boolean;
+  /** The value on record (and its college/branch name), for undoing a change. */
+  saved: string;
+  savedName: string;
   onValue: (value: string) => void;
   onName: (name: string) => void;
 }
@@ -1117,7 +1226,7 @@ function EnumSelect({
 
 /** Messages under a field: its error, unusual-answer warnings, notes on old records, a hint, or a stale value. */
 function FieldNotes({
-  error, hint, stale, onRecord, onValue, onName, live, noted,
+  error, hint, stale, onRecord, saved, savedName, onValue, onName, live, noted,
 }: FieldProps & { live: Issue[]; noted: Issue[] }) {
   return (
     <>
@@ -1141,12 +1250,13 @@ function FieldNotes({
         <p className="mt-1.5 flex items-center gap-1 text-xs text-warning-text">
           <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden />
           {onRecord ? (
-            <>Doesn&apos;t match the answers above. It stays on record — saving never erases a saved value.</>
+            <>Doesn&apos;t match the answers above. It stays on record unless you clear it.</>
           ) : (
             <>
               Doesn&apos;t match the answers above.
-              <button type="button" className="font-bold underline" onClick={() => { onValue(""); onName(""); }}>
-                Clear
+              {/* Drops the typed change: back to the saved value (which a save keeps), or blank when none. */}
+              <button type="button" className="font-bold underline" onClick={() => { onValue(saved); onName(savedName); }}>
+                {saved ? "Undo change" : "Clear"}
               </button>
             </>
           )}

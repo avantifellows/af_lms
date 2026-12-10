@@ -25,6 +25,8 @@ export interface JourneyNote {
   notes?: string;
   /** The call's outcome (contact status), stored on the row as `contact_status`. */
   contactStatus?: string;
+  /** Saved answers this call clears on purpose (full field names; DB Service #911's `clear`). */
+  clear?: string[];
 }
 
 export type JourneyWrite = { ok: true } | { ok: false; status: number; error: string };
@@ -48,6 +50,7 @@ export async function postJourney(alumniId: string, data: Record<string, unknown
       actor_role: note.actorRole ?? null,
       notes: note.notes ?? null,
       contact_status: note.contactStatus || null,
+      ...(note.clear?.length ? { clear: note.clear } : {}),
     }),
   });
   if (response.ok) return { ok: true };

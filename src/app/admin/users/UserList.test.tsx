@@ -404,7 +404,7 @@ describe("UserList", () => {
     it("renders Edit and Delete buttons per user", () => {
       renderList();
       expect(screen.getAllByRole("button", { name: "Edit" }).length).toBe(4);
-      expect(screen.getAllByRole("button", { name: "Delete" }).length).toBe(4);
+      expect(screen.getAllByRole("button", { name: "Remove access" }).length).toBe(4);
     });
 
     it("disables Delete for current user", () => {
@@ -412,7 +412,7 @@ describe("UserList", () => {
       const rows = screen.getAllByRole("row");
       // Row 0 is header; row 1 is user 1 (me@avantifellows.org)
       const myRow = rows[1];
-      const deleteBtn = within(myRow).getByRole("button", { name: "Delete" });
+      const deleteBtn = within(myRow).getByRole("button", { name: "Remove access" });
       expect(deleteBtn).toBeDisabled();
     });
   });
@@ -530,7 +530,7 @@ describe("UserList", () => {
       // Delete button should be disabled for case-insensitive match
       const rows = screen.getAllByRole("row");
       const userRow = rows[1];
-      const deleteBtn = within(userRow).getByRole("button", { name: "Delete" });
+      const deleteBtn = within(userRow).getByRole("button", { name: "Remove access" });
       expect(deleteBtn).toBeDisabled();
     });
 
@@ -543,10 +543,10 @@ describe("UserList", () => {
       // Click delete on second user (pm)
       const rows = screen.getAllByRole("row");
       const pmRow = rows[2]; // row 0=header, row 1=me, row 2=pm
-      await user.click(within(pmRow).getByRole("button", { name: "Delete" }));
+      await user.click(within(pmRow).getByRole("button", { name: "Remove access" }));
 
       expect(mockConfirm).toHaveBeenCalledWith(
-        "Are you sure you want to delete pm@avantifellows.org?"
+        "Remove access for pm@avantifellows.org? Their history is kept, and adding this email again restores the same user."
       );
       // Fetch should NOT be called since confirm returned false
       expect(mockFetch).not.toHaveBeenCalled();
@@ -562,7 +562,7 @@ describe("UserList", () => {
 
       const rows = screen.getAllByRole("row");
       const pmRow = rows[2];
-      await user.click(within(pmRow).getByRole("button", { name: "Delete" }));
+      await user.click(within(pmRow).getByRole("button", { name: "Remove access" }));
 
       await waitFor(() => {
         expect(screen.queryByText("pm@avantifellows.org")).not.toBeInTheDocument();
@@ -573,7 +573,7 @@ describe("UserList", () => {
       });
     });
 
-    it("shows 'Deleting...' while request is in progress", async () => {
+    it("shows 'Removing...' while request is in progress", async () => {
       const user = userEvent.setup();
       vi.stubGlobal("confirm", vi.fn(() => true));
 
@@ -588,13 +588,13 @@ describe("UserList", () => {
 
       const rows = screen.getAllByRole("row");
       const pmRow = rows[2];
-      await user.click(within(pmRow).getByRole("button", { name: "Delete" }));
+      await user.click(within(pmRow).getByRole("button", { name: "Remove access" }));
 
-      expect(within(pmRow).getByRole("button", { name: "Deleting..." })).toBeInTheDocument();
+      expect(within(pmRow).getByRole("button", { name: "Removing..." })).toBeInTheDocument();
 
       resolveDelete({ ok: true });
       await waitFor(() => {
-        expect(screen.queryByText("Deleting...")).not.toBeInTheDocument();
+        expect(screen.queryByText("Removing...")).not.toBeInTheDocument();
       });
     });
 
@@ -613,7 +613,7 @@ describe("UserList", () => {
 
       const rows = screen.getAllByRole("row");
       const pmRow = rows[2];
-      await user.click(within(pmRow).getByRole("button", { name: "Delete" }));
+      await user.click(within(pmRow).getByRole("button", { name: "Remove access" }));
 
       await waitFor(() => {
         expect(mockAlert).toHaveBeenCalledWith("Cannot delete admin");
@@ -635,10 +635,10 @@ describe("UserList", () => {
 
       const rows = screen.getAllByRole("row");
       const pmRow = rows[2];
-      await user.click(within(pmRow).getByRole("button", { name: "Delete" }));
+      await user.click(within(pmRow).getByRole("button", { name: "Remove access" }));
 
       await waitFor(() => {
-        expect(mockAlert).toHaveBeenCalledWith("Failed to delete user");
+        expect(mockAlert).toHaveBeenCalledWith("Failed to remove user");
       });
     });
 
@@ -654,10 +654,10 @@ describe("UserList", () => {
 
       const rows = screen.getAllByRole("row");
       const pmRow = rows[2];
-      await user.click(within(pmRow).getByRole("button", { name: "Delete" }));
+      await user.click(within(pmRow).getByRole("button", { name: "Remove access" }));
 
       await waitFor(() => {
-        expect(mockAlert).toHaveBeenCalledWith("Failed to delete user");
+        expect(mockAlert).toHaveBeenCalledWith("Failed to remove user");
       });
     });
   });
@@ -687,7 +687,7 @@ describe("UserList", () => {
       renderList({ viewerReadOnly: true });
       expect(screen.queryByRole("button", { name: "Add User" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Remove access" })).toBeNull();
       expect(
         screen.getByText("Read-only view of user access levels and permissions")
       ).toBeInTheDocument();
