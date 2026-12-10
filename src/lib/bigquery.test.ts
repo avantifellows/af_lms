@@ -855,3 +855,26 @@ describe("isSessionOnlyForProgram", () => {
     ).rejects.toThrow("BQ error");
   });
 });
+
+describe("getSessionTestGrade", () => {
+  beforeEach(() => {
+    mocks.mockQueryFn.mockReset();
+  });
+
+  it("scopes the lookup by udise, sessionId, and student_program", async () => {
+    mocks.mockQueryFn.mockResolvedValueOnce([[{ test_grade: "11" }]]);
+    const { getSessionTestGrade } = await import("./bigquery");
+    await expect(getSessionTestGrade("11223344", "sess-1", "JNV CoE")).resolves.toBe(11);
+    const call = mocks.mockQueryFn.mock.calls[0][0];
+    expect(call.query).toContain("AND student_program = @program");
+    expect(call.params).toEqual({ udise: "11223344", sessionId: "sess-1", program: "JNV CoE" });
+  });
+
+  it("returns null when no rows match the program", async () => {
+    mocks.mockQueryFn.mockResolvedValueOnce([[{ test_grade: null }]]);
+    const { getSessionTestGrade } = await import("./bigquery");
+    await expect(getSessionTestGrade("11223344", "sess-other", "JNV CoE")).resolves.toBeNull();
+    mocks.mockQueryFn.mockResolvedValueOnce([[]]);
+    await expect(getSessionTestGrade("11223344", "sess-missing", "JNV CoE")).resolves.toBeNull();
+  });
+});

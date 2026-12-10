@@ -4,7 +4,14 @@ import { isNvsProgram } from "./constants";
 import { performancePrograms, resolvePerformanceProgram } from "./performance-program";
 
 export type StudentSupportRequest =
-  | { ok: true; program: string; grade: number; schoolCode: string; searchParams: URLSearchParams }
+  | {
+      ok: true;
+      permission: Parameters<typeof performancePrograms>[0];
+      program: string;
+      grade: number;
+      schoolCode: string;
+      searchParams: URLSearchParams;
+    }
   | { ok: false; response: NextResponse };
 
 const fail = (error: string, status: number): StudentSupportRequest => ({
@@ -54,7 +61,14 @@ async function authorizeStudentSupportRead(
   if (!searchParams.get("grade") || !Number.isInteger(grade)) {
     return fail("grade must be an integer", 400);
   }
-  return { ok: true, program: pinned.program!, grade, schoolCode: auth.school.code, searchParams };
+  return {
+    ok: true,
+    permission: auth.permission,
+    program: pinned.program!,
+    grade,
+    schoolCode: auth.school.code,
+    searchParams,
+  };
 }
 
 export type AuthorizedStudentSupportRequest = Extract<StudentSupportRequest, { ok: true }>;
