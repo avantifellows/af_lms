@@ -133,7 +133,9 @@ GUJCET and WBJEE (Engineering), NEET (Medical), CA, CLAT, NDA, and CUET, NIFTEE,
 dates selected `::text` so no time zone shifts a calendar date; bigint ids converted to numbers).
 `loadExamData` (`src/lib/exam-data.ts`) keeps the visible ones, sorts them and applies effective
 *In To record* for the server's IST date (`getTodayIST`), all through the client-safe rules module
-`src/lib/nvs-exam-rules.ts`. No password column is read.
+`src/lib/nvs-exam-rules.ts`. No password column is read. The tab's overview (#635: To record,
+Opening soon, Other exams, Dates not announced yet) adds no query: the browser derives it from this
+read's `exams` and `today` with the same rules module, so card states are as of the last load.
 
 **One visible-School predicate.** `findVisibleSchool` (`src/lib/school-lookup.ts`) resolves a School
 by UDISE or code as the School page does — the historical JNV set plus any School linked to an active
