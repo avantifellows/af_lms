@@ -10,12 +10,13 @@ vi.mock("@/lib/student-support", () => ({
 }));
 vi.mock("@/lib/bigquery", () => ({
   getSessionTestGrade: vi.fn(),
+  getSessionAppeared: vi.fn(),
   isSessionOnlyForProgram: vi.fn(),
 }));
 
 import { authorizeSchoolAccess } from "@/lib/api-auth";
 import { getScoreJourney, getStudentReport } from "@/lib/student-support";
-import { getSessionTestGrade, isSessionOnlyForProgram } from "@/lib/bigquery";
+import { getSessionAppeared, getSessionTestGrade, isSessionOnlyForProgram } from "@/lib/bigquery";
 import { GET } from "./route";
 import { GET as GET_REPORT } from "../student-report/route";
 import { ADMIN_PERMISSION, PMU_MANAGER_PERMISSION, getRequest, routeParams } from "../../../__test-utils__/api-test-helpers";
@@ -77,6 +78,29 @@ describe("GET /api/quiz-analytics/[udise]/student-support", () => {
     expect(res.status).toBe(200);
     expect(getSessionTestGrade).toHaveBeenCalledWith("1234", "s1", "JNV NVS");
     expect(mockJourney).toHaveBeenCalledWith("1234", 12, "JNV NVS", undefined, 11);
+  });
+
+  it("adds the session's appeared count when read for one test, and only then", async () => {
+    mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL, permission: ADMIN_PERMISSION } as never);
+    mockJourney.mockResolvedValue({ tests: [], students: [] });
+    vi.mocked(getSessionTestGrade).mockResolvedValue(12);
+    vi.mocked(getSessionAppeared).mockResolvedValue(45);
+    const one = await GET(
+      request("student-support", { grade: "12", program: "EMRS CoE", sessionId: "s1", stream: "Engineering" }),
+      routeParams({ udise: "1234" }),
+    );
+    expect(await one.json()).toEqual({ tests: [], students: [], appeared: 45 });
+    expect(getSessionAppeared).toHaveBeenCalledWith("1234", 12, "s1", "EMRS CoE", "engineering");
+
+    vi.mocked(getSessionAppeared).mockClear();
+    const all = await GET(request("student-support", { grade: "12", program: "EMRS CoE" }), routeParams({ udise: "1234" }));
+    expect(await all.json()).toEqual({ tests: [], students: [] });
+    const explicit = await GET(
+      request("student-support", { grade: "12", program: "EMRS CoE", sessionId: "s1", testGrade: "11" }),
+      routeParams({ udise: "1234" }),
+    );
+    expect(await explicit.json()).toEqual({ tests: [], students: [] });
+    expect(getSessionAppeared).not.toHaveBeenCalled();
   });
 
   it("enforces the PMU session pin when sessionId is passed (403 for non-NVS, 502 on BQ outage, 200 for NVS)", async () => {

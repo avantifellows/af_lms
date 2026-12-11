@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { withStudentSupportRead, type AuthorizedStudentSupportRequest } from "@/lib/student-support-request";
 import { refusePmuSessionOr502 } from "@/lib/performance-session-pin";
 import { getScoreJourney } from "@/lib/student-support";
-import { getSessionTestGrade } from "@/lib/bigquery";
+import { getSessionAppeared, getSessionTestGrade } from "@/lib/bigquery";
 
 /** Resolve the test grade to read: explicit `testGrade`, else the grade of
  *  `sessionId` within `req.program` (after enforcing the PMU session pin). */
@@ -31,7 +31,14 @@ export const GET = withStudentSupportRead(async (req, udise) => {
     const resolved = await resolveTestGrade(udise, req);
     if (!resolved.ok) return resolved.response;
     const stream = req.searchParams.get("stream")?.toLowerCase() || undefined;
-    return NextResponse.json(await getScoreJourney(udise, req.grade, req.program, stream, resolved.testGrade));
+    // Read for one test (Academic Levels): also how many the test card counts
+    // as appeared. Only after resolveTestGrade has applied the session pin.
+    const sessionId = req.searchParams.get("testGrade") ? null : req.searchParams.get("sessionId");
+    const [journey, appeared] = await Promise.all([
+      getScoreJourney(udise, req.grade, req.program, stream, resolved.testGrade),
+      sessionId ? getSessionAppeared(udise, req.grade, sessionId, req.program, stream) : undefined,
+    ]);
+    return NextResponse.json(appeared === undefined ? journey : { ...journey, appeared });
   } catch (error) {
     console.error("Score journey error:", error);
     return NextResponse.json({ error: "Failed to fetch the score journey" }, { status: 500 });

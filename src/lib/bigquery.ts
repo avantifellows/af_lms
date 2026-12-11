@@ -458,6 +458,31 @@ export async function getSessionTestGrade(
   return grade == null ? null : Number(grade);
 }
 
+/**
+ * The students the test card counts as appeared for one session: submitted, in
+ * the test's cohort (testCohort), at this School and grade. Academic Levels
+ * shows how many of them have a level.
+ */
+export async function getSessionAppeared(
+  udise: string,
+  grade: number,
+  sessionId: string,
+  program: ProgramFilter,
+  stream?: string
+): Promise<number> {
+  const { params, where } = sessionResultsScope(udise, grade, sessionId, program, stream);
+  const query = `
+    SELECT COUNT(DISTINCT enrollment_user_id) AS appeared
+    FROM ${FACT_TABLE}
+    WHERE section = 'overall'
+      AND ${where}
+      ${SUBMITTED_ONLY}
+      AND ${testCohort(program)}
+  `;
+  const [rows] = await getBigQueryClient().query({ query, params });
+  return Number((rows as { appeared: number | string | null }[])[0]?.appeared ?? 0);
+}
+
 function cumulativeALQuery(
   udise: string,
   grade: number,

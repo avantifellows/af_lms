@@ -906,3 +906,29 @@ describe("getSessionTestGrade", () => {
     await expect(getSessionTestGrade("11223344", "sess-missing", "JNV CoE")).resolves.toBeNull();
   });
 });
+
+describe("getSessionAppeared", () => {
+  beforeEach(() => {
+    mocks.mockQueryFn.mockReset();
+  });
+
+  it("counts the card's appeared for one session: submitted, in the test's cohort, this School and grade", async () => {
+    mocks.mockQueryFn.mockResolvedValueOnce([[{ appeared: "45" }]]);
+    const { getSessionAppeared, testCohort } = await import("./bigquery");
+    await expect(getSessionAppeared("11223344", 12, "sess-1", "EMRS CoE", "engineering")).resolves.toBe(45);
+    const call = mocks.mockQueryFn.mock.calls[0][0];
+    expect(call.query).toContain("COUNT(DISTINCT enrollment_user_id) AS appeared");
+    expect(call.query).toContain("section = 'overall'");
+    expect(call.query).toContain("has_quiz_ended IS NOT FALSE");
+    expect(call.query).toContain(testCohort("EMRS CoE"));
+    expect(call.query).toContain("session_id = @sessionId");
+    expect(call.query).toContain("LOWER(student_stream) = @stream");
+    expect(call.params).toMatchObject({ udise: "11223344", grade: 12, sessionId: "sess-1", program: "EMRS CoE", stream: "engineering" });
+  });
+
+  it("is 0 when nobody appeared", async () => {
+    mocks.mockQueryFn.mockResolvedValueOnce([[]]);
+    const { getSessionAppeared } = await import("./bigquery");
+    await expect(getSessionAppeared("11223344", 12, "sess-1", "EMRS CoE")).resolves.toBe(0);
+  });
+});

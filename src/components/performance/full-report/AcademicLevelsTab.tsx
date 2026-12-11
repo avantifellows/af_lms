@@ -175,11 +175,31 @@ function StayedSection({ m }: { m: LevelMovement }) {
   );
 }
 
-function Movement({ m }: { m: LevelMovement }) {
+/** "41 of 45 students who appeared have a level": the level counts come from
+ *  the grade's current roster and the warehouse's levels, "appeared" (the test
+ *  card's) from everyone who submitted. The gap is mostly students who have
+ *  left, but also a level not in yet or a student's own retest. */
+function LevelledOf({ m, appeared }: { m: LevelMovement; appeared?: number }) {
+  if (appeared == null) return null;
+  const current = m.history[m.history.length - 1].counts;
+  const levelled = m.levels.reduce((n, level) => n + (current[level] ?? 0), 0);
+  if (levelled >= appeared) return null;
+  const rest = appeared - levelled;
+  return (
+    <p className="text-sm text-text-secondary">
+      {levelled} of {appeared} students who appeared have a level here. The other {rest}{" "}
+      {rest === 1 ? "has" : "have"} no level on this test: for example, they have left the
+      grade, or the level isn&apos;t in yet.
+    </p>
+  );
+}
+
+function Movement({ m, appeared }: { m: LevelMovement; appeared?: number }) {
   const max = m.test.max;
   return (
     <div className="space-y-6">
       <LevelCards m={m} />
+      <LevelledOf m={m} appeared={appeared} />
       <p className="text-xs text-text-secondary">
         Each student is compared with their own previous full test
         {m.previous ? ` (usually ${m.previous.name}; marked where it is an earlier one)` : ""}.
@@ -193,6 +213,23 @@ function Movement({ m }: { m: LevelMovement }) {
       <StayedSection m={m} />
     </div>
   );
+}
+
+const LEVELLED_STREAMS = ["engineering", "medical", "ca", "clat"];
+
+/** Why a test has no Academic Levels: not in the grade's Score journey, a
+ *  retest, a stream without levels of its own, or no level in yet. */
+function notLevelled(journey: ScoreJourneyData, sessionId: string): string {
+  const test = journey.tests.find((t) => t.sessionId === sessionId);
+  if (!test) {
+    return "Academic levels are not available for this test. They are shown for this year's JEE, NEET, CA Foundation and CLAT full tests that at least 20% of a stream's students sat, not JEE Advanced.";
+  }
+  if (test.retest) return "This is a retest, so it has no Academic Levels of its own. See the first sitting.";
+  const stream = (test.stream ?? "").trim().toLowerCase();
+  if (stream && !LEVELLED_STREAMS.includes(stream)) {
+    return "Academic levels are not available for this test. They are set for JEE, NEET, CA Foundation and CLAT tests.";
+  }
+  return "No student has an academic level on this test yet.";
 }
 
 interface Props {
@@ -224,13 +261,8 @@ function AcademicLevels({ schoolUdise, grade, sessionId, program, stream }: Prop
     <Fetched state={state} loading="Loading academic levels...">
       {(journey) => {
         const m = levelMovement(journey, sessionId, program);
-        return m ? (
-          <Movement m={m} />
-        ) : (
-          <p className="text-sm text-text-muted">
-            Academic levels are not available for this test. They are set for JEE, NEET, CA Foundation and CLAT tests.
-          </p>
-        );
+        if (m) return <Movement m={m} appeared={journey.appeared} />;
+        return <p className="text-sm text-text-muted">{notLevelled(journey, sessionId)}</p>;
       }}
     </Fetched>
   );

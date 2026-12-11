@@ -55,13 +55,14 @@ function QuestionReport({
 /**
  * A full test, in four tabs (Poojita's AIAT report, in LMS style): Class
  * Performance (the general report), Academic Levels, Questions to Revise and
- * Comparison. JNV NVS has no Comparison tab yet: 500+ JNVs sit each test. A tab
+ * Comparison. JNV NVS has neither Academic Levels (decided with Deepansh,
+ * 11 Dec 2026: not needed for NVS) nor Comparison (500+ JNVs sit each test). A tab
  * mounts when first opened and stays mounted, so switching back doesn't
  * refetch; Academic Levels has its own fetch, the last two share one.
  */
 export default function FullTestReport({ classPerformance, ...scope }: Props) {
   const nvs = isNvsProgram(scope.program);
-  const tabs = nvs ? TABS.filter((t) => t.value !== "comparison") : TABS;
+  const tabs = nvs ? TABS.filter((t) => t.value !== "comparison" && t.value !== "levels") : TABS;
   const [tab, setTab] = useState<Tab>("class");
   const [opened, setOpened] = useState<Set<Tab>>(new Set(["class"]));
   const open = (t: Tab) => {

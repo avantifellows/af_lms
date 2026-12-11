@@ -134,7 +134,7 @@ describe("FullTestReport", () => {
     expect(await screen.findByText("2 of 2")).toBeInTheDocument();
   });
 
-  it("has no Comparison tab for JNV NVS", () => {
+  it("has neither Academic Levels nor Comparison for JNV NVS", () => {
     mockFetch();
     render(
       <FullTestReport
@@ -144,6 +144,60 @@ describe("FullTestReport", () => {
     );
     expect(screen.getByRole("button", { name: "Questions to Revise" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Comparison" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Academic Levels" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [5, "2 of 5 students who appeared have a level here. The other 3 have no level on this test"],
+    [3, "2 of 3 students who appeared have a level here. The other 1 has no level on this test"],
+  ])("says how many of the %i who appeared have a level", async (appeared, text) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve({ ok: true, json: () => Promise.resolve(url.includes("student-support") ? { ...JOURNEY, appeared } : REPORT) }),
+      ),
+    );
+    const user = userEvent.setup();
+    renderReport();
+    await user.click(screen.getByRole("button", { name: "Academic Levels" }));
+    expect(await screen.findByText((_, el) => el?.tagName === "P" && el.textContent!.startsWith(text))).toBeInTheDocument();
+  });
+
+  it("adds no levelled line when every student who appeared has a level", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve({ ok: true, json: () => Promise.resolve(url.includes("student-support") ? { ...JOURNEY, appeared: 2 } : REPORT) }),
+      ),
+    );
+    const user = userEvent.setup();
+    renderReport();
+    await user.click(screen.getByRole("button", { name: "Academic Levels" }));
+    await screen.findByText("M2 → M1");
+    expect(screen.queryByText(/students who appeared have a level/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["s9", JOURNEY, /at least 20% of a stream's students sat, not JEE Advanced/],
+    ["s4", { ...JOURNEY, tests: JOURNEY.tests.map((t) => ({ ...t, retest: t.sessionId === "s4" })) }, /This is a retest/],
+    ["s4", { ...JOURNEY, tests: JOURNEY.tests.map((t) => ({ ...t, stream: "cuet" })) }, /They are set for JEE, NEET, CA Foundation and CLAT/],
+    ["s4", { ...JOURNEY, students: [] }, /No student has an academic level on this test yet/],
+  ])("says why %s has no Academic Levels", async (sessionId, journey, why) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve({ ok: true, json: () => Promise.resolve(url.includes("student-support") ? journey : REPORT) }),
+      ),
+    );
+    const user = userEvent.setup();
+    render(
+      <FullTestReport
+        schoolUdise="2332" grade={12} sessionId={sessionId} program="EMRS CoE"
+        classPerformance={<div>class performance</div>}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Academic Levels" }));
+    expect(await screen.findByText(why)).toBeInTheDocument();
   });
 
   it("reads Academic Levels on its own: the Score journey for the session, and who moved", async () => {
