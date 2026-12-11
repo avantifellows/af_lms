@@ -21,7 +21,7 @@ edges:
     condition: when adding a write that must proxy to the DB Service
   - target: patterns/add-api-route.md
     condition: when adding a route that reads or writes
-last_updated: 2026-12-07
+last_updated: 2026-12-11
 ---
 
 # Data Access
@@ -1323,6 +1323,7 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   `{ request }`. E2E `backdateInsightRequestUpdate` moves `updated_at` back; `readInsightRequests`
   also returns `startedAt`. The fake generator claims (`WHERE state = 'queued'`) and ends
   (`WHERE state IN ('queued', 'running')`) rows as AI Mentorship Guide does, in UTC with `updated_at`.
+- **Wording (11 Dec 2026):** users see "Summary", not "AI Summary", with the muted `AI_GENERATED_NOTE` line by the card heading and in an opened History entry. The notes below keep the older name.
 - **AI Summary text and the artifact reader (#564):** `GET .../requests/[requestKey]/summary` gates
   Student access first (a read, so viewers read it), then `requestByKey`: 404 unless the request is that
   Student's and `completed`. `readTestInsightText` in `src/lib/ai-test-insights-artifacts.ts`

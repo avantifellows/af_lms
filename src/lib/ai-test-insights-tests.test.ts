@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-// The AI Summary card's test picker (#559) reads one Student's tests from the
+// The Summary card's test picker (#559) reads one Student's tests from the
 // warehouse. BigQuery is stubbed by a fake that answers the read as the
 // warehouse would, from hand-written `fact_student_test_results_overall`
 // sittings: each condition, the grouping, the newest-sitting date, the casts

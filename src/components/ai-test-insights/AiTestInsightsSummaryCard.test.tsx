@@ -3,9 +3,9 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import AiTestInsightsSummaryCard from "./AiTestInsightsSummaryCard";
-import type { AiTestInsightsTest, InsightRequestView } from "@/lib/ai-test-insights-shared";
+import { AI_GENERATED_NOTE, type AiTestInsightsTest, type InsightRequestView } from "@/lib/ai-test-insights-shared";
 
-// The AI Summary card's test picker (#559), from a picker read written by
+// The Summary card's test picker (#559), from a picker read written by
 // hand: three tests, newest first.
 const TESTS: AiTestInsightsTest[] = [
   { id: "T9", name: "Mock Test 1", date: "2026-11-02", format: "mock_test" },
@@ -15,7 +15,7 @@ const TESTS: AiTestInsightsTest[] = [
 
 const URL = "/api/ai-test-insights/students/1001/requests";
 
-const card = () => screen.getByRole("region", { name: "AI Summary" });
+const card = () => screen.getByRole("region", { name: "Summary" });
 const box = (name: RegExp) => within(card()).getByRole("checkbox", { name });
 const ticked = () =>
   within(card())
@@ -24,6 +24,12 @@ const ticked = () =>
     .map((checkbox) => checkbox.getAttribute("value"));
 
 describe("AiTestInsightsSummaryCard", () => {
+  it("heads the card \"Summary\" with a quiet line saying it is AI-generated", () => {
+    render(<AiTestInsightsSummaryCard tests={{ status: "loaded", tests: TESTS }} canEdit onRetry={() => {}} requestsUrl={URL} />);
+    expect(within(card()).getByRole("heading", { name: "Summary" })).toBeInTheDocument();
+    expect(within(card()).getByText(AI_GENERATED_NOTE)).toHaveClass("text-xs", "text-text-muted");
+  });
+
   it("lists the tests newest first, each with its date and kind, with every test ticked", () => {
     render(<AiTestInsightsSummaryCard tests={{ status: "loaded", tests: TESTS }} canEdit onRetry={() => {}} requestsUrl={URL} />);
 
@@ -110,7 +116,7 @@ describe("AiTestInsightsSummaryCard", () => {
   describe("Generate", () => {
     const LOADED = { status: "loaded", tests: TESTS } as const;
     const WAITING = "Waiting to start. This can take about 2 minutes if the server was asleep.";
-    const WRITING = "Writing the AI Summary. This usually takes about 4 minutes.";
+    const WRITING = "Writing the Summary. This usually takes about 4 minutes.";
     const LEAVE = "You can leave this page and come back.";
 
     const request = (overrides: Partial<InsightRequestView> = {}): InsightRequestView => ({
@@ -232,7 +238,7 @@ describe("AiTestInsightsSummaryCard", () => {
       expect(generate()).not.toBeInTheDocument();
     });
 
-    // A completed request also keeps them, under its AI Summary (see "AI Summary" below).
+    // A completed request also keeps them, under its Summary (see "Summary" below).
     it.each(["no_data", "failed"] as const)(
       "shows the picker and Generate after a %s request, as if there were none",
       (state) => {
@@ -312,13 +318,13 @@ describe("AiTestInsightsSummaryCard", () => {
 
     it("says in plain words that generation is not set up in this environment", async () => {
       const user = userEvent.setup();
-      answerPost(503, { error: "AI Summary generation is not set up in this environment.", code: "not_configured" });
+      answerPost(503, { error: "Summary generation is not set up in this environment.", code: "not_configured" });
       render(<AiTestInsightsSummaryCard tests={LOADED} canEdit onRetry={() => {}} requestsUrl={URL} />);
 
       await user.click(generate()!);
 
       expect(await within(card()).findByRole("alert")).toHaveTextContent(
-        "AI Summary generation is not set up in this environment.",
+        "Summary generation is not set up in this environment.",
       );
       expect(within(card()).queryByText(/Waiting to start/)).not.toBeInTheDocument();
     });
@@ -341,27 +347,27 @@ describe("AiTestInsightsSummaryCard", () => {
 
       await user.click(generate()!);
 
-      expect(await within(card()).findByText("Something went wrong while writing the AI Summary.")).toBeInTheDocument();
+      expect(await within(card()).findByText("Something went wrong while writing the Summary.")).toBeInTheDocument();
       expect(within(card()).getByRole("button", { name: "Try again" })).toBeEnabled();
     });
 
     it("says the request failed when the server cannot record it, and Generate stays", async () => {
       const user = userEvent.setup();
-      answerPost(500, { error: "The AI Summary could not be requested" });
+      answerPost(500, { error: "The Summary could not be requested" });
       render(<AiTestInsightsSummaryCard tests={LOADED} canEdit onRetry={() => {}} requestsUrl={URL} />);
 
       await user.click(generate()!);
 
-      expect(await within(card()).findByRole("alert")).toHaveTextContent("The AI Summary could not be requested. Try again.");
+      expect(await within(card()).findByRole("alert")).toHaveTextContent("The Summary could not be requested. Try again.");
       expect(generate()).toBeEnabled();
     });
   });
 
-  // A request that ended without an AI Summary (#561): the reason in plain
+  // A request that ended without a Summary (#561): the reason in plain
   // words and "Try again", which sends the same tests again.
-  describe("No AI Summary", () => {
+  describe("No Summary", () => {
     const LOADED = { status: "loaded", tests: TESTS } as const;
-    const NO_SUMMARY = "No AI Summary could be made";
+    const NO_SUMMARY = "No Summary could be made";
     const NO_CATEGORY = "This student has no category on record. Add it in Edit Student, then try again.";
 
     const ended = (overrides: Partial<InsightRequestView>): InsightRequestView => ({
@@ -381,7 +387,7 @@ describe("AiTestInsightsSummaryCard", () => {
       vi.unstubAllGlobals();
     });
 
-    it("says no AI Summary could be made, why, and offers Try again for a no-data request", () => {
+    it("says no Summary could be made, why, and offers Try again for a no-data request", () => {
       render(
         <AiTestInsightsSummaryCard
           tests={LOADED}
@@ -399,7 +405,7 @@ describe("AiTestInsightsSummaryCard", () => {
 
     it.each([
       ["interrupted", "The run was interrupted."],
-      ["pipeline_error", "Something went wrong while writing the AI Summary."],
+      ["pipeline_error", "Something went wrong while writing the Summary."],
     ])("shows the reason for a failed request (%s) and offers Try again", (outcomeCode, message) => {
       render(
         <AiTestInsightsSummaryCard
@@ -463,9 +469,9 @@ describe("AiTestInsightsSummaryCard", () => {
     });
 
     // Review finding 1 (#573): after "Generate again" failed or stalled, an
-    // earlier completed AI Summary of the same tests exists. Try again must
+    // earlier completed Summary of the same tests exists. Try again must
     // still make a new request, never answer with that earlier one.
-    it("Try again makes a new request even when a completed AI Summary of the same tests exists", async () => {
+    it("Try again makes a new request even when a completed Summary of the same tests exists", async () => {
       const user = userEvent.setup();
       const earlier = ended({ requestKey: "key-earlier", state: "completed", outcomeCode: null });
       // Answers as the create route does: `existing` unless the body says generateAgain.
@@ -507,7 +513,7 @@ describe("AiTestInsightsSummaryCard", () => {
       expect(
         await within(card()).findByText("Waiting to start. This can take about 2 minutes if the server was asleep."),
       ).toBeInTheDocument();
-      expect(within(card()).queryByText("An AI Summary for these tests already exists")).not.toBeInTheDocument();
+      expect(within(card()).queryByText("A Summary for these tests already exists")).not.toBeInTheDocument();
       expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
     });
 
@@ -523,7 +529,7 @@ describe("AiTestInsightsSummaryCard", () => {
 
       await user.click(tryAgain()!);
 
-      expect(await within(card()).findByRole("alert")).toHaveTextContent("The AI Summary could not be requested. Try again.");
+      expect(await within(card()).findByRole("alert")).toHaveTextContent("The Summary could not be requested. Try again.");
       expect(within(card()).getByText("The run was interrupted.")).toBeInTheDocument();
       expect(tryAgain()).toBeEnabled();
     });
@@ -579,7 +585,7 @@ describe("AiTestInsightsSummaryCard", () => {
 describe("AiTestInsightsSummaryCard polling", () => {
   const LOADED = { status: "loaded", tests: TESTS } as const;
   const WAITING = "Waiting to start. This can take about 2 minutes if the server was asleep.";
-  const WRITING = "Writing the AI Summary. This usually takes about 4 minutes.";
+  const WRITING = "Writing the Summary. This usually takes about 4 minutes.";
   const STATUS_URL = "/api/ai-test-insights/students/1001/requests/key-1";
 
   const request = (overrides: Partial<InsightRequestView> = {}): InsightRequestView => ({
@@ -673,7 +679,7 @@ describe("AiTestInsightsSummaryCard polling", () => {
   it.each([
     ["no_data", "missing_category_for_cutoff", "This student has no category on record. Add it in Edit Student, then try again."],
     ["failed", "interrupted", "The run was interrupted."],
-    ["failed", "timed_out", "The AI Summary took too long and was stopped."],
+    ["failed", "timed_out", "The Summary took too long and was stopped."],
     ["completed", null, null],
   ] as const)("stops polling once the request is %s (%s)", async (state, outcomeCode, message) => {
     vi.useFakeTimers({ now: new Date("2026-11-27T05:30:05Z") });
@@ -748,10 +754,10 @@ describe("AiTestInsightsSummaryCard polling", () => {
   });
 });
 
-// A finished request (#564): the card reads the AI Summary text from the
+// A finished request (#564): the card reads the Summary text from the
 // summary route and shows it, with the tests it was made from, who asked for
 // it and when. The picker and Generate stay under it.
-describe("AiTestInsightsSummaryCard AI Summary", () => {
+describe("AiTestInsightsSummaryCard Summary", () => {
   const SUMMARY_URL = "/api/ai-test-insights/students/1001/requests/key-1/summary";
   const MARKDOWN = "## Where Asha stands\n\n- Physics is improving\n\n| Subject | Score |\n| --- | --- |\n| Physics | 62 |\n";
 
@@ -793,7 +799,7 @@ describe("AiTestInsightsSummaryCard AI Summary", () => {
     );
   }
 
-  const summaryText = () => within(card()).findByRole("article", { name: "AI Summary text" });
+  const summaryText = () => within(card()).findByRole("article", { name: "Summary text" });
 
   afterEach(() => {
     vi.useRealTimers();
@@ -879,7 +885,7 @@ describe("AiTestInsightsSummaryCard AI Summary", () => {
     renderWith(completed());
 
     const alert = await within(card()).findByRole("alert");
-    expect(alert).toHaveTextContent("The AI Summary could not be loaded");
+    expect(alert).toHaveTextContent("The Summary could not be loaded");
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
     expect(await summaryText()).toHaveTextContent("Where Asha stands");
     expect(within(card()).queryByRole("alert")).not.toBeInTheDocument();
@@ -987,9 +993,9 @@ describe("AiTestInsightsSummaryCard AI Summary", () => {
     });
 
     it.each([
-      ["503 not_configured", failure(503, { code: "not_configured" }), "The PDF can't be downloaded here: AI Summary reading is not set up in this environment."],
-      ["404", failure(404, { error: "AI Summary PDF not found" }), "The PDF of this AI Summary could not be found."],
-      ["502", failure(502, { error: "AI Summary PDF could not be read" }), "The PDF could not be downloaded. Please try again."],
+      ["503 not_configured", failure(503, { code: "not_configured" }), "The PDF can't be downloaded here: Summary reading is not set up in this environment."],
+      ["404", failure(404, { error: "Summary PDF not found" }), "The PDF of this Summary could not be found."],
+      ["502", failure(502, { error: "Summary PDF could not be read" }), "The PDF could not be downloaded. Please try again."],
       ["a 200 with no URL", { ok: true, status: 200, json: () => Promise.resolve({}) }, "The PDF could not be downloaded. Please try again."],
       ["a network error", null, "The PDF could not be downloaded. Please try again."],
     ] as const)("stays on the page after %s and says so, with Retry", async (_label, answer, message) => {
@@ -1058,7 +1064,7 @@ describe("AiTestInsightsSummaryCard AI Summary", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
     renderWith(completed());
 
-    expect(within(card()).getByText("Loading the AI Summary…")).toBeInTheDocument();
+    expect(within(card()).getByText("Loading the Summary…")).toBeInTheDocument();
   });
 
   it("shows the text of a request that completes while the card follows it", async () => {
@@ -1074,7 +1080,7 @@ describe("AiTestInsightsSummaryCard AI Summary", () => {
     renderWith(completed({ state: "running", finishedAt: null }));
 
     await act(() => vi.advanceTimersByTimeAsync(10_000));
-    expect(within(card()).getByRole("article", { name: "AI Summary text" })).toHaveTextContent("Where Asha stands");
+    expect(within(card()).getByRole("article", { name: "Summary text" })).toHaveTextContent("Where Asha stands");
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       "/api/ai-test-insights/students/1001/requests/key-1",
       SUMMARY_URL,
@@ -1083,13 +1089,13 @@ describe("AiTestInsightsSummaryCard AI Summary", () => {
 });
 
 describe("AiTestInsightsSummaryCard Generate again", () => {
-  // The Student already has an AI Summary of Mock Test 1 and Major Test 2
+  // The Student already has a Summary of Mock Test 1 and Major Test 2
   // (#567). The same tests again ask to confirm; other tests do not.
   const SUMMARY_URL = "/api/ai-test-insights/students/1001/requests/key-1/summary";
   const MARKDOWN = "## Where Asha stands\n\n- Physics is improving\n";
   const CONFIRM_TEXT =
-    "This keeps the earlier AI Summary and writes a new one for these tests. It takes about 4 minutes.";
-  const EXISTS_NOTE = "An AI Summary for these tests already exists";
+    "This keeps the earlier Summary and writes a new one for these tests. It takes about 4 minutes.";
+  const EXISTS_NOTE = "A Summary for these tests already exists";
 
   const completed = (overrides: Partial<InsightRequestView> = {}): InsightRequestView => ({
     requestKey: "key-1",
@@ -1148,7 +1154,7 @@ describe("AiTestInsightsSummaryCard Generate again", () => {
     vi.unstubAllGlobals();
   });
 
-  it("reads Generate again while the ticked tests are the shown AI Summary's tests", async () => {
+  it("reads Generate again while the ticked tests are the shown Summary's tests", async () => {
     const user = userEvent.setup();
     answer({ status: 201, json: {} });
     renderWith(completed());
@@ -1174,7 +1180,7 @@ describe("AiTestInsightsSummaryCard Generate again", () => {
     expect(button("Generate again")).not.toBeInTheDocument();
   });
 
-  it("asks to confirm: it keeps the earlier AI Summary, writes a new one and takes about 4 minutes", async () => {
+  it("asks to confirm: it keeps the earlier Summary, writes a new one and takes about 4 minutes", async () => {
     const user = userEvent.setup();
     answer({ status: 201, json: {} });
     renderWith(completed());
@@ -1197,7 +1203,7 @@ describe("AiTestInsightsSummaryCard Generate again", () => {
 
     expect(dialog()).not.toBeInTheDocument();
     expect(posts(fetchMock)).toEqual([]);
-    expect(within(card()).getByRole("article", { name: "AI Summary text" })).toBeInTheDocument();
+    expect(within(card()).getByRole("article", { name: "Summary text" })).toBeInTheDocument();
   });
 
   it("Confirm sends the same tests with generateAgain and shows the new request", async () => {
@@ -1230,7 +1236,7 @@ describe("AiTestInsightsSummaryCard Generate again", () => {
     expect(posts(fetchMock)).toEqual([[URL, { selectedTestIds: ["T9", "T7", "T4"] }]]);
   });
 
-  it("shows an existing answer's AI Summary with a note, and offers Generate again", async () => {
+  it("shows an existing answer's Summary with a note, and offers Generate again", async () => {
     const user = userEvent.setup();
     const fetchMock = answer({ status: 200, json: { outcome: "existing", request: completed() } });
     renderWith(null);
@@ -1239,7 +1245,7 @@ describe("AiTestInsightsSummaryCard Generate again", () => {
     await user.click(button("Generate")!);
 
     expect(await within(card()).findByText(EXISTS_NOTE)).toBeInTheDocument();
-    expect(await within(card()).findByRole("article", { name: "AI Summary text" })).toHaveTextContent("Where Asha stands");
+    expect(await within(card()).findByRole("article", { name: "Summary text" })).toHaveTextContent("Where Asha stands");
     expect(button("Generate again")).toBeInTheDocument();
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([URL, SUMMARY_URL]);
   });
@@ -1266,7 +1272,7 @@ describe("AiTestInsightsSummaryCard Generate again", () => {
     answer({ status: 201, json: {} });
     renderWith(completed({ selectedTestIds: ["T9", "T7", "T4"] }), false);
 
-    await within(card()).findByRole("article", { name: "AI Summary text" });
+    await within(card()).findByRole("article", { name: "Summary text" });
     expect(ticked()).toEqual(["T9", "T7", "T4"]);
     expect(button("Generate again")).not.toBeInTheDocument();
     expect(button("Generate")).not.toBeInTheDocument();

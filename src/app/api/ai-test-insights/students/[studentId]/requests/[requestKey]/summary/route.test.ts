@@ -3,14 +3,14 @@ import { NextRequest } from "next/server";
 import { mockClient } from "aws-sdk-client-mock";
 import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 
-// The AI Summary text route (#564) through the real Student access helper,
+// The Summary text route (#564) through the real Student access helper,
 // the real permission matrix, the real Insight Request module and the real
 // artifact reader. The session and the Postgres boundary are stubbed:
 // Postgres answers the permission row, centre seats, the listed-Student rows
 // of one Student, the stored requests and the Item File rows declared here.
 // The artifact store is the S3 client, mocked with aws-sdk-client-mock, and
 // `vi.stubEnv` gives the reader's settings. `fetch` is stubbed only to prove
-// that reading a finished AI Summary never wakes or enqueues the generator.
+// that reading a finished Summary never wakes or enqueues the generator.
 const { mockQuery, mockGetServerSession } = vi.hoisted(() => ({
   mockQuery: vi.fn(),
   mockGetServerSession: vi.fn(),
@@ -198,7 +198,7 @@ const reads = () => s3.commandCalls(GetObjectCommand).map((call) => call.args[0]
 describe("GET /api/ai-test-insights/students/[studentId]/requests/[requestKey]/summary", () => {
   // Review finding (PR #573, second review): an Admin below level 3 seated at
   // the School's other centre (302) is seat-confined; Student 1001 is listed
-  // only by centre 301, so the AI Summary text is refused as for a missing Student.
+  // only by centre 301, so the Summary text is refused as for a missing Student.
   it("answers 404 to a level-1 Admin seated at another centre of the School", async () => {
     // School access to JNV001 (so only the seat can refuse), seated at 302.
     permissionRow = row("admin", { level: 1, school_codes: ["JNV001"], program_ids: [1, 2] });
@@ -461,7 +461,7 @@ describe("GET /api/ai-test-insights/students/[studentId]/requests/[requestKey]/s
       expect((await get("1001", KEY)).status).toBe(403);
     });
 
-    it.each([...VIEW_ONLY_ROLES, "teacher"])("answers %s the text, so viewers read the AI Summary", async (role) => {
+    it.each([...VIEW_ONLY_ROLES, "teacher"])("answers %s the text, so viewers read the Summary", async (role) => {
       permissionRow = row(role);
 
       const response = await get("1001", KEY);

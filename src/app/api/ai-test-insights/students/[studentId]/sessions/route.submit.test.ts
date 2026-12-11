@@ -246,7 +246,7 @@ const SUBMIT = { ...NOTES, draftId: 50, expectedRevision: 3, openRequestKey: "re
 
 describe("POST /api/ai-test-insights/students/[studentId]/sessions", () => {
   describe("a submit", () => {
-    it("turns the Teacher's draft into a submitted Insight Session linked to the open AI Summary, and answers 201 { sessionId, revision }", async () => {
+    it("turns the Teacher's draft into a submitted Insight Session linked to the open Summary, and answers 201 { sessionId, revision }", async () => {
       sessions = [storedDraft()];
 
       const response = await post("1001", SUBMIT);
@@ -284,7 +284,7 @@ describe("POST /api/ai-test-insights/students/[studentId]/sessions", () => {
       expect(JSON.stringify(auditParams)).not.toContain(MARKER);
     });
 
-    it("links nothing when no AI Summary is open", async () => {
+    it("links nothing when no Summary is open", async () => {
       sessions = [storedDraft()];
 
       const response = await post("1001", { ...SUBMIT, openRequestKey: null });

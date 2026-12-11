@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
-// The create route of the AI Summary card (#560) through the real Student
+// The create route of the Summary card (#560) through the real Student
 // access helper, the real permission matrix and the real Insight Request
 // module. The session and the Postgres boundary (`query()` and
 // `withTransaction`) are stubbed: Postgres answers the permission row, centre
@@ -262,7 +262,7 @@ describe("POST /api/ai-test-insights/students/[studentId]/requests", () => {
   });
 
   describe("the same tests again", () => {
-    // Student 1001 already has a finished AI Summary of T9 and T4.
+    // Student 1001 already has a finished Summary of T9 and T4.
     const done = (overrides: Record<string, unknown> = {}) =>
       viewRow({
         request_key: "done-key",
@@ -917,7 +917,7 @@ describe("POST /api/ai-test-insights/students/[studentId]/requests", () => {
     const response = await post("1001", { selectedTestIds: ["T9"] });
 
     expect(response.status).toBe(500);
-    expect(await response.json()).toEqual({ error: "The AI Summary could not be requested" });
+    expect(await response.json()).toEqual({ error: "The Summary could not be requested" });
     expect(inserts()).toHaveLength(0);
     const logged = vi.mocked(console.error).mock.calls.flat().map(String).join(" ");
     expect(logged).toContain("student=unresolved status=500 error=DatabaseError");

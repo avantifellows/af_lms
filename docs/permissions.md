@@ -228,7 +228,7 @@ too.
 
 ### AI Test Insights (#550, physical centres only)
 
-`ai_test_insights` is `edit` for Teacher (only a Teacher generates AI Summaries and writes
+`ai_test_insights` is `edit` for Teacher (only a Teacher generates Summaries and writes
 Session Notes; a `read_only` Teacher gets `view`), `view` for Program Manager, Program Admin and Admin, and
 `none` for every other role (both PMU roles, the Holistic Mentorship admin, the Blended
 Learning roles and the Alumni Manager). It is NVS-gated, so a user with only JNV NVS gets
@@ -274,12 +274,12 @@ Learning roles and the Alumni Manager). It is NVS-gated, so a user with only JNV
   a request key of another Student is 404. Its one side effect is only for a caller with `edit`:
   a poll of a `queued` request may deliver it to AI Mentorship Guide again. A viewer's poll never
   does.
-- **AI Summary text route**
+- **Summary text route**
   `GET /api/ai-test-insights/students/[studentId]/requests/[requestKey]/summary` (#564) runs the
-  same Student access as a read: every viewer may read the AI Summary of a completed request of a
+  same Student access as a read: every viewer may read the Summary of a completed request of a
   Student they may open. A request key of another Student, or a request that is not completed,
   is 404.
-- **AI Summary PDF route** `GET /api/ai-test-insights/students/[studentId]/requests/[requestKey]/pdf`
+- **Summary PDF route** `GET /api/ai-test-insights/students/[studentId]/requests/[requestKey]/pdf`
   (#565) runs the same Student access, in the same order, and is a read: every viewer may download
   the PDF of a completed request of a Student they may open. A request key of another Student is 404.
 - **Session Notes** (#551): only a Teacher with `edit` writes them; every viewer reads submitted
@@ -294,7 +294,7 @@ Learning roles and the Alumni Manager). It is NVS-gated, so a user with only JNV
   `no_linked_user` when the login links to no User. A Teacher writes only their own draft and
   submits only it (409 `stale` otherwise). Any Teacher who may open the Student may write notes
   for them (no mentor-mentee mapping). The form tells the Teacher that submitted notes are visible
-  to staff with access to the School and are used for the next AI Summary.
+  to staff with access to the School and are used for the next Summary.
 - **Editing submitted Session Notes** (#578): only the session's author. The edit route
   `PATCH /api/ai-test-insights/students/[studentId]/sessions/[sessionId]` opens like the submit
   (401, 422 bad Student id, 403 no view, 403 access not `edit` before any Student read, 404 a

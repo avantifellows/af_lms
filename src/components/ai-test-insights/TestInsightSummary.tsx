@@ -1,7 +1,7 @@
 "use client";
 
-// One completed Test Insight (#564, #565, #577), shared by the AI Summary card
-// and the History timeline: its AI Summary text, read once from part 1's
+// One completed Test Insight (#564, #565, #577), shared by the Summary card
+// and the History timeline: its Summary text, read once from part 1's
 // summary route and rendered as formatted Markdown, a "Download PDF" link to
 // part 1's PDF route, the tests it was made from (named from the picker list;
 // an id the list does not hold reads "an earlier test") and who asked for it
@@ -29,7 +29,7 @@ import {
 
 type SummaryTextState = { status: "loading" } | { status: "failed" } | { status: "loaded"; markdown: string };
 
-/** The AI Summary text is read fresh each time, never from the browser's cache. */
+/** The Summary text is read fresh each time, never from the browser's cache. */
 const SUMMARY_TEXT_FETCH: RequestInit = { cache: "no-store" };
 
 async function readSummaryText(response: Response): Promise<SummaryTextState> {
@@ -40,8 +40,8 @@ async function readSummaryText(response: Response): Promise<SummaryTextState> {
 }
 
 const PDF_NOT_CONFIGURED_MESSAGE =
-  "The PDF can't be downloaded here: AI Summary reading is not set up in this environment.";
-const PDF_NOT_FOUND_MESSAGE = "The PDF of this AI Summary could not be found.";
+  "The PDF can't be downloaded here: Summary reading is not set up in this environment.";
+const PDF_NOT_FOUND_MESSAGE = "The PDF of this Summary could not be found.";
 const PDF_FAILED_MESSAGE = "The PDF could not be downloaded. Please try again.";
 
 /**
@@ -132,7 +132,7 @@ function DownloadPdf({ url }: { url: string }) {
   );
 }
 
-/** A `completed` request: its AI Summary text, its PDF, the tests it was made from, who asked for it and when. */
+/** A `completed` request: its Summary text, its PDF, the tests it was made from, who asked for it and when. */
 export default function TestInsightSummary({
   request,
   tests,
@@ -153,9 +153,9 @@ export default function TestInsightSummary({
   return (
     <div className="space-y-4">
       {state.status === "loading" && (
-        <p className="py-6 text-center text-sm text-text-muted">Loading the AI Summary…</p>
+        <p className="py-6 text-center text-sm text-text-muted">Loading the Summary…</p>
       )}
-      {state.status === "failed" && <RetryAlert onRetry={retry}>The AI Summary could not be loaded</RetryAlert>}
+      {state.status === "failed" && <RetryAlert onRetry={retry}>The Summary could not be loaded</RetryAlert>}
       {state.status === "loaded" && <TestInsightText markdown={state.markdown} />}
       <DownloadPdf url={aiTestInsightsRequestPdfUrl(requestsUrl, request.requestKey)} />
       <TestInsightMadeBy request={request} tests={tests} />

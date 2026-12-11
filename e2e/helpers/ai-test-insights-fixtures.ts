@@ -169,7 +169,7 @@ export const AI_TEST_INSIGHTS_ASHA_HISTORY = [
     ASHA_TEXT.nov.action,
     "Other notes",
     "e2e-ati-fixture",
-    "AI Summary of 14 Nov 2026",
+    "Summary of 14 Nov 2026",
     "Made from: an earlier test",
     "Asked for by E2E ATI Teacher on 14 Nov 2026, 10:30",
   ],
@@ -195,7 +195,7 @@ export const AI_TEST_INSIGHTS_ASHA_HISTORY = [
     "Other notes",
     "e2e-ati-fixture",
   ],
-  ["AI Summary of 10 Feb 2026", "Made from: an earlier test", "Asked for by E2E ATI Teacher on 10 Feb 2026, 09:30"],
+  ["Summary of 10 Feb 2026", "Made from: an earlier test", "Asked for by E2E ATI Teacher on 10 Feb 2026, 09:30"],
 ];
 
 /**
@@ -469,7 +469,7 @@ export async function seedAiTestInsightsFixture(pool: Pool): Promise<AiTestInsig
 
   const personaUserIds: Record<string, number> = {};
   for (const p of Object.values(AI_TEST_INSIGHTS_PERSONAS) as PersonaFixture[]) {
-    // The persona's name is its User's, which the AI Summary shows as who asked for it.
+    // The persona's name is its User's, which the Summary shows as who asked for it.
     const userId = await insertUser(pool, p.email, p.role, p.name, null);
     personaUserIds[p.email] = userId;
     await pool.query(
@@ -630,7 +630,7 @@ export async function markInsightRequestRunning(pool: Pool, requestKey: string):
 }
 
 /**
- * Ends a `queued` or `running` request without an AI Summary, as AI Mentorship
+ * Ends a `queued` or `running` request without a Summary, as AI Mentorship
  * Guide does: `no_data` or `failed` with an outcome code, in UTC, with
  * `updated_at` set, and only while the request is still in progress.
  */
