@@ -1,7 +1,7 @@
 ---
 name: debug-holistic-progress
 description: Trace empty HTTP 500 responses and database timeouts in Holistic Admin progress.
-last_updated: 2026-10-23
+last_updated: 2026-12-07
 ---
 
 # Debug Holistic Admin progress
@@ -28,10 +28,13 @@ last_updated: 2026-10-23
 
 ## Additional diagnosis and QA checks
 
-- For phase-label reports, compare real phase ID, stored position, Grade, title and
-  state across Setup, Progress and Student detail. The old synthetic Grade 12
-  placeholders were removed in #332; use the current implementation as the baseline.
-  Missing profiles do not establish that a source form was never submitted.
+- For phase-label reports, compare real phase ID, stored position, Grade, title,
+  `replaces_phase_id`, and state (`locked`, `open`, `replacement_draft`, `archived`) across Setup,
+  Progress and Student detail. Replacement Drafts appear only in Phase Setup (treated as unknown in
+  Progress and Heatmap); Archived Phases appear read-only for non-Teachers as `Phase N (archived)`
+  with availability `archived` (including in past years). The old synthetic Grade 12 placeholders
+  were removed in #332; use the current implementation as the baseline. Missing profiles do not
+  establish that a source form was never submitted.
 - Browser error assertions should target the progress error text within an alert;
   Next.js also renders an unrelated route announcer with that role.
 - Use `REPEATABLE READ READ ONLY` for same-snapshot SQL comparisons. `READ ONLY`

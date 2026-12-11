@@ -9,8 +9,12 @@ import {
   deleteHolisticPhase,
   getHolisticPhaseOpenImpact,
   getHolisticPhasePlan,
+  getHolisticPhaseReplaceImpact,
+  prepareHolisticPhaseReplacement,
   reorderHolisticPhases,
+  replaceHolisticPhase,
   setHolisticPhaseState,
+  undoHolisticPhaseReplacement,
   updateHolisticPhase,
   validateAcademicYear,
   type PhasePlanResult,
@@ -64,6 +68,19 @@ async function configurationAction(request: NextRequest) {
   return { ok: true as const, access, value, programId };
 }
 
+function parseQuestions(value: unknown): { id?: number; text: string }[] | null {
+  if (!Array.isArray(value)) return null;
+  const parsedQuestions = value.map((question) => {
+    if (!question || typeof question !== "object" || typeof (question as Record<string, unknown>).text !== "string") return null;
+    const item = question as Record<string, unknown>;
+    const id = item.id === undefined ? undefined : positiveInteger(item.id);
+    return item.id !== undefined && id === null ? null : { id: id ?? undefined, text: item.text as string };
+  });
+  return parsedQuestions.some((question) => question === null)
+    ? null
+    : parsedQuestions as { id?: number; text: string }[];
+}
+
 function definition(value: Record<string, unknown>): {
   grade: 11 | 12;
   title: string;
@@ -71,22 +88,38 @@ function definition(value: Record<string, unknown>): {
   questions: { id?: number; text: string }[];
 } | null {
   const grade = value.grade;
-  const questions = value.questions;
+  const questions = parseQuestions(value.questions);
   if ((grade !== 11 && grade !== 12) || typeof value.title !== "string" ||
-      typeof value.guidance_markdown !== "string" || !Array.isArray(questions)) return null;
-  const parsedQuestions = questions.map((question) => {
-    if (!question || typeof question !== "object" || typeof (question as Record<string, unknown>).text !== "string") return null;
-    const item = question as Record<string, unknown>;
-    const id = item.id === undefined ? undefined : positiveInteger(item.id);
-    return item.id !== undefined && id === null ? null : { id: id ?? undefined, text: item.text as string };
-  });
-  if (parsedQuestions.some((question) => question === null)) return null;
+      typeof value.guidance_markdown !== "string" || !questions) return null;
   return {
     grade: grade as 11 | 12,
     title: value.title,
     guidanceMarkdown: value.guidance_markdown,
-    questions: parsedQuestions as { id?: number; text: string }[],
+    questions,
   };
+}
+
+async function prepareReplacement(
+  value: Record<string, unknown>,
+  actor: AuditActor,
+  programId: number,
+) {
+  const phaseId = positiveInteger(value.phase_id);
+  const expectedRevision = positiveInteger(value.expected_revision);
+  const questions = parseQuestions(value.questions);
+  if (!phaseId || !expectedRevision || typeof value.title !== "string" ||
+      typeof value.guidance_markdown !== "string" || !questions) {
+    return holisticApiError("Invalid Replacement Draft");
+  }
+  return response(await prepareHolisticPhaseReplacement({
+    programId,
+    phaseId,
+    expectedRevision,
+    title: value.title,
+    guidanceMarkdown: value.guidance_markdown,
+    questions,
+    ...actor,
+  }));
 }
 
 async function createOrAddPhase(
@@ -118,6 +151,9 @@ async function createOrAddPhase(
       ...actor,
       ...parsed,
     }));
+  }
+  if (value.action === "prepare_replacement") {
+    return prepareReplacement(value, actor, programId);
   }
   return holisticApiError("Unknown action");
 }
@@ -204,6 +240,56 @@ async function reorderPhases(
   }));
 }
 
+async function replacePhase(
+  value: Record<string, unknown>,
+  actor: AuditActor,
+  programId: number,
+) {
+  const phaseId = positiveInteger(value.phase_id);
+  const expectedRevision = positiveInteger(value.expected_revision);
+  const expectedArchivingPhaseId = positiveInteger(value.expected_archiving_phase_id);
+  if (!phaseId || !expectedRevision || !expectedArchivingPhaseId || value.confirmed !== true) {
+    return holisticApiError("Invalid Phase replacement");
+  }
+  return response(await replaceHolisticPhase({
+    programId,
+    phaseId,
+    expectedRevision,
+    expectedArchivingPhaseId,
+    confirmed: true,
+    ...actor,
+  }));
+}
+
+async function undoPhaseReplacement(
+  value: Record<string, unknown>,
+  actor: AuditActor,
+  programId: number,
+) {
+  const phaseId = positiveInteger(value.phase_id);
+  const expectedRevision = positiveInteger(value.expected_revision);
+  if (!phaseId || !expectedRevision || value.confirmed !== true) {
+    return holisticApiError("Invalid replacement undo");
+  }
+  return response(await undoHolisticPhaseReplacement({
+    programId,
+    phaseId,
+    expectedRevision,
+    confirmed: true,
+    ...actor,
+  }));
+}
+
+async function phaseImpactResponse(
+  rawPhaseId: string,
+  load: (phaseId: number) => Promise<unknown>,
+) {
+  const phaseId = positiveInteger(Number(rawPhaseId));
+  if (!phaseId) return holisticApiError("Invalid Phase");
+  const impact = await load(phaseId);
+  return impact ? NextResponse.json({ impact }) : holisticApiError("Phase not found", 404);
+}
+
 export async function GET(request: NextRequest) {
   const programId = holisticProgramId(request.nextUrl.searchParams.get("program_id"));
   if (!programId) return holisticApiError("Invalid Program");
@@ -212,10 +298,15 @@ export async function GET(request: NextRequest) {
   // What opening this Locked Phase would close, for the Admin's confirmation.
   const impactPhase = request.nextUrl.searchParams.get("open_impact_phase_id");
   if (impactPhase !== null) {
-    const phaseId = positiveInteger(Number(impactPhase));
-    if (!phaseId) return holisticApiError("Invalid Phase");
-    const impact = await getHolisticPhaseOpenImpact(programId, phaseId);
-    return impact ? NextResponse.json({ impact }) : holisticApiError("Phase not found", 404);
+    return phaseImpactResponse(impactPhase, (id) => getHolisticPhaseOpenImpact(programId, id));
+  }
+  // What making this Replacement Draft live would archive (#614).
+  const replaceImpactPhase = request.nextUrl.searchParams.get("replace_impact_phase_id");
+  if (replaceImpactPhase !== null) {
+    return phaseImpactResponse(
+      replaceImpactPhase,
+      (id) => getHolisticPhaseReplaceImpact(programId, id),
+    );
   }
   const academicYear = request.nextUrl.searchParams.get("academic_year") ?? CURRENT_ACADEMIC_YEAR;
   if (!validateAcademicYear(academicYear)) return holisticApiError("Invalid Academic Year");
@@ -240,6 +331,8 @@ export async function PATCH(request: NextRequest) {
   if (value.action === "update") return updatePhase(value, actor, parsed.programId);
   if (value.action === "state") return changePhaseState(value, actor, parsed.programId);
   if (value.action === "reorder") return reorderPhases(value, actor, parsed.programId);
+  if (value.action === "replace") return replacePhase(value, actor, parsed.programId);
+  if (value.action === "undo_replacement") return undoPhaseReplacement(value, actor, parsed.programId);
   return holisticApiError("Unknown action");
 }
 

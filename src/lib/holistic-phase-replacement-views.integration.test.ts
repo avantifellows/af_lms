@@ -1,0 +1,630 @@
+// @vitest-environment node
+import { randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { CURRENT_ACADEMIC_YEAR } from "./constants";
+import { HOLISTIC_PHASE_REPLACED_ERROR } from "./holistic-phase-messages";
+
+// Mock only the permission gates used by student-support-notes so real Postgres
+// queries run against each test's isolated synthetic data.
+const { mockPermission, mockHolisticAccess } = vi.hoisted(() => ({
+  mockPermission: vi.fn(),
+  mockHolisticAccess: vi.fn(),
+}));
+vi.mock("./permissions", () => ({ getResolvedPermission: mockPermission }));
+vi.mock("./holistic-mentorship", () => ({ requireHolisticMentorshipAccess: mockHolisticAccess }));
+
+// Issue #614 (Slice B): Mentor write refusals, Student Phase views (Teacher vs
+// non-Teacher), Teacher redirect Active-Phase lookup, and Performance-tab notes
+// against real Postgres.
+// HOLISTIC_NOTES_TEST_DATABASE=dbservice_test_lms614 DATABASE_HOST=localhost \
+// DATABASE_USER=postgres DATABASE_PASSWORD=postgres \
+// npx vitest run --fileParallelism=false src/lib/holistic-phase-replacement-views.integration.test.ts
+const database = process.env.HOLISTIC_NOTES_TEST_DATABASE;
+const academicYear = CURRENT_ACADEMIC_YEAR;
+const runId = randomUUID();
+const ADMIN_EMAIL = "issue614-views-admin@example.test";
+const MENTOR_EMAIL = "issue614-views-mentor@example.test";
+const CATEGORIES = ["academic.exam_related", "non_academic.time_management"];
+
+let db: typeof import("./db");
+let plans: typeof import("./holistic-phase-plans");
+let saveNotes: typeof import("./holistic-notes").saveHolisticNotes;
+let addFollowUp: typeof import("./holistic-follow-up-notes").addHolisticFollowUpNote;
+let checkDictationScope: typeof import("./holistic-dictation").checkHolisticDictationScope;
+let readStudentPhase: typeof import("./holistic-student-phase").getHolisticStudentPhase;
+let readActivePhaseId: typeof import("./holistic-student-phase").getHolisticStudentActivePhaseId;
+let readNoteCounts: typeof import("./student-support-notes").getMentorNoteCounts;
+let readNotes: typeof import("./student-support-notes").getMentorNotes;
+
+let mentorId: number;
+let schoolId: number;
+let grade11Id: number;
+let grade12Id: number;
+let activePromptConfigId: number;
+
+type Program = {
+  programId: number;
+  planId: number;
+  schoolGroupId: number;
+  batchGroupId: number;
+};
+type Phase = { phaseId: number; questionId: number };
+type Mentee = { studentId: number; userId: number; mappingId: number };
+
+async function insertId(client: PoolClient, sql: string, params: unknown[] = []) {
+  const result = await client.query<{ id: string | number }>(sql, params);
+  return Number(result.rows[0].id);
+}
+
+// Each test gets its own Program and Plan so Phases never leak across tests or workers.
+async function seedProgram(): Promise<Program> {
+  return db.withTransaction(async (client) => {
+    const productId = await insertId(client,
+      "INSERT INTO product (name, inserted_at, updated_at) VALUES ('Issue614 views', now(), now()) RETURNING id");
+    const programId = await insertId(client,
+      "INSERT INTO program (name, product_id, inserted_at, updated_at) VALUES ($1, $2, now(), now()) RETURNING id",
+      [`Issue614 Views ${randomUUID().slice(0, 8)}`, productId]);
+    const schoolGroupId = await insertId(client,
+      `INSERT INTO "group" (type, child_id, inserted_at, updated_at)
+       VALUES ('school', $1, now(), now()) RETURNING id`, [schoolId]);
+    const batchId = await insertId(client,
+      `INSERT INTO batch (name, program_id, inserted_at, updated_at)
+       VALUES ('Issue614 views', $1, now(), now()) RETURNING id`, [programId]);
+    const batchGroupId = await insertId(client,
+      `INSERT INTO "group" (type, child_id, inserted_at, updated_at)
+       VALUES ('batch', $1, now(), now()) RETURNING id`, [batchId]);
+    await client.query(
+      `INSERT INTO centres (name, school_id, program_id, is_physical, is_active)
+       VALUES ('Issue614 views', $1, $2, true, true)`, [schoolId, programId]);
+    const planId = await insertId(client,
+      "INSERT INTO holistic_mentorship_phase_plans (program_id, academic_year) VALUES ($1, $2) RETURNING id",
+      [programId, academicYear]);
+    return { programId, planId, schoolGroupId, batchGroupId };
+  });
+}
+
+async function seedPhase(
+  program: Program,
+  position: number,
+  options: { state?: "open" | "locked"; gradeId?: number; title?: string; guidance?: string; question?: string } = {},
+): Promise<Phase> {
+  return db.withTransaction(async (client) => {
+    const phaseId = await insertId(client,
+      `INSERT INTO holistic_mentorship_phases
+         (phase_plan_id, grade_id, title, position, state, guidance_markdown, revision)
+       VALUES ($1, $2, $3, $4, $5, $6, 1) RETURNING id`,
+      [
+        program.planId,
+        options.gradeId ?? grade12Id,
+        options.title ?? `Phase pos ${position}`,
+        position,
+        options.state ?? "open",
+        options.guidance ?? `Guidance for pos ${position}`,
+      ]);
+    const questionId = await insertId(client,
+      `INSERT INTO holistic_mentorship_phase_questions (phase_id, text, position)
+       VALUES ($1, $2, 1) RETURNING id`,
+      [phaseId, options.question ?? `Question for pos ${position}`]);
+    return { phaseId, questionId };
+  });
+}
+
+async function seedMentee(
+  program: Program,
+  options: { gradeId?: number; mappedAt?: string } = {},
+): Promise<Mentee> {
+  const gradeId = options.gradeId ?? grade12Id;
+  return db.withTransaction(async (client) => {
+    const userId = await insertId(client,
+      `INSERT INTO "user" (first_name, last_name, inserted_at, updated_at)
+       VALUES ('Asha', 'Student', now(), now()) RETURNING id`);
+    const studentId = await insertId(client,
+      "INSERT INTO student (user_id, inserted_at, updated_at) VALUES ($1, now(), now()) RETURNING id", [userId]);
+    for (const groupId of [program.schoolGroupId, program.batchGroupId]) {
+      await client.query("INSERT INTO group_user (user_id, group_id) VALUES ($1, $2)", [userId, groupId]);
+    }
+    await client.query(
+      `INSERT INTO enrollment_record
+         (user_id, group_type, group_id, academic_year, is_current, inserted_at, updated_at)
+       VALUES ($1, 'grade', $2, $3, true, now(), now())`, [userId, gradeId, academicYear]);
+    const mappingId = await insertId(client,
+      `INSERT INTO holistic_mentorship_mentor_mentee_mappings
+         (student_id, mentor_user_id, school_id, program_id, academic_year, started_at, assignment_source)
+       VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, now() - interval '1 day'), 'issue614_views_test')
+       RETURNING id`,
+      [studentId, mentorId, schoolId, program.programId, academicYear, options.mappedAt ?? null]);
+    return { studentId, userId, mappingId };
+  });
+}
+
+async function seedStudentProfile(studentId: number, entryGrade: 11 | 12) {
+  const formId = entryGrade === 11 ? "6a44a83d1184e717b920c499" : "6a4deca8e030ebe34669fb0f";
+  const sessionId = `EnableStudents_${formId}`;
+  await db.withTransaction(async (client) => {
+    const journeyId = await insertId(client,
+      `INSERT INTO holistic_mentorship_profile_journeys
+         (student_id, form_id, af_session_id, entry_grade, inserted_at, updated_at)
+       VALUES ($1, $2, $3, $4, now(), now()) RETURNING id`,
+      [studentId, formId, sessionId, entryGrade]);
+    const profileId = await insertId(client,
+      `INSERT INTO holistic_mentorship_student_profiles
+         (profile_journey_id, prompt_configuration_id, schema_fingerprint, answer_fingerprint,
+          warehouse_loaded_at, generated_at, revision, last_successful_etl_run_id, inserted_at, updated_at)
+       VALUES ($1, $2, 'schema-v1', 'answer-v1', now(), now(), 1, 'run-1', now(), now()) RETURNING id`,
+      [journeyId, activePromptConfigId]);
+    for (let position = 1; position <= 5; position += 1) {
+      await client.query(
+        `INSERT INTO holistic_mentorship_student_profile_summaries
+           (student_profile_id, position, question_set_title, summary, inserted_at, updated_at)
+         VALUES ($1, $2, $3, $4, now(), now())`,
+        [profileId, position, `Theme ${position}`, `Summary for theme ${position}`]);
+    }
+  });
+}
+
+async function phaseQuestionId(phaseId: number): Promise<number> {
+  const [row] = await db.query<{ id: string | number }>(
+    "SELECT id FROM holistic_mentorship_phase_questions WHERE phase_id = $1 ORDER BY position LIMIT 1",
+    [phaseId],
+  );
+  return Number(row.id);
+}
+
+async function draft(program: Program, mentee: Mentee, phaseId: number, answer: string, expectedRevision = 0) {
+  const questionId = await phaseQuestionId(phaseId);
+  return saveNotes({
+    studentId: mentee.studentId, phaseId, schoolId, programId: program.programId,
+    academicYear, actorUserId: mentorId, mode: "draft", expectedRevision,
+    answers: [{ questionId, answer }], challengeCategories: CATEGORIES,
+  });
+}
+
+async function finalWrite(
+  program: Program, mentee: Mentee, phaseId: number,
+  mode: "submit" | "edit", expectedRevision: number, answer: string, expectedPhaseRevision = 1,
+) {
+  const questionId = await phaseQuestionId(phaseId);
+  return saveNotes({
+    studentId: mentee.studentId, phaseId, schoolId, programId: program.programId,
+    academicYear, actorUserId: mentorId, mode, expectedRevision,
+    expectedMappingId: mentee.mappingId, expectedPhaseRevision, confirmed: true,
+    answers: [{ questionId, answer }], challengeCategories: CATEGORIES,
+  });
+}
+
+function followUp(program: Program, mentee: Mentee, phaseId: number, challenges = "Exam stress") {
+  return addFollowUp({
+    studentId: mentee.studentId, phaseId, schoolId, programId: program.programId,
+    academicYear, actorUserId: mentorId, actorEmail: MENTOR_EMAIL,
+    answers: { challenges, solutions: null, action_plan: null },
+  });
+}
+
+function dictationScope(program: Program, mentee: Mentee, phaseId: number, kind: "post_session" | "follow_up") {
+  return checkDictationScope({
+    studentId: mentee.studentId, phaseId, schoolId, programId: program.programId,
+    academicYear, actorUserId: mentorId, kind,
+  });
+}
+
+describe.skipIf(!database)("Holistic Phase replacement Mentor/Admin views against disposable Postgres (#614)", () => {
+  beforeAll(async () => {
+    const host = process.env.DATABASE_HOST || "localhost";
+    if (!database || !/^dbservice_test_[a-z0-9_]+$/.test(database)
+      || !["localhost", "127.0.0.1"].includes(host)) {
+      throw new Error("Integration tests require a localhost/127.0.0.1 host and dbservice_test_ database name");
+    }
+    if ((globalThis as { pool?: unknown }).pool) {
+      throw new Error("Integration tests must start before the database singleton is initialized");
+    }
+    process.env.DATABASE_HOST = host;
+    process.env.DATABASE_NAME = database;
+    process.env.DATABASE_SSL = "false";
+
+    db = await import("./db");
+    plans = await import("./holistic-phase-plans");
+    saveNotes = (await import("./holistic-notes")).saveHolisticNotes;
+    addFollowUp = (await import("./holistic-follow-up-notes")).addHolisticFollowUpNote;
+    checkDictationScope = (await import("./holistic-dictation")).checkHolisticDictationScope;
+    const studentPhase = await import("./holistic-student-phase");
+    readStudentPhase = studentPhase.getHolisticStudentPhase;
+    readActivePhaseId = studentPhase.getHolisticStudentActivePhaseId;
+    const supportNotes = await import("./student-support-notes");
+    readNoteCounts = supportNotes.getMentorNoteCounts;
+    readNotes = supportNotes.getMentorNotes;
+
+    const [connection] = await db.query<{ name: string; address: string }>(
+      "SELECT current_database() AS name, host(inet_server_addr()) AS address");
+    expect(connection.name).toBe(database);
+    expect(["127.0.0.1", "::1"]).toContain(connection.address);
+
+    await db.withTransaction(async (client) => {
+      mentorId = await insertId(client,
+        `INSERT INTO "user" (first_name, last_name, email, inserted_at, updated_at)
+         VALUES ('Nila', 'Mentor', $1, now(), now()) RETURNING id`,
+        [`issue614-views-mentor-${runId}@example.test`]);
+      await client.query(
+        `INSERT INTO grade (number, inserted_at, updated_at)
+         SELECT needed.number, now(), now() FROM (VALUES (11), (12)) AS needed(number)
+         WHERE NOT EXISTS (SELECT 1 FROM grade WHERE grade.number = needed.number)`);
+      const grades = await client.query<{ number: number; id: string }>(
+        "SELECT number, MIN(id) AS id FROM grade WHERE number IN (11, 12) GROUP BY number");
+      grade11Id = Number(grades.rows.find((row) => row.number === 11)!.id);
+      grade12Id = Number(grades.rows.find((row) => row.number === 12)!.id);
+      schoolId = await insertId(client,
+        "INSERT INTO school (name, inserted_at, updated_at) VALUES ('Issue614 views school', now(), now()) RETURNING id");
+
+      // Reuse any existing active prompt configuration (single-active unique index).
+      const existing = await client.query<{ id: string }>(
+        "SELECT id FROM holistic_mentorship_prompt_configurations WHERE state = 'active' LIMIT 1");
+      if (existing.rows[0]) {
+        activePromptConfigId = Number(existing.rows[0].id);
+      } else {
+        const promptVersionId = await insertId(client,
+          `INSERT INTO holistic_mentorship_prompt_versions (version, template_text, template_hash, inserted_at, updated_at)
+           VALUES ($1, 'Summarize', 'hash-v1', now(), now()) RETURNING id`,
+          [`issue614-views-${runId}`]);
+        activePromptConfigId = await insertId(client,
+          `INSERT INTO holistic_mentorship_prompt_configurations
+             (prompt_version_id, model_id, state, inserted_at, updated_at)
+           VALUES ($1, 'test-model', 'active', now(), now()) RETURNING id`,
+          [promptVersionId]);
+      }
+    });
+  }, 20000);
+
+  afterAll(async () => {
+    if (!db) return;
+    await db.default.end();
+    delete (globalThis as { pool?: unknown }).pool;
+  });
+
+  it("refuses writes on Archived Phases with currentPhaseId, and hides any Replacement Draft as 404", async () => {
+    const program = await seedProgram();
+    const p4 = await seedPhase(program, 1, { gradeId: grade12Id, title: "Goal setting" });
+    const p5 = await seedPhase(program, 2, { gradeId: grade12Id, title: "Career clarity" });
+    const done = await seedMentee(program);
+    const drafting = await seedMentee(program);
+    const pending = await seedMentee(program);
+
+    // Mentor submits Notes + Follow-up on p5 for `done`, and saves a draft for `drafting`.
+    expect(await draft(program, done, p5.phaseId, "Submitted in old P5")).toMatchObject({ ok: true, revision: 1 });
+    expect(await finalWrite(program, done, p5.phaseId, "submit", 1, "Submitted in old P5")).toMatchObject({ ok: true, revision: 2 });
+    expect(await followUp(program, done, p5.phaseId, "Old follow-up")).toMatchObject({ ok: true });
+    expect(await draft(program, drafting, p5.phaseId, "Half written")).toMatchObject({ ok: true, revision: 1 });
+
+    // Prepare a never-live Replacement Draft: every Mentor write against its id is 404 Not found.
+    const prepared = await plans.prepareHolisticPhaseReplacement({
+      programId: program.programId, phaseId: p5.phaseId, expectedRevision: 1,
+      title: "Mental wellbeing", guidanceMarkdown: "Focus on wellbeing",
+      questions: [{ text: "How is the student coping?" }], actorEmail: ADMIN_EMAIL,
+    });
+    const draftId = (prepared as { ok: true; id: number }).id;
+
+    expect(await draft(program, pending, draftId, "Guessing draft id")).toEqual({ ok: false, status: 404, error: "Not found" });
+    expect(await followUp(program, done, draftId)).toEqual({ ok: false, status: 404, error: "Not found" });
+    expect(await dictationScope(program, pending, draftId, "post_session")).toEqual({ ok: false, status: 404, error: "Not found" });
+    expect(await dictationScope(program, done, draftId, "follow_up")).toEqual({ ok: false, status: 404, error: "Not found" });
+
+    // Replace goes live: p5 -> archived, draftId -> open.
+    expect(await plans.replaceHolisticPhase({
+      programId: program.programId, phaseId: draftId, expectedRevision: 1,
+      expectedArchivingPhaseId: p5.phaseId, confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: true, id: draftId, revision: 2 });
+
+    // Every Mentor write on the Archived Phase p5 is refused with 422 replaced + currentPhaseId = draftId.
+    const replacedToNew = { ok: false, status: 422, error: HOLISTIC_PHASE_REPLACED_ERROR, currentPhaseId: draftId };
+    expect(await finalWrite(program, done, p5.phaseId, "edit", 2, "Late edit", 2)).toEqual(replacedToNew);
+    expect(await followUp(program, done, p5.phaseId)).toEqual(replacedToNew);
+    expect(await draft(program, drafting, p5.phaseId, "More typing", 1)).toEqual(replacedToNew);
+    expect(await finalWrite(program, drafting, p5.phaseId, "submit", 1, "Half written", 2)).toEqual(replacedToNew);
+    expect(await draft(program, pending, p5.phaseId, "Late start", 0)).toEqual(replacedToNew);
+    expect(await dictationScope(program, done, p5.phaseId, "post_session")).toEqual(replacedToNew);
+    expect(await dictationScope(program, done, p5.phaseId, "follow_up")).toEqual(replacedToNew);
+
+    // Undo replacement (no Mentor notes exist on draftId yet): p5 restored to open, draftId back to replacement_draft.
+    expect(await plans.undoHolisticPhaseReplacement({
+      programId: program.programId, phaseId: draftId, expectedRevision: 2,
+      confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: true, id: draftId, revision: 3 });
+
+    // Writes to any Replacement Draft (including after Undo) return plain 404 Not found.
+    const hiddenDraft = { ok: false, status: 404, error: "Not found" };
+    expect(await draft(program, pending, draftId, "Writing on undone draft")).toEqual(hiddenDraft);
+    expect(await followUp(program, done, draftId)).toEqual(hiddenDraft);
+    expect(await dictationScope(program, pending, draftId, "post_session")).toEqual(hiddenDraft);
+    expect(await dictationScope(program, done, draftId, "follow_up")).toEqual(hiddenDraft);
+
+    // Restored p5 is writable again! (Revision bumped twice: archive -> 2, restore -> 3.)
+    expect(await finalWrite(program, done, p5.phaseId, "edit", 2, "Edited after undo", 3)).toMatchObject({ ok: true, revision: 3 });
+    expect(await followUp(program, done, p5.phaseId, "Follow-up after undo")).toMatchObject({ ok: true });
+    expect(await dictationScope(program, done, p5.phaseId, "follow_up")).toBeNull();
+    expect(p4.phaseId).toBeGreaterThan(0);
+  });
+
+  it("hides Archived Phases and Replacement Drafts from Teachers, exposes Archived read-only to Admins with right context, and resolves Active Phase for redirect", async () => {
+    const program = await seedProgram();
+    const p4 = await seedPhase(program, 1, { gradeId: grade12Id, title: "Goal setting", guidance: "G4" });
+    const p5Old = await seedPhase(program, 2, {
+      gradeId: grade12Id,
+      state: "locked",
+      title: "Old Career",
+      guidance: "Old P5 guidance",
+      question: "Old Career question?",
+    });
+    const p6 = await seedPhase(program, 3, {
+      gradeId: grade12Id,
+      state: "locked",
+      title: "Locked P6",
+      guidance: "G6",
+      question: "Question for P6",
+    });
+    const done = await seedMentee(program);
+    const drafting = await seedMentee(program);
+
+    // Submit Notes in p4 while p4 is Active, then open p5Old and write Notes + Follow-up + draft there.
+    expect(await draft(program, done, p4.phaseId, "Phase 4 submitted answer")).toMatchObject({ ok: true });
+    expect(await finalWrite(program, done, p4.phaseId, "submit", 1, "Phase 4 submitted answer")).toMatchObject({ ok: true });
+    expect(await plans.setHolisticPhaseState({
+      programId: program.programId, phaseId: p5Old.phaseId, expectedRevision: 1,
+      state: "open", confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toMatchObject({ ok: true, revision: 2 });
+    expect(await draft(program, done, p5Old.phaseId, "Archived Phase 5 answer")).toMatchObject({ ok: true });
+    expect(await finalWrite(program, done, p5Old.phaseId, "submit", 1, "Archived Phase 5 answer", 2)).toMatchObject({ ok: true });
+    expect(await followUp(program, done, p5Old.phaseId, "Archived follow-up note")).toMatchObject({ ok: true });
+    expect(await draft(program, drafting, p5Old.phaseId, "Private mentor draft")).toMatchObject({ ok: true });
+
+    // Prepare + Replace p5Old -> p5New, then prepare a waiting draft on p5New.
+    const prepNew = await plans.prepareHolisticPhaseReplacement({
+      programId: program.programId, phaseId: p5Old.phaseId, expectedRevision: 2,
+      title: "Mental wellbeing", guidanceMarkdown: "Wellbeing guidance",
+      questions: [{ text: "Wellbeing check?" }], actorEmail: ADMIN_EMAIL,
+    });
+    const p5NewId = (prepNew as { ok: true; id: number }).id;
+    expect(await plans.replaceHolisticPhase({
+      programId: program.programId, phaseId: p5NewId, expectedRevision: 1,
+      expectedArchivingPhaseId: p5Old.phaseId, confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: true, id: p5NewId, revision: 2 });
+
+    const prepWaiting = await plans.prepareHolisticPhaseReplacement({
+      programId: program.programId, phaseId: p5NewId, expectedRevision: 2,
+      title: "Waiting draft", guidanceMarkdown: "Secret draft",
+      questions: [{ text: "Secret?" }], actorEmail: ADMIN_EMAIL,
+    });
+    const waitingDraftId = (prepWaiting as { ok: true; id: number }).id;
+
+    // Teacher view: Archived and draft ids return null; visible Phases (Closed P4, Active P5, Locked P6)
+    // never leak Archived or draft titles, Guidance, Questions, Notes, or ids.
+    expect(await readStudentPhase({
+      studentId: done.studentId, phaseId: p5Old.phaseId, schoolId, programId: program.programId,
+      academicYear, actorUserId: mentorId, role: "teacher", canEdit: true,
+    })).toBeNull();
+    expect(await readStudentPhase({
+      studentId: done.studentId, phaseId: waitingDraftId, schoolId, programId: program.programId,
+      academicYear, actorUserId: mentorId, role: "teacher", canEdit: true,
+    })).toBeNull();
+
+    const forbiddenStrings = [
+      "Old Career",
+      "Old P5 guidance",
+      "Old Career question?",
+      "Archived Phase 5 answer",
+      "Archived follow-up note",
+      "Private mentor draft",
+      "Waiting draft",
+      "Secret draft",
+      "Secret?",
+    ];
+    for (const visiblePhaseId of [p4.phaseId, p5NewId, p6.phaseId]) {
+      const detail = await readStudentPhase({
+        studentId: done.studentId, phaseId: visiblePhaseId, schoolId, programId: program.programId,
+        academicYear, actorUserId: mentorId, role: "teacher", canEdit: true,
+      });
+      expect(detail?.phases.map(({ phaseId, number }) => ({ phaseId, number }))).toEqual([
+        { phaseId: p4.phaseId, number: 4 },
+        { phaseId: p5NewId, number: 5 },
+        { phaseId: p6.phaseId, number: 6 },
+      ]);
+      const serialized = JSON.stringify(detail);
+      for (const secret of forbiddenStrings) {
+        expect(serialized).not.toContain(secret);
+      }
+      if (visiblePhaseId === p5NewId) {
+        expect(detail?.selectedPhase).toMatchObject({
+          phaseId: p5NewId,
+          number: 5,
+          archived: false,
+          active: true,
+          canEditNotes: true,
+          context: {
+            label: "From Phase 4 - Goal setting",
+            items: [{ label: "Question for pos 1", content: "Phase 4 submitted answer" }],
+          },
+        });
+      }
+    }
+
+    // Teacher redirect Active-Phase lookup resolves to p5NewId.
+    expect(await readActivePhaseId({
+      studentId: done.studentId, schoolId, programId: program.programId,
+    })).toBe(p5NewId);
+
+    // Non-Teacher view: draft returns null; Archived tab shows Guidance, Questions, submitted Notes, Follow-up Notes, and Context from Phase 4.
+    expect(await readStudentPhase({
+      studentId: done.studentId, phaseId: waitingDraftId, schoolId, programId: program.programId,
+      academicYear, role: "holistic_mentorship_admin", canEdit: true,
+    })).toBeNull();
+
+    for (const role of ["holistic_mentorship_admin", "program_manager", "program_admin"] as const) {
+      const adminArchived = await readStudentPhase({
+        studentId: done.studentId, phaseId: p5Old.phaseId, schoolId, programId: program.programId,
+        academicYear, role, canEdit: role === "holistic_mentorship_admin",
+      });
+      expect(adminArchived?.readOnly).toBe(true);
+      expect(adminArchived?.phases.map((phase) => ({
+        phaseId: phase.phaseId,
+        number: phase.number,
+        archived: "archived" in phase ? phase.archived : undefined,
+      }))).toEqual([
+        { phaseId: p4.phaseId, number: 4, archived: false },
+        { phaseId: p5Old.phaseId, number: 5, archived: true },
+        { phaseId: p5NewId, number: 5, archived: false },
+        { phaseId: p6.phaseId, number: 6, archived: undefined },
+      ]);
+      expect(adminArchived?.selectedPhase).toMatchObject({
+        phaseId: p5Old.phaseId,
+        number: 5,
+        archived: true,
+        active: false,
+        closed: false,
+        canEditNotes: false,
+        draftSaved: false,
+        guidanceMarkdown: "Old P5 guidance",
+        questions: [{ text: "Old Career question?", position: 1 }],
+        notes: {
+          state: "submitted",
+          answers: [{ answer: "Archived Phase 5 answer" }],
+        },
+        followUpNotes: [{ answers: [{ key: "challenges", answer: "Archived follow-up note" }] }],
+        context: {
+          label: "From Phase 4 - Goal setting",
+          items: [{ label: "Question for pos 1", content: "Phase 4 submitted answer" }],
+        },
+      });
+    }
+
+    // Non-Teacher viewing `drafting` Mentee on Archived Phase never sees the unsubmitted draft.
+    const adminDrafting = await readStudentPhase({
+      studentId: drafting.studentId, phaseId: p5Old.phaseId, schoolId, programId: program.programId,
+      academicYear, role: "admin", canEdit: true,
+    });
+    expect(adminDrafting?.selectedPhase).toMatchObject({
+      phaseId: p5Old.phaseId,
+      archived: true,
+      canEditNotes: false,
+      draftSaved: false,
+      notes: null,
+    });
+  });
+
+  it("attaches Student Profile to the live first in-sequence Phase and to the replaced Archived first Phase without Regenerate", async () => {
+    const program = await seedProgram();
+    const p1Old = await seedPhase(program, 1, { gradeId: grade11Id, title: "Old First" });
+    const mentee = await seedMentee(program, { gradeId: grade11Id });
+    await seedStudentProfile(mentee.studentId, 11);
+
+    // Submit Notes in p1Old so we verify p1New skips p1Old's Notes and shows Student Profile instead.
+    expect(await draft(program, mentee, p1Old.phaseId, "Old first note")).toMatchObject({ ok: true });
+    expect(await finalWrite(program, mentee, p1Old.phaseId, "submit", 1, "Old first note")).toMatchObject({ ok: true });
+
+    const prep = await plans.prepareHolisticPhaseReplacement({
+      programId: program.programId, phaseId: p1Old.phaseId, expectedRevision: 1,
+      title: "New First", guidanceMarkdown: "Fresh guidance",
+      questions: [{ text: "Fresh Q?" }], actorEmail: ADMIN_EMAIL,
+    });
+    const p1NewId = (prep as { ok: true; id: number }).id;
+    expect(await plans.replaceHolisticPhase({
+      programId: program.programId, phaseId: p1NewId, expectedRevision: 1,
+      expectedArchivingPhaseId: p1Old.phaseId, confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: true, id: p1NewId, revision: 2 });
+
+    // Teacher on live first in-sequence Phase sees Student Profile (not old Phase 1 Notes) with normal Regenerate eligibility.
+    const teacherFirst = await readStudentPhase({
+      studentId: mentee.studentId, phaseId: p1NewId, schoolId, programId: program.programId,
+      academicYear, actorUserId: mentorId, role: "teacher", canEdit: true,
+    });
+    expect(teacherFirst?.selectedPhase).toMatchObject({
+      phaseId: p1NewId,
+      number: 1,
+      context: {
+        label: "Student Profile",
+        items: expect.arrayContaining([{ label: "Theme 1", content: "Summary for theme 1" }]),
+      },
+    });
+    expect((teacherFirst?.selectedPhase as { context: { canRegenerateProfile?: boolean } }).context.canRegenerateProfile)
+      .toBeUndefined();
+
+    // Admin on Archived first Phase sees Student Profile with canRegenerateProfile: false.
+    const adminArchivedFirst = await readStudentPhase({
+      studentId: mentee.studentId, phaseId: p1Old.phaseId, schoolId, programId: program.programId,
+      academicYear, role: "holistic_mentorship_admin", canEdit: true,
+    });
+    expect(adminArchivedFirst?.selectedPhase).toMatchObject({
+      phaseId: p1Old.phaseId,
+      number: 1,
+      archived: true,
+      context: {
+        label: "Student Profile",
+        items: expect.arrayContaining([{ label: "Theme 1", content: "Summary for theme 1" }]),
+        canRegenerateProfile: false,
+      },
+    });
+  });
+
+  it("excludes Archived Phase Notes from Performance-tab counts and list for Mentors, and appends (archived) for program readers", async () => {
+    const program = await seedProgram();
+    const p4 = await seedPhase(program, 1, { gradeId: grade12Id, title: "Goal setting" });
+    const p5Old = await seedPhase(program, 2, { gradeId: grade12Id, state: "locked", title: "Career clarity" });
+    const mentee = await seedMentee(program);
+
+    // Submit Notes in P4 while Active, then open P5 Old, submit Notes there, and replace P5 Old with P5 New.
+    expect(await draft(program, mentee, p4.phaseId, "P4 answer")).toMatchObject({ ok: true });
+    expect(await finalWrite(program, mentee, p4.phaseId, "submit", 1, "P4 answer")).toMatchObject({ ok: true });
+    expect(await plans.setHolisticPhaseState({
+      programId: program.programId, phaseId: p5Old.phaseId, expectedRevision: 1,
+      state: "open", confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toMatchObject({ ok: true, revision: 2 });
+    expect(await draft(program, mentee, p5Old.phaseId, "Old P5 answer")).toMatchObject({ ok: true });
+    expect(await finalWrite(program, mentee, p5Old.phaseId, "submit", 1, "Old P5 answer", 2)).toMatchObject({ ok: true });
+
+    const prep = await plans.prepareHolisticPhaseReplacement({
+      programId: program.programId, phaseId: p5Old.phaseId, expectedRevision: 2,
+      title: "Mental wellbeing", guidanceMarkdown: "Ready", questions: [{ text: "Wellbeing?" }], actorEmail: ADMIN_EMAIL,
+    });
+    const p5NewId = (prep as { ok: true; id: number }).id;
+    expect(await plans.replaceHolisticPhase({
+      programId: program.programId, phaseId: p5NewId, expectedRevision: 1,
+      expectedArchivingPhaseId: p5Old.phaseId, confirmed: true, actorEmail: ADMIN_EMAIL,
+    })).toEqual({ ok: true, id: p5NewId, revision: 2 });
+
+    const uid = String(mentee.userId);
+    const session = { user: { email: MENTOR_EMAIL } };
+
+    // Mentor (teacher) reader: only P4 counts (1) and only P4 is listed.
+    mockPermission.mockResolvedValue({ role: "teacher" });
+    mockHolisticAccess.mockResolvedValue({
+      ok: true,
+      email: MENTOR_EMAIL,
+      actorUserId: mentorId,
+      programId: program.programId,
+      school: { id: schoolId, code: "SYNTH", name: "Synth", region: null, programId: program.programId },
+    });
+
+    expect(await readNoteCounts(session, "SYNTH", "Punjab CoE", 12)).toEqual({ [uid]: 1 });
+    expect(await readNotes(session, "SYNTH", "Punjab CoE", uid)).toEqual([
+      expect.objectContaining({
+        title: "Goal setting",
+        answers: [{ question: "Question for pos 1", answer: "P4 answer" }],
+      }),
+    ]);
+
+    // Program (admin / PM) reader: both P4 and Archived P5 count (2), and Archived P5 has " (archived)" appended.
+    mockPermission.mockResolvedValue({ role: "program_manager" });
+    mockHolisticAccess.mockResolvedValue({
+      ok: true,
+      email: ADMIN_EMAIL,
+      programId: program.programId,
+      school: { id: schoolId, code: "SYNTH", name: "Synth", region: null, programId: program.programId },
+    });
+
+    expect(await readNoteCounts(session, "SYNTH", "Punjab CoE", 12)).toEqual({ [uid]: 2 });
+    const programList = await readNotes(session, "SYNTH", "Punjab CoE", uid);
+    expect(programList).toHaveLength(2);
+    expect(programList?.map((item) => item.title).sort()).toEqual([
+      "Career clarity (archived)",
+      "Goal setting",
+    ]);
+  });
+});

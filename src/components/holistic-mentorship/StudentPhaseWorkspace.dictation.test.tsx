@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { mockPush, mockRefresh } = vi.hoisted(() => ({
@@ -10,11 +10,14 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush, refresh: mockRefresh }),
 }));
 
-import { HOLISTIC_PHASE_CLOSED_ERROR } from "@/lib/holistic-phase-messages";
+import {
+  HOLISTIC_PHASE_CLOSED_ERROR,
+  HOLISTIC_PHASE_REPLACED_ERROR,
+} from "@/lib/holistic-phase-messages";
 import type { HolisticStudentPhaseDetail } from "@/lib/holistic-student-phase";
 import StudentPhaseWorkspace from "./StudentPhaseWorkspace";
 
-type OpenPhase = Extract<HolisticStudentPhaseDetail["selectedPhase"], { guidanceMarkdown: string }>;
+type OpenPhase = Extract<HolisticStudentPhaseDetail["selectedPhase"], { guidanceMarkdown: string; archived?: false }>;
 type Notes = OpenPhase["notes"];
 
 // ---- Browser recording boundary: getUserMedia + MediaRecorder ----
@@ -167,9 +170,9 @@ const submitted = (answers: Record<number, string>): Notes => ({
 
 const ON = { enabled: true, remainingSeconds: 1_800 };
 
-function renderWorkspace(detail: HolisticStudentPhaseDetail, dictation = ON) {
+function renderWorkspace(detail: HolisticStudentPhaseDetail, dictation = ON, backHref?: string) {
   return render(<StudentPhaseWorkspace schoolCode="SCH001" academicYear="2026-2027"
-    detail={detail} dictation={dictation} />);
+    backHref={backHref} detail={detail} dictation={dictation} />);
 }
 
 const mic = (question: string) => screen.getByRole("button", { name: `Dictate: ${question}` });
@@ -503,7 +506,10 @@ describe("StudentPhaseWorkspace Dictation", () => {
     const closedRefusal = () => json({ error: HOLISTIC_PHASE_CLOSED_ERROR }, 422);
     const CLOSED_ALERT = "This Phase was closed while you were writing.";
 
-    afterEach(() => mockRefresh.mockClear());
+    afterEach(() => {
+      mockPush.mockClear();
+      mockRefresh.mockClear();
+    });
 
     async function typeAndAutosave(question: string, text: string) {
       fireEvent.change(box(question), { target: { value: text } });
@@ -680,6 +686,138 @@ describe("StudentPhaseWorkspace Dictation", () => {
 
       expect(network.notesCalls.map(({ body }) => body.action)).toEqual(["draft"]);
       expect(screen.queryByRole("button", { name: /Submit Notes/ })).not.toBeInTheDocument();
+    });
+  });
+
+  // Issue #614: a replaced Phase freezes the form without refreshing (a refresh
+  // would redirect and lose typed text), keeps typed text, links to currentPhaseId
+  // (or backHref when null), disables the other section, and stops Dictation.
+  describe("when the Phase is replaced while the Mentor is dictating (#614)", () => {
+    const REPLACED_ALERT =
+      "This Phase was replaced while you were writing. Nothing more can be saved here. Copy anything you need, then open the current Phase.";
+
+    afterEach(() => {
+      mockPush.mockClear();
+      mockRefresh.mockClear();
+    });
+
+    it("freezes the Notes form without refreshing when Dictation is refused, keeps text, links to currentPhaseId, and disables Follow-up", async () => {
+      const network = stubNetwork();
+      vi.useFakeTimers();
+      renderWorkspace(
+        mentorDetail(draft({ 91: "Met parents" })),
+        ON,
+        "/school/SCH001?tab=holistic_mentorship"
+      );
+
+      await dictate("What helped?");
+      fireEvent.change(box("What happens next?"), { target: { value: "Not saved yet" } });
+      await network.respond({ error: HOLISTIC_PHASE_REPLACED_ERROR, currentPhaseId: 88 }, 422);
+
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent(REPLACED_ALERT);
+      expect(within(alert).getByRole("link", { name: "open the current Phase" })).toHaveAttribute(
+        "href",
+        "/holistic-mentorship/students/41/phases/88?school_code=SCH001&academic_year=2026-2027&program_id=1"
+      );
+      expect(mockRefresh).not.toHaveBeenCalled();
+      expect(screen.queryByText(DICTATION_NOT_SENT)).not.toBeInTheDocument();
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /^Dictate/ })).not.toBeInTheDocument();
+      expect(screen.getByText("Met parents")).toBeInTheDocument();
+      expect(screen.getByText("Not saved yet")).toBeInTheDocument();
+      const addNotes = screen.getByRole("button", { name: "Add notes" });
+      expect(addNotes).toBeDisabled();
+      expect(addNotes).toHaveAccessibleDescription("This Phase was replaced");
+
+      await act(async () => vi.advanceTimersByTimeAsync(5_000));
+      expect(network.notesCalls).toHaveLength(0);
+    });
+
+    it("stops a recording in progress and drops late words when autosave gets a replaced refusal", async () => {
+      const network = stubNetwork(() => json({ error: HOLISTIC_PHASE_REPLACED_ERROR, currentPhaseId: 88 }, 422));
+      vi.useFakeTimers();
+      renderWorkspace(mentorDetail(draft({ 91: "Met parents" })));
+
+      await act(async () => fireEvent.click(mic("What helped?")));
+      fireEvent.change(box("What happens next?"), { target: { value: "Typed as it was replaced" } });
+      await act(async () => vi.advanceTimersByTimeAsync(750));
+
+      expect(screen.getByRole("alert")).toHaveTextContent(REPLACED_ALERT);
+      expect(mockRefresh).not.toHaveBeenCalled();
+      expect(tracks[0].stop).toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: /^Dictate/ })).not.toBeInTheDocument();
+      await act(async () => vi.advanceTimersByTimeAsync(300_000));
+      expect(network.dictationCalls).toHaveLength(0);
+      expect(screen.getByText("Typed as it was replaced")).toBeInTheDocument();
+    });
+
+    it("does not prompt on leave when a saved draft had no new typing before Dictation was refused as replaced", async () => {
+      const network = stubNetwork();
+      vi.useFakeTimers();
+      renderWorkspace(
+        mentorDetail(draft({ 91: "Already saved draft" })),
+        ON,
+        "/school/SCH001?tab=holistic_mentorship"
+      );
+
+      await dictate("What helped?");
+      await network.respond({ error: HOLISTIC_PHASE_REPLACED_ERROR, currentPhaseId: 88 }, 422);
+      vi.useRealTimers();
+
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent(REPLACED_ALERT);
+      const confirm = vi.spyOn(window, "confirm");
+      const leaving = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(leaving);
+      expect(leaving.defaultPrevented).toBe(false);
+
+      const back = screen.getByRole("link", { name: "Back to Holistic Mentorship" });
+      const backClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+      back.dispatchEvent(backClick);
+      expect(backClick.defaultPrevented).toBe(false);
+      expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it("prompts once on leave when new text was typed onto a saved draft before Dictation was refused as replaced", async () => {
+      const LEAVE_CONFIRM = "Leave this page? What you typed here was not saved and will be gone.";
+      const network = stubNetwork();
+      vi.useFakeTimers();
+      renderWorkspace(
+        mentorDetail(draft({ 91: "Already saved draft" })),
+        ON,
+        "/school/SCH001?tab=holistic_mentorship"
+      );
+
+      await dictate("What happens next?");
+      fireEvent.change(box("What helped?"), { target: { value: "Already saved draft plus new words" } });
+      await network.respond({ error: HOLISTIC_PHASE_REPLACED_ERROR, currentPhaseId: 88 }, 422);
+      vi.useRealTimers();
+      expect(network.notesCalls).toHaveLength(0);
+
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent(REPLACED_ALERT);
+      const leaving = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(leaving);
+      expect(leaving.defaultPrevented).toBe(true);
+
+      const confirm = vi.spyOn(window, "confirm");
+      const noticeLink = within(alert).getByRole("link", { name: "open the current Phase" });
+      const noticeClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+      noticeLink.dispatchEvent(noticeClick);
+      expect(noticeClick.defaultPrevented).toBe(false);
+      expect(confirm).not.toHaveBeenCalled();
+
+      confirm.mockReturnValueOnce(false);
+      const back = screen.getByRole("link", { name: "Back to Holistic Mentorship" });
+      fireEvent.click(back);
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(LEAVE_CONFIRM);
+      expect(mockPush).not.toHaveBeenCalled();
+
+      confirm.mockClear().mockReturnValueOnce(true);
+      fireEvent.click(back);
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(LEAVE_CONFIRM);
+      await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/school/SCH001?tab=holistic_mentorship"));
     });
   });
 
@@ -1740,7 +1878,10 @@ describe("Follow-up Note Dictation", () => {
   describe("when the Phase closes while the note is being written (#536)", () => {
     const FOLLOW_UP_CLOSED = "This Phase was closed while you were writing. This follow-up note was not saved.";
 
-    afterEach(() => mockRefresh.mockClear());
+    afterEach(() => {
+      mockPush.mockClear();
+      mockRefresh.mockClear();
+    });
 
     it("disables every mic and Save after a Save refused because the Phase closed, and keeps the text", async () => {
       const network = stubNetwork(() => json({ error: HOLISTIC_PHASE_CLOSED_ERROR }, 422));
@@ -1873,6 +2014,73 @@ describe("Follow-up Note Dictation", () => {
       expect(modalBox(dialog, SOLUTIONS)).toHaveValue("Daily check-in");
       expect(modalBox(dialog, SOLUTIONS)).toHaveAttribute("readonly");
       expect(network.notesCalls).toHaveLength(0);
+    });
+  });
+
+  describe("when the Phase is replaced while a Follow-up Note is being dictated (#614)", () => {
+    const REPLACED_ALERT =
+      "This Phase was replaced while you were writing. Nothing more can be saved here. Copy anything you need, then open the current Phase.";
+
+    afterEach(() => {
+      mockPush.mockClear();
+      mockRefresh.mockClear();
+    });
+
+    it("freezes the Follow-up modal and Post-Session Notes without refreshing, keeps text, and shows the link", async () => {
+      const network = stubNetwork();
+      vi.useFakeTimers();
+      renderWorkspace(completedDetail(), ON, "/school/SCH001?tab=holistic_mentorship");
+      expect(screen.getByRole("button", { name: "Edit Notes" })).toBeInTheDocument();
+      const dialog = openModal();
+      fireEvent.change(modalBox(dialog, SOLUTIONS), { target: { value: "Daily check-in" } });
+
+      await dictate(dialog, CHALLENGES);
+      await network.respond({ error: HOLISTIC_PHASE_REPLACED_ERROR, currentPhaseId: 88 }, 422);
+
+      const alert = within(dialog).getByRole("alert");
+      expect(alert).toHaveTextContent(REPLACED_ALERT);
+      expect(within(alert).getByRole("link", { name: "open the current Phase" })).toHaveAttribute(
+        "href",
+        "/holistic-mentorship/students/41/phases/88?school_code=SCH001&academic_year=2026-2027&program_id=1"
+      );
+      expect(within(dialog).queryByText(DICTATION_NOT_SENT)).not.toBeInTheDocument();
+      expect(mockRefresh).not.toHaveBeenCalled();
+      for (const question of [CHALLENGES, SOLUTIONS, ACTION_PLAN]) {
+        expect(modalMic(dialog, question)).toBeDisabled();
+      }
+      expect(within(dialog).getByRole("button", { name: "Save" })).toBeDisabled();
+      expect(modalBox(dialog, SOLUTIONS)).toHaveValue("Daily check-in");
+      expect(modalBox(dialog, SOLUTIONS)).toHaveAttribute("readonly");
+      expect(network.notesCalls).toHaveLength(0);
+      // Both sections are frozen: Edit Notes is removed and Add notes is disabled.
+      expect(screen.queryByRole("button", { name: "Edit Notes" })).not.toBeInTheDocument();
+      const addNotes = screen.getByRole("button", { name: "Add notes" });
+      expect(addNotes).toBeDisabled();
+      expect(addNotes).toHaveAccessibleDescription("This Phase was replaced");
+    });
+
+    it("also freezes an open Post-Session Edit form and stops its mics when Follow-up dictation is refused", async () => {
+      const network = stubNetwork();
+      vi.useFakeTimers();
+      renderWorkspace(completedDetail(), ON, "/school/SCH001?tab=holistic_mentorship");
+      fireEvent.click(screen.getByRole("button", { name: "Edit Notes" }));
+      fireEvent.change(box("What helped?"), { target: { value: "In-progress edit" } });
+      const dialog = openModal();
+      fireEvent.change(modalBox(dialog, SOLUTIONS), { target: { value: "Daily check-in" } });
+
+      await dictate(dialog, CHALLENGES);
+      await network.respond({ error: HOLISTIC_PHASE_REPLACED_ERROR, currentPhaseId: null }, 422);
+
+      const alert = within(dialog).getByRole("alert");
+      expect(within(alert).getByRole("link", { name: "open the current Phase" })).toHaveAttribute(
+        "href",
+        "/school/SCH001?tab=holistic_mentorship"
+      );
+      expect(mockRefresh).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "Save Changes" })).not.toBeInTheDocument();
+      expect(screen.getByText("In-progress edit")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Edit Notes" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Dictate: What helped?" })).not.toBeInTheDocument();
     });
   });
 

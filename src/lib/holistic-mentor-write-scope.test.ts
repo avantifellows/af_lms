@@ -5,7 +5,10 @@ import {
   checkHolisticMentorWriteScope,
   loadHolisticMentorWriteScope,
 } from "./holistic-mentor-write-scope";
-import { HOLISTIC_PHASE_CLOSED_ERROR } from "./holistic-phase-messages";
+import {
+  HOLISTIC_PHASE_CLOSED_ERROR,
+  HOLISTIC_PHASE_REPLACED_ERROR,
+} from "./holistic-phase-messages";
 
 const scopeInput = {
   studentId: 41,
@@ -32,10 +35,16 @@ describe("Holistic Mentor write scope", () => {
   });
 
   const scopeRow = {
-    mapping_id: "300", mentor_user_id: "9", phase_revision: 5, phase_state: "open",
+    mapping_id: "300", mentor_user_id: "9", phase_revision: 5, phase_state: "open" as const,
     phase_plan_id: "7", phase_grade_id: "3", current_year_plan: true,
   };
-  const scope = { mapping_id: "300", mentor_user_id: "9", phase_revision: 5, phase_state: "open" as const };
+  const scope = {
+    mapping_id: "300",
+    mentor_user_id: "9",
+    phase_revision: 5,
+    phase_state: "open" as const,
+    current_phase_id: 73 as number | null,
+  };
 
   it("share-locks the Plan first, then the Mapping and Phase, then reads the Grade's Active Phase", async () => {
     const client = { query: vi.fn()
@@ -44,7 +53,7 @@ describe("Holistic Mentor write scope", () => {
       .mockResolvedValueOnce({ rows: [{ id: "73" }] }) };
 
     await expect(loadHolisticMentorWriteScope(client as never, scopeInput))
-      .resolves.toEqual({ ...scope, phase_active: true });
+      .resolves.toEqual({ ...scope, phase_active: true, current_phase_id: 73 });
 
     // Plan before Phase: the order every Phase Plan change uses, so the two never deadlock.
     const [planSql, planParams] = client.query.mock.calls[0];
@@ -67,12 +76,14 @@ describe("Holistic Mentor write scope", () => {
       .mockResolvedValueOnce({ rows: [{ id: "75" }] }) };
 
     await expect(loadHolisticMentorWriteScope(client as never, scopeInput))
-      .resolves.toEqual({ ...scope, phase_active: false });
+      .resolves.toEqual({ ...scope, phase_active: false, current_phase_id: 75 });
   });
 
   it.each([
     ["a prior-year Plan's Phase", { current_year_plan: false }],
-    ["a Locked Phase", { phase_state: "locked" }],
+    ["a Locked Phase", { phase_state: "locked" as const }],
+    ["a Replacement Draft", { phase_state: "replacement_draft" as const }],
+    ["a prior-year Archived Phase", { phase_state: "archived" as const, current_year_plan: false }],
   ])("is not Active for %s, without reading the Active Phase", async (_label, override) => {
     const client = { query: vi.fn().mockResolvedValueOnce(planLock)
       .mockResolvedValueOnce({ rows: [{ ...scopeRow, ...override }] }) };
@@ -80,7 +91,31 @@ describe("Holistic Mentor write scope", () => {
     const loaded = await loadHolisticMentorWriteScope(client as never, scopeInput);
 
     expect(loaded?.phase_active).toBe(false);
+    expect(loaded?.current_phase_id).toBeNull();
     expect(client.query).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads the current Active Phase id for an Archived Phase in the current year's Plan", async () => {
+    const client = { query: vi.fn()
+      .mockResolvedValueOnce(planLock)
+      .mockResolvedValueOnce({ rows: [{ ...scopeRow, phase_state: "archived" as const }] })
+      .mockResolvedValueOnce({ rows: [{ id: "80" }] }) };
+
+    const loaded = await loadHolisticMentorWriteScope(client as never, scopeInput);
+
+    expect(loaded).toMatchObject({ phase_state: "archived", phase_active: false, current_phase_id: 80 });
+    expect(client.query).toHaveBeenCalledTimes(3);
+  });
+
+  it("reports null current_phase_id when an Archived Phase has no Open Phase left in the Grade", async () => {
+    const client = { query: vi.fn()
+      .mockResolvedValueOnce(planLock)
+      .mockResolvedValueOnce({ rows: [{ ...scopeRow, phase_state: "archived" as const }] })
+      .mockResolvedValueOnce({ rows: [] }) };
+
+    const loaded = await loadHolisticMentorWriteScope(client as never, scopeInput);
+
+    expect(loaded).toMatchObject({ phase_state: "archived", phase_active: false, current_phase_id: null });
   });
 
   it("calls a Plan current by the real current Academic Year, not the year the request names", async () => {
@@ -96,10 +131,13 @@ describe("Holistic Mentor write scope", () => {
     expect(CURRENT_ACADEMIC_YEAR).not.toBe("2025-2026");
   });
 
-  it("hides missing scope and non-Mentor actors as Not found", () => {
+  it("hides missing scope and non-Mentor actors as Not found (including on Archived and draft Phases)", () => {
     expect(checkHolisticMentorWriteScope(null, 9)).toEqual({ ok: false, status: 404, error: "Not found" });
     expect(checkHolisticMentorWriteScope({ ...scope, mentor_user_id: "8", phase_active: true }, 9))
       .toEqual({ ok: false, status: 404, error: "Not found" });
+    expect(checkHolisticMentorWriteScope({
+      ...scope, mentor_user_id: "8", phase_state: "archived", phase_active: false, current_phase_id: 80,
+    }, 9)).toEqual({ ok: false, status: 404, error: "Not found" });
   });
 
   it("rejects a Locked Phase, rejects a Closed Phase, and accepts the Mentor on the Active Phase", () => {
@@ -108,5 +146,24 @@ describe("Holistic Mentor write scope", () => {
     expect(checkHolisticMentorWriteScope({ ...scope, phase_active: false }, 9))
       .toEqual({ ok: false, status: 422, error: HOLISTIC_PHASE_CLOSED_ERROR });
     expect(checkHolisticMentorWriteScope({ ...scope, phase_active: true }, 9)).toBeNull();
+  });
+
+  it("rejects an Archived Phase with the replaced error and currentPhaseId", () => {
+    expect(checkHolisticMentorWriteScope({
+      ...scope, phase_state: "archived", phase_active: false, current_phase_id: 80,
+    }, 9)).toEqual({
+      ok: false, status: 422, error: HOLISTIC_PHASE_REPLACED_ERROR, currentPhaseId: 80,
+    });
+    expect(checkHolisticMentorWriteScope({
+      ...scope, phase_state: "archived", phase_active: false, current_phase_id: null,
+    }, 9)).toEqual({
+      ok: false, status: 422, error: HOLISTIC_PHASE_REPLACED_ERROR, currentPhaseId: null,
+    });
+  });
+
+  it("hides any Replacement Draft as 404 Not found", () => {
+    expect(checkHolisticMentorWriteScope({
+      ...scope, phase_state: "replacement_draft", phase_active: false, current_phase_id: null,
+    }, 9)).toEqual({ ok: false, status: 404, error: "Not found" });
   });
 });

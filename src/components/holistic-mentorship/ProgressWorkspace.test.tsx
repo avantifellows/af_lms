@@ -136,6 +136,78 @@ describe("ProgressWorkspace", () => {
     expect(within(row).getByRole("link", { name: /Open Student One/ })).toBeInTheDocument();
   });
 
+  it("labels Archived Phases in the Phase filter and Phase cell while keeping Open Student available (#614)", async () => {
+    const archivedPayload = {
+      ...payload,
+      rows: [{
+        ...payload.rows[0],
+        phaseId: 68,
+        phaseNumber: 5,
+        phaseTitle: "Strategic Preparation",
+        phaseState: "archived",
+        progress: "completed",
+      }],
+      options: {
+        ...payload.options,
+        phases: [
+          { id: 70, number: 2, title: "Check-in", grade: 11, state: "open" },
+          { id: 71, number: 5, title: "Mental Wellbeing", grade: 12, state: "open" },
+          { id: 68, number: 5, title: "Strategic Preparation", grade: 12, state: "archived" },
+        ],
+      },
+    };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify(archivedPayload), {
+      status: 200, headers: { "content-type": "application/json" },
+    })));
+    render(<ProgressWorkspace />);
+
+    const row = (await screen.findByText("Student One")).closest("tr")!;
+    expect(within(row).getByText("Phase 5 (archived): Strategic Preparation")).toBeInTheDocument();
+    expect(within(row).getByText("Archived")).toBeInTheDocument();
+    expect(within(row).getByRole("link", { name: "Open Student One" })).toHaveAttribute(
+      "href",
+      "/holistic-mentorship/students/41/phases/68?school_code=SCH001&academic_year=2026-2027&program_id=1&source=progress",
+    );
+
+    const phaseOptions = Array.from(screen.getByLabelText("Phase lens").querySelectorAll("option"))
+      .map((option) => option.textContent);
+    expect(phaseOptions).toEqual([
+      "Active Phase for each Grade",
+      "Phase 2: Check-in (Grade 11)",
+      "Phase 5: Mental Wellbeing (Grade 12)",
+      "Phase 5 (archived): Strategic Preparation (Grade 12)",
+    ]);
+  });
+
+  it("clears a stored Phase id the server no longer offers, resets to page 1, and reloads (#614)", async () => {
+    sessionStorage.setItem("holistic-progress-view", JSON.stringify({
+      scope: "1:2026-2027",
+      filters: {
+        school: "", grade: "", mentor: "", phase: "99", progress: "", search: "", sort: "school", direction: "asc",
+      },
+      page: 2,
+    }));
+    const fetchMock = vi.fn((input: string) => Promise.resolve(new Response(JSON.stringify(
+      input.includes("phase_id=99")
+        ? { ...payload, rows: [], counts: { total: 0, pending: 0, completed: 0, skipped: 0, noActivePhase: 0 } }
+        : payload,
+    ), { status: 200, headers: { "content-type": "application/json" } })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<ProgressWorkspace />);
+
+    expect(await screen.findByText("Student One")).toBeInTheDocument();
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "/api/holistic-mentorship/progress?academic_year=2026-2027&program_id=1&page=2&sort=school&direction=asc&phase_id=99",
+      "/api/holistic-mentorship/progress?academic_year=2026-2027&program_id=1&page=1&sort=school&direction=asc",
+    ]);
+    expect(screen.getByLabelText("Phase lens")).toHaveValue("");
+    expect(JSON.parse(sessionStorage.getItem("holistic-progress-view")!)).toMatchObject({
+      page: 1,
+      filters: { phase: "" },
+    });
+  });
+
   it("says Assigned instead of mapped in cards, the Progress filter, and pagination", async () => {
     render(<ProgressWorkspace />);
     await screen.findByText("Student One");
@@ -427,6 +499,18 @@ describe("ProgressWorkspace", () => {
     await waitFor(() => expect(refresh).toBeEnabled());
     fireEvent.click(refresh);
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+  });
+
+  it("does not refetch when Clear filters or whitespace search leaves the query unchanged", async () => {
+    render(<ProgressWorkspace />);
+    await screen.findByText("Student One");
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    fireEvent.change(screen.getByLabelText("Search Students"), { target: { value: "   " } });
+
+    expect(screen.getByText("Student One")).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("clears year-specific selectors when the Academic Year changes", async () => {

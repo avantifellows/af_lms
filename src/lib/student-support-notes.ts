@@ -11,6 +11,7 @@ import {
 } from "./constants";
 import { query } from "./db";
 import { requireHolisticMentorshipAccess, type HolisticMentorshipSession } from "./holistic-mentorship";
+import { holisticPhaseInSequenceSql } from "./holistic-phase-number";
 import { getResolvedPermission } from "./permissions";
 import type { MentorInteraction } from "@/types/student-support";
 
@@ -62,6 +63,20 @@ const NOT_DELETED = `NOT EXISTS (
 )`;
 const HISTORICAL_SOURCES = "('approved_2025_holistic_export', 'synthetic_fixture')";
 
+// Teachers never see Notes of Archived Phases; program readers keep them. Both
+// exclude replacement_draft Phases (which carry no Notes anyway, #614).
+function phaseVisibilitySql(reader: NotesReader): string {
+  return reader.kind === "mentor"
+    ? holisticPhaseInSequenceSql("phase")
+    : "phase.state <> 'replacement_draft'";
+}
+
+function phaseTitleSql(reader: NotesReader): string {
+  return reader.kind === "mentor"
+    ? "phase.title"
+    : "CASE WHEN phase.state = 'archived' THEN phase.title || ' (archived)' ELSE phase.title END AS title";
+}
+
 /**
  * Note counts per student (keyed by user id, the report's uid) for one grade
  * of the School. Students the viewer may not read are absent, so the page
@@ -76,12 +91,14 @@ export async function getMentorNoteCounts(
   const reader = await notesReader(session, schoolCode, program);
   if (!reader) return {};
   const historical = isHolisticHistoricalImportProgramId(reader.programId);
+  const phaseVisibility = phaseVisibilitySql(reader);
   const rows = await query<{ uid: string; notes: number | string }>(
     `SELECT student.user_id::text AS uid,
             (SELECT COUNT(*) FROM holistic_mentorship_post_session_notes notes
                JOIN holistic_mentorship_phases phase ON phase.id = notes.phase_id
                JOIN holistic_mentorship_phase_plans plan ON plan.id = phase.phase_plan_id
-              WHERE notes.student_id = student.id AND notes.state = 'submitted' AND plan.program_id = $2)
+              WHERE notes.student_id = student.id AND notes.state = 'submitted' AND plan.program_id = $2
+                AND ${phaseVisibility})
           + (SELECT COUNT(*) FROM holistic_mentorship_historical_notes historical
               WHERE $5::boolean AND historical.student_id = student.id
                 AND historical.source_system IN ${HISTORICAL_SOURCES}
@@ -151,8 +168,11 @@ export async function getMentorNotes(
   });
   if (!access.ok) return null;
 
+  const phaseVisibility = phaseVisibilitySql(reader);
+  const phaseTitle = phaseTitleSql(reader);
   const rows = await query<NoteRow>(
-    `SELECT 'n' || notes.id AS id, phase.title,
+    `SELECT 'n' || notes.id AS id,
+            ${phaseTitle},
             COALESCE(notes.first_submitted_at, notes.last_edited_at)::text AS date,
             NULLIF(TRIM(COALESCE(author.first_name, '') || ' ' || COALESCE(author.last_name, '')), '') AS mentor,
             question.text AS question, answer.answer, question.position
@@ -164,6 +184,7 @@ export async function getMentorNotes(
        LEFT JOIN holistic_mentorship_post_session_answers answer ON answer.notes_id = notes.id
        LEFT JOIN holistic_mentorship_phase_questions question ON question.id = answer.question_id
       WHERE notes.student_id = $1 AND notes.state = 'submitted' AND plan.program_id = $2
+        AND ${phaseVisibility}
         AND ${NOT_DELETED}
      UNION ALL
      SELECT 'h' || historical.id, NULL, NULL,

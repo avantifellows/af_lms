@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDown, ArrowUp, Copy, Eye, EyeOff, History, Lock, Milestone, MoreVertical, Plus, Save, Snowflake, Trash2, TriangleAlert } from "lucide-react";
+import { Archive, ArrowDown, ArrowUp, Copy, Eye, EyeOff, FilePenLine, History, Lock, Milestone, MoreVertical, Plus, RefreshCw, Save, Snowflake, Trash2, TriangleAlert, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { Button, Input } from "@/components/ui";
@@ -8,8 +8,19 @@ import { CURRENT_ACADEMIC_YEAR, PROGRAM_IDS } from "@/lib/constants";
 import {
   HOLISTIC_CHALLENGE_CATEGORY_GROUPS, placeHolisticChallengeCategories,
 } from "@/lib/holistic-challenge-categories";
-import { HOLISTIC_CLOSING_PHASE_CHANGED_ERROR } from "@/lib/holistic-phase-messages";
-import { HOLISTIC_PHASES_PER_GRADE, holisticGradeFullError } from "@/lib/holistic-phase-number";
+import {
+  HOLISTIC_CLOSING_PHASE_CHANGED_ERROR,
+  HOLISTIC_REPLACE_CONFIRMATION_STALE_ERROR,
+  HOLISTIC_WAITING_DRAFT_GRADE_ERROR,
+  HOLISTIC_WAITING_DRAFT_LOCK_ERROR,
+  HOLISTIC_WAITING_DRAFT_UNDO_ERROR,
+} from "@/lib/holistic-phase-messages";
+import {
+  HOLISTIC_PHASES_PER_GRADE,
+  holisticGradeFullError,
+  isHolisticPhaseInSequence,
+  type HolisticPhaseState,
+} from "@/lib/holistic-phase-number";
 import GuidanceEditor from "./GuidanceEditor";
 
 type Question = { id?: number; text: string };
@@ -18,7 +29,10 @@ type Phase = {
   number: number;
   grade: 11 | 12;
   title: string;
-  state: "locked" | "open";
+  state: HolisticPhaseState;
+  replacesPhaseId?: number | null;
+  archivedAt?: string | null;
+  archivedBy?: string | null;
   guidanceMarkdown: string;
   revision: number;
   frozen: boolean;
@@ -28,29 +42,100 @@ type Phase = {
   questions: Question[];
 };
 type Plan = { id: number; academicYear: string; editable: boolean; phases: Phase[] };
-type Draft = { id?: number; revision?: number; grade: 11 | 12; title: string; guidanceMarkdown: string; questions: Question[]; everOpened?: boolean };
+type Draft = {
+  id?: number;
+  revision?: number;
+  grade: 11 | 12;
+  title: string;
+  guidanceMarkdown: string;
+  questions: Question[];
+  everOpened?: boolean;
+  replacesPhaseId?: number;
+};
 
 const [start] = CURRENT_ACADEMIC_YEAR.split("-").map(Number);
 const PRIOR_ACADEMIC_YEAR = `${start - 1}-${start}`;
 const GRADES = [11, 12] as const;
 const emptyDraft = (grade: 11 | 12): Draft => ({ grade, title: "", guidanceMarkdown: "", questions: [{ text: "" }] });
+const emptyReplacementDraft = (target: Phase): Draft => ({
+  ...emptyDraft(target.grade),
+  replacesPhaseId: target.id,
+});
 
-// Grades that cannot take one more Phase. A saved Phase does not count against its own Grade.
+function preparingReplacementTarget(plan: Plan | null | undefined, draft: Draft | null): Phase | undefined {
+  if (!draft || draft.id || !draft.replacesPhaseId) return undefined;
+  return plan?.phases.find((phase) => phase.id === draft.replacesPhaseId);
+}
+
+function inSequencePhases(phases: Phase[]): Phase[] {
+  return phases.filter((phase) => isHolisticPhaseInSequence(phase.state));
+}
+
+// Grades that cannot take one more Phase. Only Phases in the sequence count (#614);
+// a saved Phase does not count against its own Grade.
 function fullGrades(phases: Phase[], exceptPhaseId?: number): Array<11 | 12> {
+  const inSequence = inSequencePhases(phases);
   return GRADES.filter((grade) =>
-    phases.filter((phase) => phase.grade === grade && phase.id !== exceptPhaseId).length >= HOLISTIC_PHASES_PER_GRADE
+    inSequence.filter((phase) => phase.grade === grade && phase.id !== exceptPhaseId).length >= HOLISTIC_PHASES_PER_GRADE
   );
 }
 
-// The Phase the list shows first: Grade 11's first, else Grade 12's first.
+// The Phase the list shows first: Grade 11's first in-sequence Phase, else Grade 12's,
+// falling back to non-sequence Phases only if none are in the sequence (#614).
 function firstListedPhase(phases: Phase[]): Phase | undefined {
-  return phases.find((phase) => phase.grade === 11) ?? phases[0];
+  const inSequence = inSequencePhases(phases);
+  return inSequence.find((phase) => phase.grade === 11)
+    ?? inSequence[0]
+    ?? phases.find((phase) => phase.grade === 11)
+    ?? phases[0];
 }
 
-// The Phase just before (-1) or after (1) this one within its own Grade, in Plan order.
+// The Phase just before (-1) or after (1) this one within its own Grade, among
+// Phases in the sequence only (#614).
 function gradeNeighbour(phases: Phase[], phase: Phase, offset: -1 | 1): Phase | undefined {
-  const sameGrade = phases.filter((item) => item.grade === phase.grade);
-  return sameGrade[sameGrade.findIndex((item) => item.id === phase.id) + offset];
+  const sameGrade = phases.filter(
+    (item) => isHolisticPhaseInSequence(item.state) && item.grade === phase.grade,
+  );
+  const index = sameGrade.findIndex((item) => item.id === phase.id);
+  return index >= 0 ? sameGrade[index + offset] : undefined;
+}
+
+function waitingDraftFor(plan: Plan | null | undefined, phaseId: number): Phase | undefined {
+  return plan?.phases.find((item) => item.state === "replacement_draft" && item.replacesPhaseId === phaseId);
+}
+
+function replacementTargetOf(plan: Plan | null | undefined, phase: Phase): Phase | undefined {
+  return phase.replacesPhaseId != null
+    ? plan?.phases.find((item) => item.id === phase.replacesPhaseId)
+    : undefined;
+}
+
+function draftTargetIsActive(plan: Plan | null | undefined, draftPhase: Phase): boolean {
+  const target = replacementTargetOf(plan, draftPhase);
+  return !!target && target.state === "open" && target.active;
+}
+
+function isLiveReplacement(phase: Phase | undefined): boolean {
+  return !!phase && phase.state === "open" && phase.replacesPhaseId != null;
+}
+
+function formatArchivedDate(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return new Intl.DateTimeFormat("en-IN", {
+    dateStyle: "medium",
+    timeStyle: "short",
+    timeZone: "Asia/Kolkata",
+  }).format(parsed);
+}
+
+function formatArchivedMeta(phase: Phase): string {
+  const when = formatArchivedDate(phase.archivedAt);
+  if (phase.archivedBy && when) return `Archived by ${phase.archivedBy} on ${when}`;
+  if (phase.archivedBy) return `Archived by ${phase.archivedBy}`;
+  if (when) return `Archived on ${when}`;
+  return "Archived";
 }
 
 function phaseIsMutable(phase: Phase | undefined, editable: boolean) {
@@ -68,6 +153,7 @@ function draftPayload(draft: Draft) {
 
 async function persistDraft(
   draft: Draft,
+  preparingTarget: Phase | undefined,
   academicYear: string,
   confirmed: boolean,
   request: (method: string, payload: Record<string, unknown>, reload?: boolean) => Promise<Record<string, unknown> | false>
@@ -81,13 +167,38 @@ async function persistDraft(
       ...draftPayload(draft),
     }, false);
   }
+  if (preparingTarget) {
+    return request("POST", {
+      action: "prepare_replacement",
+      phase_id: preparingTarget.id,
+      expected_revision: preparingTarget.revision,
+      title: draft.title,
+      guidance_markdown: draft.guidanceMarkdown,
+      questions: draft.questions,
+    }, false);
+  }
   return request("POST", { action: "add", academic_year: academicYear, ...draftPayload(draft) }, false);
 }
 
-// The disabled Open Phase button points at this alert for its reason.
+// Disabled action buttons point at these alerts for their reasons.
 const OPEN_BLOCKED_ALERT_ID = "holistic-phase-open-blocked";
+const WAITING_DRAFT_ALERT_ID = "holistic-phase-waiting-draft";
+const REPLACE_BLOCKED_ALERT_ID = "holistic-phase-replace-blocked";
+const REPLACE_DIRTY_NOTE_ID = "holistic-phase-replace-dirty";
+const UNDO_USED_ALERT_ID = "holistic-phase-undo-used";
 
 type OpenImpact = { closing: { id: number; number: number; menteesWithoutNotes: number; unsubmittedDrafts: number } | null };
+type ReplaceImpact = {
+  programName: string;
+  archiving: {
+    id: number;
+    number: number;
+    title: string;
+    submittedNotes: number;
+    unsubmittedDrafts: number;
+    followUpNotes: number;
+  };
+};
 
 // Opening a Phase closes the Grade's Active Phase for Mentors (#536).
 function activePhaseOfGrade(plan: Plan | null | undefined, phase: Phase) {
@@ -149,12 +260,119 @@ function returnToLockedPrompt(phase: Phase, plan: Plan | null | undefined) {
   ].join("\n\n");
 }
 
+type ReplaceImpactResult =
+  | { ok: true; impact: ReplaceImpact }
+  | { ok: false; stale: boolean };
+
+async function fetchReplaceImpact(draftPhaseId: number, programId: number): Promise<ReplaceImpactResult> {
+  try {
+    const params = new URLSearchParams({ program_id: String(programId), replace_impact_phase_id: String(draftPhaseId) });
+    const response = await fetch(`/api/holistic-mentorship/phase-plans?${params}`, { cache: "no-store" });
+    if (response.status === 404) return { ok: false, stale: true };
+    if (!response.ok) return { ok: false, stale: false };
+    const { impact } = (await response.json()) as { impact: ReplaceImpact };
+    return { ok: true, impact };
+  } catch {
+    return { ok: false, stale: false };
+  }
+}
+
+function pluralCount(count: number, singular: string, plural: string) {
+  return count === 1 ? `1 ${singular}` : `${count} ${plural}`;
+}
+
+function replacePhasePrompt(draftPhase: Phase, impact: ReplaceImpact) {
+  const { programName, archiving } = impact;
+  const submitted = pluralCount(archiving.submittedNotes, "Student with submitted Notes", "Students with submitted Notes");
+  const drafts = pluralCount(archiving.unsubmittedDrafts, "unsubmitted draft", "unsubmitted drafts");
+  const followUps = pluralCount(archiving.followUpNotes, "Follow-up Note", "Follow-up Notes");
+  return [
+    `Replace Phase ${archiving.number} in ${programName} now?`,
+    `Phase ${archiving.number} - ${archiving.title} will be archived, and "${draftPhase.title}" will go live as Phase ${archiving.number} for Grade ${draftPhase.grade}.`,
+    `Being archived: ${submitted}, ${drafts}, and ${followUps}. Mentors will no longer see any of it.`,
+  ].join("\n\n");
+}
+
+function undoReplacementPrompt(phase: Phase, replacedPhase: Phase | undefined) {
+  const oldLabel = replacedPhase
+    ? `Phase ${replacedPhase.number} - ${replacedPhase.title}`
+    : `the previous Phase ${phase.number}`;
+  return [
+    `Undo replacement of Phase ${phase.number}?`,
+    `${oldLabel} will become the Active Phase for Grade ${phase.grade} again, with its Notes and drafts writable as before. "${phase.title}" will return to a Replacement Draft.`,
+  ].join("\n\n");
+}
+
 const CLOSING_CHANGED_RELOAD_FAILED =
   "The Open Phases for this Grade changed while you were confirming, so nothing was opened. The Plan could not be reloaded. Reload the page before trying again.";
 
-function refusalMessage(status: number, data: { error?: string; currentRevision?: number }) {
-  if (status !== 409) return data.error ?? "Could not save the Plan";
-  return `${data.error}. Reload to review revision ${data.currentRevision ?? "latest"}; your unsaved text is preserved.`;
+const REPLACE_STALE_RELOAD_FAILED =
+  "The Phase being replaced changed while you were confirming, so nothing was replaced. The Plan could not be reloaded. Reload the page before trying again.";
+
+const PREPARE_REFUSAL_NEXT_STEP = " Copy your text, then reload the page to see the current Plan.";
+
+function refusalMessage(status: number, data: { error?: string; currentRevision?: number }, action?: unknown) {
+  const base = status === 409 && data.currentRevision !== undefined
+    ? `${data.error}. Reload to review revision ${data.currentRevision}; your unsaved text is preserved.`
+    : (data.error ?? "Could not save the Plan");
+  if (action !== "prepare_replacement") return base;
+  return `${base.endsWith(".") ? base : `${base}.`}${PREPARE_REFUSAL_NEXT_STEP}`;
+}
+
+function hasTypedUnsavedDraft(draft: Draft | null, selectedPhase: Phase | undefined): boolean {
+  if (!draft) return false;
+  if (selectedPhase) return draftIsDirty(draft, selectedPhase);
+  return draft.title !== "" ||
+    draft.guidanceMarkdown !== "" ||
+    draft.questions.length > 1 ||
+    draft.questions.some((question) => question.text !== "");
+}
+
+function applyPlanEditability(plan: Plan | null, canEdit: boolean): Plan | null {
+  return plan && !canEdit ? { ...plan, editable: false } : plan;
+}
+
+function stateConflictForFailure(
+  method: string,
+  payload: Record<string, unknown>,
+  status: number,
+  errorText: string,
+  isSelectedDraft: boolean,
+): { errorMessage: string; reloadFailedMessage: string } | null {
+  if (errorText === HOLISTIC_CLOSING_PHASE_CHANGED_ERROR) {
+    return { errorMessage: HOLISTIC_CLOSING_PHASE_CHANGED_ERROR, reloadFailedMessage: CLOSING_CHANGED_RELOAD_FAILED };
+  }
+  if (errorText === HOLISTIC_REPLACE_CONFIRMATION_STALE_ERROR) {
+    return { errorMessage: HOLISTIC_REPLACE_CONFIRMATION_STALE_ERROR, reloadFailedMessage: REPLACE_STALE_RELOAD_FAILED };
+  }
+  const reloadFailedMessage = `${errorText}. The Plan could not be reloaded. Reload the page before trying again.`;
+  const action = payload.action;
+  const isReplacementMutation = action === "undo_replacement" || action === "replace" ||
+    (method === "DELETE" && isSelectedDraft);
+  if (!isReplacementMutation) return null;
+  const errorMessage = status === 409 ? `${errorText}. The Plan below is now up to date.` : errorText;
+  return { errorMessage, reloadFailedMessage };
+}
+
+function deletePhasePrompt(phase: Phase): string {
+  return phase.state === "replacement_draft"
+    ? `Delete this Replacement Draft for Phase ${phase.number}?`
+    : `Delete Phase ${phase.number}?`;
+}
+
+function nextSelectionAfterDelete(phase: Phase): number | undefined {
+  return phase.state === "replacement_draft" ? phase.replacesPhaseId ?? undefined : undefined;
+}
+
+function savedPhaseIdFrom(draft: Draft, saved: Record<string, unknown>): number | undefined {
+  if (draft.id) return draft.id;
+  return typeof saved.id === "number" ? saved.id : undefined;
+}
+
+function draftMatchesSavedPhase(currentDraft: Draft | null, phase: Phase): boolean {
+  return !!currentDraft &&
+    currentDraft.id === phase.id &&
+    !draftIsDirty(currentDraft, phase);
 }
 
 function confirmPreviouslyOpenedPhase(phase: Phase | null | undefined) {
@@ -169,7 +387,8 @@ function selectedDraftPhase(plan: Plan | null | undefined, draft: Draft | null) 
 
 function isDefinitionReadOnly(plan: Plan | null | undefined, selectedPhase: Phase | undefined) {
   if (!plan?.editable) return true;
-  return !!selectedPhase && (selectedPhase.frozen || selectedPhase.used);
+  if (!selectedPhase) return false;
+  return selectedPhase.state === "archived" || selectedPhase.frozen || selectedPhase.used;
 }
 
 function normalizedQuestions(questions: Question[]) {
@@ -231,31 +450,38 @@ export default function PhasePlanSetup({
   const [plan, setPlan] = useState<Plan | null | undefined>();
   const [canCopyPriorPlan, setCanCopyPriorPlan] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const draftRef = useRef<Draft | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const loadId = useRef(0);
   const selectedPhase = selectedDraftPhase(plan, draft);
   const definitionReadOnly = isDefinitionReadOnly(plan, selectedPhase);
 
-  const load = useCallback(async (year = academicYear, selectPhaseId?: number) => {
+  const updateDraft = useCallback((next: Draft | null) => {
+    draftRef.current = next;
+    setDraft(next);
+  }, []);
+
+  const load = useCallback(async (
+    year = academicYear,
+    selectPhaseId?: number,
+  ): Promise<Plan | null | false> => {
     const requestId = ++loadId.current;
     setPlan(undefined);
     setCanCopyPriorPlan(false);
-    setDraft(null);
+    updateDraft(null);
     setMessage("");
     try {
       const loaded = await fetchPhasePlan(year, programId);
-      const nextPlan = loaded.plan && !canEdit
-        ? { ...loaded.plan, editable: false }
-        : loaded.plan;
+      const nextPlan = applyPlanEditability(loaded.plan, canEdit);
       const canCopy = canEdit && await priorPlanCanBeCopied(nextPlan, year, programId);
       if (requestId !== loadId.current) return false;
       setMessage(loaded.error);
       setCanCopyPriorPlan(canCopy);
       setPlan(nextPlan);
       const keep = selectPhaseId ? nextPlan?.phases.find((phase) => phase.id === selectPhaseId) : undefined;
-      if (keep) setDraft(draftFromPhase(keep));
-      return !loaded.error;
+      if (keep) updateDraft(draftFromPhase(keep));
+      return loaded.error ? false : nextPlan;
     } catch {
       if (requestId !== loadId.current) return false;
       setMessage("Could not load the Plan");
@@ -263,14 +489,14 @@ export default function PhasePlanSetup({
       setPlan(null);
       return false;
     }
-  }, [academicYear, canEdit, programId]);
+  }, [academicYear, canEdit, programId, updateDraft]);
 
   useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
     const first = plan && !draft ? firstListedPhase(plan.phases) : undefined;
-    if (first) setDraft(draftFromPhase(first));
-  }, [plan, draft]);
+    if (first) updateDraft(draftFromPhase(first));
+  }, [plan, draft, updateDraft]);
 
   async function request(method: string, payload: Record<string, unknown>, reload = true) {
     setBusy(true);
@@ -283,8 +509,7 @@ export default function PhasePlanSetup({
       });
       const data = await result.json();
       if (!result.ok) {
-        if (data.error === HOLISTIC_CLOSING_PHASE_CHANGED_ERROR) await showPlanAfterClosingChanged(Number(payload.phase_id));
-        else setMessage(refusalMessage(result.status, data));
+        await handleRequestFailure(method, payload, result.status, data);
         return false;
       }
       if (reload) await load();
@@ -297,15 +522,40 @@ export default function PhasePlanSetup({
     }
   }
 
-  // Another Admin opened or locked a Phase of the Grade after this Admin was asked
-  // to confirm, so nothing was opened: show the Plan as it is now, keep any unsaved
-  // edits to the Phase on screen (the reload would otherwise drop them), and say
-  // what happened. If the reload fails, do not claim the Plan is up to date.
-  async function showPlanAfterClosingChanged(phaseId: number) {
-    const unsaved = draft?.id === phaseId && draftIsDirty(draft, selectedPhase) ? draft : null;
+  async function handleRequestFailure(
+    method: string,
+    payload: Record<string, unknown>,
+    status: number,
+    data: { error?: string; currentRevision?: number },
+  ) {
+    const errorText = data.error ?? "Could not save the Plan";
+    const isDraft = selectedPhase?.state === "replacement_draft";
+    const conflict = stateConflictForFailure(method, payload, status, errorText, isDraft);
+    if (conflict) {
+      await showPlanAfterStateConflict(Number(payload.phase_id), conflict.errorMessage, conflict.reloadFailedMessage);
+      return;
+    }
+    setMessage(refusalMessage(status, data, payload.action));
+  }
+
+  // Another Admin changed the Grade's Active Phase or a Mentor saved Notes while
+  // this Admin was acting: reload the Plan so the screen shows the truth, preserve
+  // unsaved edits with their old revision when the Phase is still editable so a
+  // later Save cannot overwrite newer work, and keep the refusal visible.
+  // If the reload fails, do not claim the Plan is up to date.
+  async function showPlanAfterStateConflict(
+    phaseId: number,
+    errorMessage: string,
+    reloadFailedMessage: string,
+  ) {
+    const currentDraft = draftRef.current;
+    const unsaved = currentDraft?.id === phaseId && draftIsDirty(currentDraft, selectedPhase) ? currentDraft : null;
     const reloaded = await load(academicYear, phaseId);
-    if (reloaded && unsaved) setDraft(unsaved);
-    setMessage(reloaded ? HOLISTIC_CLOSING_PHASE_CHANGED_ERROR : CLOSING_CHANGED_RELOAD_FAILED);
+    if (reloaded && unsaved) {
+      const reloadedPhase = reloaded.phases.find((phase) => phase.id === phaseId);
+      if (reloadedPhase && !isDefinitionReadOnly(reloaded, reloadedPhase)) updateDraft(unsaved);
+    }
+    setMessage(reloaded !== false ? errorMessage : reloadFailedMessage);
   }
 
   async function create(copy: boolean) {
@@ -316,24 +566,48 @@ export default function PhasePlanSetup({
     });
   }
 
+  function confirmDiscardUnsaved() {
+    if (!hasTypedUnsavedDraft(draft, selectedPhase)) return true;
+    return window.confirm("Discard your unsaved changes?");
+  }
+
   function edit(phase: Phase) {
-    setDraft(draftFromPhase(phase));
+    if (draft?.id === phase.id) return;
+    if (!confirmDiscardUnsaved()) return;
+    updateDraft(draftFromPhase(phase));
+    setMessage("");
+  }
+
+  function startReplacement(target: Phase) {
+    if (!confirmDiscardUnsaved()) return;
+    updateDraft(emptyReplacementDraft(target));
+    setMessage("");
+  }
+
+  function startNewPhase(grade: 11 | 12) {
+    if (!confirmDiscardUnsaved()) return;
+    updateDraft(emptyDraft(grade));
     setMessage("");
   }
 
   async function save() {
     if (!draft) return;
-    const phase = draft.id ? plan?.phases.find((item) => item.id === draft.id) : null;
-    if (!confirmPreviouslyOpenedPhase(phase)) return;
-    const saved = await persistDraft(draft, academicYear, !!phase?.everOpened, request);
+    if (!confirmPreviouslyOpenedPhase(selectedPhase)) return;
+    const saved = await persistDraft(
+      draft,
+      preparingReplacementTarget(plan, draft),
+      academicYear,
+      !!selectedPhase?.everOpened,
+      request,
+    );
     if (!saved) return;
-    const savedId = draft.id ?? (typeof saved.id === "number" ? saved.id : undefined);
-    await load(academicYear, savedId);
+    await load(academicYear, savedPhaseIdFrom(draft, saved));
   }
 
   function discard() {
-    const shown = selectedPhase ?? firstListedPhase(plan?.phases ?? []);
-    setDraft(shown ? draftFromPhase(shown) : null);
+    const target = preparingReplacementTarget(plan, draft);
+    const shown = selectedPhase ?? target ?? firstListedPhase(plan?.phases ?? []);
+    updateDraft(shown ? draftFromPhase(shown) : null);
     setMessage("");
   }
 
@@ -361,17 +635,76 @@ export default function PhasePlanSetup({
     if (changed) await load(academicYear, phase.id);
   }
 
-  async function remove(phase: Phase) {
-    if (!window.confirm(`Delete Phase ${phase.number}?`)) return;
-    await request("DELETE", { phase_id: phase.id, expected_revision: phase.revision });
+  function hasCleanDraftFor(phase: Phase, blockedMessage: string) {
+    if (draftMatchesSavedPhase(draftRef.current, phase)) return true;
+    setMessage(blockedMessage);
+    return false;
   }
 
-  // Swaps the Phase with its neighbour in the same Grade; the other Grade's Phases keep their places.
+  async function handleStaleReplaceImpact(draftPhase: Phase) {
+    const reloaded = await load(academicYear, draftPhase.id);
+    if (reloaded === false) {
+      setMessage("This Replacement Draft changed, and the Plan could not be reloaded. Reload the page before trying again.");
+      return;
+    }
+    const stillExists = reloaded?.phases.some((phase) => phase.id === draftPhase.id);
+    if (!stillExists && draftPhase.replacesPhaseId != null) {
+      const target = reloaded?.phases.find((phase) => phase.id === draftPhase.replacesPhaseId);
+      if (target) updateDraft(draftFromPhase(target));
+    }
+    setMessage("This Replacement Draft changed. The Plan below is now up to date.");
+  }
+
+  async function replaceWithDraft(draftPhase: Phase) {
+    const dirtyMessage = "Save or discard your changes before replacing";
+    setBusy(true);
+    setMessage("");
+    const result = await fetchReplaceImpact(draftPhase.id, programId);
+    if (!result.ok) {
+      if (result.stale) await handleStaleReplaceImpact(draftPhase);
+      else setMessage("Could not check the Phase being replaced. Please try again.");
+      setBusy(false);
+      return;
+    }
+    setBusy(false);
+    if (!hasCleanDraftFor(draftPhase, dirtyMessage)) return;
+    if (!window.confirm(replacePhasePrompt(draftPhase, result.impact))) return;
+    const replaced = await request("PATCH", {
+      action: "replace",
+      phase_id: draftPhase.id,
+      expected_revision: draftPhase.revision,
+      expected_archiving_phase_id: result.impact.archiving.id,
+      confirmed: true,
+    }, false);
+    if (replaced) await load(academicYear, draftPhase.id);
+  }
+
+  async function undoReplacement(phase: Phase) {
+    const replacedPhase = replacementTargetOf(plan, phase);
+    if (!window.confirm(undoReplacementPrompt(phase, replacedPhase))) return;
+    const undone = await request("PATCH", {
+      action: "undo_replacement",
+      phase_id: phase.id,
+      expected_revision: phase.revision,
+      confirmed: true,
+    }, false);
+    if (undone) await load(academicYear, phase.replacesPhaseId ?? undefined);
+  }
+
+  async function remove(phase: Phase) {
+    if (!window.confirm(deletePhasePrompt(phase))) return;
+    const deleted = await request("DELETE", { phase_id: phase.id, expected_revision: phase.revision }, false);
+    if (deleted) await load(academicYear, nextSelectionAfterDelete(phase));
+  }
+
+  // Swaps the Phase with its neighbour in the same Grade among in-sequence Phases only;
+  // Archived Phases and Replacement Drafts are excluded from the reorder body (#614).
   async function move(moved: Phase, offset: -1 | 1) {
     if (!plan) return;
-    const neighbour = gradeNeighbour(plan.phases, moved, offset);
+    const inSequence = inSequencePhases(plan.phases);
+    const neighbour = gradeNeighbour(inSequence, moved, offset);
     if (!neighbour) return;
-    const reordered = plan.phases.map((phase) =>
+    const reordered = inSequence.map((phase) =>
       phase.id === moved.id ? neighbour : phase.id === neighbour.id ? moved : phase
     );
     const saved = await request("PATCH", {
@@ -388,14 +721,14 @@ export default function PhasePlanSetup({
     <section className="space-y-5" aria-label="Phase Setup">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold text-text-primary">Phase Setup</h2>
-        {plan?.editable && <AddPhaseButton phases={plan.phases} busy={busy}
-          onAdd={(grade) => setDraft(emptyDraft(grade))} />}
+        {plan?.editable && <AddPhaseButton phases={plan.phases} busy={busy} onAdd={startNewPhase} />}
       </div>
       {message && <p role="alert" className="rounded-md bg-danger-bg p-3 text-sm text-danger">{message}</p>}
       <PlanContent plan={plan ?? null} academicYear={academicYear} draft={draft} selectedPhase={selectedPhase}
         definitionReadOnly={definitionReadOnly} busy={busy} canCopyPriorPlan={canCopyPriorPlan} canEdit={canEdit}
-        onCreate={create} onEdit={edit} onMove={move}
-        onRemove={remove} onDraftChange={setDraft} onChangeState={changeState} onSave={save} onDiscard={discard} />
+        onCreate={create} onEdit={edit} onMove={move} onRemove={remove} onDraftChange={updateDraft}
+        onChangeState={changeState} onPrepareReplacement={startReplacement} onReplace={replaceWithDraft}
+        onUndoReplacement={undoReplacement} onSave={save} onDiscard={discard} />
     </section>
   );
 }
@@ -417,7 +750,21 @@ function AddPhaseButton({ phases, busy, onAdd }: {
   </div>;
 }
 
-type PlanContentProps = {
+type PhaseMutationHandlers = {
+  onMove: (phase: Phase, offset: -1 | 1) => Promise<void>;
+  onRemove: (phase: Phase) => Promise<void>;
+  onChangeState: (phase: Phase) => Promise<void>;
+  onPrepareReplacement: (phase: Phase) => void;
+  onReplace: (draftPhase: Phase) => Promise<void>;
+  onUndoReplacement: (phase: Phase) => Promise<void>;
+};
+
+type PhaseEditorHandlers = PhaseMutationHandlers & {
+  onSave: () => Promise<void>;
+  onDiscard: () => void;
+};
+
+type PlanContentProps = PhaseEditorHandlers & {
   plan: Plan | null;
   academicYear: string;
   draft: Draft | null;
@@ -428,12 +775,7 @@ type PlanContentProps = {
   canEdit: boolean;
   onCreate: (copy: boolean) => Promise<void>;
   onEdit: (phase: Phase) => void;
-  onMove: (phase: Phase, offset: -1 | 1) => Promise<void>;
-  onRemove: (phase: Phase) => Promise<void>;
   onDraftChange: (draft: Draft) => void;
-  onChangeState: (phase: Phase) => Promise<void>;
-  onSave: () => Promise<void>;
-  onDiscard: () => void;
 };
 
 function PlanContent(props: PlanContentProps) {
@@ -489,7 +831,9 @@ function ConfiguredPlan(props: PlanContentProps & { plan: Plan }) {
     {props.draft
       ? <PhaseEditor draft={props.draft} plan={props.plan} selectedPhase={props.selectedPhase}
           definitionReadOnly={props.definitionReadOnly} busy={props.busy} onChange={props.onDraftChange}
-          onChangeState={props.onChangeState} onSave={props.onSave} onDiscard={props.onDiscard}
+          onChangeState={props.onChangeState} onPrepareReplacement={props.onPrepareReplacement}
+          onReplace={props.onReplace} onUndoReplacement={props.onUndoReplacement}
+          onSave={props.onSave} onDiscard={props.onDiscard}
           onMove={props.onMove} onRemove={props.onRemove} />
       : <p className="py-12 text-center text-sm text-text-muted">Select a Phase or add one.</p>}
   </div>;
@@ -501,11 +845,27 @@ function PhaseListGroup({ grade, phases, selectedId, onEdit }: {
   selectedId: number | undefined;
   onEdit: (phase: Phase) => void;
 }) {
+  const sequence = inSequencePhases(phases);
+  const drafts = phases.filter((phase) => phase.state === "replacement_draft");
+  const archived = phases.filter((phase) => phase.state === "archived");
+  const draftByTarget = new Map<number, Phase>();
+  for (const draft of drafts) {
+    if (draft.replacesPhaseId != null) draftByTarget.set(draft.replacesPhaseId, draft);
+  }
   return <section aria-label={`Grade ${grade} Phases`} className="border-b border-border last:border-b-0">
     <h4 className="px-3 pb-1 pt-3 text-[11px] font-extrabold uppercase tracking-wide text-text-muted">Grade {grade}</h4>
     {phases.length === 0 && <p className="px-3 pb-3 text-sm text-text-muted">No Grade {grade} Phases yet.</p>}
-    {phases.map((phase) => <PhaseListItem key={phase.id} phase={phase}
-      selected={selectedId === phase.id} onEdit={onEdit} />)}
+    {sequence.map((phase) => {
+      const waitingDraft = draftByTarget.get(phase.id);
+      return <div key={phase.id}>
+        <PhaseListItem phase={phase} selected={selectedId === phase.id} onEdit={onEdit} />
+        {waitingDraft && <PhaseListItem phase={waitingDraft} selected={selectedId === waitingDraft.id} onEdit={onEdit} />}
+      </div>;
+    })}
+    {archived.length > 0 && <div className="border-t border-border/60 pt-2">
+      <h5 className="px-3 pb-1 text-[10px] font-extrabold uppercase tracking-wide text-text-muted">Archived</h5>
+      {archived.map((phase) => <PhaseListItem key={phase.id} phase={phase} selected={selectedId === phase.id} onEdit={onEdit} />)}
+    </div>}
   </section>;
 }
 
@@ -514,19 +874,36 @@ function PhaseListItem({ phase, selected, onEdit }: {
   selected: boolean;
   onEdit: (phase: Phase) => void;
 }) {
+  const isDraft = phase.state === "replacement_draft";
+  const isArchived = phase.state === "archived";
   return <button type="button" aria-pressed={selected} aria-current={selected} onClick={() => onEdit(phase)}
-    className={`grid w-full min-w-0 grid-cols-[1.75rem_minmax(0,1fr)] items-center gap-2 border-l-4 px-2.5 py-2 text-left transition-colors hover:bg-accent/5 ${
-      selected ? "border-accent bg-bg-card" : "border-transparent"
+    className={`grid w-full min-w-0 grid-cols-[1.75rem_minmax(0,1fr)] items-center gap-2 border-l-4 py-2 pr-2.5 text-left transition-colors hover:bg-accent/5 ${
+      isDraft ? "pl-5" : "pl-2.5"
+    } ${
+      selected ? "border-accent bg-bg-card" : isDraft ? "border-warning-border/50 bg-warning-bg/50" : "border-transparent"
     }`}>
     <span className={`text-center text-xs font-extrabold ${selected ? "text-accent" : "text-text-muted"}`}>{phase.number}</span>
     <span className="min-w-0">
       <span className="block truncate text-sm font-semibold text-text-primary">{phase.title || "Untitled Phase"}</span>
       <PhaseListStatus phase={phase} />
+      {isArchived && <span className="block break-words font-mono text-[10px] text-text-muted">
+        {formatArchivedMeta(phase)}
+      </span>}
     </span>
   </button>;
 }
 
 function PhaseListStatus({ phase }: { phase: Phase }) {
+  if (phase.state === "archived") {
+    return <span className="inline-flex items-center gap-1 text-[11px] font-bold text-text-muted">
+      <Archive aria-hidden="true" className="h-3 w-3" />Archived
+    </span>;
+  }
+  if (phase.state === "replacement_draft") {
+    return <span className="inline-flex items-center gap-1 text-[11px] font-bold text-warning-text">
+      <FilePenLine aria-hidden="true" className="h-3 w-3 shrink-0" />Replacement draft, not visible to Mentors
+    </span>;
+  }
   if (phase.active) {
     return <span className="inline-flex items-center gap-1 text-[11px] font-bold text-success">
       <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-success" />Active
@@ -543,7 +920,25 @@ function PhaseListStatus({ phase }: { phase: Phase }) {
 // An opened Phase that is no longer the Grade's Active one is Closed: Mentors
 // read its Notes but cannot add or change them.
 function phaseStatusLabel(phase: Phase) {
+  if (phase.state === "archived") return "Archived";
+  if (phase.state === "replacement_draft") return "Replacement draft, not visible to Mentors";
   return phase.active ? "Active" : phase.state === "open" ? "Closed" : "Locked";
+}
+
+function gradeLockReason(draft: Draft, phase: Phase | undefined, waitingDraft: Phase | undefined): string | null {
+  if (draft.replacesPhaseId || phase?.state === "replacement_draft") {
+    return "Grade is fixed to the Phase being replaced.";
+  }
+  if (isLiveReplacement(phase)) {
+    return "A replacement Phase cannot change Grade.";
+  }
+  if (waitingDraft) {
+    return HOLISTIC_WAITING_DRAFT_GRADE_ERROR;
+  }
+  if (phase?.state === "open") {
+    return "Return this Phase to Locked to change its Grade.";
+  }
+  return null;
 }
 
 function InlineAlert({ tone, icon, title, copy, id }: {
@@ -555,32 +950,42 @@ function InlineAlert({ tone, icon, title, copy, id }: {
 }) {
   return <div id={id} className={`flex items-start gap-3 rounded-md p-3 text-sm ${tone === "warning" ? "bg-warning-bg" : "bg-info-bg"}`}>
     <span aria-hidden="true" className="mt-0.5 shrink-0 text-text-muted">{icon}</span>
-    <p className="text-text-secondary"><strong className="text-text-primary">{title}</strong> {copy}</p>
+    <p className="min-w-0 break-words text-text-secondary"><strong className="text-text-primary">{title}</strong> {copy}</p>
   </div>;
 }
 
-function PhaseEditor({ draft, plan, selectedPhase, definitionReadOnly, busy, onChange, onChangeState, onSave, onDiscard, onMove, onRemove }: {
+type PhaseEditorProps = PhaseEditorHandlers & {
   draft: Draft;
   plan: Plan;
   selectedPhase: Phase | undefined;
   definitionReadOnly: boolean;
   busy: boolean;
   onChange: (draft: Draft) => void;
-  onChangeState: (phase: Phase) => Promise<void>;
-  onSave: () => Promise<void>;
-  onDiscard: () => void;
-  onMove: (phase: Phase, offset: -1 | 1) => Promise<void>;
-  onRemove: (phase: Phase) => Promise<void>;
-}) {
+};
+
+function derivePhaseEditorState(draft: Draft, plan: Plan, phase: Phase | undefined) {
+  const waitingDraft = phase ? waitingDraftFor(plan, phase.id) : undefined;
+  return {
+    dirty: draftIsDirty(draft, phase),
+    lockReason: gradeLockReason(draft, phase, waitingDraft),
+    saveLabel: draft.replacesPhaseId || phase?.state === "replacement_draft" ? "Save draft" : "Save Phase",
+    showFooter: plan.editable && phase?.state !== "archived",
+    blockedGrades: fullGrades(plan.phases, draft.id).filter((grade) => grade !== phase?.grade),
+  };
+}
+
+function PhaseEditor({ draft, plan, selectedPhase, definitionReadOnly, busy, onChange, onChangeState, onPrepareReplacement, onReplace, onUndoReplacement, onSave, onDiscard, onMove, onRemove }: PhaseEditorProps) {
   const phase = selectedPhase;
-  const dirty = draftIsDirty(draft, phase);
+  const view = derivePhaseEditorState(draft, plan, phase);
   return <article className="min-w-0 rounded-md border border-border bg-bg-card">
-    <PhaseEditorHeader draft={draft} phase={phase} plan={plan} busy={busy}
-      onChangeState={onChangeState} onMove={onMove} onRemove={onRemove} />
+    <PhaseEditorHeader draft={draft} phase={phase} plan={plan} dirty={view.dirty} busy={busy}
+      onChangeState={onChangeState} onPrepareReplacement={onPrepareReplacement}
+      onReplace={onReplace} onUndoReplacement={onUndoReplacement}
+      onMove={onMove} onRemove={onRemove} />
     <div className="space-y-5 px-4 py-4">
-      <PhaseEditorAlerts phase={phase} plan={plan} />
-      <PhaseDefinition draft={draft} readOnly={definitionReadOnly} gradeLocked={phase?.state === "open"} onChange={onChange}
-        blockedGrades={fullGrades(plan.phases, draft.id).filter((grade) => grade !== phase?.grade)} />
+      <PhaseEditorAlerts draft={draft} phase={phase} plan={plan} dirty={view.dirty} />
+      <PhaseDefinition draft={draft} readOnly={definitionReadOnly} gradeLockReason={view.lockReason}
+        onChange={onChange} blockedGrades={view.blockedGrades} />
       <section>
         <h4 className="mb-3 text-xs font-extrabold uppercase tracking-wide text-text-secondary">Phase Guidance</h4>
         <GuidanceEditor value={draft.guidanceMarkdown} readOnly={definitionReadOnly}
@@ -588,61 +993,206 @@ function PhaseEditor({ draft, plan, selectedPhase, definitionReadOnly, busy, onC
       </section>
       <QuestionsEditor draft={draft} readOnly={definitionReadOnly} onChange={onChange} />
     </div>
-    <PhaseEditorFooter editable={plan.editable} dirty={dirty} readOnly={definitionReadOnly}
-      busy={busy} onSave={onSave} onDiscard={onDiscard} />
+    <PhaseEditorFooter editable={view.showFooter} dirty={view.dirty} readOnly={definitionReadOnly}
+      saveLabel={view.saveLabel} busy={busy} onSave={onSave} onDiscard={onDiscard} />
   </article>;
 }
 
-function PhaseEditorHeader({ draft, phase, plan, busy, onChangeState, onMove, onRemove }: {
+function phaseEditorTitle(phase: Phase | undefined, preparingTarget: Phase | undefined): string {
+  if (!phase) {
+    return preparingTarget ? `New Replacement Draft for Phase ${preparingTarget.number}` : "New Phase";
+  }
+  const suffix = phase.state === "archived" ? " (archived)" : "";
+  return `Phase ${phase.number}${suffix} - ${phase.title || "Untitled Phase"}`;
+}
+
+function phaseEditorStatus(phase: Phase | undefined, draft: Draft): string {
+  if (!phase) {
+    return draft.replacesPhaseId ? " - Replacement draft, not visible to Mentors" : "";
+  }
+  const started = phase.used && phase.state !== "archived" ? " - Started" : "";
+  return ` - ${phaseStatusLabel(phase)}${started}`;
+}
+
+type PhaseEditorHeaderProps = PhaseMutationHandlers & {
   draft: Draft;
   phase: Phase | undefined;
   plan: Plan;
+  dirty: boolean;
   busy: boolean;
-  onChangeState: (phase: Phase) => Promise<void>;
-  onMove: (phase: Phase, offset: -1 | 1) => Promise<void>;
-  onRemove: (phase: Phase) => Promise<void>;
-}) {
-  const title = phase ? `Phase ${phase.number} - ${phase.title || "Untitled Phase"}` : "New Phase";
-  const status = phase ? ` - ${phaseStatusLabel(phase)}${phase.used ? " - Started" : ""}` : "";
+};
+
+function PhaseEditorHeaderActions({ phase, plan, dirty, busy, onChangeState, onPrepareReplacement, onReplace, onUndoReplacement, onMove, onRemove }: Omit<PhaseEditorHeaderProps, "draft" | "phase"> & { phase: Phase }) {
+  if (phase.state === "replacement_draft") {
+    return <ReplacementDraftActions phase={phase} plan={plan} dirty={dirty} busy={busy}
+      onReplace={onReplace} onRemove={onRemove} />;
+  }
+  return <PhaseLifecycleActions phase={phase} plan={plan} busy={busy}
+    onChangeState={onChangeState} onPrepareReplacement={onPrepareReplacement}
+    onUndoReplacement={onUndoReplacement} onMove={onMove} onRemove={onRemove} />;
+}
+
+function PhaseEditorHeader(props: PhaseEditorHeaderProps) {
+  const { draft, phase, plan } = props;
+  const showActions = plan.editable && phase && phase.state !== "archived";
+  const preparingTarget = preparingReplacementTarget(plan, draft);
   return <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-4">
-    <div>
-      <h3 className="text-base font-semibold text-text-primary">{title}</h3>
-      <p className="text-sm text-text-muted">Grade {draft.grade}{status}</p>
+    <div className="min-w-0">
+      <h3 className="break-words text-base font-semibold text-text-primary">{phaseEditorTitle(phase, preparingTarget)}</h3>
+      <p className="text-sm text-text-muted">Grade {draft.grade}{phaseEditorStatus(phase, draft)}</p>
     </div>
-    {plan.editable && phase && <PhaseLifecycleActions phase={phase} plan={plan} busy={busy}
-      onChangeState={onChangeState} onMove={onMove} onRemove={onRemove} />}
+    {showActions && <PhaseEditorHeaderActions {...props} phase={phase} />}
   </div>;
 }
 
-function PhaseEditorAlerts({ phase, plan }: { phase: Phase | undefined; plan: Plan }) {
-  const editable = plan.editable;
-  const closed = phase?.state === "open" && !phase.active;
-  const blockedBy = editable && phase?.state === "locked" ? laterOpenPhaseOfGrade(plan, phase) : undefined;
+function waitingDraftAlertCopy(phase: Phase): string {
+  if (phase.used || phase.frozen) {
+    return "A Replacement Draft is waiting on this Phase. Select it in the list to edit it or replace this Phase";
+  }
+  return isLiveReplacement(phase) ? HOLISTIC_WAITING_DRAFT_UNDO_ERROR : HOLISTIC_WAITING_DRAFT_LOCK_ERROR;
+}
+
+function PreparingReplacementAlert({ target }: { target: Phase }) {
+  return <InlineAlert tone="info" icon={<FilePenLine className="h-4 w-4" />}
+    title="Replacement draft, not visible to Mentors."
+    copy={`Preparing a replacement for Phase ${target.number} - ${target.title}. Nothing is stored until you save this draft.`} />;
+}
+
+function SavedDraftAlerts({ phase, plan, dirty }: { phase: Phase; plan: Plan; dirty: boolean }) {
+  const draftTarget = replacementTargetOf(plan, phase);
+  const targetActive = draftTargetIsActive(plan, phase);
+  const targetNumber = draftTarget?.number ?? phase.number;
   return <>
-    {editable && closed && <InlineAlert tone="info" icon={<Lock className="h-4 w-4" />} title="Closed for Mentors."
+    {targetActive
+      ? <InlineAlert tone="info" icon={<FilePenLine className="h-4 w-4" />}
+          title="Replacement draft, not visible to Mentors."
+          copy={`Replaces Phase ${targetNumber} - ${draftTarget?.title ?? ""} when you choose Replace.`} />
+      : <InlineAlert id={REPLACE_BLOCKED_ALERT_ID} tone="warning"
+          icon={<TriangleAlert className="h-4 w-4" />} title="This draft can no longer go live."
+          copy={`Phase ${targetNumber} is no longer the Active Phase for Grade ${phase.grade}, so this draft cannot replace it.`} />}
+    {targetActive && dirty && <InlineAlert id={REPLACE_DIRTY_NOTE_ID} tone="warning"
+      icon={<Save className="h-4 w-4" />} title="Unsaved draft edits."
+      copy="Save or discard your changes before replacing the Active Phase." />}
+  </>;
+}
+
+function SequencePhaseAlerts({ phase, plan }: { phase: Phase; plan: Plan }) {
+  if (!plan.editable) return null;
+  if (phase.state === "locked") {
+    const blockedBy = laterOpenPhaseOfGrade(plan, phase);
+    if (!blockedBy) return null;
+    return <InlineAlert id={OPEN_BLOCKED_ALERT_ID} tone="warning" icon={<Lock className="h-4 w-4" />} title="This Phase cannot be opened."
+      copy={`This Phase cannot be opened while Phase ${blockedBy.number}, a later Phase for Grade ${blockedBy.grade}, is Open. To run it now, add a new Phase after Phase ${blockedBy.number}.`} />;
+  }
+  const waitingDraft = waitingDraftFor(plan, phase.id);
+  return <>
+    {waitingDraft && <InlineAlert id={WAITING_DRAFT_ALERT_ID} tone="warning"
+      icon={<FilePenLine className="h-4 w-4" />} title="Replacement Draft waiting."
+      copy={`${waitingDraftAlertCopy(phase)}.`} />}
+    {!phase.active && <InlineAlert tone="info" icon={<Lock className="h-4 w-4" />} title="Closed for Mentors."
       copy={`A later Phase is Active for Grade ${phase.grade}. Mentors can read this Phase's Notes but cannot add or change them.`} />}
-    {blockedBy && <InlineAlert id={OPEN_BLOCKED_ALERT_ID} tone="warning" icon={<Lock className="h-4 w-4" />} title="This Phase cannot be opened."
-      copy={`This Phase cannot be opened while Phase ${blockedBy.number}, a later Phase for Grade ${blockedBy.grade}, is Open. To run it now, add a new Phase after Phase ${blockedBy.number}.`} />}
-    {phase?.used && <InlineAlert tone="info" icon={<Snowflake className="h-4 w-4" />} title="Definition frozen."
-      copy="A Mentor has saved Notes for this Phase. Title, Grade, Guidance, Questions, and position are now read-only." />}
-    {!editable && <InlineAlert tone="info" icon={<History className="h-4 w-4" />} title="Historical Phase Plan."
-      copy="Prior Academic Year definitions and state are read-only." />}
-    {editable && phase?.state === "open" && !phase.used && <InlineAlert tone="warning" icon={<Eye className="h-4 w-4" />}
+    {!phase.used && <InlineAlert tone="warning" icon={<Eye className="h-4 w-4" />}
       title="Mentors can see this Phase." copy="Saved Guidance and Question changes are visible immediately in the selected Program." />}
   </>;
 }
 
-// `blockedGrades`: full Grades this Phase is not already saved in.
-function PhaseDefinition({ draft, readOnly, gradeLocked, onChange, blockedGrades }: {
+function StateSpecificAlerts({ draft, phase, plan, dirty }: {
+  draft: Draft;
+  phase: Phase | undefined;
+  plan: Plan;
+  dirty: boolean;
+}) {
+  if (!phase) {
+    const preparingTarget = preparingReplacementTarget(plan, draft);
+    return preparingTarget ? <PreparingReplacementAlert target={preparingTarget} /> : null;
+  }
+  if (phase.state === "archived") {
+    return <InlineAlert tone="info" icon={<Archive className="h-4 w-4" />} title="Archived Phase."
+      copy={`${formatArchivedMeta(phase)}. Mentors no longer see this Phase, and its definition is read-only.`} />;
+  }
+  if (phase.state === "replacement_draft") {
+    return plan.editable ? <SavedDraftAlerts phase={phase} plan={plan} dirty={dirty} /> : null;
+  }
+  return <SequencePhaseAlerts phase={phase} plan={plan} />;
+}
+
+function FrozenPhaseAlert({ phase }: { phase: Phase | undefined }) {
+  if (!phase || phase.state === "archived") return null;
+  const lockedByUse = phase.used || phase.frozen;
+  if (!lockedByUse) return null;
+  const activeReplacement = isLiveReplacement(phase) && phase.active;
+  const copy = activeReplacement
+    ? "A Mentor has saved Notes in this Phase, so the replacement can no longer be undone. Title, Grade, Guidance, Questions, and position are now read-only."
+    : "A Mentor has saved Notes for this Phase. Title, Grade, Guidance, Questions, and position are now read-only.";
+  return <InlineAlert id={activeReplacement ? UNDO_USED_ALERT_ID : undefined} tone="info"
+    icon={<Snowflake className="h-4 w-4" />} title="Definition frozen." copy={copy} />;
+}
+
+function PhaseEditorAlerts({ draft, phase, plan, dirty }: {
+  draft: Draft;
+  phase: Phase | undefined;
+  plan: Plan;
+  dirty: boolean;
+}) {
+  return <>
+    <StateSpecificAlerts draft={draft} phase={phase} plan={plan} dirty={dirty} />
+    <FrozenPhaseAlert phase={phase} />
+    {!plan.editable && <InlineAlert tone="info" icon={<History className="h-4 w-4" />} title="Historical Phase Plan."
+      copy="Prior Academic Year definitions and state are read-only." />}
+  </>;
+}
+
+function GradeOptionButton({ grade, selected, blocked, onSelect }: {
+  grade: 11 | 12;
+  selected: boolean;
+  blocked: boolean;
+  onSelect: () => void;
+}) {
+  const opacity = blocked ? "opacity-50 " : "";
+  const style = selected ? "bg-bg-card text-accent shadow-sm" : "text-text-secondary";
+  return <button type="button" aria-pressed={selected} onClick={onSelect} disabled={blocked}
+    className={`min-h-9 rounded px-3 text-sm font-semibold transition-colors ${opacity}${style}`}>
+    Grade {grade}
+  </button>;
+}
+
+function GradeSelector({ draft, readOnly, lockReason, blockedGrades, onChange }: {
   draft: Draft;
   readOnly: boolean;
-  gradeLocked: boolean;
-  onChange: (draft: Draft) => void;
+  lockReason: string | null;
   blockedGrades: Array<11 | 12>;
+  onChange: (draft: Draft) => void;
 }) {
   const hintId = useId();
   const gradeHintId = useId();
-  const blocked = readOnly || gradeLocked ? [] : blockedGrades.filter((grade) => grade !== draft.grade);
+  const disabled = readOnly || lockReason !== null;
+  const blocked = disabled ? [] : blockedGrades.filter((grade) => grade !== draft.grade);
+  const showLockHint = !readOnly && lockReason !== null;
+  return <fieldset disabled={disabled} aria-describedby={showLockHint ? gradeHintId : undefined}>
+    <legend className="text-[11px] font-extrabold uppercase tracking-wide text-text-muted">Grade</legend>
+    <div role="group" aria-label="Grade" aria-describedby={blocked.length ? hintId : undefined}
+      className="mt-1 inline-flex rounded-md border border-border bg-bg-card-alt p-1">
+      {GRADES.map((grade) => <GradeOptionButton key={grade} grade={grade}
+        selected={draft.grade === grade} blocked={blocked.includes(grade)}
+        onSelect={() => onChange({ ...draft, grade })} />)}
+    </div>
+    {blocked.length > 0 && <p id={hintId} className="mt-1 text-xs text-text-muted">
+      {blocked.map((grade) => `${holisticGradeFullError(grade)}.`).join(" ")}
+    </p>}
+    {showLockHint && <p id={gradeHintId} className="mt-1 max-w-72 text-xs text-text-muted">
+      {lockReason}
+    </p>}
+  </fieldset>;
+}
+
+// `blockedGrades`: full Grades this Phase is not already saved in.
+function PhaseDefinition({ draft, readOnly, gradeLockReason: lockReason, onChange, blockedGrades }: {
+  draft: Draft;
+  readOnly: boolean;
+  gradeLockReason: string | null;
+  onChange: (draft: Draft) => void;
+  blockedGrades: Array<11 | 12>;
+}) {
   return <section>
     <h4 className="mb-3 text-xs font-extrabold uppercase tracking-wide text-text-secondary">Definition</h4>
     <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
@@ -651,24 +1201,8 @@ function PhaseDefinition({ draft, readOnly, gradeLocked, onChange, blockedGrades
           value={draft.title} disabled={readOnly}
           onChange={(event) => onChange({ ...draft, title: event.target.value })} />
       </label>
-      <fieldset disabled={readOnly || gradeLocked} aria-describedby={gradeLocked && !readOnly ? gradeHintId : undefined}>
-        <legend className="text-[11px] font-extrabold uppercase tracking-wide text-text-muted">Grade</legend>
-        <div role="group" aria-label="Grade" aria-describedby={blocked.length ? hintId : undefined}
-          className="mt-1 inline-flex rounded-md border border-border bg-bg-card-alt p-1">
-          {GRADES.map((grade) => <button key={grade} type="button"
-            aria-pressed={draft.grade === grade} onClick={() => onChange({ ...draft, grade })}
-            disabled={blocked.includes(grade)}
-            className={`min-h-9 rounded px-3 text-sm font-semibold transition-colors ${
-              blocked.includes(grade) ? "opacity-50 " : ""
-            }${draft.grade === grade ? "bg-bg-card text-accent shadow-sm" : "text-text-secondary"}`}>Grade {grade}</button>)}
-        </div>
-        {blocked.length > 0 && <p id={hintId} className="mt-1 text-xs text-text-muted">
-          {blocked.map((grade) => `${holisticGradeFullError(grade)}.`).join(" ")}
-        </p>}
-        {gradeLocked && !readOnly && <p id={gradeHintId} className="mt-1 max-w-48 text-xs text-text-muted">
-          Return this Phase to Locked to change its Grade.
-        </p>}
-      </fieldset>
+      <GradeSelector draft={draft} readOnly={readOnly} lockReason={lockReason}
+        blockedGrades={blockedGrades} onChange={onChange} />
     </div>
   </section>;
 }
@@ -734,10 +1268,11 @@ function QuestionEditorRow({ draft, question, index, onChange, hint }: {
   </div>;
 }
 
-function PhaseEditorFooter({ editable, dirty, readOnly, busy, onSave, onDiscard }: {
+function PhaseEditorFooter({ editable, dirty, readOnly, saveLabel, busy, onSave, onDiscard }: {
   editable: boolean;
   dirty: boolean;
   readOnly: boolean;
+  saveLabel: string;
   busy: boolean;
   onSave: () => Promise<void>;
   onDiscard: () => void;
@@ -747,33 +1282,120 @@ function PhaseEditorFooter({ editable, dirty, readOnly, busy, onSave, onDiscard 
     {dirty && !readOnly && <p role="status" className="mr-auto text-xs font-semibold text-warning-text">Unsaved changes</p>}
     <Button type="button" variant="secondary" onClick={onDiscard} disabled={busy || readOnly || !dirty}>Discard</Button>
     <Button type="button" onClick={() => void onSave()} disabled={busy || readOnly || !dirty}>
-      <Save aria-hidden="true" className="h-4 w-4" /> Save Phase
+      <Save aria-hidden="true" className="h-4 w-4" /> {saveLabel}
     </Button>
   </footer>;
 }
 
-function PhaseLifecycleActions({ phase, plan, busy, onChangeState, onMove, onRemove }: {
+function ReplacementDraftActions({ phase, plan, dirty, busy, onReplace, onRemove }: {
+  phase: Phase;
+  plan: Plan;
+  dirty: boolean;
+  busy: boolean;
+  onReplace: (draftPhase: Phase) => Promise<void>;
+  onRemove: (phase: Phase) => Promise<void>;
+}) {
+  const targetActive = draftTargetIsActive(plan, phase);
+  const replaceDescribedBy = !targetActive
+    ? REPLACE_BLOCKED_ALERT_ID
+    : dirty
+      ? REPLACE_DIRTY_NOTE_ID
+      : undefined;
+  return <div className="flex flex-wrap items-center gap-2">
+    <Button type="button" variant="primary" onClick={() => void onReplace(phase)}
+      aria-describedby={replaceDescribedBy}
+      disabled={busy || dirty || !targetActive}>
+      <RefreshCw aria-hidden="true" className="h-4 w-4" /> Replace Phase {phase.number} now
+    </Button>
+    <Button type="button" variant="danger-ghost" onClick={() => void onRemove(phase)} disabled={busy}>
+      <Trash2 aria-hidden="true" className="h-4 w-4" /> Delete draft
+    </Button>
+  </div>;
+}
+
+function OpenPhaseButton({ phase, plan, busy, onChangeState }: {
   phase: Phase;
   plan: Plan;
   busy: boolean;
   onChangeState: (phase: Phase) => Promise<void>;
-  onMove: (phase: Phase, offset: -1 | 1) => Promise<void>;
-  onRemove: (phase: Phase) => Promise<void>;
+}) {
+  const blocked = !!laterOpenPhaseOfGrade(plan, phase);
+  return <Button type="button" variant="primary"
+    onClick={() => void onChangeState(phase)}
+    aria-describedby={blocked ? OPEN_BLOCKED_ALERT_ID : undefined}
+    disabled={busy || phase.frozen || phase.used || blocked}>
+    <Eye aria-hidden="true" className="h-4 w-4" /> Open Phase
+  </Button>;
+}
+
+function UndoReplacementButton({ phase, busy, waitingDraft, onUndoReplacement }: {
+  phase: Phase;
+  busy: boolean;
+  waitingDraft: Phase | undefined;
+  onUndoReplacement: (phase: Phase) => Promise<void>;
+}) {
+  if (!phase.active) return null;
+  const lockedByUse = phase.frozen || phase.used;
+  const describedBy = lockedByUse
+    ? UNDO_USED_ALERT_ID
+    : waitingDraft
+      ? WAITING_DRAFT_ALERT_ID
+      : undefined;
+  return <Button type="button" variant="secondary"
+    onClick={() => void onUndoReplacement(phase)}
+    aria-describedby={describedBy}
+    disabled={busy || lockedByUse || !!waitingDraft}>
+    <Undo2 aria-hidden="true" className="h-4 w-4" /> Undo replacement
+  </Button>;
+}
+
+function ReturnToLockedButton({ phase, busy, waitingDraft, onChangeState }: {
+  phase: Phase;
+  busy: boolean;
+  waitingDraft: Phase | undefined;
+  onChangeState: (phase: Phase) => Promise<void>;
+}) {
+  const lockedByUse = phase.frozen || phase.used;
+  const blockedByDraft = !!waitingDraft && !lockedByUse;
+  return <Button type="button" variant="secondary"
+    onClick={() => void onChangeState(phase)}
+    aria-describedby={blockedByDraft ? WAITING_DRAFT_ALERT_ID : undefined}
+    disabled={busy || lockedByUse || !!waitingDraft}>
+    <EyeOff aria-hidden="true" className="h-4 w-4" /> Return to Locked
+  </Button>;
+}
+
+function OpenPhaseLifecycleButton({ phase, busy, waitingDraft, onChangeState, onUndoReplacement }: {
+  phase: Phase;
+  busy: boolean;
+  waitingDraft: Phase | undefined;
+  onChangeState: (phase: Phase) => Promise<void>;
+  onUndoReplacement: (phase: Phase) => Promise<void>;
+}) {
+  return isLiveReplacement(phase)
+    ? <UndoReplacementButton phase={phase} busy={busy} waitingDraft={waitingDraft} onUndoReplacement={onUndoReplacement} />
+    : <ReturnToLockedButton phase={phase} busy={busy} waitingDraft={waitingDraft} onChangeState={onChangeState} />;
+}
+
+function PhaseLifecycleActions({ phase, plan, busy, onChangeState, onPrepareReplacement, onUndoReplacement, onMove, onRemove }: Omit<PhaseMutationHandlers, "onReplace"> & {
+  phase: Phase;
+  plan: Plan;
+  busy: boolean;
 }) {
   const menuRef = useRef<HTMLDetailsElement>(null);
   const mutable = phaseIsMutable(phase, plan.editable);
   const canMoveUp = mutable && phaseIsMutable(gradeNeighbour(plan.phases, phase, -1), plan.editable);
   const canMoveDown = mutable && phaseIsMutable(gradeNeighbour(plan.phases, phase, 1), plan.editable);
-  return <div className="flex items-center gap-2">
-    <Button type="button" variant={phase.state === "locked" ? "primary" : "secondary"}
-      onClick={() => void onChangeState(phase)}
-      aria-describedby={phase.state === "locked" && laterOpenPhaseOfGrade(plan, phase) ? OPEN_BLOCKED_ALERT_ID : undefined}
-      disabled={busy || phase.frozen || phase.used ||
-        (phase.state === "locked" && !!laterOpenPhaseOfGrade(plan, phase))}>
-      {phase.state === "locked"
-        ? <><Eye aria-hidden="true" className="h-4 w-4" /> Open Phase</>
-        : <><EyeOff aria-hidden="true" className="h-4 w-4" /> Return to Locked</>}
-    </Button>
+  const waitingDraft = waitingDraftFor(plan, phase.id);
+  const showPrepare = phase.state === "open" && phase.active && !waitingDraft;
+  return <div className="flex flex-wrap items-center gap-2">
+    {showPrepare && <Button type="button" variant="secondary" onClick={() => onPrepareReplacement(phase)} disabled={busy}>
+      <FilePenLine aria-hidden="true" className="h-4 w-4" /> Prepare a replacement
+    </Button>}
+    {phase.state === "locked"
+      ? <OpenPhaseButton phase={phase} plan={plan} busy={busy} onChangeState={onChangeState} />
+      : <OpenPhaseLifecycleButton phase={phase} busy={busy} waitingDraft={waitingDraft}
+          onChangeState={onChangeState} onUndoReplacement={onUndoReplacement} />}
     {mutable && <PhaseActionMenu menuRef={menuRef} phase={phase} busy={busy}
       canMoveUp={canMoveUp} canMoveDown={canMoveDown} onMove={onMove} onRemove={onRemove} />}
   </div>;

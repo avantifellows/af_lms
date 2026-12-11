@@ -426,4 +426,155 @@ describe("ChallengeCategoryHeatmap", () => {
 
     await waitFor(() => expect(onAcademicYears).toHaveBeenCalledWith(["2026-2027", "2025-2026"]));
   });
+
+  it("labels Archived Phases after in-sequence ones without changing the default-Phase flow (#614)", async () => {
+    const phasesWithArchived = [
+      { id: 71, number: 1, title: "Settling in", state: "open" },
+      { id: 73, number: 2, title: "Mental Wellbeing", state: "open" },
+      { id: 72, number: 2, title: "Mid-term check", state: "archived" },
+    ];
+    const fetchMock = stubHeatmap((params) => heatmap({
+      phases: phasesWithArchived,
+      defaultPhaseId: 73,
+      phaseId: params.get("phase_id") ? Number(params.get("phase_id")) : null,
+    }));
+    const user = userEvent.setup();
+
+    render(<ChallengeCategoryHeatmap programId={1} academicYear="2026-2027" />);
+
+    await waitFor(() => expect(screen.getByLabelText("Phase")).toBeEnabled());
+    expect(screen.getByLabelText("Phase")).toHaveDisplayValue("Phase 2 - Mental Wellbeing");
+    expect(phaseOptions()).toEqual([
+      "All Phases",
+      "Phase 1 - Settling in",
+      "Phase 2 - Mental Wellbeing",
+      "Phase 2 (archived) - Mid-term check",
+    ]);
+
+    await user.selectOptions(screen.getByLabelText("Phase"), "Phase 2 (archived) - Mid-term check");
+    await waitFor(() => expect(requested(fetchMock).at(-1)).toBe(
+      "/api/holistic-mentorship/challenge-categories?program_id=1&academic_year=2026-2027&grade=11&phase_id=72",
+    ));
+  });
+
+  it("adopts updated Phase options from later responses and falls back to All Phases on 422 for a stale Phase (#614)", async () => {
+    const user = userEvent.setup();
+    let phaseReplaced = false;
+    let replacementUndone = false;
+
+    const fetchMock = vi.fn((url: string) => {
+      const params = new URL(url, "http://localhost").searchParams;
+      const requestedPhase = params.get("phase_id");
+      if (replacementUndone && requestedPhase === "73") {
+        return Promise.resolve(new Response(JSON.stringify({ error: "Invalid Challenge Category Heatmap filters" }), {
+          status: 422,
+          headers: { "Content-Type": "application/json" },
+        }));
+      }
+      const phases = replacementUndone
+        ? [
+            { id: 71, number: 1, title: "Settling in", state: "open" },
+            { id: 72, number: 2, title: "Mid-term check", state: "open" },
+          ]
+        : phaseReplaced
+          ? [
+              { id: 71, number: 1, title: "Settling in", state: "open" },
+              { id: 73, number: 2, title: "Mental Wellbeing", state: "open" },
+              { id: 72, number: 2, title: "Mid-term check", state: "archived" },
+            ]
+          : [
+              { id: 71, number: 1, title: "Settling in", state: "open" },
+              { id: 72, number: 2, title: "Mid-term check", state: "open" },
+            ];
+      return Promise.resolve(new Response(JSON.stringify(heatmap({
+        phases,
+        defaultPhaseId: phaseReplaced && !replacementUndone ? 73 : 72,
+        phaseId: requestedPhase ? Number(requestedPhase) : null,
+      })), { status: 200, headers: { "Content-Type": "application/json" } }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<ChallengeCategoryHeatmap programId={1} academicYear="2026-2027" />);
+    await screen.findByText("All Schools");
+    expect(screen.getByLabelText("Phase")).toHaveDisplayValue("Phase 2 - Mid-term check");
+
+    // Admin replaces Phase 2 while the page stays open; picking All Phases refreshes the dropdown.
+    phaseReplaced = true;
+    await user.selectOptions(screen.getByLabelText("Phase"), "All Phases");
+    await waitFor(() => expect(phaseOptions()).toEqual([
+      "All Phases",
+      "Phase 1 - Settling in",
+      "Phase 2 - Mental Wellbeing",
+      "Phase 2 (archived) - Mid-term check",
+    ]));
+
+    // Admin undoes the replacement; picking the removed Phase gets 422 and falls back to All Phases.
+    replacementUndone = true;
+    await user.selectOptions(screen.getByLabelText("Phase"), "Phase 2 - Mental Wellbeing");
+
+    await waitFor(() => expect(phaseOptions()).toEqual([
+      "All Phases",
+      "Phase 1 - Settling in",
+      "Phase 2 - Mid-term check",
+    ]));
+    expect(screen.getByLabelText("Phase")).toHaveDisplayValue("All Phases");
+    expect(screen.getByText("All Schools")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(requested(fetchMock).at(-1)).toBe(
+      "/api/holistic-mentorship/challenge-categories?program_id=1&academic_year=2026-2027&grade=11",
+    );
+  });
+
+  it("shows the error without looping if the 422 fallback to All Phases also fails (#614)", async () => {
+    const user = userEvent.setup();
+    let failAllPhases = false;
+    const errorFetch = vi.fn((url: string) => {
+      const params = new URL(url, "http://localhost").searchParams;
+      const requestedPhase = params.get("phase_id");
+      if (requestedPhase === "73") {
+        return Promise.resolve(new Response(JSON.stringify({ error: "Invalid Challenge Category Heatmap filters" }), {
+          status: 422,
+          headers: { "Content-Type": "application/json" },
+        }));
+      }
+      if (!requestedPhase && failAllPhases) {
+        return Promise.resolve(new Response(JSON.stringify({ error: "Cannot load All Phases right now" }), {
+          status: 422,
+          headers: { "Content-Type": "application/json" },
+        }));
+      }
+      return Promise.resolve(new Response(JSON.stringify(heatmap({
+        phases: [
+          { id: 71, number: 1, title: "Settling in", state: "open" },
+          { id: 72, number: 2, title: "Mid-term check", state: "open" },
+          { id: 73, number: 2, title: "Mental Wellbeing", state: "open" },
+        ],
+        defaultPhaseId: 72,
+        phaseId: requestedPhase ? Number(requestedPhase) : null,
+      })), { status: 200, headers: { "Content-Type": "application/json" } }));
+    });
+    vi.stubGlobal("fetch", errorFetch);
+
+    render(<ChallengeCategoryHeatmap programId={1} academicYear="2026-2027" />);
+    await screen.findByText("All Schools");
+
+    failAllPhases = true;
+    await user.selectOptions(screen.getByLabelText("Phase"), "Phase 2 - Mental Wellbeing");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Cannot load All Phases right now");
+    expect(screen.getByLabelText("Phase")).toHaveDisplayValue("All Phases");
+    expect(requested(errorFetch)).toEqual([
+      "/api/holistic-mentorship/challenge-categories?program_id=1&academic_year=2026-2027&grade=11",
+      "/api/holistic-mentorship/challenge-categories?program_id=1&academic_year=2026-2027&grade=11&phase_id=72",
+      "/api/holistic-mentorship/challenge-categories?program_id=1&academic_year=2026-2027&grade=11&phase_id=73",
+      "/api/holistic-mentorship/challenge-categories?program_id=1&academic_year=2026-2027&grade=11",
+    ]);
+
+    failAllPhases = false;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText("All Schools");
+    expect(requested(errorFetch).at(-1)).toBe(
+      "/api/holistic-mentorship/challenge-categories?program_id=1&academic_year=2026-2027&grade=11",
+    );
+  });
 });

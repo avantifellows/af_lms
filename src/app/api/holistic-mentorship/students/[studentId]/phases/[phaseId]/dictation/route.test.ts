@@ -111,7 +111,10 @@ vi.mock("@/lib/db", () => {
   return { query, withTransaction };
 });
 
-import { HOLISTIC_PHASE_CLOSED_ERROR } from "@/lib/holistic-phase-messages";
+import {
+  HOLISTIC_PHASE_CLOSED_ERROR,
+  HOLISTIC_PHASE_REPLACED_ERROR,
+} from "@/lib/holistic-phase-messages";
 
 import { POST } from "./route";
 
@@ -511,6 +514,41 @@ describe("Holistic Dictation API", () => {
 
     expect(response.status).toBe(422);
     await expect(response.json()).resolves.toEqual({ error: HOLISTIC_PHASE_CLOSED_ERROR });
+    expectNoProviderCallOrRecord();
+  });
+
+  // Issue #614: Dictation carries currentPhaseId on Archived Phase refusals,
+  // and hides any Replacement Draft as 404 Not found.
+  const replacedPhases: Array<[string, Record<string, unknown>, number | null]> = [
+    ["an Archived Phase with a live replacement", { phase_state: "archived" }, 88],
+    ["an Archived Phase with no Open Phase left", { phase_state: "archived" }, null],
+  ];
+  it.each(replacedPhases.flatMap(([label, scopeOverride, currentPhaseId]) =>
+    (["post_session", "follow_up"] as const).map((kind) => [kind, label, scopeOverride, currentPhaseId] as const)))(
+    "refuses a %s clip for %s with currentPhaseId=%s before calling ElevenLabs",
+    async (kind, _label, scopeOverride, currentPhaseId) => {
+      db.notesState = "submitted";
+      db.scope = { ...openScope, ...scopeOverride };
+      db.activePhaseId = currentPhaseId;
+
+      const response = await post({ kind });
+
+      expect(response.status).toBe(422);
+      await expect(response.json()).resolves.toEqual({
+        error: HOLISTIC_PHASE_REPLACED_ERROR,
+        currentPhaseId,
+      });
+      expectNoProviderCallOrRecord();
+    },
+  );
+
+  it("hides any Replacement Draft as 404 Not found before calling ElevenLabs", async () => {
+    db.scope = { ...openScope, phase_state: "replacement_draft" };
+
+    const response = await post({ kind: "post_session" });
+
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toEqual({ error: "Not found" });
     expectNoProviderCallOrRecord();
   });
 

@@ -174,4 +174,46 @@ describe("getHolisticChallengeCategoryHeatmap", () => {
       filters({ programIds: [1, 2], allPrograms: true, phaseId: 71 }), admin)).resolves.toBeNull();
     expect(mockQuery).not.toHaveBeenCalled();
   });
+
+  // Issue #614: All Phases excludes Archived/drafts, Phase list uses shared numbering and puts Archived last.
+  describe("Phase replacement (#614)", () => {
+    const chainedGrade12PhasesWithDraft = [
+      { id: "20", position: 2, title: "G12 A", state: "open" },
+      { id: "21", position: 3, title: "G12 B first 5", state: "archived" },
+      { id: "22", position: 4, title: "G12 C second 5", state: "archived" },
+      { id: "23", position: 5, title: "G12 D live 5", state: "open" },
+      { id: "25", position: 6, title: "G12 E draft", state: "replacement_draft" },
+      { id: "24", position: 8, title: "G12 F", state: "locked" },
+    ];
+    const mockPhaseQuery = async (sql: string) => {
+      if (sql.includes("WITH heatmap_phases")) return gridRows as never;
+      return (sql.includes("phase.state <> 'replacement_draft'")
+        ? chainedGrade12PhasesWithDraft.filter(({ state }) => state !== "replacement_draft")
+        : chainedGrade12PhasesWithDraft) as never;
+    };
+
+    it("orders Archived Phases last and numbers via shared rule", async () => {
+      mockQuery.mockImplementation(mockPhaseQuery);
+
+      const heatmap = await getHolisticChallengeCategoryHeatmap(filters({ grade: 12 }), admin);
+
+      expect(heatmap?.phases).toEqual([
+        { id: 20, number: 4, title: "G12 A", state: "open" },
+        { id: 23, number: 5, title: "G12 D live 5", state: "open" },
+        { id: 24, number: 6, title: "G12 F", state: "locked" },
+        { id: 21, number: 5, title: "G12 B first 5", state: "archived" },
+        { id: 22, number: 5, title: "G12 C second 5", state: "archived" },
+      ]);
+      expect(heatmap?.defaultPhaseId).toBe(23);
+    });
+
+    it("accepts an Archived Phase id and passes it to the aggregation query", async () => {
+      mockQuery.mockImplementation(mockPhaseQuery);
+
+      const heatmap = await getHolisticChallengeCategoryHeatmap(filters({ grade: 12, phaseId: 21 }), admin);
+
+      expect(heatmap?.phaseId).toBe(21);
+      expect(gridCall()![1]).toEqual([[1], "2026-2027", 12, 21]);
+    });
+  });
 });

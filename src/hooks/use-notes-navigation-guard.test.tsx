@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { useRouter } from "next/navigation";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useNotesNavigationGuard } from "./use-notes-navigation-guard";
 
@@ -42,7 +42,46 @@ function GuardHarness({
   );
 }
 
+type FakeNavigation = EventTarget & {
+  traverseTo: ReturnType<typeof vi.fn>;
+};
+
+function stubBrowserNavigation(): FakeNavigation {
+  const navigation = new EventTarget() as FakeNavigation;
+  navigation.traverseTo = vi.fn(() => ({ committed: Promise.resolve() }));
+  vi.stubGlobal("navigation", navigation);
+  return navigation;
+}
+
+function dispatchTraverse(navigation: EventTarget, destinationKey: string) {
+  const event = new Event("navigate", { cancelable: true }) as Event & {
+    navigationType: string;
+    destination: { key: string };
+  };
+  event.navigationType = "traverse";
+  event.destination = { key: destinationKey };
+  navigation.dispatchEvent(event);
+  return event;
+}
+
+function TwoGuardsHarness({
+  firstBeforeNavigation,
+  secondBeforeNavigation,
+  router,
+}: {
+  firstBeforeNavigation: () => boolean | Promise<boolean>;
+  secondBeforeNavigation: () => boolean | Promise<boolean>;
+  router: NotesRouter;
+}) {
+  useNotesNavigationGuard({ beforeNavigation: firstBeforeNavigation, guardNeeded: true, router });
+  useNotesNavigationGuard({ beforeNavigation: secondBeforeNavigation, guardNeeded: true, router });
+  return null;
+}
+
 describe("useNotesNavigationGuard", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
   it("skips a link marked data-no-leave-guard so its own click handler runs", () => {
     const push = vi.fn();
     const beforeNavigation = vi.fn(() => false);
@@ -84,5 +123,33 @@ describe("useNotesNavigationGuard", () => {
     fireEvent.click(screen.getByRole("link", { name: "Back to Test Insights" }));
     await waitFor(() => expect(push).toHaveBeenCalledWith("/school/JNV001?tab=ai_test_insights"));
     expect(onLeave).toHaveBeenCalledTimes(1);
+  });
+
+  it("prompts once and runs traverseTo once when two guards are active on a traverse navigate event", async () => {
+    const navigation = stubBrowserNavigation();
+    const refresh = vi.fn();
+    const firstBeforeNavigation = vi.fn(() => true);
+    const secondBeforeNavigation = vi.fn(() => true);
+    navigation.traverseTo.mockImplementationOnce((key: string) => {
+      const replayed = dispatchTraverse(navigation, key);
+      expect(replayed.defaultPrevented).toBe(false);
+      return { committed: Promise.resolve() };
+    });
+
+    render(
+      <TwoGuardsHarness
+        firstBeforeNavigation={firstBeforeNavigation}
+        secondBeforeNavigation={secondBeforeNavigation}
+        router={{ push: vi.fn(), refresh } as unknown as NotesRouter}
+      />,
+    );
+
+    const initial = dispatchTraverse(navigation, "prev-entry");
+    expect(initial.defaultPrevented).toBe(true);
+
+    await waitFor(() => expect(navigation.traverseTo).toHaveBeenCalledTimes(1));
+    expect(navigation.traverseTo).toHaveBeenCalledWith("prev-entry");
+    expect(firstBeforeNavigation.mock.calls.length + secondBeforeNavigation.mock.calls.length).toBe(1);
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
   });
 });
