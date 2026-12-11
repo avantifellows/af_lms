@@ -264,6 +264,27 @@ describe("getSchoolRoster", () => {
       mocks.mockQuery.mock.calls.some(([sql]) => sql.includes("FROM student_exam_record ser")),
     ).toBe(true);
   });
+
+  // The Exam Data Tab (#613) reads the roster but must send no SQL that names
+  // a password column, and the exam-registration read does.
+  it("skips the exam-registration read when asked to, for physical-centre Students too", async () => {
+    mocks.mockQuery.mockResolvedValueOnce([
+      makeStudent({
+        student_pk_id: "5",
+        program_id: PROGRAM_IDS.MAHARASHTRA_COACHING_TESTPREP,
+        student_program_ids: [PROGRAM_IDS.MAHARASHTRA_COACHING_TESTPREP],
+      }),
+    ]);
+
+    const { students, examRecordsFailed } = await getSchoolRoster("school-1", { examRecords: false });
+
+    expect(students.map((student) => student.student_pk_id)).toEqual(["5"]);
+    expect(students[0].exam_records).toBeUndefined();
+    expect(examRecordsFailed).toBe(false);
+    expect(mocks.mockQuery.mock.calls.map(([sql]) => String(sql)).join("\n")).not.toMatch(
+      /student_exam_record|password/i,
+    );
+  });
 });
 
 describe("getCentreStudents", () => {

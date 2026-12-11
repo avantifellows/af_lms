@@ -71,7 +71,7 @@ test.describe("Exam Data tab", () => {
     await expect(teacherTabs.getByRole("tab", { name: "Exam Data" })).toHaveCount(0);
   });
 
-  test("the overview sorts dated exams into its sections and fits a phone-width screen", async ({ page }) => {
+  test("the overview sorts dated exams into its sections, shows recording progress, and a picked exam lists the Student read-only", async ({ page }) => {
     // Registration windows as day offsets from today (IST), the day the server works with.
     const windows: Array<{ exam: string; session: number | null; opens: number; closes: number; switchedOff?: boolean }> = [
       { exam: "CLAT", session: null, opens: -10, closes: 20 },
@@ -88,7 +88,28 @@ test.describe("Exam Data tab", () => {
          FROM lms_nvs_exam_config c JOIN exam_occurrence eo ON eo.id = c.exam_occurrence_id`,
     );
 
+    // Uday Twelve (E2E-TA-12, Medical) is the School's one listed Student:
+    // Applied for NEET, Not applied for CLAT, nothing for JEE Mains.
+    const examRecordIds: string[] = [];
+    const saveEntry = async (exam: string, status: "applied" | "not_applied", number: string | null, reason: string | null) => {
+      const inserted = await pool.query<{ id: string }>(
+        `INSERT INTO student_exam_record
+           (student_id, exam_id, exam_year, application_number, application_status, not_applied_reason, inserted_at, updated_at)
+         SELECT s.id, e.id, 2027, $2, $3, $4, NOW(), NOW()
+           FROM student s, exam e
+          WHERE s.student_id = 'E2E-TA-12' AND e.name = $1
+          ORDER BY e.id LIMIT 1
+         RETURNING id`,
+        [exam, number, status, reason],
+      );
+      examRecordIds.push(inserted.rows[0].id);
+    };
+    const pageOverflow = () =>
+      page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+
     try {
+      await saveEntry("NEET", "applied", "E2E-NEET-12", null);
+      await saveEntry("CLAT", "not_applied", null, "Prefers medicine");
       for (const { exam, session, opens, closes, switchedOff } of windows) {
         await pool.query(
           `UPDATE exam_occurrence
@@ -109,12 +130,14 @@ test.describe("Exam Data tab", () => {
       await page.goto(`/school/${TEST_ATTENDANCE_SCHOOL_CODE}`);
       await page.getByRole("tablist", { name: "School sections" }).getByRole("tab", { name: "Exam Data" }).click();
 
-      // Open ones closing soonest first, then the closed one.
+      // Open ones closing soonest first, then the closed one; each with its recording progress.
       await expect(page.getByRole("region", { name: "To record" }).getByRole("listitem")).toHaveText([
-        /^NEET.*Closes in 3 days$/,
-        /^CLAT.*Open · 20 days left$/,
-        /^JEE Mains Session 1.*Registration closed · finish recording$/,
+        /^NEET.*Closes in 3 days\s*1 of 1 recorded.*Record for NEET$/,
+        /^CLAT.*Open · 20 days left\s*1 of 1 recorded.*Record for CLAT$/,
+        /^JEE Mains Session 1.*Registration closed · finish recording\s*0 of 1 recorded.*Record for JEE Mains Session 1$/,
       ]);
+      await expect(page.getByRole("img", { name: "NEET: 1 applied, 0 not applied, 0 not recorded, of 1" })).toBeVisible();
+      await expect(page.getByRole("img", { name: "CLAT: 0 applied, 1 not applied, 0 not recorded, of 1" })).toBeVisible();
       const openingSoon = page.getByRole("region", { name: "Opening soon" });
       await expect(openingSoon.getByRole("listitem")).toHaveText([/^CAOpens .* · Closes .*$/]);
       await expect(openingSoon).toContainText("You can record these once registration opens");
@@ -127,10 +150,67 @@ test.describe("Exam Data tab", () => {
       await expect(page.getByRole("region", { name: "Dates not announced yet" })).toContainText(undated.join(", "));
 
       // Nothing pushes the page wider than the phone.
-      expect(
-        await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
-      ).toBeLessThanOrEqual(0);
+      expect(await pageOverflow()).toBeLessThanOrEqual(0);
+
+      // Pick NEET: the bar, the tiles and the Student with the saved entry, with nothing to edit.
+      await page.getByRole("button", { name: "Record for NEET" }).click();
+      const bar = page.getByRole("region", { name: "Recording for" });
+      await expect(bar.getByRole("heading", { name: "NEET" })).toBeVisible();
+      await expect(bar).toContainText(/Registration is open · closes .* \(3 days left\)/);
+      await expect(page.getByRole("region", { name: "To record" })).toHaveCount(0);
+      await expect(page.getByRole("region", { name: "Grade 12 students" })).toContainText("1 in Medical");
+      await expect(page.getByRole("region", { name: "Applied", exact: true })).toContainText("1 of 1 in Medical applied");
+      await expect(page.getByRole("region", { name: "Not recorded" })).toContainText("0 of 1 in Medical not recorded");
+      const table = page.getByRole("table", { name: "Students" });
+      await expect(table.getByRole("row")).toHaveCount(2);
+      await expect(table.getByRole("row").nth(1).getByRole("cell")).toHaveText([
+        /^Uday Twelve\s*E2E-TA-12$/,
+        "Medical",
+        "Applied",
+        "E2E-NEET-12",
+        "—",
+        "None",
+      ]);
+      for (const role of ["button", "textbox", "checkbox", "radio"] as const) {
+        await expect(table.getByRole(role)).toHaveCount(0);
+      }
+
+      // On the phone the table scrolls sideways inside its card; the page does not.
+      const tableBox = () =>
+        table.evaluate((element) => {
+          const box = element.parentElement!;
+          return { scrolls: box.scrollWidth > box.clientWidth, overflowX: getComputedStyle(box).overflowX };
+        });
+      expect(await tableBox()).toEqual({ scrolls: true, overflowX: "auto" });
+      expect(await pageOverflow()).toBeLessThanOrEqual(0);
+      // The same on a small laptop.
+      await page.setViewportSize({ width: 1024, height: 768 });
+      expect((await tableBox()).overflowX).toBe("auto");
+      expect(await pageOverflow()).toBeLessThanOrEqual(0);
+      await page.setViewportSize({ width: 360, height: 740 });
+
+      // Change exam returns to the overview; CLAT shows the Not applied entry and NEET as another exam applied.
+      await bar.getByRole("button", { name: "Change exam" }).click();
+      await expect(page.getByRole("region", { name: "Recording for" })).toHaveCount(0);
+      await page.getByRole("button", { name: "Record for CLAT" }).click();
+      await expect(page.getByRole("region", { name: "Recording for" }).getByRole("heading", { name: "CLAT" })).toBeVisible();
+      await expect(table.getByRole("row").nth(1).getByRole("cell")).toHaveText([
+        /^Uday Twelve\s*E2E-TA-12$/,
+        "Medical",
+        "Not applied",
+        "—",
+        "Prefers medicine",
+        "NEET",
+      ]);
+      // A closed exam can still be opened from Other exams.
+      await page.getByRole("button", { name: "Change exam" }).click();
+      await page.getByRole("region", { name: "Other exams" }).getByRole("button", { name: "NDA" }).click();
+      await expect(page.getByRole("region", { name: "Recording for" })).toContainText(/Registration closed on .*You can still record or correct entries/);
+      await expect(table.getByRole("row").nth(1).getByRole("cell").nth(2)).toHaveText("Not recorded");
     } finally {
+      if (examRecordIds.length > 0) {
+        await pool.query(`DELETE FROM student_exam_record WHERE id = ANY($1::bigint[])`, [examRecordIds]);
+      }
       // Put every NVS Exam's window and switch back as they were.
       for (const row of before.rows) {
         await pool.query(

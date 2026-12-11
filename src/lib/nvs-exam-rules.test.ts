@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   compareNvsExams,
+  examApplicationCounts,
+  examApplicationsFor,
+  examTileCounts,
   hasOpened,
   isExamDataStudent,
   isInToRecord,
@@ -290,5 +293,222 @@ describe("nvsExamOverview — the four sections of the Exam Data Tab's overview"
 
   it("has four empty sections when there are no visible exams", () => {
     expect(sections([], "2026-12-15")).toEqual({ toRecord: [], openingSoon: [], otherExams: [], datesNotAnnounced: [] });
+  });
+});
+
+describe("examApplicationsFor — a Student's rows mapped onto each NVS Exam's Exam Application Status", () => {
+  // One `student_exam_record` row of the exam year, as the mapping reads it.
+  const record = (id: number, examId: number, overrides: Record<string, unknown> = {}) => ({
+    id,
+    examId,
+    status: "applied",
+    applicationNumber: null as string | null,
+    notAppliedReason: null as string | null,
+    sessionsApplied: [] as number[],
+    sessionNotApplied: {} as Record<string, { reason: string | null }>,
+    ...overrides,
+  });
+
+  // NVS Exam 3 is NEET (exam 12, no session).
+  const neet = [{ id: 3, examId: 12, session: null }];
+  // NVS Exams 1 and 2 are JEE Mains Session 1 and 2: one `exam` row (11), one Student row.
+  const jeeMains = [
+    { id: 1, examId: 11, session: 1 },
+    { id: 2, examId: 11, session: 2 },
+  ];
+
+  it.each([
+    ["no row → Not recorded", [], {}],
+    [
+      "an applied row → Applied with the row's number",
+      [record(501, 12, { applicationNumber: "NEET-1" })],
+      { 3: { status: "applied", applicationNumber: "NEET-1", reason: null } },
+    ],
+    [
+      "a not_applied row → Not applied with its reason",
+      [record(501, 12, { status: "not_applied", notAppliedReason: "Chose engineering" })],
+      { 3: { status: "not_applied", applicationNumber: null, reason: "Chose engineering" } },
+    ],
+    [
+      "a not_applied row without a reason → Not applied, no reason",
+      [record(501, 12, { status: "not_applied" })],
+      { 3: { status: "not_applied", applicationNumber: null, reason: null } },
+    ],
+    ["a row for another exam → Not recorded", [record(501, 13, { applicationNumber: "CUET-1" })], {}],
+    [
+      "several rows → the oldest applied one, whatever order they arrive in",
+      [
+        record(504, 12, { applicationNumber: "NEET-NEWER" }),
+        record(502, 12, { status: "not_applied", notAppliedReason: "Older, but not applied" }),
+        record(503, 12, { applicationNumber: "NEET-OLDEST-APPLIED" }),
+      ],
+      { 3: { status: "applied", applicationNumber: "NEET-OLDEST-APPLIED", reason: null } },
+    ],
+    [
+      "several rows, none applied → the oldest",
+      [
+        record(505, 12, { status: "not_applied", notAppliedReason: "Newer" }),
+        record(502, 12, { status: "not_applied", notAppliedReason: "Oldest" }),
+      ],
+      { 3: { status: "not_applied", applicationNumber: null, reason: "Oldest" } },
+    ],
+  ])("exam without a session: %s", (_label, rows, applications) => {
+    expect(examApplicationsFor(rows, neet)).toEqual({ applications, sharedNumbers: {} });
+  });
+
+  it.each([
+    ["no row → both sessions Not recorded, nothing shared", [], {}, {}],
+    [
+      "applied for both sessions → both Applied with the row's one number",
+      [record(601, 11, { applicationNumber: "JEE-1", sessionsApplied: [1, 2] })],
+      {
+        1: { status: "applied", applicationNumber: "JEE-1", reason: null },
+        2: { status: "applied", applicationNumber: "JEE-1", reason: null },
+      },
+      {},
+    ],
+    [
+      "applied for Session 1 only → Session 2 Not recorded and offered the number",
+      [record(601, 11, { applicationNumber: "JEE-1", sessionsApplied: [1] })],
+      { 1: { status: "applied", applicationNumber: "JEE-1", reason: null } },
+      { 2: "JEE-1" },
+    ],
+    [
+      "applied for Session 2, not applied for Session 1 → one of each, the number offered to Session 1",
+      [
+        record(601, 11, {
+          applicationNumber: "JEE-1",
+          sessionsApplied: [2],
+          sessionNotApplied: { "1": { reason: "Was unwell in January" } },
+        }),
+      ],
+      {
+        1: { status: "not_applied", applicationNumber: null, reason: "Was unwell in January" },
+        2: { status: "applied", applicationNumber: "JEE-1", reason: null },
+      },
+      { 1: "JEE-1" },
+    ],
+    [
+      "a not_applied row naming Session 1 → Session 1 Not applied, Session 2 Not recorded, nothing shared",
+      [record(601, 11, { status: "not_applied", sessionNotApplied: { "1": { reason: null } } })],
+      { 1: { status: "not_applied", applicationNumber: null, reason: null } },
+      {},
+    ],
+    [
+      "a not_applied row naming both sessions → both Not applied, each with its own reason",
+      [
+        record(601, 11, {
+          status: "not_applied",
+          sessionNotApplied: { "1": { reason: "Fee not paid" }, "2": { reason: null } },
+        }),
+      ],
+      {
+        1: { status: "not_applied", applicationNumber: null, reason: "Fee not paid" },
+        2: { status: "not_applied", applicationNumber: null, reason: null },
+      },
+      {},
+    ],
+    [
+      "an applied row with no sessions (recorded elsewhere) → both Not recorded, the number offered to both",
+      [record(601, 11, { applicationNumber: "JEE-1" })],
+      {},
+      { 1: "JEE-1", 2: "JEE-1" },
+    ],
+    [
+      "an applied row with no sessions, Session 2 marked not applied → Session 2 Not applied, the number offered to both",
+      [record(601, 11, { applicationNumber: "JEE-1", sessionNotApplied: { "2": { reason: "Only wrote January" } } })],
+      { 2: { status: "not_applied", applicationNumber: null, reason: "Only wrote January" } },
+      { 1: "JEE-1", 2: "JEE-1" },
+    ],
+    [
+      "a not_applied row naming no session → both Not recorded",
+      [record(601, 11, { status: "not_applied", notAppliedReason: "Row-level reason is not a session's" })],
+      {},
+      {},
+    ],
+    [
+      "several rows → the oldest applied one decides both sessions",
+      [
+        record(603, 11, { applicationNumber: "JEE-NEWER", sessionsApplied: [1, 2] }),
+        record(601, 11, { status: "not_applied", sessionNotApplied: { "1": { reason: "Older, not applied" } } }),
+        record(602, 11, { applicationNumber: "JEE-OLDEST-APPLIED", sessionsApplied: [2] }),
+      ],
+      { 2: { status: "applied", applicationNumber: "JEE-OLDEST-APPLIED", reason: null } },
+      { 1: "JEE-OLDEST-APPLIED" },
+    ],
+  ])("JEE Mains sessions: %s", (_label, rows, applications, sharedNumbers) => {
+    expect(examApplicationsFor(rows, jeeMains)).toEqual({ applications, sharedNumbers });
+  });
+
+  it("maps only the NVS Exams it is given: a session whose exam is hidden has no entry and no shared number", () => {
+    const rows = [
+      record(601, 11, { applicationNumber: "JEE-1", sessionsApplied: [2] }),
+      record(501, 12, { applicationNumber: "NEET-1" }),
+    ];
+
+    // Session 2 and NEET are hidden: only Session 1 is asked for.
+    expect(examApplicationsFor(rows, [{ id: 1, examId: 11, session: 1 }])).toEqual({
+      applications: {},
+      sharedNumbers: { 1: "JEE-1" },
+    });
+  });
+});
+
+describe("examApplicationCounts and examTileCounts — what cards and tiles count", () => {
+  const applied = { status: "applied" as const, applicationNumber: "N-1", reason: null };
+  const notApplied = { status: "not_applied" as const, applicationNumber: null, reason: null };
+  // Seven listed Students. For NVS Exam 3: Applied by 1, 4 and 5; Not applied
+  // by 2 and 6; Not recorded for 3 and 7.
+  const students: Array<{ examPreparingFor: string | null; applications: Record<number, typeof applied | typeof notApplied> }> = [
+    { examPreparingFor: "Engineering", applications: { 3: applied, 4: notApplied } },
+    { examPreparingFor: "Engineering", applications: { 3: notApplied } },
+    { examPreparingFor: "Engineering", applications: {} },
+    { examPreparingFor: "Medical", applications: { 3: applied } },
+    { examPreparingFor: "Medical", applications: { 3: applied } },
+    { examPreparingFor: null, applications: { 3: notApplied } },
+    { examPreparingFor: "CLAT", applications: { 4: applied } },
+  ];
+
+  it.each([
+    ["an exam with entries of every kind", 3, { students: 7, applied: 3, notApplied: 2, notRecorded: 2, recorded: 5 }],
+    ["an exam two Students have an entry for", 4, { students: 7, applied: 1, notApplied: 1, notRecorded: 5, recorded: 2 }],
+    ["an exam nobody has an entry for", 9, { students: 7, applied: 0, notApplied: 0, notRecorded: 7, recorded: 0 }],
+  ])("counts %s over the listed Students", (_label, examId, counts) => {
+    expect(examApplicationCounts(students, examId)).toEqual(counts);
+  });
+
+  it("counts nothing for a School list with no Students", () => {
+    expect(examApplicationCounts([], 3)).toEqual({ students: 0, applied: 0, notApplied: 0, notRecorded: 0, recorded: 0 });
+  });
+
+  it("gives an exam with an Exam Preparing For stream a second count over the Students with that stream", () => {
+    expect(examTileCounts(students, { id: 3, examPreparingFor: "Engineering" })).toEqual({
+      all: { students: 7, applied: 3, notApplied: 2, notRecorded: 2, recorded: 5 },
+      stream: { students: 3, applied: 1, notApplied: 1, notRecorded: 1, recorded: 2 },
+    });
+    expect(examTileCounts(students, { id: 3, examPreparingFor: "Medical" }).stream).toEqual({
+      students: 2,
+      applied: 2,
+      notApplied: 0,
+      notRecorded: 0,
+      recorded: 2,
+    });
+  });
+
+  it("counts zero in a stream no listed Student has", () => {
+    expect(examTileCounts(students, { id: 3, examPreparingFor: "NDA" }).stream).toEqual({
+      students: 0,
+      applied: 0,
+      notApplied: 0,
+      notRecorded: 0,
+      recorded: 0,
+    });
+  });
+
+  it("gives an exam with no stream no second count: Students with no stream are not a stream", () => {
+    expect(examTileCounts(students, { id: 4, examPreparingFor: null })).toEqual({
+      all: { students: 7, applied: 1, notApplied: 1, notRecorded: 5, recorded: 2 },
+      stream: null,
+    });
   });
 });

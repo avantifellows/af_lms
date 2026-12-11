@@ -5,7 +5,10 @@ import { query } from "@/lib/db";
 
 /** One NVS Exam on the year's list, hidden ones included. */
 export interface NvsExam {
+  /** `lms_nvs_exam_config.id`: the NVS Exam id. */
   id: number;
+  /** The `exam` row behind it, which `student_exam_record.exam_id` points at. */
+  examId: number;
   examName: string;
   session: number | null;
   examPreparingFor: string | null;
@@ -18,6 +21,7 @@ export interface NvsExam {
 
 interface NvsExamRow {
   id: string | number;
+  exam_id: string | number;
   exam_name: string;
   exam_session: number | null;
   exam_preparing_for: string | null;
@@ -32,6 +36,7 @@ export async function listNvsExams(examYear: number): Promise<NvsExam[]> {
   // Dates as text so no time zone ever shifts a calendar date.
   const rows = await query<NvsExamRow>(
     `SELECT c.id,
+            e.id AS exam_id,
             e.name AS exam_name,
             eo.exam_session,
             c.exam_preparing_for,
@@ -47,6 +52,7 @@ export async function listNvsExams(examYear: number): Promise<NvsExam[]> {
   );
   return rows.map((row) => ({
     id: Number(row.id),
+    examId: Number(row.exam_id),
     examName: row.exam_name,
     session: row.exam_session == null ? null : Number(row.exam_session),
     examPreparingFor: row.exam_preparing_for,

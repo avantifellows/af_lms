@@ -137,6 +137,27 @@ dates selected `::text` so no time zone shifts a calendar date; bigint ids conve
 Opening soon, Other exams, Dates not announced yet) adds no query: the browser derives it from this
 read's `exams` and `today` with the same rules module, so card states are as of the last load.
 
+**Exam Data Tab Students (#636).** `loadExamData({ schoolId, canEdit, today })` also returns
+`students`: the School's listed Students (`isExamDataStudent` over `getSchoolRoster`, roster order;
+a roster row with no student record is left out) with `applications` and `sharedNumbers` keyed by
+NVS Exam id. It reads the roster with `getSchoolRoster(schoolId, { examRecords: false })`: that
+option skips the roster's exam-registration summaries, whose SQL names the password columns
+(`has_password`), so **no SQL this route sends names a password column** (the route test asserts
+it over a roster with CoE Students). Then one parameterised read of `student_exam_record` for the
+listed Students' ids, `exam_year = LATEST_EXAM_YEAR` (2027) and the `exam` ids of the visible NVS
+Exams (`listNvsExams` now also returns `examId`), oldest row first; no read when there is no
+listed Student or no visible exam. Rows are read by Student, not by School, so entries follow a
+Student who moves, and a dropout's or leaver's are simply never asked for. `examApplicationsFor`
+(rules module, PRD §5) maps a Student's rows onto each visible exam: target row = oldest `applied`
+row for the `exam_id`, else the oldest; an exam without a session is Applied (the row's number) or
+Not applied (`not_applied_reason`); a JEE Mains session `s` is Applied when `s` is in
+`sessions_applied` of an `applied` row, Not applied when `"s"` is a key of `session_not_applied`
+(that key's reason), otherwise Not recorded. `sharedNumbers[examId]` is an `applied` row's number,
+offered to every visible session of it that is not Applied (so a row recorded elsewhere without
+sessions offers it to both sessions, and a session marked Not applied on an applied row still gets
+it). Only the visible exams are mapped: a hidden exam has no key in either map, and a hidden
+`exam` row's records are not read at all. An absent `applications` key is Not recorded.
+
 **One visible-School predicate.** `findVisibleSchool` (`src/lib/school-lookup.ts`) resolves a School
 by UDISE or code as the School page does — the historical JNV set plus any School linked to an active
 centre. A route that filters on `af_school_category = 'JNV'` alone 404s for the centre Schools whose

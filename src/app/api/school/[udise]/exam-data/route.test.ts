@@ -28,6 +28,7 @@ const jnvSchool = {
 // One row of the year's NVS exam list as Postgres returns it (bigint ids as text).
 const configRow = (overrides: Record<string, unknown>) => ({
   id: "1",
+  exam_id: "11",
   exam_name: "JEE Mains",
   exam_session: 1,
   exam_preparing_for: "Engineering",
@@ -38,9 +39,49 @@ const configRow = (overrides: Record<string, unknown>) => ({
   ...overrides,
 });
 
+// One School roster row as Postgres returns it (bigint ids as text): a Grade 12
+// Student in a current JNV NVS batch unless overridden.
+const rosterRow = (id: number, overrides: Record<string, unknown> = {}) => ({
+  group_user_id: `gu-${id}`,
+  user_id: `u-${id}`,
+  student_pk_id: String(id),
+  first_name: "Asha",
+  last_name: "Patel",
+  gender: "Female",
+  student_id: null,
+  pen_number: null,
+  apaar_id: null,
+  category: null,
+  stream: null,
+  status: "active",
+  grade: 12,
+  program_name: "JNV NVS",
+  program_id: 64,
+  student_program_ids: [64],
+  ...overrides,
+});
+
+// One `student_exam_record` row as Postgres returns it.
+const examRecord = (id: number, studentId: number, examId: number, overrides: Record<string, unknown> = {}) => ({
+  id: String(id),
+  student_id: String(studentId),
+  exam_id: String(examId),
+  exam_year: 2027,
+  application_status: "applied",
+  application_number: null,
+  not_applied_reason: null,
+  sessions_applied: null,
+  session_not_applied: null,
+  ...overrides,
+});
+
 let permissionRow: Record<string, unknown> | null;
 let school: Record<string, unknown> | null;
 let examRows: Record<string, unknown>[];
+/** The roster of School 9 (JNV001); any other School id reads an empty roster. */
+let rosterRows: Record<string, unknown>[];
+/** Every `student_exam_record` row in the database, whichever School the Student is at. */
+let examRecordRows: Array<ReturnType<typeof examRecord>>;
 
 function row(role: string, overrides: Record<string, unknown> = {}) {
   return {
@@ -57,6 +98,29 @@ function row(role: string, overrides: Record<string, unknown> = {}) {
 }
 
 const isExamListRead = (sql: string) => sql.includes("lms_nvs_exam_config");
+const isRosterRead = (sql: string) => sql.includes("FROM group_user gu") && sql.includes("g.child_id = $1");
+const isExamRecordRead = (sql: string) => sql.includes("FROM student_exam_record");
+
+/** The stub database: answers each read the way Postgres would for the rows above. */
+async function database(sql: string, params: unknown[] = []) {
+  if (sql.includes("FROM user_permission")) return permissionRow ? [permissionRow] : [];
+  if (sql.includes("FROM school WHERE")) return school ? [school] : [];
+  if (isExamListRead(sql)) return examRows;
+  if (isRosterRead(sql)) return String(params[0]) === "9" ? rosterRows : [];
+  if (isExamRecordRead(sql)) {
+    // The loader's one read: these Students, this exam year, these exams, oldest first.
+    const [studentIds, examYear, examIds] = params as [number[], number, number[]];
+    return examRecordRows
+      .filter(
+        (record) =>
+          studentIds.map(Number).includes(Number(record.student_id)) &&
+          Number(record.exam_year) === Number(examYear) &&
+          examIds.map(Number).includes(Number(record.exam_id)),
+      )
+      .sort((a, b) => Number(a.id) - Number(b.id));
+  }
+  return [];
+}
 
 async function get(udise = "JNV001") {
   return GET(new NextRequest(`http://localhost/api/school/${udise}/exam-data`), {
@@ -76,14 +140,11 @@ beforeEach(() => {
   vi.setSystemTime(new Date("2026-12-10T06:30:00.000Z"));
   school = jnvSchool;
   examRows = [configRow({ id: "1", opens_on: "2026-11-01", closes_on: "2026-11-30" })];
+  rosterRows = [];
+  examRecordRows = [];
   permissionRow = row("pmu_govt_school_user");
   mockGetServerSession.mockResolvedValue({ user: { email } });
-  mockQuery.mockImplementation(async (sql: string) => {
-    if (sql.includes("FROM user_permission")) return permissionRow ? [permissionRow] : [];
-    if (sql.includes("FROM school WHERE")) return school ? [school] : [];
-    if (isExamListRead(sql)) return examRows;
-    return [];
-  });
+  mockQuery.mockImplementation(database);
 });
 
 afterEach(() => {
@@ -181,21 +242,24 @@ describe("GET /api/school/[udise]/exam-data — success", () => {
           inToRecord: true,
         },
       ],
+      students: [],
     });
   });
 });
 
+// The year's list, in id order; today is 10 Dec 2026 (IST). NDA (config 6) is
+// hidden. `exam_id` is the `exam` row: both JEE Mains sessions share exam 11.
+const mixedList = () => [
+  configRow({ id: "1", exam_id: "11", exam_name: "JEE Mains", exam_session: 1, exam_preparing_for: "Engineering", opens_on: "2026-11-01", closes_on: "2026-11-30" }),
+  configRow({ id: "2", exam_id: "11", exam_name: "JEE Mains", exam_session: 2, exam_preparing_for: "Engineering", opens_on: "2027-01-20", closes_on: "2027-02-20" }),
+  configRow({ id: "3", exam_id: "12", exam_name: "NEET", exam_session: null, exam_preparing_for: "Medical", opens_on: "2026-12-10", closes_on: "2027-01-07" }),
+  configRow({ id: "4", exam_id: "13", exam_name: "CUET", exam_session: null, exam_preparing_for: null }),
+  configRow({ id: "5", exam_id: "14", exam_name: "CLAT", exam_session: null, exam_preparing_for: "CLAT", opens_on: "2026-10-01", closes_on: "2026-10-31", to_record_off: true }),
+  configRow({ id: "6", exam_id: "15", exam_name: "NDA", exam_session: null, exam_preparing_for: "NDA", opens_on: "2026-11-01", closes_on: "2026-12-31", visible: false }),
+  configRow({ id: "7", exam_id: "16", exam_name: "JEE Advanced", exam_session: null, exam_preparing_for: "Engineering", opens_on: "2026-12-01", closes_on: null }),
+];
+
 describe("GET /api/school/[udise]/exam-data — the year's visible NVS Exams", () => {
-  // Rows come back in id order; today is 10 Dec 2026 (IST).
-  const mixedList = () => [
-    configRow({ id: "1", exam_name: "JEE Mains", exam_session: 1, exam_preparing_for: "Engineering", opens_on: "2026-11-01", closes_on: "2026-11-30" }),
-    configRow({ id: "2", exam_name: "JEE Mains", exam_session: 2, exam_preparing_for: "Engineering", opens_on: "2027-01-20", closes_on: "2027-02-20" }),
-    configRow({ id: "3", exam_name: "NEET", exam_session: null, exam_preparing_for: "Medical", opens_on: "2026-12-10", closes_on: "2027-01-07" }),
-    configRow({ id: "4", exam_name: "CUET", exam_session: null, exam_preparing_for: null }),
-    configRow({ id: "5", exam_name: "CLAT", exam_session: null, exam_preparing_for: "CLAT", opens_on: "2026-10-01", closes_on: "2026-10-31", to_record_off: true }),
-    configRow({ id: "6", exam_name: "NDA", exam_session: null, exam_preparing_for: "NDA", opens_on: "2026-11-01", closes_on: "2026-12-31", visible: false }),
-    configRow({ id: "7", exam_name: "JEE Advanced", exam_session: null, exam_preparing_for: "Engineering", opens_on: "2026-12-01", closes_on: null }),
-  ];
 
   it("leaves hidden exams out, lists the rest in list order and applies In To record for today", async () => {
     examRows = mixedList();
@@ -264,6 +328,186 @@ describe("GET /api/school/[udise]/exam-data — the year's visible NVS Exams", (
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: "Failed to load Exam Data" });
     expect(consoleError).toHaveBeenCalledWith("Exam Data load failed:", 'relation "lms_nvs_exam_config" does not exist');
+    consoleError.mockRestore();
+  });
+});
+
+describe("GET /api/school/[udise]/exam-data — the School's listed Students", () => {
+  // JNV001's roster as the School roster read returns it (grade, then name).
+  const mixedRoster = () => [
+    rosterRow(104, { first_name: "Diya", last_name: "Mehta", grade: 11, stream: "engineering" }),
+    rosterRow(101, { first_name: "Asha", last_name: "Patel", student_id: "2401001", apaar_id: "111122223333", category: "OBC", stream: "engineering" }),
+    rosterRow(102, { first_name: "Bhavin", last_name: "Shah", gender: "Male", apaar_id: " 999988887777 ", category: "Gen", stream: "Medical", program_name: "JNV CoE", program_id: 1, student_program_ids: [1, 64] }),
+    rosterRow(103, { first_name: "Chirag", last_name: "Dave", gender: "Male", status: "dropout", student_program_ids: [] }),
+    rosterRow(105, { first_name: "Esha", last_name: "Rao", program_name: "JNV CoE", program_id: 1, student_program_ids: [1] }),
+    rosterRow(106, { first_name: "Farhan", last_name: null, gender: null, stream: "  " }),
+  ];
+
+  it("lists only the listed Students of a mixed roster: no dropout, Grade 11 or non-NVS Student", async () => {
+    rosterRows = mixedRoster();
+
+    const body = await (await get()).json();
+
+    expect(body.students).toEqual([
+      { id: 101, name: "Asha Patel", studentId: "2401001", apaarId: "111122223333", category: "OBC", gender: "Female", examPreparingFor: "Engineering", applications: {}, sharedNumbers: {} },
+      { id: 102, name: "Bhavin Shah", studentId: null, apaarId: "999988887777", category: "Gen", gender: "Male", examPreparingFor: "Medical", applications: {}, sharedNumbers: {} },
+      { id: 106, name: "Farhan", studentId: null, apaarId: null, category: null, gender: null, examPreparingFor: null, applications: {}, sharedNumbers: {} },
+    ]);
+  });
+
+  it("carries each Student's saved entries for the visible exams, wherever they were recorded", async () => {
+    examRows = mixedList();
+    // Bhavin (102) moved into JNV001 this year: his rows were saved at his old School.
+    rosterRows = mixedRoster();
+    examRecordRows = [
+      examRecord(501, 101, 12, { application_number: "NEET-0101" }),
+      examRecord(502, 101, 13, { application_status: "not_applied", not_applied_reason: "Not interested in central universities" }),
+      examRecord(503, 101, 14, { application_status: "not_applied" }),
+      // NDA (exam 15) is hidden: its entry goes nowhere.
+      examRecord(504, 101, 15, { application_number: "NDA-HIDDEN" }),
+      examRecord(505, 102, 12, { application_number: "NEET-0102" }),
+      // Last year's NEET row is not this year's entry.
+      examRecord(506, 106, 12, { exam_year: 2026, application_number: "NEET-2026" }),
+      // An exam that is not on the NVS list at all.
+      examRecord(507, 106, 99, { application_number: "OFF-LIST" }),
+      // Chirag (103) dropped out and Zoya (999) is at another School: gone with their entries.
+      examRecord(508, 103, 12, { application_number: "NEET-0103" }),
+      examRecord(509, 999, 12, { application_number: "NEET-0999" }),
+    ];
+
+    const body = await (await get()).json();
+
+    expect(body.students.map((student: { id: number }) => student.id)).toEqual([101, 102, 106]);
+    expect(body.students[0].applications).toEqual({
+      3: { status: "applied", applicationNumber: "NEET-0101", reason: null },
+      4: { status: "not_applied", applicationNumber: null, reason: "Not interested in central universities" },
+      5: { status: "not_applied", applicationNumber: null, reason: null },
+    });
+    expect(body.students[1].applications).toEqual({
+      3: { status: "applied", applicationNumber: "NEET-0102", reason: null },
+    });
+    expect(body.students[2].applications).toEqual({});
+    expect(body.students.map((student: { sharedNumbers: unknown }) => student.sharedNumbers)).toEqual([{}, {}, {}]);
+    expect(JSON.stringify(body)).not.toMatch(/NDA-HIDDEN|NEET-2026|OFF-LIST|NEET-0103|NEET-0999/);
+  });
+
+  it("maps each Student's one JEE Mains row onto Session 1 and Session 2", async () => {
+    examRows = mixedList();
+    const names = ["Both", "First only", "Mixed", "Neither", "No sessions", "Nothing"];
+    rosterRows = names.map((name, index) => rosterRow(201 + index, { first_name: name, last_name: null }));
+    examRecordRows = [
+      examRecord(601, 201, 11, { application_number: "JEE-201", sessions_applied: [1, 2] }),
+      examRecord(602, 202, 11, { application_number: "JEE-202", sessions_applied: [1] }),
+      examRecord(603, 203, 11, { application_number: "JEE-203", sessions_applied: [2], session_not_applied: { "1": { reason: "Was unwell in January" } } }),
+      examRecord(604, 204, 11, { application_status: "not_applied", session_not_applied: { "1": { reason: null }, "2": { reason: "Fee not paid" } } }),
+      // Recorded on another screen without sessions.
+      examRecord(605, 205, 11, { application_number: "JEE-205", sessions_applied: null }),
+    ];
+
+    const body = await (await get()).json();
+
+    const byName = Object.fromEntries(
+      body.students.map((student: { name: string; applications: unknown; sharedNumbers: unknown }) => [
+        student.name,
+        { applications: student.applications, sharedNumbers: student.sharedNumbers },
+      ]),
+    );
+    expect(byName).toEqual({
+      Both: {
+        applications: {
+          1: { status: "applied", applicationNumber: "JEE-201", reason: null },
+          2: { status: "applied", applicationNumber: "JEE-201", reason: null },
+        },
+        sharedNumbers: {},
+      },
+      "First only": {
+        applications: { 1: { status: "applied", applicationNumber: "JEE-202", reason: null } },
+        sharedNumbers: { 2: "JEE-202" },
+      },
+      Mixed: {
+        applications: {
+          1: { status: "not_applied", applicationNumber: null, reason: "Was unwell in January" },
+          2: { status: "applied", applicationNumber: "JEE-203", reason: null },
+        },
+        sharedNumbers: { 1: "JEE-203" },
+      },
+      Neither: {
+        applications: {
+          1: { status: "not_applied", applicationNumber: null, reason: null },
+          2: { status: "not_applied", applicationNumber: null, reason: "Fee not paid" },
+        },
+        sharedNumbers: {},
+      },
+      "No sessions": { applications: {}, sharedNumbers: { 1: "JEE-205", 2: "JEE-205" } },
+      Nothing: { applications: {}, sharedNumbers: {} },
+    });
+  });
+
+  it("keeps a hidden exam out of applications and sharedNumbers, a hidden JEE Mains session included", async () => {
+    // Session 2 (config 2) and NDA (config 6) are hidden.
+    examRows = mixedList().map((exam) => (exam.id === "2" ? { ...exam, visible: false } : exam));
+    rosterRows = [rosterRow(201), rosterRow(202, { first_name: "Bina" })];
+    examRecordRows = [
+      examRecord(601, 201, 11, { application_number: "JEE-201", sessions_applied: [1, 2] }),
+      examRecord(602, 201, 15, { application_number: "NDA-201" }),
+      examRecord(603, 202, 11, { application_status: "not_applied", session_not_applied: { "2": { reason: "Hidden session reason" } } }),
+    ];
+
+    const body = await (await get()).json();
+
+    expect(body.exams.map((exam: { id: number }) => exam.id)).toEqual([1, 7, 3, 5, 4]);
+    expect(body.students.map((student: { applications: unknown }) => student.applications)).toEqual([
+      { 1: { status: "applied", applicationNumber: "JEE-201", reason: null } },
+      {},
+    ]);
+    expect(body.students.map((student: { sharedNumbers: unknown }) => student.sharedNumbers)).toEqual([{}, {}]);
+    expect(JSON.stringify(body)).not.toMatch(/NDA-201|Hidden session reason/);
+  });
+
+  it("reads student_exam_record once: the listed Students, exam year 2027, the visible exams, and no password column", async () => {
+    examRows = mixedList();
+    rosterRows = mixedRoster();
+
+    const body = await (await get()).json();
+
+    const reads = mockQuery.mock.calls.filter(([sql]) => isExamRecordRead(String(sql)));
+    expect(reads).toHaveLength(1);
+    // Students 101, 102, 106; `exam` rows of the visible exams (NDA, exam 15, is hidden).
+    expect(reads[0][1]).toEqual([[101, 102, 106], 2027, [11, 16, 12, 14, 13]]);
+    expect(String(reads[0][0])).toMatch(/\$1[\s\S]*\$2[\s\S]*\$3/);
+    // The mixed roster has CoE Students; no SQL of this request names a password column.
+    expect(mockQuery.mock.calls.map(([sql]) => String(sql)).join("\n")).not.toMatch(/password/i);
+    expect(JSON.stringify(body)).not.toMatch(/password/i);
+    // The roster read is this School's.
+    const rosterReads = mockQuery.mock.calls.filter(([sql]) => isRosterRead(String(sql)));
+    expect(rosterReads).toHaveLength(1);
+    expect(rosterReads[0][1]?.[0]).toBe("9");
+  });
+
+  it("does not read student_exam_record when the School has no listed Student", async () => {
+    examRows = mixedList();
+    rosterRows = [rosterRow(104, { grade: 11 })];
+
+    const body = await (await get()).json();
+
+    expect(body.students).toEqual([]);
+    expect(mockQuery.mock.calls.filter(([sql]) => isExamRecordRead(String(sql)))).toEqual([]);
+  });
+
+  it("answers 500 when the entries cannot be read, logging the error message and no Student data", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    rosterRows = [rosterRow(101, { first_name: "Asha", last_name: "Patel", student_id: "2401001", apaar_id: "111122223333" })];
+    mockQuery.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (isExamRecordRead(sql)) throw new Error("column ser.application_status does not exist");
+      return database(sql, params);
+    });
+
+    const response = await get();
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "Failed to load Exam Data" });
+    expect(consoleError.mock.calls).toEqual([["Exam Data load failed:", "column ser.application_status does not exist"]]);
+    expect(JSON.stringify(consoleError.mock.calls)).not.toMatch(/Asha|Patel|2401001|111122223333/);
     consoleError.mockRestore();
   });
 });

@@ -1,23 +1,144 @@
 import { LATEST_EXAM_YEAR } from "@/lib/competitive-exams";
 import { CURRENT_ACADEMIC_YEAR } from "@/lib/constants";
-import { listNvsExams } from "@/lib/nvs-exam-list";
-import { compareNvsExams, isInToRecord, nvsExamName } from "@/lib/nvs-exam-rules";
-import type { ExamDataResponse } from "@/types/exam-data";
+import { query } from "@/lib/db";
+import { listNvsExams, type NvsExam } from "@/lib/nvs-exam-list";
+import {
+  compareNvsExams,
+  examApplicationsFor,
+  isExamDataStudent,
+  isInToRecord,
+  nvsExamName,
+  type ExamRecordRow,
+} from "@/lib/nvs-exam-rules";
+import { getSchoolRoster } from "@/lib/school-students";
+import { formatExamPreparingFor } from "@/lib/stream-rules";
+import type { ExamDataResponse, ExamDataStudent } from "@/types/exam-data";
 
-// Exam Data loader (#613): the Exam Data Tab's read model. Server-only.
+// Exam Data loader (#613): the Exam Data Tab's read model. Server-only. It
+// never selects a password column: the roster is read without its
+// exam-registration summaries, and the one `student_exam_record` read below
+// names its columns.
 
-/** The tab's read model for `today` (IST date). Visible NVS Exams only, in list order. */
-export async function loadExamData({ canEdit, today }: { canEdit: boolean; today: string }): Promise<ExamDataResponse> {
-  const exams = (await listNvsExams(LATEST_EXAM_YEAR))
-    .filter((exam) => exam.visible)
-    .sort(compareNvsExams)
-    .map((exam) => ({
-      id: exam.id,
-      name: nvsExamName(exam.examName, exam.session),
-      examPreparingFor: exam.examPreparingFor,
-      opensOn: exam.opensOn,
-      closesOn: exam.closesOn,
-      inToRecord: isInToRecord(exam, today),
+const textOrNull = (value: string | null | undefined) => value?.trim() || null;
+
+/** A Student's Exam Preparing For as the tab names it ("Engineering"); a blank stream is none. */
+function examPreparingFor(stream: string | null | undefined): string | null {
+  const value = textOrNull(stream);
+  return value == null ? null : formatExamPreparingFor(value);
+}
+
+type ListedStudent = Omit<ExamDataStudent, "applications" | "sharedNumbers">;
+
+/**
+ * The School's listed Students, in roster order. A roster row with no student
+ * record cannot hold an Exam Application, so it is left out.
+ */
+async function loadListedStudents(schoolId: string | number): Promise<ListedStudent[]> {
+  const { students } = await getSchoolRoster(schoolId, { examRecords: false });
+  return students
+    .filter(isExamDataStudent)
+    .map((student) => ({ student, id: Number(student.student_pk_id) }))
+    .filter(({ student, id }) => student.student_pk_id != null && Number.isInteger(id) && id > 0)
+    .map(({ student, id }) => ({
+      id,
+      name: [student.first_name, student.last_name].filter(Boolean).join(" "),
+      studentId: textOrNull(student.student_id),
+      apaarId: textOrNull(student.apaar_id),
+      category: textOrNull(student.category),
+      gender: textOrNull(student.gender),
+      examPreparingFor: examPreparingFor(student.stream),
     }));
-  return { examYear: LATEST_EXAM_YEAR, academicYear: CURRENT_ACADEMIC_YEAR, today, canEdit, exams };
+}
+
+interface ExamRecordDbRow {
+  id: string | number;
+  student_id: string | number;
+  exam_id: string | number;
+  application_status: string;
+  application_number: string | null;
+  not_applied_reason: string | null;
+  sessions_applied: Array<string | number> | null;
+  session_not_applied: Record<string, { reason: string | null }> | null;
+}
+
+/**
+ * The one read of `student_exam_record`: these Students' rows for the exam
+ * year and the given `exam` rows, by student id. Entries are read by Student,
+ * not by School, so they follow a Student who moves. No password column.
+ */
+async function readExamRecords(studentIds: number[], examIds: number[]): Promise<Map<number, ExamRecordRow[]>> {
+  const byStudent = new Map<number, ExamRecordRow[]>();
+  if (studentIds.length === 0 || examIds.length === 0) return byStudent;
+  const rows = await query<ExamRecordDbRow>(
+    `SELECT ser.id,
+            ser.student_id,
+            ser.exam_id,
+            ser.application_status,
+            ser.application_number,
+            ser.not_applied_reason,
+            ser.sessions_applied,
+            ser.session_not_applied
+       FROM student_exam_record ser
+      WHERE ser.student_id = ANY($1::bigint[])
+        AND ser.exam_year = $2
+        AND ser.exam_id = ANY($3::bigint[])
+      ORDER BY ser.id`,
+    [studentIds, LATEST_EXAM_YEAR, examIds],
+  );
+  for (const row of rows) {
+    const studentId = Number(row.student_id);
+    const record: ExamRecordRow = {
+      id: Number(row.id),
+      examId: Number(row.exam_id),
+      status: row.application_status,
+      applicationNumber: row.application_number,
+      notAppliedReason: row.not_applied_reason,
+      sessionsApplied: (row.sessions_applied ?? []).map(Number),
+      sessionNotApplied: row.session_not_applied ?? {},
+    };
+    const existing = byStudent.get(studentId);
+    if (existing) existing.push(record);
+    else byStudent.set(studentId, [record]);
+  }
+  return byStudent;
+}
+
+/** The listed Students with their saved entries for the visible NVS Exams. */
+async function loadStudents(schoolId: string | number, visibleExams: NvsExam[]): Promise<ExamDataStudent[]> {
+  const listed = await loadListedStudents(schoolId);
+  const records = await readExamRecords(
+    listed.map((student) => student.id),
+    [...new Set(visibleExams.map((exam) => exam.examId))],
+  );
+  return listed.map((student) => ({
+    ...student,
+    ...examApplicationsFor(records.get(student.id) ?? [], visibleExams),
+  }));
+}
+
+/**
+ * The tab's read model for one School and `today` (IST date): the visible
+ * NVS Exams in list order and the School's listed Students. Hidden exams and
+ * their entries are nowhere in it. The caller must already have run the gate.
+ */
+export async function loadExamData({
+  schoolId,
+  canEdit,
+  today,
+}: {
+  schoolId: string | number;
+  canEdit: boolean;
+  today: string;
+}): Promise<ExamDataResponse> {
+  const visibleExams = (await listNvsExams(LATEST_EXAM_YEAR)).filter((exam) => exam.visible).sort(compareNvsExams);
+  const exams = visibleExams.map((exam) => ({
+    id: exam.id,
+    name: nvsExamName(exam.examName, exam.session),
+    examPreparingFor: exam.examPreparingFor,
+    opensOn: exam.opensOn,
+    closesOn: exam.closesOn,
+    inToRecord: isInToRecord(exam, today),
+  }));
+  const students = await loadStudents(schoolId, visibleExams);
+  return { examYear: LATEST_EXAM_YEAR, academicYear: CURRENT_ACADEMIC_YEAR, today, canEdit, exams, students };
 }

@@ -1,30 +1,29 @@
 "use client";
 
 // The School page's Exam Data Tab (#613, NVS Schools only). Loads the year's
-// visible NVS Exams from the read endpoint (shape in `@/types/exam-data`) and
-// opens on the overview: To record cards, Opening soon, Other exams and Dates
-// not announced yet, worked out by the NVS exam rules for the server's
-// `today`. No exam is picked on load. A failed load shows an error with
-// Retry, never an empty overview.
+// visible NVS Exams and the School's listed Students from the read endpoint
+// (shape in `@/types/exam-data`) and opens on the overview: To record cards
+// with their recording progress, Opening soon, Other exams and Dates not
+// announced yet, worked out by the NVS exam rules for the server's `today`.
+// No exam is picked on load; a To record card or an Other exams line picks
+// one, which is kept in component state (not the URL) and shown by
+// `ExamRecording`. Read-only in this slice: nobody gets edit controls. A
+// failed load shows an error with Retry, never an empty overview.
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 
+import ExamRecording from "@/components/exam-data/ExamRecording";
+import { formatExamDate } from "@/components/exam-data/exam-dates";
 import { Button, Card } from "@/components/ui";
-import { nvsExamOverview, nvsExamWindowState, toRecordCardState, type ToRecordCardState } from "@/lib/nvs-exam-rules";
-import type { ExamDataExam, ExamDataResponse } from "@/types/exam-data";
+import {
+  examApplicationCounts,
+  nvsExamOverview,
+  nvsExamWindowState,
+  toRecordCardState,
+  type ToRecordCardState,
+} from "@/lib/nvs-exam-rules";
+import type { ExamDataExam, ExamDataResponse, ExamDataStudent } from "@/types/exam-data";
 
 type LoadState = { status: "loading" } | { status: "failed" } | { status: "loaded"; data: ExamDataResponse };
-
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-/**
- * "2026-11-01" → "1 Nov 2026". The date is an IST calendar date already; no
- * time zone applies. The sections that show dates hold only exams with both set.
- */
-function formatExamDate(date: string | null): string {
-  if (date == null) return "not set";
-  const [year, month, day] = date.split("-").map(Number);
-  return `${day} ${MONTHS[month - 1]} ${year}`;
-}
 
 function examDates({ opensOn, closesOn }: ExamDataExam): string {
   return `Opens ${formatExamDate(opensOn)} · Closes ${formatExamDate(closesOn)}`;
@@ -57,22 +56,77 @@ const TONE_CLASSES: Record<ToRecordCardState["tone"], { edge: string; line: stri
   amber: { edge: "border-t-warning-border", line: "text-warning-text" },
 };
 
-function ToRecordCard({ exam, today }: { exam: ExamDataExam; today: string }) {
+/** What the overview needs to show progress and open an exam. */
+interface OverviewContext {
+  students: ExamDataStudent[];
+  today: string;
+  canEdit: boolean;
+  onPick: (examId: number) => void;
+}
+
+const percent = (part: number, whole: number) => (whole === 0 ? 0 : (part / whole) * 100);
+
+/**
+ * How far recording has got for one exam: `x of y recorded` (Applied + Not
+ * applied out of the listed Students), a bar (green Applied, grey Not
+ * applied, the rest empty) and the three counts, Not recorded in red.
+ */
+function RecordingProgress({ exam, students }: { exam: ExamDataExam; students: ExamDataStudent[] }) {
+  const counts = examApplicationCounts(students, exam.id);
+  const legend = [
+    { label: "Applied", count: counts.applied, dot: "bg-success", tone: "text-text-secondary" },
+    { label: "Not applied", count: counts.notApplied, dot: "bg-text-muted", tone: "text-text-secondary" },
+    { label: "Not recorded", count: counts.notRecorded, dot: "border border-danger bg-bg-card", tone: "text-danger" },
+  ];
+  return (
+    <div className="space-y-1.5 pt-2">
+      <p className="font-mono text-xs font-medium text-text-primary">
+        {counts.recorded} of {counts.students} recorded
+      </p>
+      <span
+        role="img"
+        aria-label={`${exam.name}: ${counts.applied} applied, ${counts.notApplied} not applied, ${counts.notRecorded} not recorded, of ${counts.students}`}
+        className="flex h-2 w-full overflow-hidden rounded-full bg-border"
+      >
+        <span className="bg-success" style={{ width: `${percent(counts.applied, counts.students)}%` }} />
+        <span className="bg-text-muted" style={{ width: `${percent(counts.notApplied, counts.students)}%` }} />
+      </span>
+      <dl className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+        {legend.map(({ label, count, dot, tone }) => (
+          <div key={label} className={`flex items-center gap-1 ${tone}`}>
+            <span aria-hidden="true" className={`inline-block h-2 w-2 rounded-full ${dot}`} />
+            <dt>{label}</dt>
+            <dd className="font-mono font-medium">{count}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+function ToRecordCard({ exam, students, today, canEdit, onPick }: OverviewContext & { exam: ExamDataExam }) {
   const { tone, line } = toRecordCardState(exam, today);
   const classes = TONE_CLASSES[tone];
   return (
     <li data-tone={tone}>
-      <Card elevation="sm" className={`h-full space-y-1 border-t-4 p-4 ${classes.edge}`}>
+      <Card elevation="sm" className={`flex h-full flex-col gap-1 border-t-4 p-4 ${classes.edge}`}>
         <p className="text-sm font-bold text-text-primary">{exam.name}</p>
         <p className="text-xs text-text-secondary">{examDates(exam)}</p>
         <p className={`text-sm font-medium ${classes.line}`}>{line}</p>
+        <RecordingProgress exam={exam} students={students} />
+        <div className="mt-auto pt-3">
+          <Button variant={canEdit ? "primary" : "secondary"} size="sm" className="w-full" onClick={() => onPick(exam.id)}>
+            {canEdit ? "Record for" : "View"} {exam.name}
+          </Button>
+        </div>
       </Card>
     </li>
   );
 }
 
 /** The overview the tab opens on: what needs a School's attention, for the server's `today`. */
-function ExamOverview({ exams, today }: { exams: ExamDataExam[]; today: string }) {
+function ExamOverview({ exams, ...context }: OverviewContext & { exams: ExamDataExam[] }) {
+  const { today, onPick } = context;
   const overview = nvsExamOverview(exams, today);
   return (
     <div className="space-y-6">
@@ -80,7 +134,7 @@ function ExamOverview({ exams, today }: { exams: ExamDataExam[]; today: string }
         <OverviewSection title="To record">
           <ul className={CARD_GRID}>
             {overview.toRecord.map((exam) => (
-              <ToRecordCard key={exam.id} exam={exam} today={today} />
+              <ToRecordCard key={exam.id} exam={exam} {...context} />
             ))}
           </ul>
         </OverviewSection>
@@ -106,7 +160,13 @@ function ExamOverview({ exams, today }: { exams: ExamDataExam[]; today: string }
             <ul className="divide-y divide-border">
               {overview.otherExams.map((exam) => (
                 <li key={exam.id} className="flex flex-col gap-0.5 py-3 sm:flex-row sm:items-baseline sm:justify-between sm:gap-4">
-                  <span className="text-sm font-medium text-text-primary">{exam.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => onPick(exam.id)}
+                    className="rounded text-left text-sm font-medium text-accent underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                  >
+                    {exam.name}
+                  </button>
                   <span className="text-xs text-text-muted">{otherExamNote(exam, today)}</span>
                 </li>
               ))}
@@ -158,6 +218,8 @@ function useExamData(schoolUdise: string) {
 
 export default function ExamDataTab({ schoolUdise }: { schoolUdise: string }) {
   const { state, retry } = useExamData(schoolUdise);
+  // The picked NVS Exam lives here, not in the URL: a reload opens the overview again.
+  const [pickedExamId, setPickedExamId] = useState<number | null>(null);
 
   if (state.status === "loading") {
     return <p className="py-8 text-center text-sm text-text-muted">Loading Exam Data…</p>;
@@ -174,7 +236,20 @@ export default function ExamDataTab({ schoolUdise }: { schoolUdise: string }) {
     );
   }
 
-  const { exams } = state.data;
+  const { exams, students, today, canEdit } = state.data;
+  const pickedExam = exams.find((exam) => exam.id === pickedExamId);
+  if (pickedExam) {
+    return (
+      <ExamRecording
+        exam={pickedExam}
+        exams={exams}
+        students={students}
+        today={today}
+        onChangeExam={() => setPickedExamId(null)}
+      />
+    );
+  }
+
   // No exam is picked on load: the tab opens on the overview.
   if (exams.length === 0) {
     return (
@@ -184,5 +259,5 @@ export default function ExamDataTab({ schoolUdise }: { schoolUdise: string }) {
     );
   }
 
-  return <ExamOverview exams={exams} today={state.data.today} />;
+  return <ExamOverview exams={exams} students={students} today={today} canEdit={canEdit} onPick={setPickedExamId} />;
 }

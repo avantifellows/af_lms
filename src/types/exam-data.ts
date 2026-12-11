@@ -1,5 +1,5 @@
 // The Exam Data Tab's read shape (#613, PRD §4). Client-safe: the route
-// returns it and the tab renders it. `students` arrives in a later slice.
+// returns it and the tab renders it.
 
 /** One visible NVS Exam of the year, in list order. */
 export interface ExamDataExam {
@@ -15,6 +15,31 @@ export interface ExamDataExam {
   inToRecord: boolean;
 }
 
+/** A saved Exam Application: what is recorded for one Student and one NVS Exam. */
+export interface ExamApplication {
+  status: "applied" | "not_applied";
+  /** Applied only. */
+  applicationNumber: string | null;
+  /** Not applied only; optional. */
+  reason: string | null;
+}
+
+/** One listed Student of the School: not dropped out, current JNV NVS batch, Grade 12. */
+export interface ExamDataStudent {
+  /** The student primary key. */
+  id: number;
+  name: string;
+  studentId: string | null;
+  apaarId: string | null;
+  category: string | null;
+  gender: string | null;
+  examPreparingFor: string | null;
+  /** Keyed by NVS Exam id, visible exams only. An absent key is Not recorded. */
+  applications: Record<number, ExamApplication>;
+  /** Keyed by NVS Exam id: the application number the exam's sibling session already holds. */
+  sharedNumbers: Record<number, string>;
+}
+
 /** `GET /api/school/[udise]/exam-data`. */
 export interface ExamDataResponse {
   examYear: number;
@@ -23,4 +48,6 @@ export interface ExamDataResponse {
   today: string;
   canEdit: boolean;
   exams: ExamDataExam[];
+  /** The School's listed Students, in roster order. */
+  students: ExamDataStudent[];
 }

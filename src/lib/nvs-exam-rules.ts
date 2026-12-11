@@ -3,6 +3,8 @@
 // imports here, and no clock — `today` (an IST date string, YYYY-MM-DD) is
 // always passed in.
 
+import type { ExamApplication } from "@/types/exam-data";
+
 import { compareExamNames } from "./competitive-exams";
 import { PMU_PROGRAM_ID } from "./constants";
 import { studentHasCurrentProgram } from "./enrollment-stats";
@@ -183,4 +185,150 @@ export function nvsExamOverview<T extends NvsExamWindow & { inToRecord: boolean 
   overview.toRecord = [...open, ...closed];
   overview.openingSoon.sort((a, b) => byDate(a.opensOn, b.opensOn));
   return overview;
+}
+
+/** One `student_exam_record` row of a Student for the exam year, as the mapping reads it. */
+export interface ExamRecordRow {
+  id: number;
+  /** The `exam` row. Both JEE Mains sessions share one. */
+  examId: number;
+  /** `application_status`: `applied`, else not applied. */
+  status: string;
+  applicationNumber: string | null;
+  notAppliedReason: string | null;
+  sessionsApplied: number[];
+  /** `session_not_applied`: session number (as text) → its optional reason. */
+  sessionNotApplied: Record<string, { reason: string | null }>;
+}
+
+/** What ties an NVS Exam to the rows behind it: its `exam` row and, for JEE Mains, its session. */
+export interface NvsExamRecordKey {
+  /** The NVS Exam id (`lms_nvs_exam_config.id`). */
+  id: number;
+  examId: number;
+  session: number | null;
+}
+
+/** A Student's saved entries, keyed by NVS Exam id. An exam with no key is Not recorded. */
+export interface ExamApplications {
+  applications: Record<number, ExamApplication>;
+  /** For a session that is not Applied: the number its `applied` row already holds. */
+  sharedNumbers: Record<number, string>;
+}
+
+/** The row an NVS Exam reads: the Student's oldest `applied` row for the exam, else their oldest. */
+function targetRow(rows: readonly ExamRecordRow[], examId: number): ExamRecordRow | undefined {
+  const oldestFirst = rows.filter((row) => row.examId === examId).sort((a, b) => a.id - b.id);
+  return oldestFirst.find((row) => row.status === "applied") ?? oldestFirst[0];
+}
+
+const appliedEntry = (row: ExamRecordRow): ExamApplication => ({
+  status: "applied",
+  applicationNumber: row.applicationNumber,
+  reason: null,
+});
+
+const notAppliedEntry = (reason: string | null | undefined): ExamApplication => ({
+  status: "not_applied",
+  applicationNumber: null,
+  reason: reason ?? null,
+});
+
+/** What one row says about one NVS Exam: its entry, if any, and a number to offer, if any. */
+interface RowReading {
+  application?: ExamApplication;
+  sharedNumber?: string;
+}
+
+/** An exam without a session: the row is the entry. */
+function readWholeExam(row: ExamRecordRow): RowReading {
+  return { application: row.status === "applied" ? appliedEntry(row) : notAppliedEntry(row.notAppliedReason) };
+}
+
+/** One session of a row that covers several (JEE Mains). */
+function readSession(row: ExamRecordRow, session: number): RowReading {
+  const rowApplied = row.status === "applied";
+  if (rowApplied && row.sessionsApplied.includes(session)) return { application: appliedEntry(row) };
+  const notApplied = row.sessionNotApplied[String(session)];
+  return {
+    application: notApplied && notAppliedEntry(notApplied.reason),
+    sharedNumber: (rowApplied && row.applicationNumber) || undefined,
+  };
+}
+
+/**
+ * One Student's Exam Application Status for each given NVS Exam, from their
+ * `student_exam_record` rows of the exam year (PRD §5). Only the given exams
+ * are mapped, so a hidden exam never gets an entry.
+ *
+ * - Exam without a session: `applied` → Applied with the row's number;
+ *   anything else → Not applied with `not_applied_reason`.
+ * - Exam with session `s` (JEE Mains): `s` in `sessions_applied` of an
+ *   `applied` row → Applied; `"s"` a key of `session_not_applied` → Not
+ *   applied with that reason; otherwise Not recorded. An `applied` row's one
+ *   number is offered to every session that is not Applied, so a row recorded
+ *   elsewhere without sessions offers it to both.
+ */
+export function examApplicationsFor(
+  rows: readonly ExamRecordRow[],
+  exams: readonly NvsExamRecordKey[],
+): ExamApplications {
+  const result: ExamApplications = { applications: {}, sharedNumbers: {} };
+  for (const exam of exams) {
+    const row = targetRow(rows, exam.examId);
+    if (!row) continue;
+    const { application, sharedNumber } = exam.session == null ? readWholeExam(row) : readSession(row, exam.session);
+    if (application) result.applications[exam.id] = application;
+    if (sharedNumber) result.sharedNumbers[exam.id] = sharedNumber;
+  }
+  return result;
+}
+
+/** How many listed Students stand where for one NVS Exam. */
+export interface ExamApplicationCounts {
+  /** The listed Students counted. */
+  students: number;
+  applied: number;
+  notApplied: number;
+  notRecorded: number;
+  /** Applied + Not applied: the `x` of a card's `x of y recorded`. */
+  recorded: number;
+}
+
+/** Counts the given listed Students' Exam Application Status for one NVS Exam. */
+export function examApplicationCounts(
+  students: ReadonlyArray<{ applications: Record<number, ExamApplication> }>,
+  examId: number,
+): ExamApplicationCounts {
+  let applied = 0;
+  let notApplied = 0;
+  for (const student of students) {
+    const status = student.applications[examId]?.status;
+    if (status === "applied") applied += 1;
+    else if (status === "not_applied") notApplied += 1;
+  }
+  const recorded = applied + notApplied;
+  return { students: students.length, applied, notApplied, notRecorded: students.length - recorded, recorded };
+}
+
+/**
+ * The tiles' two lines for a picked NVS Exam: every listed Student, and, for
+ * an exam with an Exam Preparing For stream, the Students with that stream.
+ * An exam with no stream has no second line.
+ */
+export function examTileCounts(
+  students: ReadonlyArray<{ examPreparingFor: string | null; applications: Record<number, ExamApplication> }>,
+  exam: { id: number; examPreparingFor: string | null },
+): { all: ExamApplicationCounts; stream: ExamApplicationCounts | null } {
+  const stream = exam.examPreparingFor;
+  return {
+    all: examApplicationCounts(students, exam.id),
+    stream:
+      stream == null
+        ? null
+        : examApplicationCounts(
+            students.filter((student) => student.examPreparingFor === stream),
+            exam.id,
+          ),
+  };
 }

@@ -182,6 +182,10 @@ async function withExamRecords(
 
 export async function getSchoolRoster(
   schoolId: string | number,
+  // `examRecords: false` skips the exam-registration read: no `exam_records`
+  // on any Student. For a caller that must not touch that table's password
+  // columns at all (the Exam Data Tab, #613).
+  { examRecords = true }: { examRecords?: boolean } = {},
 ): Promise<SchoolRoster> {
   const rows = await query<Student>(
     `WITH program_dropout_audits AS MATERIALIZED (
@@ -263,7 +267,8 @@ export async function getSchoolRoster(
     ORDER BY gr.number, u.first_name, u.last_name`,
     [schoolId, CURRENT_ACADEMIC_YEAR, PROGRAM_IDS.NVS, PROGRAM_ATTRIBUTION_ORDER],
   );
-  return withExamRecords(await processStudents(rows));
+  const roster = await processStudents(rows);
+  return examRecords ? withExamRecords(roster) : { ...roster, examRecordsFailed: false };
 }
 
 /**

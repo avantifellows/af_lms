@@ -21,7 +21,7 @@ export async function GET(
 
   try {
     const canEdit = getFeatureAccess(auth.permission ?? null, "exam_data").canEdit;
-    const data = await loadExamData({ canEdit, today: getTodayIST() });
+    const data = await loadExamData({ schoolId: auth.school.id, canEdit, today: getTodayIST() });
     return NextResponse.json(data, { headers: NO_STORE });
   } catch (error) {
     // Error message only — never a Student's name, an id number, an application number or a reason.
