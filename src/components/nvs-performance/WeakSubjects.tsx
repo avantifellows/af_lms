@@ -214,8 +214,8 @@ function WeakSubjectFilters({
 }) {
   const id = useId();
   return (
-    <div className="grid gap-3 sm:grid-cols-3">
-      <div className="space-y-1">
+    <div className="grid w-full min-w-0 gap-3 sm:max-w-lg sm:grid-cols-2">
+      <div className="min-w-0 space-y-1">
         <label htmlFor={`${id}-subject`} className="block text-xs font-medium text-text-secondary">
           Subject
         </label>
@@ -228,7 +228,7 @@ function WeakSubjectFilters({
           ))}
         </Select>
       </div>
-      <div className="space-y-1">
+      <div className="min-w-0 space-y-1">
         <label htmlFor={`${id}-paper`} className="block text-xs font-medium text-text-secondary">
           Paper
         </label>

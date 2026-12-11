@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { authorizeSchoolAccess } from "@/lib/api-auth";
 import {
+  canonicalSchoolUdise,
   hidesNvs,
   programFilterFor,
   resolvePerformanceProgram,
@@ -170,7 +171,7 @@ export async function POST(
       sessionId: body.session_id,
       testName: body.test_name ?? null,
       school: {
-        udise,
+        udise: canonicalSchoolUdise(auth.school, udise),
         code: auth.school.code,
         name: auth.school.name,
       },

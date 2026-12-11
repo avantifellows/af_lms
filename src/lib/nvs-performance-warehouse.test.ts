@@ -46,4 +46,53 @@ describe("nvs-performance-warehouse SQL contracts", () => {
     expect(questionCall).toMatch(/PARTITION BY enrollment_user_id, CAST\(test_id AS STRING\), question_id/);
     expect(questionCall).toMatch(/ORDER BY has_quiz_ended DESC NULLS LAST, time_spent DESC NULLS LAST/);
   });
+
+  it("prunes question-level partitions on hashed_session_id and session_id when sessionKeys are provided", async () => {
+    await warehouse.readSchoolQuestionResults("JNV001", ["quiz-b", "quiz-a"], [" key-2 ", "key-1", "key-2", ""]);
+
+    expect(mockBigQuery).toHaveBeenCalledTimes(1);
+    const [options] = mockBigQuery.mock.calls[0];
+    expect(options.query).toContain("MOD(ABS(FARM_FINGERPRINT(sid)), 4000) + 1");
+    expect(options.query).toContain("FROM UNNEST(@sessionIds) AS sid");
+    expect(options.query).toContain("AND session_id IN UNNEST(@sessionIds)");
+    expect(options.query).not.toContain("key-1");
+    expect(options.query).not.toContain("key-2");
+    expect(options.params).toEqual({
+      udise: "JNV001",
+      program: "JNV NVS",
+      quizIds: ["quiz-a", "quiz-b"],
+      sessionIds: ["key-1", "key-2"],
+    });
+    expect(options.types).toEqual({
+      udise: "STRING",
+      program: "STRING",
+      quizIds: ["STRING"],
+      sessionIds: ["STRING"],
+    });
+  });
+
+  it("omits hashed_session_id and sessionIds when sessionKeys are omitted or empty", async () => {
+    await warehouse.readSchoolQuestionResults("JNV001", ["quiz-1"]);
+    await warehouse.readSchoolQuestionResults("JNV001", ["quiz-2"], ["", "   "]);
+
+    expect(mockBigQuery).toHaveBeenCalledTimes(2);
+    for (const [options] of mockBigQuery.mock.calls) {
+      expect(options.query).not.toContain("hashed_session_id");
+      expect(options.query).not.toContain("@sessionIds");
+      expect(options.params).not.toHaveProperty("sessionIds");
+      expect(options.types).not.toHaveProperty("sessionIds");
+    }
+  });
+
+  it("keys the question-level cache on sorted unique sessionKeys", async () => {
+    await warehouse.readSchoolQuestionResults("JNV001", ["quiz-1"], ["key-b", "key-a"]);
+    await warehouse.readSchoolQuestionResults("JNV001", ["quiz-1"], ["key-a", "key-b"]);
+    expect(mockBigQuery).toHaveBeenCalledTimes(1);
+
+    await warehouse.readSchoolQuestionResults("JNV001", ["quiz-1"], ["key-a"]);
+    expect(mockBigQuery).toHaveBeenCalledTimes(2);
+
+    await warehouse.readSchoolQuestionResults("JNV001", ["quiz-1"], []);
+    expect(mockBigQuery).toHaveBeenCalledTimes(3);
+  });
 });

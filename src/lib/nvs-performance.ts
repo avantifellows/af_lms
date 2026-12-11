@@ -85,9 +85,11 @@ export async function loadNvsPerformance(
     });
   }
 
+  const papersWithStatuses = papersWithStatus(papers, available, results, now);
+
   return {
-    papers: papersWithStatus(papers, available, results, now),
-    enrolled: enrolledByMonth(papers, listed, joinedOn, now),
+    papers: papersWithStatuses,
+    enrolled: enrolledByMonth(papersWithStatuses, listed, joinedOn, now),
     students,
     results,
     region: school.region,
@@ -108,8 +110,15 @@ export async function loadNvsMonth(
 ): Promise<NvsMonthResponse | null> {
   const papers = buildPaperCatalogue(await readNvsPapers());
   const monthPapers = papers.filter((paper) => paper.month === month);
-  const quizIds = monthPapers.flatMap((paper) => paper.sessions.map((s) => s.quizId));
+  const monthSessions = monthPapers.flatMap((paper) => paper.sessions);
+  const quizIds = monthSessions.map((s) => s.quizId);
   if (quizIds.length === 0) return null;
+  // Pass sessionKeys for BigQuery partition pruning only when every session in
+  // the month has one; a partial list would silently drop rows for sessions
+  // whose sessionKey is null.
+  const sessionKeys = monthSessions.every((s) => Boolean(s.sessionKey?.trim()))
+    ? monthSessions.map((s) => s.sessionKey!.trim())
+    : [];
   // When a Paper in this month merges multiple sessions, resolve each student's
   // counted attempt from the same year read `loadNvsPerformance` uses (sharing
   // its 60s cache key) so month detail never picks a different session.
@@ -117,7 +126,7 @@ export async function loadNvsMonth(
   const allQuizIds = papers.flatMap((paper) => paper.sessions.map((s) => s.quizId));
   const [chapters, questions, names, yearRows] = await Promise.all([
     readSchoolChapterResults(school.udise, quizIds),
-    readSchoolQuestionResults(school.udise, quizIds),
+    readSchoolQuestionResults(school.udise, quizIds, sessionKeys),
     readChapterNames(quizIds),
     hasMergedPaper ? readSchoolYearResults(school.udise, allQuizIds) : Promise.resolve(null),
   ]);

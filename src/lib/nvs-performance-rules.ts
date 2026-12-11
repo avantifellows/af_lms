@@ -319,20 +319,23 @@ export function papersWithStatus(
  * Attendance list and joining rule (a student is counted for a month whose
  * Papers include their grade, when they joined NVS on or before the IST day
  * the month's Papers close; no joining date counts). Only months whose Papers
- * have opened by `now`. Months oldest first, then grade; empty groups left out.
+ * have opened by `now`; Papers that closed with no result anywhere
+ * (`closed_no_results`) are ignored (they were not held). Months oldest first,
+ * then grade; empty groups left out.
  */
 export function enrolledByMonth(
-  papers: Paper[],
+  papers: NvsPerformancePaper[],
   students: Pick<NvsPerformanceStudent, "userId" | "grade">[],
   joinedOn: ReadonlyMap<string, string>,
   now: Date,
 ): NvsEnrolled[] {
-  const months = [...new Set(papers.map((paper) => paper.month))].sort();
+  const activePapers = papers.filter((paper) => paper.status !== "closed_no_results");
+  const months = [...new Set(activePapers.map((paper) => paper.month))].sort();
   const testSets: TestSet[] = months.map((month) => ({
     label: month,
-    quizIds: papers.filter((paper) => paper.month === month).flatMap((paper) => paper.sessions.map((s) => s.quizId)),
+    quizIds: activePapers.filter((paper) => paper.month === month).flatMap((paper) => paper.sessions.map((s) => s.quizId)),
   }));
-  const windows: PaperWindow[] = papers.flatMap((paper) =>
+  const windows: PaperWindow[] = activePapers.flatMap((paper) =>
     paper.sessions.map((session) => ({
       quizId: session.quizId,
       opensAt: paper.opensAt,

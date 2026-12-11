@@ -48,6 +48,7 @@ import PerformanceTab from "@/components/PerformanceTab";
 import TestAttendanceTab from "@/components/test-attendance/TestAttendanceTab";
 import NvsPerformanceTab from "@/components/nvs-performance/NvsPerformanceTab";
 import { isTestAttendanceStudent } from "@/lib/test-attendance-rules";
+import { hasPerformanceProgramAccess } from "@/lib/performance-program";
 import VisitsTab from "@/components/VisitsTab";
 import { Batch } from "@/components/EditStudentModal";
 import QuizSessionsTab from "@/components/quiz-sessions/QuizSessionsTab";
@@ -696,38 +697,37 @@ function inNonNvsProgram(s: RosterStudent): boolean {
   return ids.some((id) => id != null && Number(id) !== PMU_PROGRAM_ID);
 }
 
-function shouldShowNvsPerformance(
-  scope: RosterScope,
-  canViewNvs: boolean,
-  isPmu: boolean,
-  roster: RosterStudent[],
-): boolean {
-  if (!canViewNvs || scope.kind !== "school" || scope.school.af_school_category !== "JNV") return false;
-  return isPmu || roster.some(isTestAttendanceStudent);
+function shouldShowNvsPerformance(scope: RosterScope, canViewNvs: boolean): boolean {
+  return canViewNvs && scope.kind === "school" && scope.school.af_school_category === "JNV";
 }
 
 // NVS Performance view audience: NVS Schools only (#553). On a JNV School
 // page (never a Centre page), PMU roles always get the NVS view as the whole
 // Performance tab (even before any Student is on the Test Attendance list — it
-// handles empty/no-tests states cleanly). An Admin gets it once the roster has
-// at least one Student on the Test Attendance list — as the whole tab when the
-// roster has only NVS Students (skipping the legacy PerformanceTab wrapper and
-// grades route), or as the "JNV NVS" program tab at a mixed School. A viewer
-// without `nvs_performance` (teachers, Program Managers, program admins) gets
-// no Performance tab (null) on a School page whose roster has only NVS
-// Students; elsewhere they keep the old tab, whose program list no longer
-// offers JNV NVS to them.
+// handles empty/no-tests states cleanly). An Admin on a JNV School page always
+// receives the NVS view (so viewing "JNV NVS" never falls back to legacy/v2
+// FullTestReport even with 0 active G11/G12 NVS students on the roster): as
+// the whole tab when the roster has only NVS Students, or as the "JNV NVS"
+// program tab inside PerformanceTab otherwise (proactively offering the tab
+// before results exist once a listed Test Attendance student is on the roster).
+// A viewer without `nvs_performance` (teachers, Program Managers, program
+// admins) gets no Performance tab (null) when they have no non-NVS performance
+// programs (e.g. `program_ids: [64]` only) or on a School page whose roster
+// has only NVS Students; elsewhere they keep the old tab, whose program list
+// no longer offers JNV NVS to them.
 function performanceContent(
   scope: RosterScope,
+  permission: UserPermission,
   canViewNvs: boolean,
   isPmu: boolean,
   roster: RosterStudent[],
   schoolUdise: string,
   lockedProgram: string | undefined,
 ): ReactNode {
+  if (!hasPerformanceProgramAccess(permission)) return null;
   const nvsOnlyRoster = roster.some(isNvsStudent) && !roster.some(inNonNvsProgram);
   if (!canViewNvs && scope.kind === "school" && nvsOnlyRoster) return null;
-  const nvsView = shouldShowNvsPerformance(scope, canViewNvs, isPmu, roster) ? (
+  const nvsView = shouldShowNvsPerformance(scope, canViewNvs) ? (
     <NvsPerformanceTab schoolUdise={schoolUdise} schoolCode={scope.school.code} schoolName={scope.school.name} />
   ) : undefined;
   if (nvsView && (isPmu || nvsOnlyRoster)) return nvsView;
@@ -736,6 +736,7 @@ function performanceContent(
       schoolUdise={schoolUdise}
       lockedProgram={lockedProgram}
       nvsView={nvsView}
+      offerNvsProgram={roster.some(isTestAttendanceStudent)}
     />
   );
 }
@@ -1255,6 +1256,7 @@ export default async function RosterPage({
       ),
       performance: performanceContent(
         scope,
+        permission,
         access.nvsPerformance.canView,
         isPmu,
         roster.students,

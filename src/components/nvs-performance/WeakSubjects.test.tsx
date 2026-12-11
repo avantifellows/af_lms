@@ -113,6 +113,28 @@ describe("WeakSubjects", () => {
     expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
   });
 
+  it("renders Subject and Paper filters full-width on mobile and in a 2-column grid on desktop without a phantom 3rd column", async () => {
+    render(<WeakSubjects data={ROUNDING} grade="all" onDownload={noDownload} />);
+    await userEvent.click(screen.getByRole("button", { name: "All subjects (2)" }));
+
+    const subjectSelect = screen.getByLabelText("Subject");
+    const paperSelect = screen.getByLabelText("Paper");
+    const filterGrid = subjectSelect.parentElement?.parentElement;
+    expect(filterGrid).toBe(paperSelect.parentElement?.parentElement);
+    expect(filterGrid).toHaveClass("grid", "w-full", "min-w-0", "sm:grid-cols-2", "sm:max-w-lg");
+    expect(filterGrid).not.toHaveClass("sm:grid-cols-3");
+    expect(filterGrid?.children).toHaveLength(2);
+
+    await userEvent.selectOptions(subjectSelect, "Chemistry");
+    const table = screen.getByRole("table", { name: "Subjects weak again and again" });
+    expect(within(table).getAllByRole("row")).toHaveLength(2);
+    expect(within(table).getByRole("row", { name: /Chemistry/ })).toBeVisible();
+    expect(screen.getByText("Showing 1 of 2")).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(within(table).getAllByRole("row")).toHaveLength(3);
+  });
+
   describe("Compare (PF-G4)", () => {
     const compare = () => screen.getByRole("group", { name: "Compare subjects" });
 

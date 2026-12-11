@@ -403,14 +403,14 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
     ]);
   });
 
-  it("lists the enrolled students per month and grade with the Test Attendance joining rule", async () => {
+  it("lists the enrolled students per month and grade with the Test Attendance joining rule, ignoring closed_no_results Papers", async () => {
+    // On 30 Nov, November's Grade 12 NEET is closed_no_results (never held), so Grade 12 has no enrolled group for November.
     const body = await (await get()).json();
 
     expect(body.enrolled).toEqual([
       { month: "2026-10", grade: 11, userIds: ["10"] },
       { month: "2026-10", grade: 12, userIds: ["14"] },
       { month: "2026-11", grade: 11, userIds: ["10", "12"] },
-      { month: "2026-11", grade: 12, userIds: ["14"] },
     ]);
   });
 

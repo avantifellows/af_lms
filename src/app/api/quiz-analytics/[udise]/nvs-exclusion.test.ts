@@ -184,7 +184,7 @@ describe.each(HIDE_NVS)("as %s at a mixed JNV School", (role) => {
     expect((await response.json()).programs).not.toContain("JNV NVS");
     const read = bigQueryReads().find((r) => r.query.includes("DISTINCT student_grade"))!;
     expect(read.query).toContain(EXCLUSION);
-    expect(read.params).toEqual({ udise: "JNV002", excludeProgram: "JNV NVS" });
+    expect(read.params).toEqual({ udise: "27000000002", excludeProgram: "JNV NVS" });
   });
 
   it("batch-overview without a program leaves out JNV NVS rows and every NVS Monthly Test", async () => {
@@ -358,7 +358,7 @@ describe("viewers with nvs_performance, and Schools that aren't JNVs, are unchan
 
     await grades();
     const gradeRead = bigQueryReads().find((r) => r.query.includes("DISTINCT student_grade"))!;
-    expect(gradeRead.params).toEqual({ udise: "JNV002", program: "JNV NVS" });
+    expect(gradeRead.params).toEqual({ udise: "27000000002", program: "JNV NVS" });
 
     const response = await overview({});
     const body = await response.json();
@@ -404,5 +404,69 @@ describe("viewers with nvs_performance, and Schools that aren't JNVs, are unchan
     expect(nvsSessionLookups()).toHaveLength(0);
     const sent = h.mockSubmit.mock.calls[0][0].students.map((s: { student_id: string }) => s.student_id);
     expect(sent).toEqual(["S1", "S2", "S3", "S4"]);
+  });
+});
+
+describe("NVS-only non-admin (program_ids: [64]) at a mixed JNV School (P2 #9)", () => {
+  describe.each(HIDE_NVS)("as %s with only program_ids: [64]", (role) => {
+    beforeEach(() => {
+      signInAs(role, "mixed");
+      permissionRow = { ...permissionRow, program_ids: [64] };
+    });
+
+    it("403s every quiz-analytics route without touching BigQuery, DynamoDB, or reporting", async () => {
+      const calls: Array<[string, () => Promise<Response>]> = [
+        ["grades (no program)", () => grades()],
+        ["batch-overview (no program)", () => overview({})],
+        ["batch-overview (JNV CoE)", () => overview({ program: "JNV CoE" })],
+        ["test-deep-dive", () => get(route(testDeepDiveGET), "test-deep-dive", { grade: "12", sessionId: COE_SESSION })],
+        ["test-questions", () => get(route(testQuestionsGET), "test-questions", { grade: "12", sessionId: COE_SESSION })],
+        ["student-questions", () => get(route(studentQuestionsGET), "student-questions", { grade: "12", sessionId: COE_SESSION })],
+        ["chapter-test-report", () => get(route(chapterTestReportGET), "chapter-test-report", { grade: "12", sessionId: COE_SESSION })],
+        ["student-support", () => get(route(studentSupportGET), "student-support", { grade: "12", program: "JNV CoE" })],
+        ["combined-reports GET", () => get(route(combinedReportsGET), "combined-reports", { session_id: COE_SESSION })],
+        ["combined-reports POST", () => post(route(combinedReportsPOST), "combined-reports", { session_id: COE_SESSION, grade: 12 })],
+        ["combined-reports job GET", () => get(route(jobGET), "combined-reports/coe-job", {}, { jobId: "coe-job" })],
+        ["combined-reports job retry", () => post(route(retryPOST), "combined-reports/coe-job/retry", {}, { jobId: "coe-job" })],
+      ];
+
+      for (const [name, run] of calls) {
+        const res = await run();
+        expect({ name, status: res.status }).toEqual({ name, status: 403 });
+      }
+      expect(h.mockBigQuery).not.toHaveBeenCalled();
+      expect(h.mockDeepDive).not.toHaveBeenCalled();
+      expect(h.mockList).not.toHaveBeenCalled();
+      expect(h.mockSubmit).not.toHaveBeenCalled();
+      expect(h.mockJob).not.toHaveBeenCalled();
+      expect(h.mockRetry).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe("canonical auth.school.udise_code when URL param is 5-digit school code (P2 #10)", () => {
+  it("passes canonical udise_code (27000000002) instead of URL school code (JNV002) across analytics routes", async () => {
+    signInAs("admin", "mixed");
+
+    await grades();
+    await overview({ program: "JNV CoE" });
+    await get(route(testQuestionsGET), "test-questions", { grade: "12", sessionId: COE_SESSION });
+    await get(route(studentQuestionsGET), "student-questions", { grade: "12", sessionId: COE_SESSION });
+    await get(route(chapterTestReportGET), "chapter-test-report", { grade: "12", sessionId: COE_SESSION });
+    await get(route(studentSupportGET), "student-support", { grade: "12", program: "JNV CoE" });
+    await post(route(combinedReportsPOST), "combined-reports", { session_id: COE_SESSION, grade: 12 });
+
+    const udiseParams = bigQueryReads()
+      .map((r) => r.params?.udise)
+      .filter((v): v is string => v !== undefined);
+    expect(udiseParams.length).toBeGreaterThan(0);
+    for (const u of udiseParams) {
+      expect(u).toBe("27000000002");
+    }
+    expect(h.mockSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        school: expect.objectContaining({ udise: "27000000002", code: "JNV002" }),
+      }),
+    );
   });
 });

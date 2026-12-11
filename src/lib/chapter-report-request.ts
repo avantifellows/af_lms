@@ -18,14 +18,14 @@ export async function authorizeChapterReportRead(
 ): Promise<{ ok: true; scope: SessionScope } | Refused> {
   const read = await authorizeSessionRead(request, udise);
   if (!read.ok) return read;
-  const { program, programFilter, grade, sessionId, stream } = read;
+  const { schoolUdise, program, programFilter, grade, sessionId, stream } = read;
   if (!allowNvs && isNvsProgram(program)) {
     return {
       ok: false,
       response: NextResponse.json({ error: "Not available for JNV NVS" }, { status: 403 }),
     };
   }
-  return { ok: true, scope: { udise, grade, sessionId, program: programFilter, stream } };
+  return { ok: true, scope: { udise: schoolUdise, grade, sessionId, program: programFilter, stream } };
 }
 
 /**

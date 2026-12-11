@@ -13,6 +13,8 @@ export type SessionReadRequest =
   | {
       ok: true;
       auth: AuthorizedSchool;
+      /** Canonical school UDISE (`auth.school.udise_code?.trim() || udise`). */
+      schoolUdise: string;
       program: string | undefined;
       /** What the reads filter on (authorizePerformanceRead's programFilter). */
       programFilter: ProgramFilter;
@@ -37,7 +39,7 @@ export async function authorizeSessionRead(
 ): Promise<SessionReadRequest> {
   const read = await authorizePerformanceRead(request, udise);
   if (!read.ok) return read;
-  const { auth, url, program, programFilter } = read;
+  const { auth, url, schoolUdise, program, programFilter } = read;
   const gradeParam = url.searchParams.get("grade");
   const sessionId = url.searchParams.get("sessionId");
 
@@ -47,7 +49,7 @@ export async function authorizeSessionRead(
   const grade = Number(gradeParam);
   if (!Number.isInteger(grade)) return refuse("grade must be an integer");
 
-  const outside = await refusePmuSessionOr502(auth.permission, udise, sessionId);
+  const outside = await refusePmuSessionOr502(auth.permission, schoolUdise, sessionId);
   if (outside) return { ok: false, response: outside };
   const nvsSession = await refuseNvsMonthlyTestSession(read.hidesNvs, sessionId);
   if (nvsSession) return { ok: false, response: nvsSession };
@@ -55,6 +57,7 @@ export async function authorizeSessionRead(
   return {
     ok: true,
     auth,
+    schoolUdise,
     program,
     programFilter,
     grade,
@@ -81,7 +84,7 @@ export function withSessionRead(
     const read = await authorizeSessionRead(request, udise);
     if (!read.ok) return read.response;
     try {
-      return await handler(read, udise);
+      return await handler(read, read.schoolUdise);
     } catch (error) {
       console.error(`${label} error:`, error);
       return NextResponse.json({ error: failure }, { status: 500 });

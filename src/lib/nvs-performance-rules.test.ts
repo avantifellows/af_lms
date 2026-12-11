@@ -6,6 +6,7 @@ import {
   comparisonPaperTiles,
   defaultMonth,
   durationText,
+  enrolledByMonth,
   filterStudentRows,
   hasChapterLevel,
   hasStudentFilters,
@@ -2879,5 +2880,39 @@ describe("a Paper that closed with no result anywhere (closed_no_results)", () =
   it("leaves a student of its grade Absent, not Results awaited", () => {
     const rows = monthStudentRows(DATA, "2026-10", 11).filter((row) => row.absent);
     expect(rows.map((row) => [row.userId, studentNotes(row)])).toEqual([["D", ["Absent"]]]);
+  });
+
+  it("is ignored by enrolledByMonth (neither creating a month/grade group nor extending the joining cutoff)", () => {
+    // October: Grade 11 JEE has results (closes 15 Oct 00:00 UTC = 15 Oct 05:30 IST);
+    // Grade 11 NDA is closed_no_results and closed later (25 Oct); Grade 12 NEET is closed_no_results.
+    // November: Grade 11 JEE is closed_no_results; Grade 12 NEET is awaiting_results.
+    const octClosedLater = { ...OCT_NDA, closesAt: "2026-10-25T00:00:00.000Z" };
+    const octG12Closed = paper("2026-10", "G12 NEET", 12, "closed_no_results");
+    const novG12Awaiting = paper("2026-11", "G12 NEET", 12, "awaiting_results");
+    const students = [
+      { userId: "early-11", grade: 11 },
+      { userId: "late-11", grade: 11 },
+      { userId: "early-12", grade: 12 },
+    ];
+    // late-11 joined 20 Oct — after OCT (15 Oct) closed, before octClosedLater (25 Oct) closed.
+    const joinedOn = new Map([
+      ["early-11", "2026-04-01"],
+      ["late-11", "2026-10-20"],
+      ["early-12", "2026-04-01"],
+    ]);
+
+    const enrolled = enrolledByMonth(
+      [OCT, octClosedLater, octG12Closed, NOV, novG12Awaiting],
+      students,
+      joinedOn,
+      new Date("2026-11-16T00:00:00.000Z"),
+    );
+
+    expect(enrolled).toEqual([
+      // October: only Grade 11 (OCT); octG12Closed ignored, and octClosedLater does not pull late-11 in.
+      { month: "2026-10", grade: 11, userIds: ["early-11"] },
+      // November: only Grade 12 (awaiting_results); NOV (Grade 11 closed_no_results) ignored.
+      { month: "2026-11", grade: 12, userIds: ["early-12"] },
+    ]);
   });
 });

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { authorizeSchoolAccess } from "@/lib/api-auth";
+import { hasPerformanceProgramAccess } from "@/lib/performance-program";
 import { refuseCombinedReportSession } from "@/lib/performance-session-pin";
 import {
   getCombinedReportJob,
@@ -17,6 +18,9 @@ export async function POST(
   // Same rule as generation: a retry re-enqueues work, so read-only callers 403.
   const auth = await authorizeSchoolAccess(udise, { requireEdit: true, feature: "performance" });
   if (!auth.authorized) return auth.response;
+  if (!hasPerformanceProgramAccess(auth.permission)) {
+    return NextResponse.json({ error: "Access denied" }, { status: 403 });
+  }
 
   try {
     // Confirm the job belongs to this school before retrying.

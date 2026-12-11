@@ -312,9 +312,12 @@ describe("StudentResultsTable", () => {
     expect(screen.getByText("On track")).toBeInTheDocument();
   });
 
-  it("shows Off track for a Not Qualified student", () => {
+  it("shows Off track for a Not Qualified student using defined warning theme tokens", () => {
     render(<StudentResultsTable {...props} />);
-    expect(screen.getByText("Off track")).toBeInTheDocument();
+    const badge = screen.getByText("Off track");
+    expect(badge).toBeInTheDocument();
+    expect(badge).toHaveClass("bg-warning-bg", "text-warning-text", "border-warning-border/30");
+    expect(badge).not.toHaveClass("text-warning", "border-warning/30");
   });
 
   it("shows NA rather than guessing when qualification_status is absent", () => {
@@ -349,6 +352,29 @@ describe("StudentResultsTable", () => {
     expect(screen.getByText("Q2")).toBeInTheDocument();
     expect(screen.getByText("Correct")).toBeInTheDocument();
     expect(screen.getByText("Skipped")).toBeInTheDocument();
+  });
+
+  it("styles partially correct question status with the defined text-warning-text token", async () => {
+    mockFetchOk([
+      {
+        enrollment_user_id: "368592",
+        chapter_id: "c-kin",
+        chapter_name: "Kinematics",
+        question_id: "q-partial",
+        position_index: 0,
+        status: "partial",
+      },
+    ]);
+    render(<StudentResultsTable {...props} />);
+
+    fireEvent.click(screen.getByText("Asha Rao"));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByText("Physics"));
+    fireEvent.click(await screen.findByText("Kinematics"));
+
+    const partialCell = await screen.findByText("Partially correct");
+    expect(partialCell).toHaveClass("text-warning-text");
+    expect(partialCell).not.toHaveClass("text-warning");
   });
 
   it("does not re-fetch when the student is collapsed and re-expanded", async () => {

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { authorizeSchoolAccess } from "@/lib/api-auth";
+import { hasPerformanceProgramAccess } from "@/lib/performance-program";
 import { refuseCombinedReportSession } from "@/lib/performance-session-pin";
 import {
   getCombinedReportJob,
@@ -15,6 +16,9 @@ export async function GET(
   const { udise, jobId } = await params;
   const auth = await authorizeSchoolAccess(udise, { feature: "performance" });
   if (!auth.authorized) return auth.response;
+  if (!hasPerformanceProgramAccess(auth.permission)) {
+    return NextResponse.json({ error: "Access denied" }, { status: 403 });
+  }
 
   try {
     const job = await getCombinedReportJob(jobId);

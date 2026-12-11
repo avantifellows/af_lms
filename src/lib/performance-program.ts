@@ -37,17 +37,22 @@ const badProgram = (): PerformanceProgram => ({
 // PMU roles are pinned to JNV NVS on every Performance (quiz-analytics) API
 // (ADR 0007): a missing program becomes "JNV NVS" and any other program is
 // refused, so editing the URL can't read another Program's results. A caller
-// without `nvs_performance` view who asks for JNV NVS is refused (#553). Every
-// other caller gets the requested program back unchanged. A `program` that is
-// present but not a string (a JSON body can send `{"exclude": "x"}`, which
-// would pass as a ProgramFilter and undo the JNV NVS exclusion, #607) is a 400
-// for everyone, before anything else; "" is no program.
+// without `nvs_performance` view who asks for JNV NVS is refused (#553), and a
+// non-admin/non-PMU caller with zero readable performance programs (e.g.
+// `program_ids: [64]` only, or empty program context) is refused before any
+// query runs so an omitted `program` param cannot fall back to `{ exclude: "JNV NVS" }`
+// and read CoE data. Every other caller gets the requested program back
+// unchanged. A `program` that is present but not a string (a JSON body can
+// send `{"exclude": "x"}`, which would pass as a ProgramFilter and undo the
+// JNV NVS exclusion, #607) is a 400 for everyone, before anything else; "" is
+// no program.
 export function resolvePerformanceProgram(
   permission: UserPermission | null | undefined,
   rawRequested: unknown,
 ): PerformanceProgram {
   if (rawRequested !== undefined && typeof rawRequested !== "string") return badProgram();
   const requested = rawRequested || undefined;
+  if (!hasPerformanceProgramAccess(permission)) return accessDenied();
   if (!permission || !isPmuRole(permission.role)) {
     if (requested === NVS_PROGRAM && !canReadNvsPerformance(permission)) return accessDenied();
     return { ok: true, program: requested };
@@ -56,6 +61,18 @@ export function resolvePerformanceProgram(
     return { ok: true, program: NVS_PROGRAM };
   }
   return accessDenied();
+}
+
+/**
+ * Canonical school UDISE for warehouse/reporting queries: prefer the school
+ * row's `udise_code` over the URL param (which may be a 5-digit `school.code`),
+ * falling back to the URL param when `udise_code` is absent or blank.
+ */
+export function canonicalSchoolUdise(
+  school: { udise_code?: string | null },
+  fallbackUdise: string,
+): string {
+  return school.udise_code?.trim() || fallbackUdise;
 }
 
 /**
@@ -89,6 +106,8 @@ export type PerformanceRead =
       ok: true;
       auth: AuthorizedSchool;
       url: URL;
+      /** Canonical school UDISE (`auth.school.udise_code?.trim() || udise`). */
+      schoolUdise: string;
       /** The program named (or pinned), as resolvePerformanceProgram gives it. */
       program: string | undefined;
       /** What the reads filter on: `program`, or JNV NVS left out (programFilterFor). */
@@ -114,6 +133,7 @@ export async function authorizePerformanceRead(request: Request, udise: string):
     ok: true,
     auth,
     url,
+    schoolUdise: canonicalSchoolUdise(auth.school, udise),
     program: pinned.program,
     programFilter: programFilterFor(pinned.program, hideNvs),
     hidesNvs: hideNvs,
@@ -128,7 +148,7 @@ export function withPerformanceRead(
     const { udise } = await params;
     const read = await authorizePerformanceRead(request, udise);
     if (!read.ok) return read.response;
-    return handler(read, udise);
+    return handler(read, read.schoolUdise);
   };
 }
 
@@ -151,4 +171,14 @@ export function performancePrograms(permission: UserPermission | null | undefine
       .programIds.map((id) => PROGRAM_ID_TO_LABEL[id])
       .filter((label): label is string => Boolean(label) && (readsNvs || label !== NVS_PROGRAM)),
   );
+}
+
+/**
+ * Whether the caller has at least one readable Performance program ("all" for
+ * admins/null, JNV NVS for PMU roles, or at least one non-NVS program from
+ * `program_ids` / centre seats for other roles).
+ */
+export function hasPerformanceProgramAccess(permission: UserPermission | null | undefined): boolean {
+  const allowed = performancePrograms(permission);
+  return allowed === "all" || allowed.size > 0;
 }

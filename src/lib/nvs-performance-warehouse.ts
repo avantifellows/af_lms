@@ -324,13 +324,39 @@ export function readChapterNames(quizIds: string[]): Promise<NvsChapterNameInput
 
 /**
  * The School's JNV NVS answers on a month's Papers: one row per student, quiz
- * id and question, cached for 60 seconds per School and set of quiz ids.
- * Throws when the warehouse can't be read.
+ * id and question, cached for 60 seconds per School, set of quiz ids and
+ * session keys. When `sessionKeys` (`session.session_id`) are provided for the
+ * month's sessions, the query also filters on `hashed_session_id` (the table's
+ * range-partition column, `MOD(ABS(FARM_FINGERPRINT(session_id)), 4000) + 1`)
+ * and `session_id` (cluster column) so BigQuery prunes partitions instead of
+ * scanning the full question table. Throws when the warehouse can't be read.
  */
-export function readSchoolQuestionResults(udise: string, quizIds: string[]): Promise<NvsQuestionRowInput[]> {
+export function readSchoolQuestionResults(
+  udise: string,
+  quizIds: string[],
+  sessionKeys: string[] = [],
+): Promise<NvsQuestionRowInput[]> {
   const quizzes = sortedUnique(quizIds);
   if (quizzes.length === 0) return Promise.resolve([]);
-  return cachedQuestions(JSON.stringify([udise, quizzes]), async () => {
+  const sessions = sortedUnique(sessionKeys.map((key) => key.trim()).filter(Boolean));
+  const sessionFilter =
+    sessions.length > 0
+      ? `
+           AND hashed_session_id IN (
+             SELECT MOD(ABS(FARM_FINGERPRINT(sid)), 4000) + 1
+               FROM UNNEST(@sessionIds) AS sid
+           )
+           AND session_id IN UNNEST(@sessionIds)`
+      : "";
+  const params: Record<string, string | string[]> =
+    sessions.length > 0
+      ? { udise, program: NVS_PROGRAM_LABEL, quizIds: quizzes, sessionIds: sessions }
+      : { udise, program: NVS_PROGRAM_LABEL, quizIds: quizzes };
+  const types: Record<string, string | string[]> =
+    sessions.length > 0
+      ? { udise: "STRING", program: "STRING", quizIds: ["STRING"], sessionIds: ["STRING"] }
+      : { udise: "STRING", program: "STRING", quizIds: ["STRING"] };
+  return cachedQuestions(JSON.stringify([udise, quizzes, sessions]), async () => {
     const [rows] = await getBigQueryClient().query({
       query: `
         SELECT CAST(enrollment_user_id AS STRING) AS user_id,
@@ -346,7 +372,7 @@ export function readSchoolQuestionResults(udise: string, quizIds: string[]): Pro
           FROM ${QUESTION_RESULTS_TABLE}
          WHERE student_school_udise_code = @udise
            AND student_program = @program
-           AND CAST(test_id AS STRING) IN UNNEST(@quizIds)
+           AND CAST(test_id AS STRING) IN UNNEST(@quizIds)${sessionFilter}
            AND enrollment_user_id IS NOT NULL
            AND question_id IS NOT NULL
         QUALIFY ROW_NUMBER() OVER (
@@ -354,8 +380,8 @@ export function readSchoolQuestionResults(udise: string, quizIds: string[]): Pro
           ORDER BY has_quiz_ended DESC NULLS LAST, time_spent DESC NULLS LAST
         ) = 1
       `,
-      params: { udise, program: NVS_PROGRAM_LABEL, quizIds: quizzes },
-      types: { udise: "STRING", program: "STRING", quizIds: ["STRING"] },
+      params,
+      types,
     });
     return (rows as QuestionRow[]).map((row) => ({
       userId: String(row.user_id),

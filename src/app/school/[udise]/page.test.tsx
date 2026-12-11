@@ -195,15 +195,18 @@ vi.mock("@/components/PerformanceTab", () => ({
     schoolUdise,
     lockedProgram,
     nvsView,
+    offerNvsProgram,
   }: {
     schoolUdise: string;
     lockedProgram?: string;
     nvsView?: React.ReactNode;
+    offerNvsProgram?: boolean;
   }) => (
     <div
       data-testid="performance-tab"
       data-school-udise={schoolUdise}
       data-locked-program={lockedProgram ?? ""}
+      data-offer-nvs-program={offerNvsProgram === undefined ? "" : String(offerNvsProgram)}
     >
       PerformanceTab
       {nvsView}
@@ -1512,6 +1515,21 @@ describe("SchoolPage (server component)", () => {
 
         expect(within(performance()).getByTestId("performance-tab")).toBeInTheDocument();
       });
+
+      it("hides the Performance tab at a mixed JNV School when the viewer has only program_ids: [64] (P2 #9)", async () => {
+        await setupViewer(role, {
+          schoolOverrides: { centre_program_ids: [1, 64] },
+          permissionOverrides: { program_ids: [64] },
+          students: [listedStudent(), coeStudent()],
+        });
+        const actual = await vi.importActual<typeof import("@/lib/permissions")>("@/lib/permissions");
+        mockGetProgramContextSync.mockImplementation(actual.getProgramContextSync);
+
+        await renderPage();
+
+        expect(screen.queryByTestId("tab-performance")).not.toBeInTheDocument();
+        expect(screen.getByTestId("tab-enrollment")).toBeInTheDocument();
+      });
     });
 
     it("is not shown at a non-JNV School", async () => {
@@ -1523,7 +1541,7 @@ describe("SchoolPage (server component)", () => {
       expect(screen.queryByTestId("nvs-performance-tab")).not.toBeInTheDocument();
     });
 
-    it("is not shown at a JNV School whose roster has no student on the Test Attendance list", async () => {
+    it("still passes NvsPerformanceTab to PerformanceTab (without proactive offer) for Admin at a mixed JNV School with 0 active G11/G12 NVS students (P2 #5)", async () => {
       await setupViewer("admin", {
         schoolOverrides: { centre_program_ids: [1, 64] },
         students: [
@@ -1534,8 +1552,20 @@ describe("SchoolPage (server component)", () => {
 
       await renderPage();
 
-      expect(within(performance()).getByTestId("performance-tab")).toBeInTheDocument();
-      expect(screen.queryByTestId("nvs-performance-tab")).not.toBeInTheDocument();
+      const tab = within(performance()).getByTestId("performance-tab");
+      expect(tab).toHaveAttribute("data-offer-nvs-program", "false");
+      expect(within(tab).getByTestId("nvs-performance-tab")).toHaveAttribute("data-school-udise", "24120100101");
+    });
+
+    it("renders NvsPerformanceTab as the whole Performance tab for Admin at an NVS-only JNV School with only G13 NVS students (P2 #5)", async () => {
+      await setupViewer("admin", {
+        students: [makeStudent({ group_user_id: "gu-13", user_id: "u-13", grade: 13, student_program_ids: [64] })],
+      });
+
+      await renderPage();
+
+      expect(within(performance()).getByTestId("nvs-performance-tab")).toHaveAttribute("data-school-udise", "24120100101");
+      expect(within(performance()).queryByTestId("performance-tab")).not.toBeInTheDocument();
     });
   });
 

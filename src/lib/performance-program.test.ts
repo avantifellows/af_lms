@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { hidesNvs, performancePrograms, programFilterFor, resolvePerformanceProgram } from "./performance-program";
+import {
+  canonicalSchoolUdise,
+  hasPerformanceProgramAccess,
+  hidesNvs,
+  performancePrograms,
+  programFilterFor,
+  resolvePerformanceProgram,
+} from "./performance-program";
 
 describe("performancePrograms", () => {
   it("gives admins (read-only too) and a caller with no row every program", () => {
@@ -74,5 +81,47 @@ describe("resolvePerformanceProgram: a program that isn't a string (#610 review 
     expect(resolvePerformanceProgram(teacher, undefined)).toEqual({ ok: true, program: undefined });
     expect(resolvePerformanceProgram(teacher, "")).toEqual({ ok: true, program: undefined });
     expect(resolvePerformanceProgram(teacher, "JNV CoE")).toEqual({ ok: true, program: "JNV CoE" });
+  });
+
+  it("refuses a non-admin/non-PMU caller with zero readable performance programs (NVS-only or empty)", async () => {
+    for (const role of ["teacher", "program_manager", "program_admin"]) {
+      for (const program_ids of [[64], [], null]) {
+        const permission = { role, program_ids } as never;
+        expect(hasPerformanceProgramAccess(permission)).toBe(false);
+        for (const requested of [undefined, "", "JNV CoE", "JNV NVS"]) {
+          const resolved = resolvePerformanceProgram(permission, requested);
+          expect(resolved.ok).toBe(false);
+          if (!resolved.ok) expect(resolved.response.status).toBe(403);
+        }
+      }
+    }
+  });
+
+  it("allows admins, PMU roles, null permission, and non-admins with a physical-centre program or seat", () => {
+    expect(hasPerformanceProgramAccess(null)).toBe(true);
+    expect(hasPerformanceProgramAccess({ role: "admin", program_ids: [] } as never)).toBe(true);
+    expect(hasPerformanceProgramAccess({ role: "admin", program_ids: [64], read_only: true } as never)).toBe(true);
+    expect(hasPerformanceProgramAccess({ role: "pmu_manager", program_ids: [64] } as never)).toBe(true);
+    expect(hasPerformanceProgramAccess({ role: "pmu_govt_school_user", program_ids: [64] } as never)).toBe(true);
+    expect(hasPerformanceProgramAccess({ role: "teacher", program_ids: [1, 64] } as never)).toBe(true);
+    expect(
+      hasPerformanceProgramAccess({
+        role: "teacher",
+        program_ids: [64],
+        scope: { schools: new Set(["70705"]), centres: new Set([9]), programs: new Set([1]) },
+      } as never),
+    ).toBe(true);
+  });
+});
+
+describe("canonicalSchoolUdise", () => {
+  it("prefers trimmed school.udise_code over the URL param", () => {
+    expect(canonicalSchoolUdise({ udise_code: "  24120100101  " }, "70705")).toBe("24120100101");
+  });
+
+  it("falls back to the URL param when udise_code is absent or blank", () => {
+    expect(canonicalSchoolUdise({}, "70705")).toBe("70705");
+    expect(canonicalSchoolUdise({ udise_code: null }, "70705")).toBe("70705");
+    expect(canonicalSchoolUdise({ udise_code: "   " }, "70705")).toBe("70705");
   });
 });
