@@ -56,10 +56,10 @@ describe("AiTestInsightsTab", () => {
 
     render(<AiTestInsightsTab schoolCode="JNV001" />);
 
-    expect(screen.getByText("Loading AI Test Insights…")).toBeInTheDocument();
+    expect(screen.getByText("Loading Test Insights…")).toBeInTheDocument();
     resolve(ok(twoStudents));
-    expect(await screen.findByRole("table", { name: "AI Test Insights students" })).toBeInTheDocument();
-    expect(screen.queryByText("Loading AI Test Insights…")).not.toBeInTheDocument();
+    expect(await screen.findByRole("table", { name: "Test Insights students" })).toBeInTheDocument();
+    expect(screen.queryByText("Loading Test Insights…")).not.toBeInTheDocument();
   });
 
   it("asks for the School's list on a School page", async () => {
@@ -67,7 +67,7 @@ describe("AiTestInsightsTab", () => {
 
     render(<AiTestInsightsTab schoolCode="JNV001" />);
 
-    await screen.findByRole("table", { name: "AI Test Insights students" });
+    await screen.findByRole("table", { name: "Test Insights students" });
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(mockFetch.mock.calls[0][0]).toBe("/api/school/JNV001/ai-test-insights");
   });
@@ -77,7 +77,7 @@ describe("AiTestInsightsTab", () => {
 
     render(<AiTestInsightsTab schoolCode="JNV001" centreId={301} />);
 
-    await screen.findByRole("table", { name: "AI Test Insights students" });
+    await screen.findByRole("table", { name: "Test Insights students" });
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(mockFetch.mock.calls[0][0]).toBe("/api/school/JNV001/ai-test-insights?centre_id=301");
   });
@@ -87,7 +87,7 @@ describe("AiTestInsightsTab", () => {
 
     render(<AiTestInsightsTab schoolCode="JNV001" />);
 
-    const table = await screen.findByRole("table", { name: "AI Test Insights students" });
+    const table = await screen.findByRole("table", { name: "Test Insights students" });
     expect(within(table).getAllByRole("columnheader").map((header) => header.textContent)).toEqual([
       "Student",
       "Grade",
@@ -108,8 +108,8 @@ describe("AiTestInsightsTab", () => {
 
     render(<AiTestInsightsTab schoolCode="JNV001" />);
 
-    const table = await screen.findByRole("table", { name: "AI Test Insights students" });
-    const cards = screen.getByRole("list", { name: "AI Test Insights students" });
+    const table = await screen.findByRole("table", { name: "Test Insights students" });
+    const cards = screen.getByRole("list", { name: "Test Insights students" });
     for (const container of [table, cards]) {
       expect(within(container).getByRole("link", { name: "Open Asha Kumar" })).toHaveAttribute(
         "href",
@@ -127,8 +127,8 @@ describe("AiTestInsightsTab", () => {
 
     render(<AiTestInsightsTab schoolCode="JNV001" centreId={301} />);
 
-    const table = await screen.findByRole("table", { name: "AI Test Insights students" });
-    const cards = screen.getByRole("list", { name: "AI Test Insights students" });
+    const table = await screen.findByRole("table", { name: "Test Insights students" });
+    const cards = screen.getByRole("list", { name: "Test Insights students" });
     for (const container of [table, cards]) {
       expect(within(container).getByRole("link", { name: "Open Asha Kumar" })).toHaveAttribute(
         "href",
@@ -146,7 +146,7 @@ describe("AiTestInsightsTab", () => {
       await screen.findByText("No JEE Students in Grade 11 or 12 are listed here."),
     ).toBeInTheDocument();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
-    expect(screen.queryByRole("list", { name: "AI Test Insights students" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Test Insights students" })).not.toBeInTheDocument();
   });
 
   it.each([
@@ -158,7 +158,7 @@ describe("AiTestInsightsTab", () => {
     render(<AiTestInsightsTab schoolCode="JNV001" />);
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Couldn't load AI Test Insights. Please try again.");
+    expect(alert).toHaveTextContent("Couldn't load Test Insights. Please try again.");
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
     expect(screen.queryByText("No JEE Students in Grade 11 or 12 are listed here.")).not.toBeInTheDocument();
   });
@@ -170,7 +170,7 @@ describe("AiTestInsightsTab", () => {
     render(<AiTestInsightsTab schoolCode="JNV001" />);
     await user.click(await screen.findByRole("button", { name: "Retry" }));
 
-    expect(await screen.findByRole("table", { name: "AI Test Insights students" })).toBeInTheDocument();
+    expect(await screen.findByRole("table", { name: "Test Insights students" })).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
@@ -180,18 +180,18 @@ describe("AiTestInsightsTab", () => {
       mockFetch.mockResolvedValue(ok(threeStudents));
       const user = userEvent.setup();
       render(<AiTestInsightsTab schoolCode="JNV001" />);
-      const table = await screen.findByRole("table", { name: "AI Test Insights students" });
+      const table = await screen.findByRole("table", { name: "Test Insights students" });
       return { user, table };
     }
 
     const names = () =>
-      within(screen.getByRole("table", { name: "AI Test Insights students" }))
+      within(screen.getByRole("table", { name: "Test Insights students" }))
         .getAllByRole("row")
         .slice(1)
         .map((row) => within(row).getAllByRole("cell")[0].firstChild?.textContent);
 
     const cardNames = () =>
-      within(screen.getByRole("list", { name: "AI Test Insights students" }))
+      within(screen.getByRole("list", { name: "Test Insights students" }))
         .getAllByRole("listitem")
         .map((item) => item.querySelector("div > div > div")?.textContent);
 
@@ -255,7 +255,7 @@ describe("AiTestInsightsTab", () => {
 
       expect(screen.getByText("No Students match your search.")).toBeInTheDocument();
       expect(screen.queryByRole("table")).not.toBeInTheDocument();
-      expect(screen.queryByRole("list", { name: "AI Test Insights students" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("list", { name: "Test Insights students" })).not.toBeInTheDocument();
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       expect(screen.queryByText("No JEE Students in Grade 11 or 12 are listed here.")).not.toBeInTheDocument();
       // The controls stay, so the Teacher can widen the search again.

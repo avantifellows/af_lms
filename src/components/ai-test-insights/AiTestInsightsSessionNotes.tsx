@@ -18,7 +18,7 @@
 // another tab saved first (409 `stale`), autosave stops and the typed text
 // stays until "Reload notes". Leaving with an unsaved or failed draft is
 // guarded by the leave guard Holistic notes share (`useNotesNavigationGuard`):
-// an in-app link (the page's "Back to AI Test Insights") first saves what is
+// an in-app link (the page's "Back to Test Insights") first saves what is
 // pending and goes on once it is saved; when it cannot be saved (the save
 // fails again, another tab changed the notes, a field is over the limit, or a
 // submit is running) it asks to confirm. A reload or a closed tab gets the
