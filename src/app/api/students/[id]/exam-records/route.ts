@@ -5,10 +5,13 @@ import { examPasswordViewer, gateExamRecords } from "@/lib/exam-records-gate";
 import {
   attachAcknowledgements,
   listExamOptions,
+  listExamRecordWriteStates,
   listStudentExamRecords,
+  type ExamRecordWriteState,
 } from "@/lib/student-exam-records";
 import { tryListExamRecordHistory } from "@/lib/exam-record-history";
 import {
+  appliedSessionKeys,
   createExamRecord,
   deleteExamRecord,
   updateExamRecord,
@@ -86,10 +89,11 @@ export async function GET(
   }
 }
 
+function sameSessions(existing: StudentExamSummary, exam: CanonicalExamRecordInput): boolean {
+  return (existing.sessions_applied ?? []).join(",") === (exam.sessions_applied ?? []).join(",");
+}
+
 function unchanged(existing: StudentExamSummary, exam: CanonicalExamRecordInput): boolean {
-  const sameSessions =
-    (existing.sessions_applied ?? []).join(",") ===
-    (exam.sessions_applied ?? []).join(",");
   // A new password is always written: KMS ciphertext differs every time, and
   // the stored one is not decrypted just to compare.
   const samePassword =
@@ -99,7 +103,7 @@ function unchanged(existing: StudentExamSummary, exam: CanonicalExamRecordInput)
   return (
     (existing.application_number ?? "").trim() === exam.application_number.trim() &&
     samePassword &&
-    sameSessions &&
+    sameSessions(existing, exam) &&
     sameYear
   );
 }
@@ -206,10 +210,61 @@ function clashingApplicationNumber(
   return null;
 }
 
+/**
+ * What the tab doesn't show but a write must respect (db-service#915): the
+ * Exam Data Tab's not-applied rows, and each row's sessions not applied.
+ */
+interface WriteStates {
+  /** Per exam, the oldest not-applied row: an added exam turns it applied. */
+  notAppliedByExam: Map<number, ExamRecordWriteState>;
+  byId: Map<number, ExamRecordWriteState>;
+}
+
+function toWriteStates(states: ExamRecordWriteState[]): WriteStates {
+  const notAppliedByExam = new Map<number, ExamRecordWriteState>();
+  for (const state of states) {
+    if (state.application_status !== "not_applied" || notAppliedByExam.has(state.exam_id)) continue;
+    notAppliedByExam.set(state.exam_id, state);
+  }
+  return { notAppliedByExam, byId: new Map(states.map((state) => [state.id, state])) };
+}
+
+/**
+ * The one DB Service call for an exam the tab saves. A changed registration is
+ * patched; when its sessions change it also sends `application_status:
+ * "applied"` and its sessions not applied without the ones now applied for,
+ * which the DB Service needs to be disjoint. An added exam the Student has a
+ * not-applied row for patches that row to applied with the number, rather
+ * than creating a second row; otherwise it is created.
+ */
+async function writeExam(
+  write: ExamRecordWrite,
+  exam: CanonicalExamRecordInput,
+  current: StudentExamSummary | undefined,
+  states: WriteStates,
+  history: HistoryContext,
+): Promise<void> {
+  if (current) {
+    const keys = sameSessions(current, exam)
+      ? {}
+      : appliedSessionKeys(states.byId.get(current.id)?.session_not_applied, exam.sessions_applied);
+    await updateExamRecord(current.id, { ...write, ...keys }, history);
+    return;
+  }
+  const notApplied = states.notAppliedByExam.get(exam.exam_id);
+  if (notApplied) {
+    const keys = appliedSessionKeys(notApplied.session_not_applied, exam.sessions_applied);
+    await updateExamRecord(notApplied.id, { ...write, ...keys }, history);
+    return;
+  }
+  await createExamRecord(write, history);
+}
+
 async function applyUpserts(
   studentId: number,
   exams: CanonicalExamRecordInput[],
   existingByExam: Map<number, StudentExamSummary>,
+  states: WriteStates,
   history: HistoryContext,
   outcome: WriteOutcome,
 ): Promise<void> {
@@ -221,8 +276,7 @@ async function applyUpserts(
       // Inside the try: a KMS failure fails this registration, as a DB Service
       // failure does, and never sends the password unencrypted.
       const write = await toWrite(studentId, exam);
-      if (current) await updateExamRecord(current.id, write, history);
-      else await createExamRecord(write, history);
+      await writeExam(write, exam, current, states, history);
     } catch (error) {
       outcome.failed += 1;
       outcome.warnings.push(`Could not save ${exam.exam_name}: ${errorText(error)}`);
@@ -348,7 +402,12 @@ export async function PUT(
       return NextResponse.json({ error: parsed.error }, { status: 400 });
     }
 
-    const existing = await listStudentExamRecords(studentId);
+    // The tab's rows (applied only), plus every row's status and sessions not
+    // applied, read only to plan the writes.
+    const [existing, writeStates] = await Promise.all([
+      listStudentExamRecords(studentId),
+      listExamRecordWriteStates(studentId),
+    ]);
     const existingById = new Map(existing.map((record) => [record.id, record]));
     const existingByExam = new Map(existing.map((record) => [record.exam_id, record]));
     const removedIds = parsed.payload.removed_record_ids.filter((recordId) =>
@@ -368,7 +427,14 @@ export async function PUT(
     const clash = clashingApplicationNumber(parsed.payload.exams, existingByExam.values());
     if (clash) return NextResponse.json({ error: clash }, { status: 400 });
 
-    await applyUpserts(studentId, parsed.payload.exams, existingByExam, history, outcome);
+    await applyUpserts(
+      studentId,
+      parsed.payload.exams,
+      existingByExam,
+      toWriteStates(writeStates),
+      history,
+      outcome,
+    );
 
     // Every call failing is a failed save, not a partial one.
     if (outcome.attempted > 0 && outcome.failed === outcome.attempted) {

@@ -80,9 +80,7 @@ only a not-applied row for an expected exam is still "Not registered for <exam>"
 in `src/lib/student-exam-records.ts`; `listSavedRecords` in `src/lib/blended-learning-jee-form.ts`
 (JEE form number, sessions and `passwordSaved`); `jeeCiphertext` in
 `src/lib/blended-learning-jee-password.ts` (404 "No password saved"). None selects a password column
-it did not already select. The write paths still read every row: the Exams tab save sees only
-applied rows (a save over a not-applied row relies on the DB Service's claim), and the JEE form's
-planner (`examRecordPlan`) and its read-backs are unfiltered; #633 changes the writers. The Exams
+it did not already select. The write paths plan on every row (slice #633, below). The Exams
 history labels the new fields (`exam-record-history-format.ts`): Status Applied / Not applied (left
 out of added and removed entries where it is just `applied`), Reason not applied, Sessions not
 applied as "Session 1 (reason), Session 2" (the server passes the map on only as whole-number
@@ -93,6 +91,26 @@ before this af_lms code is; on an older schema the Exams tab, roster tags and JE
 (the roster degrades to "exams not read"). E2E proof: `exams-tab.spec.ts` seeds an applied JEE
 Advanced row and a not-applied CUET row holding a legacy password, and checks neither the card tag,
 the Exams tab, the reveal nor an acknowledgement request sees the CUET row.
+
+**Existing exam writers turn a not-applied row applied (slice #633).** The Exams tab save
+(`PUT /api/students/[id]/exam-records`) and the Blended Learning JEE form's Filled save never
+create a second row for an exam the Student has a not-applied row for, and never trip
+db-service#915's rule that a session can't be both applied and not applied. Each plans on an
+unfiltered read used for nothing else: the Exams tab's `listExamRecordWriteStates`
+(`student-exam-records.ts`: id, exam, `application_status`, `session_not_applied` of every row; no
+number, no password; nothing it returns is shown) and the JEE form's `examRecordPlan` (now also
+selecting those two columns). An added exam on the Exams tab (no applied row for it) with a
+not-applied row PATCHes that row (the oldest, any year) instead of POSTing; the JEE form already
+targeted the 2027 JEE Mains row whatever its status. A not-applied → applied PATCH, and any PATCH
+that changes a row's `sessions_applied` (null → `[1]` counts), also sends
+`application_status: "applied"` and the row's `session_not_applied` without the sessions now
+applied for, null once empty (`appliedSessionKeys` in `db-service-exam-records.ts`; entries keep
+only `reason`). A PATCH that keeps the sessions (a number or password change) sends what it sent
+before, and an unchanged save sends nothing. The number clash checks are unchanged (applied rows
+only; a not-applied row holds no number), the Exams tab can still remove only the rows it shows,
+and no screen sends `not_applied`. A flipped row keeps any password it held (as the DB Service's own
+claim does). The DB Service stub ignores the new keys; `exams-tab` and `blended-learning-jee-form`
+specs assert them in the request bodies.
 
 **`lms_nvs_exam_config` (NVS Exam switches; af_lms#613/#629; ADR 0015) is LMS-owned and written
 directly** (no DB Service API; Admin edits on `/admin/nvs-exams` will write it, and the Exam Data
@@ -137,7 +155,10 @@ if (!res.ok) { const text = await res.text(); /* surface upstream error */ }
   against another of that Student's exams. `application_number` is required by the Service's
   changeset. `sessions_applied` (integer array, stored sorted and deduped, `[]` → NULL) comes
   from the db-service `feat/student-exam-record-sessions-applied` branch and must be deployed
-  before the LMS Exams tab.
+  before the LMS Exams tab. Since db-service#915 a row is `applied` or `not_applied`: the client
+  sends `application_status` and `session_not_applied` only when the caller sets them (the
+  plaintext-free bodies name both keys), and the Exams tab and JEE form send them on a session
+  change or a not-applied → applied flip (§1, slice #633).
 
 ## 3. BigQuery — quiz analytics reads (read-only)
 `src/lib/bigquery.ts`, lazy singleton `getBigQueryClient()`. Credentials via `GOOGLE_SERVICE_ACCOUNT_JSON` (string) or `GOOGLE_APPLICATION_CREDENTIALS` (file). Used by `/api/quiz-analytics/*`, and by the NVS Test Attendance tab's attendance read (§6). Read-only; uses `CURRENT_ACADEMIC_YEAR` from constants.
@@ -1107,7 +1128,10 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   `blended_learning_jee_form_updates`, no migration; history entries carry none): the plan's
   POST/PATCH always sends `sessions_applied` (`createExamRecordWithoutPlaintext` /
   `patchExamRecordWithoutPlaintext` name the key), and `planExamRecordWrite` patches the 2027 record
-  when the number or the sessions differ (compared sorted, once each). A Filled re-save whose
+  when the number or the sessions differ (compared sorted, once each). A 2027 row the Exam Data
+  Tab marked not applied is patched to applied (never a second row), and a patch that flips the
+  row or changes its sessions also sends `application_status: "applied"` and the cleaned
+  `session_not_applied` (#633, §1). A Filled re-save whose
   sessions differ from the record's before the save (`savedSessions`; null without a 2027 record)
   counts as a change, like a typed password: the record is patched and a new update recorded (201,
   keeps the PDF, ticks). Number, sessions and password all unchanged: no DB Service write (200,

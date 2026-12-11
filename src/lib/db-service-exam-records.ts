@@ -2,12 +2,26 @@
 // same table go through `@/lib/student-exam-records` (Postgres), per the
 // reads-vs-writes split.
 
+/** `student_exam_record.application_status` (db-service#915). */
+export type ExamApplicationStatus = "applied" | "not_applied";
+
+/**
+ * `student_exam_record.session_not_applied` (db-service#915): the sessions a
+ * Student did not apply for, keyed "1".."4", each with an optional reason.
+ * The DB Service stores an empty map as null.
+ */
+export type SessionNotApplied = Record<string, { reason: string | null }>;
+
 export interface ExamRecordWrite {
   student_id: number;
   exam_id: number;
   application_number: string;
   sessions_applied: number[] | null;
   exam_year?: number | null;
+  /** Sent only when set; a `not_applied` row turns applied only when this says so. */
+  application_status?: ExamApplicationStatus;
+  /** Sent only when set; null clears the map. Must not name a session in `sessions_applied`. */
+  session_not_applied?: SessionNotApplied | null;
   /**
    * Only ever null: the DB Service still has the legacy plaintext column, and
    * sending null wipes whatever a not-yet-backfilled row holds there.
@@ -31,6 +45,28 @@ import {
  * `student_exam_record_history`. Never stored as model fields.
  */
 export type HistoryContext = DbServiceHistoryContext;
+
+/**
+ * What a write that applies for `sessions` on an existing row sends with them
+ * (db-service#915): `application_status: "applied"`, which also turns a
+ * `not_applied` row into the applied one, and the row's `session_not_applied`
+ * without those sessions (null once nothing is left), since the DB Service
+ * refuses a session that is both applied and not applied. Each entry keeps
+ * only its reason.
+ */
+export function appliedSessionKeys(
+  stored: SessionNotApplied | null | undefined,
+  sessions: readonly number[] | null,
+): { application_status: "applied"; session_not_applied: SessionNotApplied | null } {
+  const applied = new Set((sessions ?? []).map(String));
+  const remaining = Object.entries(stored ?? {}).filter(([session]) => !applied.has(session));
+  return {
+    application_status: "applied",
+    session_not_applied: remaining.length
+      ? Object.fromEntries(remaining.map(([session, entry]) => [session, { reason: entry?.reason ?? null }]))
+      : null,
+  };
+}
 
 /** Thrown on a non-2xx from the DB Service; carries the upstream body. */
 class DbServiceExamRecordError extends Error {
@@ -170,9 +206,12 @@ export interface ExamRecordCreateWithoutPlaintext {
 }
 
 export interface ExamRecordPatchWithoutPlaintext {
+  application_status?: ExamApplicationStatus;
   application_number?: string;
   exam_year?: number;
   sessions_applied?: number[];
+  /** Null clears the map. Must not name a session in `sessions_applied`. */
+  session_not_applied?: SessionNotApplied | null;
   /** Only ever null: clears the legacy plaintext. Send it with a ciphertext or when clearing the password. */
   application_password?: null;
   /** Base64 KMS ciphertext, or null to clear the password. */
@@ -204,9 +243,11 @@ const CREATE_KEYS = [
   "application_password_ciphertext",
 ] as const;
 const PATCH_KEYS = [
+  "application_status",
   "application_number",
   "exam_year",
   "sessions_applied",
+  "session_not_applied",
   "application_password",
   "application_password_ciphertext",
 ] as const;

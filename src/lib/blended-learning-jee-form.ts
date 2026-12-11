@@ -35,8 +35,11 @@ import {
 import { JEE_FORM_REMINDER_KEY, jeeReminderMatchSql } from "./blended-learning-jee-reminder";
 import { createDocument, softDeleteDocument } from "./db-service-documents";
 import {
+  appliedSessionKeys,
   createExamRecordWithoutPlaintext,
   patchExamRecordWithoutPlaintext,
+  type ExamApplicationStatus,
+  type SessionNotApplied,
 } from "./db-service-exam-records";
 import { encryptExamPassword } from "./exam-password-crypto";
 import { isPmuOnlyStudent } from "./permissions";
@@ -398,6 +401,8 @@ type ExamRecordRow = {
   exam_year: number | null;
   application_number: string | null;
   sessions_applied?: number[] | null;
+  application_status?: ExamApplicationStatus;
+  session_not_applied?: SessionNotApplied | null;
 };
 
 // What to send the DB Service so the Student has exactly one "JEE Mains"
@@ -472,9 +477,26 @@ type ExamRecordTarget = {
   recordId: number | null;
   savedNumber: string | null;
   savedSessions: number[] | null;
+  applicationKeys: ReturnType<typeof appliedSessionKeys> | Record<string, never>;
 };
 
-function planTarget(rows: ExamRecordRow[], examId: number, plan: ExamRecordPlan): ExamRecordTarget {
+// A patch that turns a not-applied row (the Exam Data Tab's) applied, or
+// changes a row's sessions, also sends `application_status: "applied"` and the
+// row's sessions not applied without the ones now applied for (db-service#915
+// refuses a session that is both). A patch that keeps the sessions sends
+// neither, as before.
+function applicationKeys(row: ExamRecordRow | undefined, sessions: readonly number[]): ExamRecordTarget["applicationKeys"] {
+  if (!row) return {};
+  if (row.application_status !== "not_applied" && sameSessions(row.sessions_applied, sessions)) return {};
+  return appliedSessionKeys(row.session_not_applied, sortedSessions(sessions));
+}
+
+function planTarget(
+  rows: ExamRecordRow[],
+  examId: number,
+  plan: ExamRecordPlan,
+  sessions: readonly number[]
+): ExamRecordTarget {
   const saved = rows.find(
     (candidate) => Number(candidate.exam_id) === examId && Number(candidate.exam_year) === JEE_FORM_EXAM.examYear
   );
@@ -486,6 +508,7 @@ function planTarget(rows: ExamRecordRow[], examId: number, plan: ExamRecordPlan)
     recordId: row ? Number(row.id) : null,
     savedNumber: saved?.application_number ?? null,
     savedSessions: saved ? sortedSessions(saved.sessions_applied) : null,
+    applicationKeys: plan.kind === "patch" ? applicationKeys(row, sessions) : {},
   };
 }
 
@@ -496,10 +519,13 @@ async function examRecordPlan(
   input: FilledInput
 ): Promise<ExamRecordTarget> {
   const { applicationNumber, sessions } = input;
-  // Named columns only: never the legacy password or ciphertext.
+  // Named columns only: never the legacy password or ciphertext. Every row,
+  // not applied ones included: this read only plans the write (the tab's
+  // reads take applied rows only), so a not-applied JEE Mains 2027 row is
+  // patched to applied rather than a second row created.
   const { rows } = await client.query<ExamRecordRow>(
     `SELECT ser.id, ser.exam_id, e.name AS exam_name, ser.exam_year, ser.application_number,
-            ser.sessions_applied
+            ser.sessions_applied, ser.application_status, ser.session_not_applied
      FROM student_exam_record ser
      LEFT JOIN exam e ON e.id = ser.exam_id
      WHERE ser.student_id = $1
@@ -507,7 +533,7 @@ async function examRecordPlan(
      ORDER BY ser.id`,
     [studentId, examId, applicationNumber]
   );
-  return planTarget(rows, examId, planExamRecordWrite(rows, examId, applicationNumber, sessions));
+  return planTarget(rows, examId, planExamRecordWrite(rows, examId, applicationNumber, sessions), sessions);
 }
 
 // The plan's create or patch sends the number and the sessions (the Exams
@@ -548,6 +574,7 @@ async function applyExamRecordPlan(
     });
   } else if (plan.kind === "patch") {
     await patchExamRecordWithoutPlaintext(plan.id, {
+      ...target.applicationKeys,
       application_number: applicationNumber,
       ...(plan.examYear === undefined ? {} : { exam_year: plan.examYear }),
       sessions_applied: sessions,

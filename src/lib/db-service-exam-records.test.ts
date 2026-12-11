@@ -129,6 +129,60 @@ describe("db-service exam record writes", () => {
     );
   });
 
+  it("sends the Exam Application Status and the sessions not applied on an update only when the caller sets them", async () => {
+    mockFetch.mockImplementation(async () => jsonResponse({ id: 10 }, 200));
+
+    await updateExamRecord(10, {
+      ...base,
+      sessions_applied: [1, 2],
+      exam_year: 2027,
+      application_status: "applied",
+      session_not_applied: null,
+    });
+    await updateExamRecord(10, {
+      ...base,
+      sessions_applied: [1],
+      exam_year: 2027,
+      application_status: "applied",
+      session_not_applied: { "2": { reason: null } },
+    });
+    await updateExamRecord(10, { ...base, exam_year: 2027 });
+
+    expect(mockFetch.mock.calls.map(([url, init]) => [url, init.method, JSON.parse(init.body)])).toEqual([
+      [
+        "http://db/student-exam-record/10",
+        "PATCH",
+        {
+          student_id: 7,
+          exam_id: 1,
+          application_number: "JEE123",
+          sessions_applied: [1, 2],
+          exam_year: 2027,
+          application_status: "applied",
+          session_not_applied: null,
+        },
+      ],
+      [
+        "http://db/student-exam-record/10",
+        "PATCH",
+        {
+          student_id: 7,
+          exam_id: 1,
+          application_number: "JEE123",
+          sessions_applied: [1],
+          exam_year: 2027,
+          application_status: "applied",
+          session_not_applied: { "2": { reason: null } },
+        },
+      ],
+      [
+        "http://db/student-exam-record/10",
+        "PATCH",
+        { student_id: 7, exam_id: 1, application_number: "JEE123", sessions_applied: null, exam_year: 2027 },
+      ],
+    ]);
+  });
+
   it("omits history fields when callers do not pass them", async () => {
     mockFetch
       .mockResolvedValueOnce(jsonResponse({ id: 10 }, 201))
@@ -179,6 +233,38 @@ describe("plaintext-free exam record writes", () => {
         JSON.stringify({ application_number: "2703", exam_year: 2027 }),
       ],
       ["http://db/student-exam-record/77", "PATCH", JSON.stringify({ application_number: "2703", sessions_applied: [2] })],
+    ]);
+  });
+
+  it("sends the Exam Application Status and the sessions not applied only when the caller sets them", async () => {
+    mockFetch.mockImplementation(async () => answer(200).response);
+
+    await patchExamRecordWithoutPlaintext(77, {
+      application_status: "applied",
+      application_number: "2703",
+      sessions_applied: [1, 2],
+      session_not_applied: null,
+    });
+    await patchExamRecordWithoutPlaintext(77, {
+      application_status: "applied",
+      application_number: "2703",
+      sessions_applied: [1],
+      session_not_applied: { "2": { reason: "Fee not paid" } },
+    });
+    await patchExamRecordWithoutPlaintext(77, { application_number: "2703", sessions_applied: [1] });
+
+    expect(mockFetch.mock.calls.map(([url, init]) => [url, init.method, init.body])).toEqual([
+      [
+        "http://db/student-exam-record/77",
+        "PATCH",
+        '{"application_status":"applied","application_number":"2703","sessions_applied":[1,2],"session_not_applied":null}',
+      ],
+      [
+        "http://db/student-exam-record/77",
+        "PATCH",
+        '{"application_status":"applied","application_number":"2703","sessions_applied":[1],"session_not_applied":{"2":{"reason":"Fee not paid"}}}',
+      ],
+      ["http://db/student-exam-record/77", "PATCH", '{"application_number":"2703","sessions_applied":[1]}'],
     ]);
   });
 

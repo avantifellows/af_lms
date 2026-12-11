@@ -8,6 +8,7 @@ import {
   getExamAcknowledgement,
   getExamPasswordSource,
   listExamAcknowledgements,
+  listExamRecordWriteStates,
   listStudentExamRecords,
 } from "./student-exam-records";
 
@@ -64,6 +65,36 @@ describe("listStudentExamRecords", () => {
         exam_year: 2027,
       },
     ]);
+  });
+});
+
+describe("listExamRecordWriteStates", () => {
+  it("gives every row's status and sessions not applied, not-applied rows included, for planning a write", async () => {
+    storedExamRecords([
+      { ...APPLIED_JEE_ROW, session_not_applied: { "2": { reason: "Exam centre too far" } } },
+      { ...NOT_APPLIED_NEET_ROW, session_not_applied: null },
+    ]);
+
+    expect(await listExamRecordWriteStates(7)).toEqual([
+      {
+        id: 10,
+        exam_id: 1,
+        application_status: "applied",
+        session_not_applied: { "2": { reason: "Exam centre too far" } },
+      },
+      { id: 11, exam_id: 2, application_status: "not_applied", session_not_applied: null },
+    ]);
+  });
+
+  it("reads one Student's rows and selects no application number or password", async () => {
+    storedExamRecords([]);
+
+    await listExamRecordWriteStates(7);
+
+    const [sql, params] = mockQuery.mock.calls[0];
+    expect(params).toEqual([7]);
+    expect(sql).toContain("WHERE ser.student_id = $1");
+    expect(sql).not.toMatch(/application_number|password|\*/);
   });
 });
 

@@ -569,7 +569,13 @@ test.describe("Blended Learning JEE Form tab — Mentor, desktop", () => {
       {
         method: "PATCH",
         path: `/api/student-exam-record/${record.id}`,
-        body: { application_number: "E2E-JEE-0001", sessions_applied: [2] },
+        // A sessions change also sends these (db-service#915).
+        body: {
+          application_status: "applied",
+          application_number: "E2E-JEE-0001",
+          sessions_applied: [2],
+          session_not_applied: null,
+        },
       },
     ]);
     expect(await kmsCalls()).toEqual([]);
@@ -814,9 +820,11 @@ test.describe("Blended Learning JEE Form tab — Mentor, phone 390", () => {
         method: "PATCH",
         path: `/api/student-exam-record/${existing.id}`,
         body: {
+          application_status: "applied",
           application_number: PHONE_NUMBER,
           exam_year: 2027,
           sessions_applied: [1],
+          session_not_applied: null,
           application_password: null,
           application_password_ciphertext: expect.any(String),
         },
@@ -1011,9 +1019,11 @@ test.describe("Blended Learning JEE Form tab — saving without a password", () 
         method: "PATCH",
         path: `/api/student-exam-record/${existing.id}`,
         body: {
+          application_status: "applied",
           application_number: "E2E-JEE-0105",
           exam_year: 2027,
           sessions_applied: [1],
+          session_not_applied: null,
           application_password: null,
           application_password_ciphertext: null,
         },

@@ -6,6 +6,7 @@ import {
   type StudentExamRecord,
   type StudentExamSummary,
 } from "@/lib/competitive-exams";
+import type { ExamApplicationStatus, SessionNotApplied } from "@/lib/db-service-exam-records";
 import {
   EXAM_ACK_DOCUMENT_TYPE,
   type ExamAcknowledgement,
@@ -100,6 +101,45 @@ export async function listStudentExamRecords(
     [studentId],
   );
   return rows.map(toRecord);
+}
+
+/** What planning an Exams tab write needs to know about one row. */
+export interface ExamRecordWriteState {
+  id: number;
+  exam_id: number;
+  application_status: ExamApplicationStatus;
+  session_not_applied: SessionNotApplied | null;
+}
+
+/**
+ * Every `student_exam_record` row of one Student, not-applied ones included,
+ * for planning an Exams tab save only: a not-applied row is turned applied
+ * rather than a second row created, and a session change sends the row's
+ * `session_not_applied` without the sessions now applied for. The one read in
+ * this module that does not skip not-applied rows, so nothing it returns is
+ * ever shown; it selects no number and no password.
+ */
+export async function listExamRecordWriteStates(
+  studentId: number,
+): Promise<ExamRecordWriteState[]> {
+  const rows = await query<{
+    id: string | number;
+    exam_id: string | number;
+    application_status: ExamApplicationStatus;
+    session_not_applied: SessionNotApplied | null;
+  }>(
+    `SELECT ser.id, ser.exam_id, ser.application_status, ser.session_not_applied
+     FROM student_exam_record ser
+     WHERE ser.student_id = $1
+     ORDER BY ser.id`,
+    [studentId],
+  );
+  return rows.map((row) => ({
+    id: toNumber(row.id),
+    exam_id: toNumber(row.exam_id),
+    application_status: row.application_status,
+    session_not_applied: row.session_not_applied,
+  }));
 }
 
 /** A Student's registrations with their acknowledgements, for the Exams tab. */
