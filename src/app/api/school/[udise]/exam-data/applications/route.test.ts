@@ -936,6 +936,18 @@ describe("POST /api/school/[udise]/exam-data/applications — JEE Mains sessions
       patchJeeRow({ application_status: "applied", sessions_applied: [1], session_not_applied: null }),
     ],
     [
+      "Session 1, both sessions applied: the row stays applied for Session 2",
+      jeeRow({ application_number: "JEE-1", sessions_applied: [1, 2] }),
+      1,
+      patchJeeRow({ application_status: "applied", sessions_applied: [2], session_not_applied: null }),
+    ],
+    [
+      "Session 2, applied while Session 1 is not applied: the row is patched not_applied for Session 1",
+      jeeRow({ application_number: "JEE-1", sessions_applied: [2], session_not_applied: { "1": { reason: "Unwell" } } }),
+      2,
+      patchJeeRow({ application_status: "not_applied", session_not_applied: { "1": { reason: "Unwell" } } }),
+    ],
+    [
       "Session 2, not applied while Session 1 is applied: only its not-applied entry goes",
       jeeRow({ application_number: "JEE-1", sessions_applied: [1], session_not_applied: { "2": { reason: "Fee not paid" } } }),
       2,
