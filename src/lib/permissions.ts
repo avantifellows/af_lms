@@ -703,6 +703,10 @@ export async function canAccessStudent(
   if (!email) return false;
   const permission = await getResolvedPermission(email);
   if (!(await hasStudentSchoolAccess(email, permission, school))) return false;
+  // School scope alone is not enough: a role whose "students" feature is none
+  // (holistic_mentorship_admin, blended_*, alumni_manager) has no business
+  // reading a Student's records, documents or photos, even in its schools.
+  if (!getFeatureAccess(permission, "students").canView) return false;
   if (permission && isPmuRole(permission.role)) {
     // PMU roles reach a Student (view and edit) only through a current JNV
     // NVS batch — including in mixed Schools that also run other Programs.
