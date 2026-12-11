@@ -9,6 +9,7 @@ import { useId, useState } from "react";
 
 import { Card, Input, Select } from "@/components/ui";
 import { RetryAlert } from "@/components/ui/RetryAlert";
+import TestInsightsTutorial from "@/components/ai-test-insights/TestInsightsTutorial";
 import { useFetchWithRetry } from "@/hooks/use-fetch-with-retry";
 import {
   aiTestInsightsListUrl,
@@ -213,17 +214,26 @@ export default function AiTestInsightsTab({
   // Reads the list once, and again on each Retry; an unmount or a newer read drops an older answer.
   const { state, retry } = useFetchWithRetry(aiTestInsightsListUrl(schoolCode, centreId), readList);
 
+  let body;
   if (state.status === "loading") {
-    return <p className="py-8 text-center text-sm text-text-muted">Loading Test Insights…</p>;
+    body = <p className="py-8 text-center text-sm text-text-muted">Loading Test Insights…</p>;
+  } else if (state.status === "failed") {
+    body = <RetryAlert onRetry={retry}>Couldn&apos;t load Test Insights. Please try again.</RetryAlert>;
+  } else {
+    body = (
+      <Card elevation="sm" className="p-4">
+        <StudentList students={state.students} centreId={centreId} />
+      </Card>
+    );
   }
 
-  if (state.status === "failed") {
-    return <RetryAlert onRetry={retry}>Couldn&apos;t load Test Insights. Please try again.</RetryAlert>;
-  }
-
+  // The tutorial stays reachable while the list loads or after it fails.
   return (
-    <Card elevation="sm" className="p-4">
-      <StudentList students={state.students} centreId={centreId} />
-    </Card>
+    <div className="flex flex-col gap-3">
+      <div className="flex justify-end">
+        <TestInsightsTutorial />
+      </div>
+      {body}
+    </div>
   );
 }

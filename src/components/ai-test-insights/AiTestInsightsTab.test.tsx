@@ -263,3 +263,12 @@ describe("AiTestInsightsTab", () => {
     });
   });
 });
+
+describe("AiTestInsightsTab tutorial", () => {
+  it("shows the tutorial button even when the list fails to load", async () => {
+    mockFetch.mockResolvedValue(failed(500));
+    render(<AiTestInsightsTab schoolCode="JNV001" />);
+    expect(await screen.findByText(/Couldn.t load Test Insights/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Watch the 2-min tutorial/ })).toBeInTheDocument();
+  });
+});
