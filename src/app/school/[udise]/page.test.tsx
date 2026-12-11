@@ -266,6 +266,16 @@ vi.mock("@/components/test-attendance/TestAttendanceTab", () => ({
   ),
 }));
 
+// The real Exam Data tab fetches on mount; its own tests cover it.
+vi.mock("@/components/exam-data/ExamDataTab", () => ({
+  __esModule: true,
+  default: ({ schoolUdise }: { schoolUdise: string }) => (
+    <div data-testid="exam-data-tab" data-school-udise={schoolUdise}>
+      ExamDataTab
+    </div>
+  ),
+}));
+
 vi.mock("@/components/EditStudentModal", () => ({
   __esModule: true,
   default: () => null,
@@ -1251,6 +1261,120 @@ describe("SchoolPage (server component)", () => {
 
       expect(screen.getByTestId("tab-performance")).toBeInTheDocument();
       expect(screen.queryByTestId("tab-test_attendance")).not.toBeInTheDocument();
+    });
+  });
+
+  // Exam Data tab (#613): NVS Schools only. Real matrix, so the `exam_data`
+  // row decides the role part of the rule; a listed Student is Grade 12.
+  describe("Exam Data tab", () => {
+    const listedStudent = () =>
+      makeStudent({ group_user_id: "gu-nvs-12", user_id: "u-nvs-12", grade: 12, student_program_ids: [64] });
+
+    // The outer tab ids in display order (content wrappers excluded).
+    const tabOrder = () =>
+      screen
+        .getAllByTestId(/^tab-/)
+        .map((element) => element.dataset.testid!)
+        .filter((id) => !id.startsWith("tab-content-"))
+        .map((id) => id.slice("tab-".length));
+
+    async function setupViewer(
+      role: string,
+      { schoolOverrides = {}, permissionOverrides = {}, students = [listedStudent()] }: {
+        schoolOverrides?: Record<string, unknown>;
+        permissionOverrides?: Record<string, unknown>;
+        students?: ReturnType<typeof makeStudent>[];
+      } = {},
+    ) {
+      setupAdminDefaults(schoolOverrides);
+      const actual = await vi.importActual<typeof import("@/lib/permissions")>(
+        "@/lib/permissions",
+      );
+      const pmu = role === "pmu_manager" || role === "pmu_govt_school_user";
+      mockGetUserPermission.mockResolvedValue(
+        makePermission({
+          role,
+          ...(pmu
+            ? { level: 1, school_codes: ["70705"], program_ids: [64] }
+            : { level: 3, school_codes: null, program_ids: [1, 64] }),
+          ...permissionOverrides,
+        }),
+      );
+      mockGetFeatureAccess.mockImplementation(actual.getFeatureAccess);
+      if (pmu) mockGetProgramContextSync.mockImplementation(actual.getProgramContextSync);
+      mockProcessStudents.mockResolvedValue({ students, issues: [] });
+    }
+
+    describe.each([
+      ["admin", {}],
+      ["read_only admin", { read_only: true }],
+      ["pmu_manager", {}],
+      ["read_only pmu_manager", { read_only: true }],
+      ["pmu_govt_school_user", {}],
+      ["read_only pmu_govt_school_user", { read_only: true }],
+    ] as const)("%s", (label, permissionOverrides) => {
+      const role = label.replace("read_only ", "");
+
+      it("shows Exam Data directly after Test Attendance at a JNV School with a listed Grade 12 Student", async () => {
+        await setupViewer(role, { permissionOverrides });
+
+        await renderPage();
+
+        expect(screen.getByTestId("tab-exam_data")).toHaveTextContent("Exam Data");
+        const order = tabOrder();
+        expect(order[order.indexOf("test_attendance") + 1]).toBe("exam_data");
+        expect(screen.getByTestId("exam-data-tab")).toHaveAttribute("data-school-udise", "24120100101");
+      });
+    });
+
+    it.each(["pmu_manager", "pmu_govt_school_user"])(
+      "gives a %s Enrollment, Performance, Test Attendance, Exam Data in that order",
+      async (role) => {
+        await setupViewer(role);
+
+        await renderPage();
+
+        expect(tabOrder()).toEqual(["enrollment", "performance", "test_attendance", "exam_data"]);
+      },
+    );
+
+    it.each(["teacher", "program_manager", "program_admin"])(
+      "is hidden for %s",
+      async (role) => {
+        await setupViewer(role);
+
+        await renderPage();
+
+        expect(screen.getByTestId("tab-performance")).toBeInTheDocument();
+        expect(screen.queryByTestId("tab-exam_data")).not.toBeInTheDocument();
+      },
+    );
+
+    it("is hidden at a non-JNV School", async () => {
+      await setupViewer("admin", {
+        schoolOverrides: { af_school_category: "Punjab CoE", centre_program_ids: [94] },
+      });
+
+      await renderPage();
+
+      expect(screen.getByTestId("tab-performance")).toBeInTheDocument();
+      expect(screen.queryByTestId("tab-exam_data")).not.toBeInTheDocument();
+    });
+
+    it("is hidden at a JNV School whose roster has no listed Student, while Test Attendance still shows", async () => {
+      await setupViewer("pmu_govt_school_user", {
+        students: [
+          makeStudent({ group_user_id: "gu-11", user_id: "u-11", grade: 11, student_program_ids: [64] }),
+          makeStudent({ group_user_id: "gu-coe", user_id: "u-coe", grade: 12, program_id: 1, program_name: "JNV CoE", student_program_ids: [1] }),
+          makeStudent({ group_user_id: "gu-drop", user_id: "u-drop", grade: 12, status: "dropout", student_program_ids: [], dropout_program_ids: [64] }),
+          makeStudent({ group_user_id: "gu-13", user_id: "u-13", grade: 13, student_program_ids: [64] }),
+        ],
+      });
+
+      await renderPage();
+
+      expect(screen.getByTestId("tab-test_attendance")).toBeInTheDocument();
+      expect(screen.queryByTestId("tab-exam_data")).not.toBeInTheDocument();
     });
   });
 

@@ -54,6 +54,8 @@ import CurriculumTab from "@/components/curriculum/CurriculumTab";
 import PerformanceTab from "@/components/PerformanceTab";
 import TestAttendanceTab from "@/components/test-attendance/TestAttendanceTab";
 import { isTestAttendanceStudent } from "@/lib/test-attendance-rules";
+import ExamDataTab from "@/components/exam-data/ExamDataTab";
+import { isExamDataStudent } from "@/lib/nvs-exam-rules";
 import VisitsTab from "@/components/VisitsTab";
 import { Batch } from "@/components/EditStudentModal";
 import QuizSessionsTab from "@/components/quiz-sessions/QuizSessionsTab";
@@ -795,6 +797,7 @@ function rosterFeatureAccess(permission: UserPermission) {
     teacherFeedback: getFeatureAccess(permission, "teacher_feedback"),
     alumni: getFeatureAccess(permission, "alumni"),
     testAttendance: getFeatureAccess(permission, "test_attendance"),
+    examData: getFeatureAccess(permission, "exam_data"),
   };
 }
 
@@ -845,6 +848,24 @@ function testAttendanceContent(
     scope.school.af_school_category === "JNV" &&
     roster.some(isTestAttendanceStudent);
   return show ? <TestAttendanceTab schoolUdise={schoolUdise} schoolCode={scope.school.code} /> : null;
+}
+
+// Exam Data Tab audience: NVS Schools only (#613). A School page (never a
+// Centre page) of a JNV School whose roster has at least one listed Student
+// (Grade 12, current JNV NVS batch, not dropped out), for a viewer with
+// `exam_data` view. Decided from the roster already loaded here — no extra query.
+function examDataContent(
+  scope: RosterScope,
+  canView: boolean,
+  roster: Array<Parameters<typeof isExamDataStudent>[0]>,
+  schoolUdise: string,
+): ReactNode {
+  const show =
+    canView &&
+    scope.kind === "school" &&
+    scope.school.af_school_category === "JNV" &&
+    roster.some(isExamDataStudent);
+  return show ? <ExamDataTab schoolUdise={schoolUdise} /> : null;
 }
 
 async function fetchRosterData(scope: RosterScope) {
@@ -1190,6 +1211,7 @@ function visibleRosterTabs({
     | "curriculum"
     | "performance"
     | "testAttendance"
+    | "examData"
     | "quizSessions"
     | "teacherFeedback"
     | "mentorship"
@@ -1222,6 +1244,13 @@ function visibleRosterTabs({
       label: "Test Attendance",
       content: content.testAttendance,
       show: Boolean(content.testAttendance),
+    },
+    // Shown only when RosterPage passes content (see examDataContent).
+    {
+      id: "exam_data",
+      label: "Exam Data",
+      content: content.examData,
+      show: Boolean(content.examData),
     },
     {
       id: "quiz_sessions",
@@ -1416,6 +1445,7 @@ export default async function RosterPage({
         />
       ),
       testAttendance: testAttendanceContent(scope, access.testAttendance.canView, roster.students, schoolUdise),
+      examData: examDataContent(scope, access.examData.canView, roster.students, schoolUdise),
       quizSessions: (
         <QuizSessionsTab
           schoolId={school.id}

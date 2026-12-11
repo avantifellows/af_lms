@@ -1404,10 +1404,12 @@ describe("PMU roles (JNV NVS pinned)", () => {
       quiz_sessions: "none",
       teacher_feedback: "none",
       test_attendance: "view",
+      exam_data: "edit",
     };
     const EXPECTED_READ_ONLY: Record<string, FeatureAccess> = {
       ...EXPECTED,
       students: "view",
+      exam_data: "view",
     };
 
     // Every role × level × read_only × feature combination, flattened.
@@ -1495,5 +1497,42 @@ describe("test_attendance feature (Test Attendance tab, #517)", () => {
   it("is not NVS-gated: an NVS-only PMU Govt School User keeps view", () => {
     const permission = makePermission({ role: "pmu_govt_school_user", program_ids: [PROGRAM_IDS.NVS] });
     expect(getFeatureAccess(permission, "test_attendance").access).toBe("view");
+  });
+});
+
+describe("exam_data feature (Exam Data Tab, #613)", () => {
+  // Literal expectations from the PRD (§2): edit for Admin and both PMU roles,
+  // none for every other role; the read-only rule turns edit into view.
+  const EXPECTED: Array<[UserPermission["role"], FeatureAccess, FeatureAccess]> = [
+    // role, access, access when read_only
+    ["admin", "edit", "view"],
+    ["pmu_manager", "edit", "view"],
+    ["pmu_govt_school_user", "edit", "view"],
+    ["teacher", "none", "none"],
+    ["program_manager", "none", "none"],
+    ["program_admin", "none", "none"],
+    ["holistic_mentorship_admin", "none", "none"],
+    ["blended_mentor", "none", "none"],
+    ["blended_admin", "none", "none"],
+    ["alumni_manager", "none", "none"],
+  ];
+
+  it.each(
+    EXPECTED.flatMap(([role, access, readOnlyAccess]) => [
+      [role, false, access] as const,
+      [role, true, readOnlyAccess] as const,
+    ]),
+  )("%s (read_only %s) → %s", (role, readOnly, access) => {
+    const permission = makePermission({ role, level: 3, read_only: readOnly, school_codes: null });
+    expect(getFeatureAccess(permission, "exam_data")).toEqual({
+      access,
+      canView: access !== "none",
+      canEdit: access === "edit",
+    });
+  });
+
+  it("is not NVS-gated: an NVS-only PMU Govt School User keeps edit", () => {
+    const permission = makePermission({ role: "pmu_govt_school_user", program_ids: [PROGRAM_IDS.NVS] });
+    expect(getFeatureAccess(permission, "exam_data").access).toBe("edit");
   });
 });

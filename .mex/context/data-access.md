@@ -127,7 +127,13 @@ for 15 rows after deploying). E2E mirrors it, seed included, as
 re-runnable; `pg_dump`-identical, and the seed gives the same rows as the `.exs`; slice #631), so a
 fresh `resetDatabase()` has 15 config rows: JEE Mains sessions 1 and 2, JEE Advanced, KCET, MHT CET,
 GUJCET and WBJEE (Engineering), NEET (Medical), CA, CLAT, NDA, and CUET, NIFTEE, NCHMJEE and NEST
-(no Exam Preparing For). As of #631 no af_lms code reads or writes it yet.
+(no Exam Preparing For). Since #634 the Exam Data Tab reads it (nothing writes it yet):
+`listNvsExams(examYear)` in server-only `src/lib/nvs-exam-list.ts` is one parameterised read of
+`lms_nvs_exam_config ⋈ exam_occurrence ⋈ exam` for the year (hidden rows included; registration
+dates selected `::text` so no time zone shifts a calendar date; bigint ids converted to numbers).
+`loadExamData` (`src/lib/exam-data.ts`) keeps the visible ones, sorts them and applies effective
+*In To record* for the server's IST date (`getTodayIST`), all through the client-safe rules module
+`src/lib/nvs-exam-rules.ts`. No password column is read.
 
 **One visible-School predicate.** `findVisibleSchool` (`src/lib/school-lookup.ts`) resolves a School
 by UDISE or code as the School page does — the historical JNV set plus any School linked to an active

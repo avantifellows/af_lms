@@ -10,6 +10,7 @@ export const ROSTER_TAB_IDS = [
   "curriculum",
   "performance",
   "test_attendance",
+  "exam_data",
   "quiz_sessions",
   "teacher_feedback",
   "mentorship",
