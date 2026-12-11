@@ -40,7 +40,7 @@ export interface AiTestInsightsStudentCardData {
 }
 
 /**
- * The test formats an AI Summary can cover: Major, Full Syllabus and Mock
+ * The test formats a Summary can cover: Major, Full Syllabus and Mock
  * tests. Not `MAJOR_TEST_FORMATS` (`@/lib/bigquery`), which also holds Part
  * tests; Part and Chapter tests never appear in the test picker.
  */
@@ -60,7 +60,7 @@ export const AI_TEST_INSIGHTS_TEST_FORMAT_LABELS = Object.fromEntries(
   }),
 ) as Record<AiTestInsightsTestFormat, string>;
 
-/** One test of the AI Summary card's test picker. */
+/** One test of the Summary card's test picker. */
 export interface AiTestInsightsTest {
   /** The warehouse `test_id`, as a string. */
   id: string;
@@ -85,7 +85,7 @@ export interface AiTestInsightsTestsResponse {
 }
 
 /**
- * The Student page's read of the test picker route. The AI Summary card's
+ * The Student page's read of the test picker route. The Summary card's
  * picker and the Student card's newest test line share it: one read, not two.
  */
 export type AiTestInsightsTestsState =
@@ -160,7 +160,7 @@ export interface InsightRequestView {
 }
 
 /**
- * The tests an AI Summary was made from, by name from the test picker's read;
+ * The tests a Summary was made from, by name from the test picker's read;
  * an id the picker does not hold reads "an earlier test". Until the picker
  * has answered, how many tests.
  */
@@ -172,9 +172,9 @@ export function insightTestNames(selectedTestIds: string[], tests: AiTestInsight
   return selectedTestIds.map((id) => names.get(id) ?? "an earlier test").join(", ");
 }
 
-/** A Test Insight's name, dated by its request day in India: `AI Summary of 27 Nov 2026`. */
+/** A Test Insight's name, dated by its request day in India: `Summary of 27 Nov 2026`. */
 export function aiSummaryTitle(request: InsightRequestView): string {
-  return `AI Summary of ${formatInsightSessionDate(insightRequestDateInIndia(request.requestedAt))}`;
+  return `Summary of ${formatInsightSessionDate(insightRequestDateInIndia(request.requestedAt))}`;
 }
 
 /** A `queued` or `running` request holds the Student's one running slot. */
@@ -234,7 +234,7 @@ export function aiTestInsightsRequestStatusUrl(requestsUrl: string, requestKey: 
 }
 
 /**
- * The summary route of one request (its AI Summary text), from the Student's
+ * The summary route of one request (its Summary text), from the Student's
  * create route; a centre the page named carries over.
  */
 export function aiTestInsightsRequestSummaryUrl(requestsUrl: string, requestKey: string): string {
@@ -243,7 +243,7 @@ export function aiTestInsightsRequestSummaryUrl(requestsUrl: string, requestKey:
 }
 
 /**
- * The PDF route of one request (its AI Summary PDF), from the Student's
+ * The PDF route of one request (its Summary PDF), from the Student's
  * requests route; a `centre` value is kept.
  */
 export function aiTestInsightsRequestPdfUrl(requestsUrl: string, requestKey: string): string {
@@ -252,7 +252,7 @@ export function aiTestInsightsRequestPdfUrl(requestsUrl: string, requestKey: str
 }
 
 /**
- * The file name an AI Summary PDF downloads as: the Student's `student.id`
+ * The file name a Summary PDF downloads as: the Student's `student.id`
  * and the request's date in India, never the Student's name.
  * `2026-11-27T05:30:00Z` of Student 1001 is `ai-summary-1001-2026-11-27.pdf`.
  */
@@ -288,3 +288,6 @@ export function formatInsightRequestTime(iso: string): string {
   );
   return `${Number(parts.day)} ${SHORT_MONTHS[Number(parts.month) - 1]} ${parts.year}, ${parts.hour}:${parts.minute}`;
 }
+
+/** The quiet line by a Summary saying it is machine-written (PM ask, 11 Dec 2026): no warning banner. */
+export const AI_GENERATED_NOTE = "AI-generated from test results and Session Notes";

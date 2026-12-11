@@ -359,7 +359,7 @@ test.describe("AI Test Insights tab", () => {
       await signInAs(page, AI_TEST_INSIGHTS_PERSONAS.teacher);
       await answerTestPicker(page, 200, { tests: PICKER_TESTS });
       await page.goto(studentUrl("esha"));
-      const summary = page.getByRole("region", { name: "AI Summary" });
+      const summary = page.getByRole("region", { name: "Summary" });
       await expect(summary.getByRole("checkbox", { name: /Mock Test 1/ })).toBeChecked();
       await summary.getByRole("button", { name: "Generate" }).click();
       return summary;
@@ -462,7 +462,7 @@ test.describe("AI Test Insights tab", () => {
       await expect(performance.getByRole("alert")).toBeVisible();
     });
 
-    test("lists the Student's tests in the AI Summary card with every test ticked, and shows the newest as the newest test", async ({
+    test("lists the Student's tests in the Summary card with every test ticked, and shows the newest as the newest test", async ({
       page,
     }) => {
       // Esha has no Insight Request, so nothing is in progress and the picker is free.
@@ -470,7 +470,7 @@ test.describe("AI Test Insights tab", () => {
       const asked = await answerTestPicker(page, 200, { tests: PICKER_TESTS });
       await page.goto(studentUrl("esha"));
 
-      const summary = page.getByRole("region", { name: "AI Summary" });
+      const summary = page.getByRole("region", { name: "Summary" });
       await expect(summary.getByRole("listitem")).toHaveText([
         "Mock Test 12 Nov 2026 · Mock Test",
         "Full Syllabus Test 120 Oct 2026 · Full Syllabus Test",
@@ -502,7 +502,7 @@ test.describe("AI Test Insights tab", () => {
       await answerTestPicker(pmPage, 200, { tests: PICKER_TESTS });
       await pmPage.goto(studentUrl("esha"));
 
-      const checkboxes = pmPage.getByRole("region", { name: "AI Summary" }).getByRole("checkbox");
+      const checkboxes = pmPage.getByRole("region", { name: "Summary" }).getByRole("checkbox");
       await expect(checkboxes).toHaveCount(3);
       for (const checkbox of await checkboxes.all()) {
         await expect(checkbox).toBeDisabled();
@@ -516,7 +516,7 @@ test.describe("AI Test Insights tab", () => {
 
       await expect(
         adminPage
-          .getByRole("region", { name: "AI Summary" })
+          .getByRole("region", { name: "Summary" })
           .getByText("This student has no submitted Major, Full Syllabus or Mock test this year."),
       ).toBeVisible();
       const card = await studentCard(adminPage);
@@ -530,7 +530,7 @@ test.describe("AI Test Insights tab", () => {
       await answerStudentReport(adminPage, 200, STUDENT_REPORT);
       await adminPage.goto(studentUrl("asha"));
 
-      const summary = adminPage.getByRole("region", { name: "AI Summary" });
+      const summary = adminPage.getByRole("region", { name: "Summary" });
       await expect(summary.getByRole("alert")).toContainText("Tests could not be loaded");
       expect(await studentCard(adminPage)).toEqual(AI_TEST_INSIGHTS_CARDS.asha);
       const performance = adminPage.getByRole("region", { name: "Performance" });
@@ -544,14 +544,14 @@ test.describe("AI Test Insights tab", () => {
 
     test.describe("Generate", () => {
       const WAITING = "Waiting to start. This can take about 2 minutes if the server was asleep.";
-      const WRITING = "Writing the AI Summary. This usually takes about 4 minutes.";
+      const WRITING = "Writing the Summary. This usually takes about 4 minutes.";
       const LEAVE = "You can leave this page and come back.";
 
       /** Opens Bhavya's page as this persona with the picker answered, ready to Generate. */
       async function openBhavya(page: Page) {
         await answerTestPicker(page, 200, { tests: PICKER_TESTS });
         await page.goto(studentUrl("bhavya"));
-        const summary = page.getByRole("region", { name: "AI Summary" });
+        const summary = page.getByRole("region", { name: "Summary" });
         await expect(summary.getByRole("checkbox", { name: /Mock Test 1/ })).toBeChecked();
         return summary;
       }
@@ -631,7 +631,7 @@ test.describe("AI Test Insights tab", () => {
         for (const viewer of [pmPage, programAdminPage, adminPage]) {
           await answerTestPicker(viewer, 200, { tests: PICKER_TESTS });
           await viewer.goto(studentUrl("esha"));
-          const summary = viewer.getByRole("region", { name: "AI Summary" });
+          const summary = viewer.getByRole("region", { name: "Summary" });
           await expect(summary.getByRole("checkbox", { name: /Mock Test 1/ })).toBeChecked();
           await expect(summary.getByRole("button", { name: "Generate" })).toHaveCount(0);
 
@@ -648,20 +648,20 @@ test.describe("AI Test Insights tab", () => {
         await answerTestPicker(pmPage, 200, { tests: PICKER_TESTS });
         await pmPage.goto(studentUrl("chirag"));
 
-        const summary = pmPage.getByRole("region", { name: "AI Summary" });
+        const summary = pmPage.getByRole("region", { name: "Summary" });
         await expect(summary.getByText(WRITING)).toBeVisible();
         await expect(summary.getByRole("button", { name: "Generate" })).toHaveCount(0);
       });
     });
 
-    // A request that ended without an AI Summary (#561): the reason in plain
+    // A request that ended without a Summary (#561): the reason in plain
     // words, and "Try again", which sends the same tests again.
-    test.describe("No AI Summary", () => {
+    test.describe("No Summary", () => {
       const WAITING = "Waiting to start. This can take about 2 minutes if the server was asleep.";
-      const NO_SUMMARY = "No AI Summary could be made";
+      const NO_SUMMARY = "No Summary could be made";
       const NO_CATEGORY = "This student has no category on record. Add it in Edit Student, then try again.";
       const INTERRUPTED = "The run was interrupted.";
-      const GENERAL = "Something went wrong while writing the AI Summary.";
+      const GENERAL = "Something went wrong while writing the Summary.";
 
       test("says why after every reload, and Try again makes one new request with the same tests", async ({
         page,
@@ -672,7 +672,7 @@ test.describe("AI Test Insights tab", () => {
         await signInAs(page, AI_TEST_INSIGHTS_PERSONAS.teacher);
         await answerTestPicker(page, 200, { tests: PICKER_TESTS });
         await page.goto(studentUrl("divya"));
-        const summary = page.getByRole("region", { name: "AI Summary" });
+        const summary = page.getByRole("region", { name: "Summary" });
         const tryAgain = summary.getByRole("button", { name: "Try again" });
         await expect(summary.getByText(GENERAL, { exact: true })).toBeVisible();
         await summary.getByRole("checkbox", { name: /Full Syllabus Test 1/ }).uncheck();
@@ -727,7 +727,7 @@ test.describe("AI Test Insights tab", () => {
         // A viewer, in a browser of their own, sees the reason and no Try again.
         await answerTestPicker(pmPage, 200, { tests: PICKER_TESTS });
         await pmPage.goto(studentUrl("divya"));
-        const viewerSummary = pmPage.getByRole("region", { name: "AI Summary" });
+        const viewerSummary = pmPage.getByRole("region", { name: "Summary" });
         await expect(viewerSummary.getByText(GENERAL, { exact: true })).toBeVisible();
         await expect(viewerSummary.getByRole("button", { name: "Try again" })).toHaveCount(0);
         await expect(viewerSummary.getByRole("button", { name: "Generate" })).toHaveCount(0);
@@ -740,7 +740,7 @@ test.describe("AI Test Insights tab", () => {
     // made.
     test.describe("Delivery to AI Mentorship Guide", () => {
       const WAITING = "Waiting to start. This can take about 2 minutes if the server was asleep.";
-      const GENERAL = "Something went wrong while writing the AI Summary.";
+      const GENERAL = "Something went wrong while writing the Summary.";
       // The fake's settings, written by hand (fake-ai-mentorship-guide.json).
       const BEARER = "Bearer e2e-fake-ai-test-insights-enqueue-secret";
       const BODY = '{"environment":"staging"}';
@@ -812,8 +812,8 @@ test.describe("AI Test Insights tab", () => {
       // seconds while the request is queued or running, and a Teacher's poll
       // re-delivers a request whose first enqueue call was missed.
       test.describe("Following a request", () => {
-        const WRITING = "Writing the AI Summary. This usually takes about 4 minutes.";
-        const NO_SUMMARY = "No AI Summary could be made";
+        const WRITING = "Writing the Summary. This usually takes about 4 minutes.";
+        const NO_SUMMARY = "No Summary could be made";
         const NO_CATEGORY = "This student has no category on record. Add it in Edit Student, then try again.";
         const INTERRUPTED = "The run was interrupted.";
         // Up to two 10-second polls.
@@ -847,7 +847,7 @@ test.describe("AI Test Insights tab", () => {
             POLLED,
           );
           await pmPage.goto(studentUrl("esha"));
-          await expect(pmPage.getByRole("region", { name: "AI Summary" }).getByText(WAITING)).toBeVisible();
+          await expect(pmPage.getByRole("region", { name: "Summary" }).getByText(WAITING)).toBeVisible();
           expect((await viewerPoll).status()).toBe(200);
           expect(await enqueueCalls()).toHaveLength(1);
           await pmPage.goto("about:blank");
@@ -874,7 +874,7 @@ test.describe("AI Test Insights tab", () => {
           await expect(summary.getByRole("button", { name: "Generate" })).toHaveCount(0);
         });
 
-        test("shows why a request ended without an AI Summary, and Try again, with no reload", async ({ page }) => {
+        test("shows why a request ended without a Summary, and Try again, with no reload", async ({ page }) => {
           test.slow();
           await steerFakeAiMentorshipGuide({ enqueue: "accept", run: "hold" });
           const summary = await generateForEsha(page);
@@ -917,8 +917,8 @@ test.describe("AI Test Insights tab", () => {
       // it is; the next Generate ("Try again") closes it. Requests are
       // back-dated, so as not to wait 20 minutes.
       test.describe("A request that stalled", () => {
-        const WRITING = "Writing the AI Summary. This usually takes about 4 minutes.";
-        const TIMED_OUT = "The AI Summary took too long and was stopped.";
+        const WRITING = "Writing the Summary. This usually takes about 4 minutes.";
+        const TIMED_OUT = "The Summary took too long and was stopped.";
         // Up to two 10-second polls.
         const POLLED = { timeout: 25_000 };
         const statusPath = (requestKey: string) =>
@@ -996,7 +996,7 @@ test.describe("AI Test Insights tab", () => {
           expect(row).toMatchObject({ state: "queued", outcomeCode: null, finishedAt: null });
         });
 
-        test("shows the AI Summary when the generator finishes a stalled request nobody retried", async ({ page }) => {
+        test("shows the Summary when the generator finishes a stalled request nobody retried", async ({ page }) => {
           test.slow();
           await steerFakeAiMentorshipGuide({ enqueue: "accept", run: "hold" });
           const summary = await generateForEsha(page);
@@ -1009,7 +1009,7 @@ test.describe("AI Test Insights tab", () => {
           // The generator finishes it late; nobody pressed Try again.
           await endFakeAiMentorshipGuideRequest(stalled.requestKey, { state: "completed" });
           await page.reload();
-          const text = summary.getByRole("article", { name: "AI Summary text" });
+          const text = summary.getByRole("article", { name: "Summary text" });
           await expect(text.getByRole("heading", { name: "Where the student stands" })).toBeVisible();
           await expect(summary.getByText(TIMED_OUT, { exact: true })).toHaveCount(0);
           await expect(summary.getByRole("link", { name: "Download PDF" })).toBeVisible();
@@ -1019,11 +1019,11 @@ test.describe("AI Test Insights tab", () => {
         });
       });
 
-      // A finished request (#564): the card reads the AI Summary text from
+      // A finished request (#564): the card reads the Summary text from
       // the fake's object store through the summary route and shows it
       // formatted, with the tests it was made from, who asked and when.
       // "Download PDF" (#565) saves the fixed PDF the fake "uploaded".
-      test.describe("AI Summary", () => {
+      test.describe("Summary", () => {
         // Up to two 10-second polls.
         const POLLED = { timeout: 25_000 };
         // The fixed Test Insight's headings and table, written by hand
@@ -1055,7 +1055,7 @@ test.describe("AI Test Insights tab", () => {
 
         /** Checks the card shows the fixed Test Insight as formatted text. */
         async function expectFixedText(summary: ReturnType<Page["getByRole"]>, options?: { timeout: number }) {
-          const text = summary.getByRole("article", { name: "AI Summary text" });
+          const text = summary.getByRole("article", { name: "Summary text" });
           await expect(text.getByRole("heading", { name: "Where the student stands" })).toBeVisible(options);
           await expect(text.getByRole("heading", { name: "Next steps" })).toBeVisible();
           await expect(text.getByRole("listitem").first()).toHaveText("Physics rose from 48 to 62 across the two tests.");
@@ -1063,7 +1063,7 @@ test.describe("AI Test Insights tab", () => {
           expect(rows.map((row) => row.split(/\s+/).join(" ").trim())).toEqual(TABLE_ROWS);
         }
 
-        test("shows the finished AI Summary by itself, and again after a reload without waking the generator", async ({
+        test("shows the finished Summary by itself, and again after a reload without waking the generator", async ({
           page,
         }) => {
           test.slow();
@@ -1165,7 +1165,7 @@ test.describe("AI Test Insights tab", () => {
           expect(page.url()).toBe(studentPage);
         });
 
-        test("shows a Program Manager, Program Admin and Admin the AI Summary and its PDF, with no Generate", async ({
+        test("shows a Program Manager, Program Admin and Admin the Summary and its PDF, with no Generate", async ({
           browser,
           pmPage,
           programAdminPage,
@@ -1189,14 +1189,14 @@ test.describe("AI Test Insights tab", () => {
           for (const viewer of [pmPage, programAdminPage, adminPage]) {
             await answerTestPicker(viewer, 200, { tests: PICKER_TESTS });
             await viewer.goto(studentUrl("esha"));
-            const summary = viewer.getByRole("region", { name: "AI Summary" });
+            const summary = viewer.getByRole("region", { name: "Summary" });
             await expectFixedText(summary);
             await expect(
               summary.getByText("Made from: Mock Test 1, Full Syllabus Test 1, Major Test 2", { exact: true }),
             ).toBeVisible();
             await expect(summary.getByText(/^Asked for by E2E ATI Teacher on /)).toBeVisible();
             await expect(summary.getByRole("button", { name: "Generate" })).toHaveCount(0);
-            // The ticked tests are the AI Summary's tests, which reads "Generate again" for a Teacher (#567).
+            // The ticked tests are the Summary's tests, which reads "Generate again" for a Teacher (#567).
             for (const name of [/Mock Test 1/, /Full Syllabus Test 1/, /Major Test 2/]) {
               await expect(summary.getByRole("checkbox", { name })).toBeChecked();
             }
@@ -1206,34 +1206,34 @@ test.describe("AI Test Insights tab", () => {
           expect(await enqueueOrWakeCalls()).toBe(callsBefore);
         });
 
-        // The same tests again (#567): the existing AI Summary comes back at
+        // The same tests again (#567): the existing Summary comes back at
         // once, and "Generate again" asks to confirm before a new request.
-        test("shows the existing AI Summary for the same tests with no new row, and Generate again makes exactly one", async ({
+        test("shows the existing Summary for the same tests with no new row, and Generate again makes exactly one", async ({
           page,
         }) => {
           test.slow();
-          const EXISTS = "An AI Summary for these tests already exists";
+          const EXISTS = "A Summary for these tests already exists";
           const CONFIRM =
-            "This keeps the earlier AI Summary and writes a new one for these tests. It takes about 4 minutes.";
+            "This keeps the earlier Summary and writes a new one for these tests. It takes about 4 minutes.";
           await steerFakeAiMentorshipGuide({ enqueue: "accept", run: "complete" });
           // A second tab of the same Teacher, opened before the first Generate: it shows no request.
           await signInAs(page, AI_TEST_INSIGHTS_PERSONAS.teacher);
           const staleTab = await page.context().newPage();
           await answerTestPicker(staleTab, 200, { tests: PICKER_TESTS });
           await staleTab.goto(studentUrl("esha"));
-          const staleSummary = staleTab.getByRole("region", { name: "AI Summary" });
+          const staleSummary = staleTab.getByRole("region", { name: "Summary" });
           await expect(staleSummary.getByRole("checkbox", { name: /Mock Test 1/ })).toBeChecked();
 
           const summary = await generateForEsha(page);
           await expectFixedText(summary, POLLED);
-          // The ticked tests are the shown AI Summary's tests.
+          // The ticked tests are the shown Summary's tests.
           await expect(summary.getByRole("button", { name: "Generate again" })).toBeVisible();
           await expect(summary.getByRole("button", { name: "Generate", exact: true })).toHaveCount(0);
           const [earlier] = await readInsightRequests(pool, ids.studentIds.esha);
           expect(earlier).toMatchObject({ state: "completed", selectedTestIds: ["T9", "T7", "T4"] });
           const callsBefore = await enqueueOrWakeCalls();
 
-          // Generate for the same tests in the stale tab: the existing AI Summary, no new row, no call.
+          // Generate for the same tests in the stale tab: the existing Summary, no new row, no call.
           await staleSummary.getByRole("button", { name: "Generate", exact: true }).click();
           await expect(staleSummary.getByText(EXISTS, { exact: true })).toBeVisible();
           await expectFixedText(staleSummary);
@@ -1266,9 +1266,9 @@ test.describe("AI Test Insights tab", () => {
         });
 
         // Review finding 1 (#573): "Generate again" made a request that
-        // stalled, and an earlier AI Summary of the same tests exists. Try
+        // stalled, and an earlier Summary of the same tests exists. Try
         // again closes the stalled request and makes a new one; it never
-        // answers with the earlier AI Summary.
+        // answers with the earlier Summary.
         test("Try again after a stalled Generate again closes it and makes one new request", async ({ page }) => {
           test.slow();
           await steerFakeAiMentorshipGuide({ enqueue: "accept", run: "complete" });
@@ -1289,7 +1289,7 @@ test.describe("AI Test Insights tab", () => {
           await backdateInsightRequest(pool, stalled.requestKey, 20);
           await answerTestPicker(page, 200, { tests: PICKER_TESTS });
           await page.goto(studentUrl("esha"));
-          await expect(summary.getByText("The AI Summary took too long and was stopped.", { exact: true })).toBeVisible();
+          await expect(summary.getByText("The Summary took too long and was stopped.", { exact: true })).toBeVisible();
 
           await steerFakeAiMentorshipGuide({ enqueue: "accept" });
           await summary.getByRole("button", { name: "Try again" }).click();
@@ -1297,7 +1297,7 @@ test.describe("AI Test Insights tab", () => {
           await expect(
             summary.getByText("Waiting to start. This can take about 2 minutes if the server was asleep."),
           ).toBeVisible();
-          await expect(summary.getByText("An AI Summary for these tests already exists", { exact: true })).toHaveCount(0);
+          await expect(summary.getByText("A Summary for these tests already exists", { exact: true })).toHaveCount(0);
           const rows = await readInsightRequests(pool, ids.studentIds.esha);
           expect(rows).toHaveLength(3);
           expect(rows[0]).toEqual(earlier);
@@ -1328,14 +1328,14 @@ test.describe("AI Test Insights tab", () => {
         // The picker lists tests by their newest sitting, so after a re-sit the
         // same tests can come in another order than they were stored (a stale
         // tab sends them with no confirmation). Postgres still finds the
-        // existing AI Summary: no new row, no call.
+        // existing Summary: no new row, no call.
         test("answers existing for the same tests sent in another order, with no new row", async ({ page }) => {
           test.slow();
           await steerFakeAiMentorshipGuide({ enqueue: "accept", run: "complete" });
           await signInAs(page, AI_TEST_INSIGHTS_PERSONAS.teacher);
           await answerTestPicker(page, 200, { tests: PICKER_TESTS });
           await page.goto(studentUrl("esha"));
-          const summary = page.getByRole("region", { name: "AI Summary" });
+          const summary = page.getByRole("region", { name: "Summary" });
           await summary.getByRole("checkbox", { name: /Full Syllabus Test 1/ }).uncheck();
           await summary.getByRole("button", { name: "Generate", exact: true }).click();
           await expectFixedText(summary, POLLED);
@@ -1357,9 +1357,9 @@ test.describe("AI Test Insights tab", () => {
           expect(await enqueueOrWakeCalls()).toBe(callsBefore);
         });
 
-        // "View AI Summary" in History (#577): every Test Insight in the
+        // "View Summary" in History (#577): every Test Insight in the
         // timeline opens in place through part 1's summary and PDF routes, so
-        // generating again no longer hides an earlier AI Summary.
+        // generating again no longer hides an earlier Summary.
         test.describe("From History", () => {
           const CONCERN = "Loses marks on rotational motion [e2e-577]";
           const ACTIONS = "Two torque worksheets a week [e2e-577]";
@@ -1405,32 +1405,32 @@ test.describe("AI Test Insights tab", () => {
             await page.reload();
             await expectFixedText(summary);
             expect(await historyEntries(page)).toEqual([
-              ["AI Summary of 20 Nov 2026", "Made from: Mock Test 1, Full Syllabus Test 1, Major Test 2", "Asked for by E2E ATI Teacher on 20 Nov 2026, 11:00"],
+              ["Summary of 20 Nov 2026", "Made from: Mock Test 1, Full Syllabus Test 1, Major Test 2", "Asked for by E2E ATI Teacher on 20 Nov 2026, 11:00"],
             ]);
 
             // Nothing is read before it is opened; opening reads the text once and polls nothing.
             const reads = countRequestReads(page, earlier.requestKey);
             const callsBefore = await enqueueOrWakeCalls();
-            const entry = entryWith(page, "AI Summary of 20 Nov 2026");
+            const entry = entryWith(page, "Summary of 20 Nov 2026");
             await expect(entry.getByRole("article")).toHaveCount(0);
             expect(reads).toEqual({ summary: 0, status: 0 });
-            await entry.getByRole("button", { name: "View AI Summary" }).click();
+            await entry.getByRole("button", { name: "View Summary" }).click();
             await expectFixedText(entry);
             await expect(entry.getByText("Made from: Mock Test 1, Full Syllabus Test 1, Major Test 2", { exact: true })).toBeVisible();
             await expectFixedPdfDownload(page, entry, `ai-summary-${ids.studentIds.esha}-2026-11-20.pdf`);
-            await entry.getByRole("button", { name: "Hide AI Summary" }).click();
+            await entry.getByRole("button", { name: "Hide Summary" }).click();
             await expect(entry.getByRole("article")).toHaveCount(0);
             expect(reads).toEqual({ summary: 1, status: 0 });
             expect(await enqueueOrWakeCalls()).toBe(callsBefore);
 
-            // Generate again: the card shows the new AI Summary, and the earlier one stays readable in History.
+            // Generate again: the card shows the new Summary, and the earlier one stays readable in History.
             await steerFakeAiMentorshipGuide({ enqueue: "accept", run: "complete" });
             await summary.getByRole("button", { name: "Generate again" }).click();
             await page.getByRole("dialog", { name: "Generate again?" }).getByRole("button", { name: "Generate again" }).click();
             await expect(history(page).getByRole("listitem")).toHaveCount(2, POLLED);
             const rows = await readInsightRequests(pool, ids.studentIds.esha);
             expect(rows.map((row) => row.state)).toEqual(["completed", "completed"]);
-            await entry.getByRole("button", { name: "View AI Summary" }).click();
+            await entry.getByRole("button", { name: "View Summary" }).click();
             await expectFixedText(entry);
             await expectFixedPdfDownload(page, entry, `ai-summary-${ids.studentIds.esha}-2026-11-20.pdf`);
           });
@@ -1462,8 +1462,8 @@ test.describe("AI Test Insights tab", () => {
               // The Test Insight shows once, inside the session.
               await expect(history(viewer).getByRole("listitem")).toHaveCount(1);
               const entry = entryWith(viewer, "Notes by E2E ATI Teacher");
-              await expect(entry.getByText("AI Summary of 27 Nov 2026", { exact: true })).toBeVisible();
-              await entry.getByRole("button", { name: "View AI Summary" }).click();
+              await expect(entry.getByText("Summary of 27 Nov 2026", { exact: true })).toBeVisible();
+              await entry.getByRole("button", { name: "View Summary" }).click();
               await expectFixedText(entry);
               await expect(entry.getByText("Asked for by E2E ATI Teacher on 27 Nov 2026, 11:00", { exact: true })).toBeVisible();
               await expectFixedPdfDownload(viewer, entry, `ai-summary-${ids.studentIds.esha}-2026-11-27.pdf`);
@@ -1507,7 +1507,7 @@ test.describe("AI Test Insights tab", () => {
           await steerFakeAiMentorshipGuide({ enqueue: "accept", run: "complete" });
 
           const summary = await generateForEsha(page);
-          await expect(summary.getByRole("article", { name: "AI Summary text" })).toBeVisible(POLLED);
+          await expect(summary.getByRole("article", { name: "Summary text" })).toBeVisible(POLLED);
 
           const [request] = await readInsightRequests(pool, ids.studentIds.esha);
           expect(request).toMatchObject({ state: "completed", outcomeCode: null });
@@ -1576,14 +1576,14 @@ test.describe("AI Test Insights tab", () => {
         await teacherContext.close();
       });
 
-      test("puts History below Session Notes for a Teacher and below the AI Summary card for a viewer", async ({
+      test("puts History below Session Notes for a Teacher and below the Summary card for a viewer", async ({
         page,
         programAdminPage,
       }) => {
         await signInAs(page, AI_TEST_INSIGHTS_PERSONAS.teacher);
         for (const [viewer, sections] of [
-          [page, ["AI Summary", "Session Notes", "History"]],
-          [programAdminPage, ["AI Summary", "History"]],
+          [page, ["Summary", "Session Notes", "History"]],
+          [programAdminPage, ["Summary", "History"]],
         ] as const) {
           await viewer.goto(studentUrl("asha"));
           await expect(viewer.getByRole("region", { name: "History" })).toBeVisible();
@@ -1599,11 +1599,11 @@ test.describe("AI Test Insights tab", () => {
         await adminPage.goto(studentUrl("bhavya"));
 
         await expect(
-          adminPage.getByRole("region", { name: "History" }).getByText("No Insight Sessions or AI Summaries yet.", { exact: true }),
+          adminPage.getByRole("region", { name: "History" }).getByText("No Insight Sessions or Summaries yet.", { exact: true }),
         ).toBeVisible();
       });
 
-      test("keeps the AI Summary card working when the sessions route fails, and Retry loads the timeline", async ({
+      test("keeps the Summary card working when the sessions route fails, and Retry loads the timeline", async ({
         adminPage,
       }) => {
         let failures = 0;
@@ -1620,8 +1620,8 @@ test.describe("AI Test Insights tab", () => {
 
         const history = adminPage.getByRole("region", { name: "History" });
         await expect(history.getByRole("alert")).toContainText("History could not be loaded.");
-        const summary = adminPage.getByRole("region", { name: "AI Summary" });
-        await expect(summary.getByText("Writing the AI Summary. This usually takes about 4 minutes.")).toBeVisible();
+        const summary = adminPage.getByRole("region", { name: "Summary" });
+        await expect(summary.getByText("Writing the Summary. This usually takes about 4 minutes.")).toBeVisible();
         await expect(summary.getByRole("checkbox")).toHaveCount(PICKER_TESTS.length);
         expect(await studentCard(adminPage)).toEqual({
           ...AI_TEST_INSIGHTS_CARDS.asha,
@@ -1757,7 +1757,7 @@ test.describe("AI Test Insights tab", () => {
         for (const [role, viewer] of Object.entries(viewers)) {
           await test.step(role, async () => {
             await viewer.goto(studentUrl("bhavya"));
-            await expect(viewer.getByRole("region", { name: "AI Summary" })).toBeVisible();
+            await expect(viewer.getByRole("region", { name: "Summary" })).toBeVisible();
             await expect(notesOf(viewer)).toHaveCount(0);
 
             const read = await viewer.request.get(sessionsRoute("bhavya"));
@@ -1931,10 +1931,10 @@ test.describe("AI Test Insights tab", () => {
       });
 
       // Submit (#575): the draft becomes an Insight Session linked to the
-      // completed request the AI Summary card shows, if any.
+      // completed request the Summary card shows, if any.
       test.describe("Submit", () => {
-        const LINKED_NONE = "No AI Summary is open, so these notes won't be linked to one.";
-        const VISIBLE_TO = "Submitted notes are visible to staff with access to this School and are used for the next AI Summary.";
+        const LINKED_NONE = "No Summary is open, so these notes won't be linked to one.";
+        const VISIBLE_TO = "Submitted notes are visible to staff with access to this School and are used for the next Summary.";
         // Up to two 10-second polls.
         const POLLED = { timeout: 25_000 };
 
@@ -1957,7 +1957,7 @@ test.describe("AI Test Insights tab", () => {
         const cardValue = (page: Page, label: string) =>
           page.getByRole("region", { name: "Student" }).locator(`dt:text-is('${label}') + dd`);
 
-        test("links the AI Summary the card shows, writes one submitted audit row, blanks the form, and the counts move", async ({
+        test("links the Summary the card shows, writes one submitted audit row, blanks the form, and the counts move", async ({
           browser,
           pmPage,
           programAdminPage,
@@ -1979,16 +1979,16 @@ test.describe("AI Test Insights tab", () => {
           await page.reload();
 
           const notes = notesOf(page);
-          await expect(notes.getByText("Linked to the AI Summary of 27 Nov 2026", { exact: true })).toBeVisible();
+          await expect(notes.getByText("Linked to the Summary of 27 Nov 2026", { exact: true })).toBeVisible();
           await expect(notes.getByText(VISIBLE_TO, { exact: true })).toBeVisible();
           await expect(cardValue(page, "Insight Sessions completed")).toHaveText("0");
           await notes.getByLabel("Date of conversation").fill("2026-11-20");
           await notes.getByLabel("Areas of concern").fill(`  ${CONCERN}  `);
           await notes.getByLabel("Immediate actions").fill(`\n${ACTIONS}\n`);
           await notes.getByLabel("Other notes (optional)").fill("   ");
-          // Before the submit the AI Summary is a History entry of its own.
+          // Before the submit the Summary is a History entry of its own.
           const ESHA_AI_SUMMARY = [
-            "AI Summary of 27 Nov 2026",
+            "Summary of 27 Nov 2026",
             "Made from: Mock Test 1, Full Syllabus Test 1, Major Test 2",
             "Asked for by E2E ATI Teacher on 27 Nov 2026, 11:00",
           ];
@@ -2002,7 +2002,7 @@ test.describe("AI Test Insights tab", () => {
           await expect(cardValue(page, "Insight Sessions completed")).toHaveText("1");
           await expect(cardValue(page, "Last Insight Session")).toHaveText("20 Nov 2026");
 
-          // The session joins History with no reload, with the AI Summary it
+          // The session joins History with no reload, with the Summary it
           // records inside it and not on its own; the second Teacher and each
           // viewer role see it once they open the page.
           const ESHA_HISTORY = [
@@ -2324,7 +2324,7 @@ test.describe("AI Test Insights tab", () => {
               ACTIONS,
               "Other notes",
               EDITED_OTHER,
-              "AI Summary of 14 Nov 2026",
+              "Summary of 14 Nov 2026",
               "Made from: Mock Test 1",
               "Asked for by E2E ATI Teacher on 14 Nov 2026, 10:30",
             ],

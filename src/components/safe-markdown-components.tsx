@@ -1,5 +1,5 @@
 // The react-markdown element overrides shared by every place the LMS renders
-// Markdown it did not write (Holistic Guidance, the AI Summary text): lists,
+// Markdown it did not write (Holistic Guidance, the Summary text): lists,
 // quotes and rules styled for the app, images dropped, and only web links as
 // links, opening in a new tab. Headings and tables are each caller's own.
 // Use with `skipHtml`, so raw HTML in the text is never rendered.

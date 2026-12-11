@@ -88,7 +88,7 @@ afterEach(() => {
 
 const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
-/** The AI Summary card's request: completed, asked for at 01:00 on 28 Nov 2026 in India. */
+/** The Summary card's request: completed, asked for at 01:00 on 28 Nov 2026 in India. */
 const COMPLETED: InsightRequestView = {
   requestKey: "req-completed-1005",
   state: "completed",
@@ -680,7 +680,7 @@ describe("AiTestInsightsSessionNotes", () => {
       expect(submitButton()).toBeEnabled();
     });
 
-    it("saves the pending change first, then submits at the draft's revision with the open AI Summary", async () => {
+    it("saves the pending change first, then submits at the draft's revision with the open Summary", async () => {
       await renderNotes(COMPLETED);
       fillRequired();
 
@@ -731,10 +731,10 @@ describe("AiTestInsightsSessionNotes", () => {
       ]);
     });
 
-    it("says the notes will be linked to the AI Summary the card shows, dated in India", async () => {
+    it("says the notes will be linked to the Summary the card shows, dated in India", async () => {
       await renderNotes(COMPLETED);
 
-      expect(within(section()).getByText("Linked to the AI Summary of 28 Nov 2026")).toBeInTheDocument();
+      expect(within(section()).getByText("Linked to the Summary of 28 Nov 2026")).toBeInTheDocument();
     });
 
     it.each([
@@ -749,7 +749,7 @@ describe("AiTestInsightsSessionNotes", () => {
         await renderNotes(openRequest);
         fillRequired();
 
-        expect(within(section()).getByText("No AI Summary is open, so these notes won't be linked to one.")).toBeInTheDocument();
+        expect(within(section()).getByText("No Summary is open, so these notes won't be linked to one.")).toBeInTheDocument();
         fireEvent.click(submitButton());
         await tick(0);
         expect(writes().at(-1)).toEqual(["POST", expect.objectContaining({ openRequestKey: null })]);
@@ -761,7 +761,7 @@ describe("AiTestInsightsSessionNotes", () => {
 
       expect(
         within(section()).getByText(
-          "Submitted notes are visible to staff with access to this School and are used for the next AI Summary.",
+          "Submitted notes are visible to staff with access to this School and are used for the next Summary.",
         ),
       ).toBeInTheDocument();
     });

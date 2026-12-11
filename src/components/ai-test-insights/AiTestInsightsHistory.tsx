@@ -10,8 +10,8 @@
 // filter.
 //
 // Every Test Insight in it (by itself or the one a session records) has
-// "View AI Summary" (#577), which opens the shared `TestInsightSummary` in
-// place (the AI Summary card's piece: text, Download PDF, the tests and who
+// "View Summary" (#577), which opens the shared `TestInsightSummary` in
+// place (the Summary card's piece: text, Download PDF, the tests and who
 // asked) and closes it again. The text is read only once it is opened, through
 // part 1's summary and PDF routes with the page's `centre`; nothing polls.
 //
@@ -24,10 +24,10 @@
 // (`onUnsavedEditChange`), whose leave guard then asks before leaving.
 //
 // Only the first read shows "Loading history…". A later read (after a
-// submit, an edit, "Reload notes", or the AI Summary card's request
+// submit, an edit, "Reload notes", or the Summary card's request
 // completing) keeps the last timeline on screen until it answers, and a
 // failed one shows Retry above it, so an open Edit keeps its typing and an
-// open AI Summary stays open. An edit saves at the revision it was opened
+// open Summary stays open. An edit saves at the revision it was opened
 // from, so a change another tab made meanwhile still gets the 409.
 import { useCallback, useEffect, useId, useState } from "react";
 
@@ -39,6 +39,7 @@ import { RetryAlert } from "@/components/ui/RetryAlert";
 import type { SessionsRead } from "@/hooks/use-ai-test-insights-sessions";
 import { sessionNotesFieldName, SESSION_NOTES_TEXT_FIELDS } from "@/lib/ai-test-insights-session-notes-rules";
 import {
+  AI_GENERATED_NOTE,
   aiSummaryTitle,
   formatInsightSessionDate,
   insightRequestDateInIndia,
@@ -47,7 +48,7 @@ import {
 } from "@/lib/ai-test-insights-shared";
 import type { TimelineEntry } from "@/lib/ai-test-insights-timeline";
 
-const EMPTY_MESSAGE = "No Insight Sessions or AI Summaries yet.";
+const EMPTY_MESSAGE = "No Insight Sessions or Summaries yet.";
 
 interface TestInsightProps {
   request: InsightRequestView;
@@ -67,14 +68,15 @@ function TestInsightLine({ request, tests, requestsUrl }: TestInsightProps) {
     <div className="space-y-2.5 rounded-lg border border-border bg-bg p-3 sm:p-4">
       <p className="text-sm font-semibold text-text-primary">{aiSummaryTitle(request)}</p>
       {open ? (
-        <div id={panelId}>
+        <div id={panelId} className="space-y-2">
+          <p className="text-xs text-text-muted">{AI_GENERATED_NOTE}</p>
           <TestInsightSummary request={request} tests={tests} requestsUrl={requestsUrl} />
         </div>
       ) : (
         <TestInsightMadeBy request={request} tests={tests} />
       )}
       <Button variant="secondary" size="sm" aria-expanded={open} aria-controls={open ? panelId : undefined} onClick={() => setOpen(!open)}>
-        {open ? "Hide AI Summary" : "View AI Summary"}
+        {open ? "Hide Summary" : "View Summary"}
       </Button>
     </div>
   );
@@ -174,7 +176,7 @@ export default function AiTestInsightsHistory({
   sessions: SessionsRead;
   /** The page's read of the test picker route, which names the tests. */
   tests: AiTestInsightsTestsState;
-  /** The Student's requests route, with the page's `centre`: View AI Summary reads its summary and PDF routes. */
+  /** The Student's requests route, with the page's `centre`: View Summary reads its summary and PDF routes. */
   requestsUrl: string;
   /** The edit route of one of the Student's sessions, with the page's `centre`: the author's Edit saves to it. */
   sessionUrl: (sessionId: number) => string;

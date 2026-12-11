@@ -216,7 +216,7 @@ function SessionNotesForm({
   draftUrl: string;
   /** The history route, which a submit posts to. */
   sessionsUrl: string;
-  /** The request the AI Summary card shows. */
+  /** The request the Summary card shows. */
   openRequest: InsightRequestView | null;
   /** Reads the history route again, which shows a fresh form. */
   onReload: () => void;
@@ -322,7 +322,7 @@ export default function AiTestInsightsSessionNotes({
   sessionsUrl: string;
   /** The Student's draft save route, with the page's `centre`. */
   draftUrl: string;
-  /** The request the AI Summary card shows; a submit links it when it is `completed`. */
+  /** The request the Summary card shows; a submit links it when it is `completed`. */
   openRequest: InsightRequestView | null;
   /** A submit made an Insight Session (the page refreshes the Student card's counts and reads History again). */
   onSubmitted?: () => void;
