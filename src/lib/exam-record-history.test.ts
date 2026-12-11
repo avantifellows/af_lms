@@ -172,6 +172,42 @@ describe("listExamRecordHistory", () => {
     });
   });
 
+  // #632: the Exam Data Tab's fields reach the browser, the per-session map
+  // only in its known shape: whole-number session keys, each with a reason.
+  it("passes on the Exam Data Tab's fields, the per-session map cleaned of anything unknown", async () => {
+    mockQuery.mockResolvedValueOnce([
+      {
+        id: "9",
+        student_exam_record_id: "10",
+        action: "updated",
+        source: "nvs_exam_data",
+        actor_email: "principal@avantifellows.org",
+        changes: {
+          application_status: ["applied", "not_applied"],
+          not_applied_reason: [null, "Missed the deadline"],
+          session_not_applied: [
+            { "2": { reason: "Fee not paid", note: "drop-me" } },
+            { "1": { reason: null }, "2": { reason: "Fee not paid" }, extra: { reason: "drop-me" } },
+          ],
+        },
+        document_id: null,
+        inserted_at: "2026-12-10T09:00:00.000Z",
+        live_exam_name: "JEE Mains",
+      },
+    ]);
+
+    const result = await listExamRecordHistory(7);
+
+    expect(result.entries[0].changes).toEqual({
+      application_status: ["applied", "not_applied"],
+      not_applied_reason: [null, "Missed the deadline"],
+      session_not_applied: [
+        { "2": { reason: "Fee not paid" } },
+        { "1": { reason: null }, "2": { reason: "Fee not paid" } },
+      ],
+    });
+  });
+
   it("handles JSON-string, invalid JSON, array, and null changes safely", async () => {
     mockQuery.mockResolvedValueOnce([
       {

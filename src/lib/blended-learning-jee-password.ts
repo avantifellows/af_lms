@@ -21,7 +21,8 @@ import { recordExamPasswordReveal } from "./student-exam-records";
 // (`exam-records-gate`) can't be reused: it is school-scoped and gives Blended
 // Learning roles no access.
 //
-// Only the ciphertext of the Student's JEE Mains 2027 record is read. The
+// Only the ciphertext of the Student's applied JEE Mains 2027 record is read
+// (a row the Exam Data Tab marked not applied answers "No password saved"). The
 // legacy plaintext `application_password` column is never read here: a record
 // holding only a legacy password counts as having none, and the form asks for
 // the password again.
@@ -42,6 +43,7 @@ async function jeeCiphertext(studentId: number, examId: number): Promise<Ciphert
     `SELECT ser.id, ser.exam_id, ser.application_password_ciphertext
      FROM student_exam_record ser
      WHERE ser.student_id = $1 AND ser.exam_id = $2 AND ser.exam_year = $3
+       AND ser.application_status = 'applied'
        AND ser.application_password_ciphertext IS NOT NULL
      ORDER BY ser.id DESC
      LIMIT 1`,

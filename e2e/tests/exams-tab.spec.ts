@@ -149,3 +149,92 @@ test.describe("Exams tab — year, history, and year-change warning", () => {
     );
   });
 });
+
+// #632: the Exam Data Tab stores "did not apply" rows in `student_exam_record`
+// too. The physical Exams tab, the roster's exam tags and the tab's password
+// and acknowledgement routes must read them as if they did not exist.
+test.describe("Exams tab — a not-applied row is not a registration", () => {
+  const APPLIED_NUMBER = "E2E-632-ADV";
+  let appliedId: number;
+  let notAppliedId: number;
+
+  async function clearRecords() {
+    const pool = getTestPool();
+    try {
+      await pool.query(`DELETE FROM student_exam_record WHERE student_id = $1`, [STUDENT_ID]);
+    } finally {
+      await pool.end();
+    }
+  }
+
+  test.beforeAll(async () => {
+    await clearRecords();
+    const pool = getTestPool();
+    try {
+      const insert = `INSERT INTO student_exam_record
+           (student_id, exam_id, exam_year, application_number, application_password,
+            application_status, not_applied_reason, inserted_at, updated_at)
+         SELECT $1, e.id, $2, $3, $4, $5, $6, NOW(), NOW()
+         FROM exam e WHERE e.name = $7 ORDER BY e.id LIMIT 1
+         RETURNING id`;
+      // An applied JEE Advanced registration, the control.
+      const applied = await pool.query<{ id: string }>(insert, [
+        STUDENT_ID, LATEST_EXAM_YEAR, APPLIED_NUMBER, null, "applied", null, "JEE Advanced",
+      ]);
+      // A CUET row the Exam Data Tab marked not applied. It still holds a
+      // legacy password, so a read that missed the status would reveal it.
+      const notApplied = await pool.query<{ id: string }>(insert, [
+        STUDENT_ID, LATEST_EXAM_YEAR, null, "e2e-left-over", "not_applied", "Not interested", "CUET",
+      ]);
+      appliedId = Number(applied.rows[0].id);
+      notAppliedId = Number(notApplied.rows[0].id);
+    } finally {
+      await pool.end();
+    }
+  });
+
+  test.afterAll(clearRecords);
+
+  test("shows only the applied row on the roster card and the Exams tab", async ({ adminPage }) => {
+    await adminPage.goto(`/school/${SCHOOL_CODE}?tab=enrollment`);
+
+    const studentCard = adminPage
+      .locator("div")
+      .filter({ has: adminPage.getByRole("heading", { level: 3, name: STUDENT_FULL_NAME }) })
+      .filter({ has: adminPage.getByRole("button", { name: "Edit", exact: true }) })
+      .last();
+    await expect(studentCard).toBeVisible();
+    await expect(studentCard.getByText("JEE Advanced", { exact: true })).toBeVisible();
+    await expect(studentCard.getByText("CUET", { exact: true })).toHaveCount(0);
+
+    await studentCard.getByRole("button", { name: "Edit", exact: true }).click();
+    const dialog = adminPage.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("tab", { name: "Exams" }).click();
+    await expect(dialog.getByRole("heading", { name: "JEE Advanced" })).toBeVisible();
+    await expect(dialog.getByLabel("Application number").first()).toBeVisible();
+    await expect(dialog.getByRole("heading", { name: "CUET" })).toHaveCount(0);
+  });
+
+  test("answers a password reveal or an acknowledgement on the not-applied row as for a row that is not the Student's", async ({
+    adminPage,
+  }) => {
+    const base = `/api/students/${STUDENT_ID}/exam-records`;
+
+    const reveal = await adminPage.request.post(`${base}/${notAppliedId}/password`);
+    expect(reveal.status()).toBe(404);
+    expect(await reveal.json()).toEqual({ error: "No password stored" });
+
+    // The same empty upload passes the registration check on the applied row
+    // (and fails later, on the missing file), but not on the not-applied one.
+    const upload = { multipart: { exam_session: "" } };
+    const onApplied = await adminPage.request.post(`${base}/${appliedId}/acknowledgement`, upload);
+    expect(onApplied.status()).toBe(400);
+    const onNotApplied = await adminPage.request.post(
+      `${base}/${notAppliedId}/acknowledgement`,
+      upload,
+    );
+    expect(onNotApplied.status()).toBe(404);
+    expect(await onNotApplied.json()).toEqual({ error: "Exam registration not found" });
+  });
+});

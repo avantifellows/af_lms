@@ -178,8 +178,10 @@ function sameSessions(saved: readonly number[] | null | undefined, sessions: rea
 // Each Student's JEE Mains 2027 record: its application number and sessions
 // applied (from the first record with a non-blank number, else the first,
 // should there ever be two records) and whether any holds a password
-// ciphertext. Named columns only: of the ciphertext only whether it is there,
-// and never the legacy plaintext column.
+// ciphertext. Applied rows only: a row the Exam Data Tab marked not applied
+// reads as no record (no number, no sessions, no password saved). Named
+// columns only: of the ciphertext only whether it is there, and never the
+// legacy plaintext column.
 async function listSavedRecords(studentIds: number[], examId: number): Promise<Map<number, SavedRecord>> {
   const rows = await query<{
     student_id: number | string;
@@ -194,6 +196,7 @@ async function listSavedRecords(studentIds: number[], examId: number): Promise<M
               AS ciphertext_saved
      FROM student_exam_record ser
      WHERE ser.student_id = ANY($1::bigint[]) AND ser.exam_id = $2 AND ser.exam_year = $3
+       AND ser.application_status = 'applied'
      ORDER BY ser.student_id, (COALESCE(btrim(ser.application_number), '') = ''), ser.id`,
     [studentIds, examId, JEE_FORM_EXAM.examYear]
   );

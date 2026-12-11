@@ -5,6 +5,12 @@
 // Security: never render an unknown key's value from `changes`. Only the
 // explicit allowlist of known non-secret fields is read, and
 // `application_password` is only ever rendered as "Password changed".
+//
+// The Exam Data Tab's fields (db-service#915): `application_status` reads
+// Applied / Not applied, and is left out of added and removed registrations
+// where it is just "applied"; `session_not_applied` leaves the server only as
+// whole-number session keys with a reason, and is shown as
+// "Session 1 (reason), Session 2", never as the stored map.
 
 import { formatSessionsApplied } from "@/lib/competitive-exams";
 
@@ -48,6 +54,7 @@ export interface FormattedExamHistoryEntry {
 const SOURCE_LABELS: Readonly<Record<string, string>> = {
   exams_tab: "Exams tab",
   bl_jee_form: "Blended Learning JEE form",
+  nvs_exam_data: "Exam Data tab",
 };
 
 const RETIREMENT_REASON_LABELS: Readonly<Record<string, string>> = {
@@ -56,6 +63,7 @@ const RETIREMENT_REASON_LABELS: Readonly<Record<string, string>> = {
   year_changed: "the exam year changed",
   application_number_changed: "the application number changed",
   registration_deleted: "the registration was removed",
+  marked_not_applied: "the Student was marked as not applied",
 };
 
 // Explicit allowlist of non-secret tracked fields, in display order.
@@ -64,8 +72,11 @@ const RETIREMENT_REASON_LABELS: Readonly<Record<string, string>> = {
 const KNOWN_FIELD_LABELS: ReadonlyArray<readonly [string, string]> = [
   ["exam_id", "Exam"],
   ["exam_year", "Exam year"],
+  ["application_status", "Status"],
+  ["not_applied_reason", "Reason not applied"],
   ["application_number", "Application number"],
   ["sessions_applied", "Sessions"],
+  ["session_not_applied", "Sessions not applied"],
   ["exam_roll_no", "Roll number"],
   ["exam_email", "Exam email"],
   ["exam_phone", "Exam phone"],
@@ -101,11 +112,24 @@ export function sanitizeExamHistoryChanges(
   for (const key of Object.keys(raw)) {
     if (key === "application_password") {
       clean.application_password = "changed";
+    } else if (key === "session_not_applied") {
+      const pair = raw[key];
+      if (isPair(pair)) {
+        clean[key] = [cleanSessionNotApplied(pair[0]), cleanSessionNotApplied(pair[1])];
+      }
     } else if (ALLOWED_CHANGE_KEYS.has(key)) {
       clean[key] = raw[key];
     }
   }
   return clean;
+}
+
+/** One side of a `session_not_applied` change, keeping only what is read. */
+function cleanSessionNotApplied(value: unknown): Record<string, { reason: string | null }> | null {
+  if (value === null || value === undefined) return null;
+  return Object.fromEntries(
+    sessionsNotApplied(value).map(({ session, reason }) => [String(session), { reason }]),
+  );
 }
 
 /** Format a UTC ISO timestamp in IST, matching AlumniHistory / InterventionFlagModal. */
@@ -136,10 +160,44 @@ function formatExamIdValue(
   return examNamesById[id] || `Exam #${id}`;
 }
 
+// `student_exam_record.application_status` (db-service#915).
+const APPLICATION_STATUS_LABELS: Readonly<Record<string, string>> = {
+  applied: "Applied",
+  not_applied: "Not applied",
+};
+
 function formatSessionsValue(value: unknown): string {
   if (!Array.isArray(value)) return "None";
   const sessions = value.map(Number).filter((n) => Number.isInteger(n));
   return formatSessionsApplied(sessions) || "None";
+}
+
+/**
+ * `session_not_applied` as stored (db-service#915): `{"2": {"reason": "…"}}`,
+ * keyed by session. Only whole-number session keys and a string reason are
+ * read, sorted by session; anything else in the map is ignored.
+ */
+function sessionsNotApplied(value: unknown): Array<{ session: number; reason: string | null }> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return [];
+  return Object.entries(value as Record<string, unknown>)
+    .filter(([key]) => /^\d+$/.test(key))
+    .map(([key, detail]) => {
+      const reason = (detail as { reason?: unknown } | null)?.reason;
+      return {
+        session: Number(key),
+        reason: typeof reason === "string" && reason.trim() ? reason.trim() : null,
+      };
+    })
+    .sort((a, b) => a.session - b.session);
+}
+
+/** "Session 1 (Fee not paid), Session 2" — never the stored map. */
+function formatSessionNotAppliedValue(value: unknown): string {
+  const sessions = sessionsNotApplied(value);
+  if (sessions.length === 0) return "None";
+  return sessions
+    .map(({ session, reason }) => (reason ? `Session ${session} (${reason})` : `Session ${session}`))
+    .join(", ");
 }
 
 function formatFieldValue(
@@ -150,10 +208,18 @@ function formatFieldValue(
   if (value === null || value === undefined || value === "") return "None";
   if (key === "exam_id") return formatExamIdValue(value, examNamesById);
   if (key === "sessions_applied") return formatSessionsValue(value);
+  if (key === "session_not_applied") return formatSessionNotAppliedValue(value);
+  if (key === "application_status" && typeof value === "string") {
+    return APPLICATION_STATUS_LABELS[value] ?? value;
+  }
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
     return String(value);
   }
   return "Updated";
+}
+
+function isJustApplied(key: string, value: unknown): boolean {
+  return key === "application_status" && value === "applied";
 }
 
 function isPair(value: unknown): value is [unknown, unknown] {
@@ -171,12 +237,17 @@ function formatOneFieldChange(
   const [oldVal, newVal] = raw;
 
   // On created/deleted, showing the recorded value (and old → new on update)
-  // keeps every tracked detail visible and unambiguous.
+  // keeps every tracked detail visible and unambiguous — except a status that
+  // is just "applied", which every registration has.
   if (action === "created") {
-    return newVal == null ? null : `${label}: ${formatFieldValue(key, newVal, examNamesById)}`;
+    return newVal == null || isJustApplied(key, newVal)
+      ? null
+      : `${label}: ${formatFieldValue(key, newVal, examNamesById)}`;
   }
   if (action === "deleted") {
-    return oldVal == null ? null : `${label}: ${formatFieldValue(key, oldVal, examNamesById)}`;
+    return oldVal == null || isJustApplied(key, oldVal)
+      ? null
+      : `${label}: ${formatFieldValue(key, oldVal, examNamesById)}`;
   }
   return `${label}: ${formatFieldValue(key, oldVal, examNamesById)} → ${formatFieldValue(key, newVal, examNamesById)}`;
 }

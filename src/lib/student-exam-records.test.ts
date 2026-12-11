@@ -6,10 +6,93 @@ import { query } from "@/lib/db";
 import {
   attachAcknowledgements,
   getExamAcknowledgement,
+  getExamPasswordSource,
   listExamAcknowledgements,
+  listStudentExamRecords,
 } from "./student-exam-records";
 
 const mockQuery = vi.mocked(query);
+
+/**
+ * Postgres stand-in for `student_exam_record` reads: the rows as stored, of
+ * which a read gets back only what its status filter keeps.
+ */
+function storedExamRecords(rows: Array<Record<string, unknown>>) {
+  mockQuery.mockImplementation((async (sql: string) =>
+    /application_status = 'applied'/.test(sql)
+      ? rows.filter((row) => row.application_status === "applied")
+      : rows) as typeof query);
+}
+
+// The Student applied for JEE Mains; the Exam Data Tab recorded that they did
+// not apply for NEET.
+const APPLIED_JEE_ROW = {
+  id: "10",
+  student_id: "7",
+  exam_id: "1",
+  exam_name: "JEE Mains",
+  application_number: "JEE123",
+  has_password: true,
+  sessions_applied: [1],
+  exam_year: 2027,
+  application_status: "applied",
+};
+const NOT_APPLIED_NEET_ROW = {
+  id: "11",
+  student_id: "7",
+  exam_id: "2",
+  exam_name: "NEET",
+  application_number: null,
+  has_password: false,
+  sessions_applied: null,
+  exam_year: 2027,
+  application_status: "not_applied",
+};
+
+describe("listStudentExamRecords", () => {
+  it("returns the registrations the Student applied for, leaving out a not-applied row", async () => {
+    storedExamRecords([APPLIED_JEE_ROW, NOT_APPLIED_NEET_ROW]);
+
+    expect(await listStudentExamRecords(7)).toEqual([
+      {
+        id: 10,
+        exam_id: 1,
+        exam_name: "JEE Mains",
+        application_number: "JEE123",
+        has_password: true,
+        sessions_applied: [1],
+        exam_year: 2027,
+      },
+    ]);
+  });
+});
+
+describe("getExamPasswordSource", () => {
+  const passwordRow = (status: string) => ({
+    id: "11",
+    exam_id: "2",
+    application_password_ciphertext: "Q0lQSEVS",
+    application_password: null,
+    application_status: status,
+  });
+
+  it("finds no password on a not-applied row, as for a row that is not the Student's", async () => {
+    storedExamRecords([passwordRow("not_applied")]);
+
+    expect(await getExamPasswordSource(7, 11)).toBeNull();
+  });
+
+  it("still finds the password of an applied row", async () => {
+    storedExamRecords([passwordRow("applied")]);
+
+    expect(await getExamPasswordSource(7, 11)).toEqual({
+      recordId: 11,
+      examId: 2,
+      ciphertext: "Q0lQSEVS",
+      legacyPlaintext: null,
+    });
+  });
+});
 
 const JEE = {
   id: 10,

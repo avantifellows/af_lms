@@ -67,8 +67,32 @@ free text to a date, and `exam_occurrence_exam_id_year_session_unique_index` mak
 `(exam_id, year, COALESCE(exam_session, 0))` unique. Both tables stay DB Service-written. E2E
 mirrors the two migrations as `20261210085623_add_application_status_to_student_exam_record.sql`
 and `20261210085625_add_registration_window_to_exam_occurrence.sql` (#915 at `e921a9ce`,
-re-runnable, `pg_dump`-verified identical to Ecto, slice #630). As of #630 only the E2E schema has
-them: no af_lms reader, writer or DB Service stub rule uses them yet.
+re-runnable, `pg_dump`-verified identical to Ecto, slice #630).
+
+**Existing exam readers skip not-applied rows (slice #632).** A `student_exam_record` row means "this
+Student applied" only when `application_status = 'applied'`; the Exam Data Tab also stores
+`not_applied` rows. So these reads filter on `ser.application_status = 'applied'` in SQL, and treat a
+not-applied row as if it did not exist: `listStudentExamRecords` (Edit Student → Exams list, and
+through it the acknowledgement route's "is this the Student's registration" check, 404),
+`listExamSummariesForStudents` (roster "Exams applied" tags and Data completeness: a Student with
+only a not-applied row for an expected exam is still "Not registered for <exam>"),
+`getExamPasswordSource` (Exams tab reveal: 404 "No password stored", as for another Student's row)
+in `src/lib/student-exam-records.ts`; `listSavedRecords` in `src/lib/blended-learning-jee-form.ts`
+(JEE form number, sessions and `passwordSaved`); `jeeCiphertext` in
+`src/lib/blended-learning-jee-password.ts` (404 "No password saved"). None selects a password column
+it did not already select. The write paths still read every row: the Exams tab save sees only
+applied rows (a save over a not-applied row relies on the DB Service's claim), and the JEE form's
+planner (`examRecordPlan`) and its read-backs are unfiltered; #633 changes the writers. The Exams
+history labels the new fields (`exam-record-history-format.ts`): Status Applied / Not applied (left
+out of added and removed entries where it is just `applied`), Reason not applied, Sessions not
+applied as "Session 1 (reason), Session 2" (the server passes the map on only as whole-number
+session keys with a reason; it is never printed raw), retirement reason `marked_not_applied` and
+source `nvs_exam_data` ("Exam Data tab"). **Deploy order:** these reads select `application_status`,
+which does not exist before #915's migration, so db-service#915 must be deployed to an environment
+before this af_lms code is; on an older schema the Exams tab, roster tags and JEE form reads fail
+(the roster degrades to "exams not read"). E2E proof: `exams-tab.spec.ts` seeds an applied JEE
+Advanced row and a not-applied CUET row holding a legacy password, and checks neither the card tag,
+the Exams tab, the reveal nor an acknowledgement request sees the CUET row.
 
 **`lms_nvs_exam_config` (NVS Exam switches; af_lms#613/#629; ADR 0015) is LMS-owned and written
 directly** (no DB Service API; Admin edits on `/admin/nvs-exams` will write it, and the Exam Data
@@ -1105,7 +1129,8 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   this ciphertext AND `application_password IS NULL`, the legacy value never selected) because an
   old DB Service drops the unknown key with a 2xx; a record still holding a plaintext there is a
   502. A KMS failure is a 502 before any write. Page data carries only `JeeFormView.passwordSaved`
-  (ciphertext IS NOT NULL on the 2027 record), never the password or the ciphertext. Filled is
+  (ciphertext IS NOT NULL on the applied 2027 record; a not-applied row counts as none, #632), never
+  the password or the ciphertext. Filled is
   refused (403, `isPmuOnlyStudent`) for a JNV NVS-only Student with or without a password before
   any KMS, S3 or DB Service write; Not filled still works.
 - **Reveal:** `POST /api/blended-learning/students/[id]/jee-form/password` (`reveal_exam_password`:
@@ -1115,8 +1140,8 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   `src/lib/blended-learning-jee-password.ts`: `canAccessBlendedStudent` (404 `Not found` otherwise,
   as the form's save and confirmation answer: a Mentor, team leads included, only their own Mentees,
   never a supervised Mentor's; admins any mapped Student; the read-only 403 comes first, from the
-  guard), not JNV NVS-only (403), the 2027 record's
-  ciphertext (404 without one), `decryptExamPassword`, then Aman's `recordExamPasswordReveal` (viewer
+  guard), not JNV NVS-only (403), the applied 2027 record's
+  ciphertext (404 `No password saved` without one, or when the row is not applied, #632), `decryptExamPassword`, then Aman's `recordExamPasswordReveal` (viewer
   email + BL role) before the password is returned; a failed log is a 500 and no reveal. The Exams
   tab's `exam-records-gate` can't be used here (it denies Blended roles). UI: `jee-form/JeePassword.tsx`.
 - **Never the plaintext:** no read selects the legacy `application_password` (no `SELECT *`; the
