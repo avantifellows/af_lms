@@ -2,8 +2,7 @@
 // are at each level, how that compares with earlier tests, and who moved. Built
 // from the Score journey's data (per student, per test: the warehouse's AL and
 // marks), so the levels are exactly BigQuery's. Pure and client-safe.
-import { crossOverStream } from "@/lib/constants";
-import { levelForTest } from "@/lib/student-support-rules";
+import { inTestCohort, levelForTest } from "@/lib/student-support-rules";
 import type { JourneyTest, ScoreJourneyData, ScoreJourneyRow } from "@/types/student-support";
 
 type ExamStream = "engineering" | "medical" | "ca" | "clat";
@@ -114,8 +113,7 @@ export function levelMovement(
   if (!test || test.retest) return null;
   const stream = streamOf(test);
   if (!stream) return null;
-  const left = crossOverStream(test.stream, program);
-  const students = journey.students.filter((s) => !left || (s.stream ?? "").trim().toLowerCase() !== left);
+  const students = journey.students.filter((s) => inTestCohort(s.stream, test.stream, program));
   // Journey tests arrive oldest first; retests are shown greyed there and never counted.
   const tests = journey.tests.filter((t) => !t.retest && inStream(t, stream));
   const upTo = tests.slice(0, tests.findIndex((t) => t.sessionId === sessionId) + 1);

@@ -215,6 +215,18 @@ describe("BatchOverview", () => {
     expect(screen.getByText("Appeared").nextElementSibling).toHaveTextContent("40 of 60");
   });
 
+  it("leaves the other exam's students out of a JEE test's enrolment, whatever their stream is spelled", async () => {
+    mockOverview({
+      tests: [test({ session_id: "e1", test_name: "AIET-03", test_format: "major_test", test_stream: "engineering", appeared_count: 30 })],
+      totalEnrolled: 60,
+      enrolledByStream: { engineering: 30, medical: 15, PCB: 5, PCMB: 10 },
+      streams: [],
+    });
+    render(<BatchOverview schoolUdise="12345" grade={12} testCategory="full" program="EMRS CoE" onTestClick={noop} />);
+    expect(await screen.findByText("AIET-03")).toBeInTheDocument();
+    expect(screen.getByText("Appeared").nextElementSibling).toHaveTextContent("30 of 40");
+  });
+
   it("non-NVS keeps its no-data copy", async () => {
     mockOverview({ tests: [], totalEnrolled: null, enrolledByStream: {}, streams: [] });
 

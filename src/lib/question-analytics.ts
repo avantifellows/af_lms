@@ -7,6 +7,7 @@ import {
   FACT_TABLE,
   SUBMITTED_ONLY,
   getBigQueryClient,
+  examStreamSql,
   testCohort,
 } from "@/lib/bigquery";
 import { combineCohorts } from "@/lib/question-aggregates";
@@ -258,7 +259,7 @@ async function getEnrolledForTest(scope: SessionScope, testStream: string | null
     WHERE student_school_udise_code = @udise
       AND student_grade = @grade
       AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
-      ${other ? "AND LOWER(IFNULL(student_stream, '')) != @other" : ""}
+      ${other ? `AND IFNULL(${examStreamSql("student_stream")}, '') != @other` : ""}
       ${program.sql}
       ${scope.stream ? "AND LOWER(student_stream) = @stream" : ""}
   `;

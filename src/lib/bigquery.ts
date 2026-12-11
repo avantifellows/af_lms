@@ -10,6 +10,7 @@ import type {
 } from "@/types/quiz";
 import { CURRENT_ACADEMIC_YEAR, PMU_PROGRAM_ID, PROGRAM_ID_TO_LABEL, isNvsProgram } from "@/lib/constants";
 import { alRank } from "@/lib/academic-level";
+import { ENGINEERING_STREAM_VALUES, MEDICAL_STREAM_VALUES } from "@/lib/student-support-rules";
 import { keptProgram, programFilterSql, type ProgramFilter } from "@/lib/program-filter";
 
 let bigQueryClient: BigQuery | null = null;
@@ -63,17 +64,27 @@ const JEE_NEET = "('engineering', 'medical')";
 
 /**
  * Who a test counts (Pritam, 8 Dec): everyone who sat it, except, at a physical
- * centre, a JEE student on a NEET test or the other way round. Students with no
- * stream, or a pcm/pcmb stream, count; JNV NVS counts everyone. A SQL condition
- * on the fact's test_stream and student_stream; the card, the report's tabs and
- * the comparison all use it.
+ * centre, a JEE student (PCM, Engg …) on a NEET test or the other way round.
+ * Students with no stream, or a PCMB stream, count; JNV NVS counts everyone.
+ * A SQL condition on the fact's test_stream and student_stream; the card, the
+ * report's tabs and the comparison all use it.
  */
 export function testCohort(program: ProgramFilter | null | undefined): string {
   if (isNvsProgram(keptProgram(program ?? undefined))) return "TRUE";
   return `NOT IFNULL(
     LOWER(test_stream) IN ${JEE_NEET}
-    AND LOWER(student_stream) IN ${JEE_NEET}
-    AND LOWER(student_stream) != LOWER(test_stream), FALSE)`;
+    AND ${examStreamSql("student_stream")} != LOWER(test_stream), FALSE)`;
+}
+
+const sqlList = (values: readonly string[]) => `(${values.map((v) => `'${v}'`).join(", ")})`;
+
+/** A stream column read as an exam stream, as student-support-rules
+ *  examStream does: 'engineering' for PCM, Engg …, 'medical' for PCB, Med …,
+ *  NULL for anything else (no stream, PCMB, CA …). */
+export function examStreamSql(column: string): string {
+  const s = `LOWER(TRIM(${column}))`;
+  return `(CASE WHEN ${s} IN ${sqlList(ENGINEERING_STREAM_VALUES)} THEN 'engineering'
+    WHEN ${s} IN ${sqlList(MEDICAL_STREAM_VALUES)} THEN 'medical' END)`;
 }
 
 

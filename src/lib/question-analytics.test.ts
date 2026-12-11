@@ -10,6 +10,7 @@ vi.mock("@/lib/bigquery", () => ({
   // Stands in for the real rule (tested in bigquery.test.ts) so the reads can be
   // checked for using it with the right program.
   testCohort: (program?: string | null) => `cohort(${program ?? "any"})`,
+  examStreamSql: (column: string) => `exam(${column})`,
 }));
 
 import {
@@ -242,7 +243,7 @@ describe("getChapterTestReport", () => {
     answerByTable();
     await getChapterTestReport(SCOPE);
     const enrolled = query.mock.calls.find(([c]) => c.query.includes("`dim_student`"))![0];
-    expect(enrolled.query).toContain("LOWER(IFNULL(student_stream, '')) != @other");
+    expect(enrolled.query).toContain("AND IFNULL(exam(student_stream), '') != @other");
     expect(enrolled.params).toMatchObject({ other: "medical", stream: "engineering", program: "EMRS CoE" });
 
     query.mockClear();

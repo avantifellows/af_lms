@@ -9,17 +9,20 @@ import type {
   TestChange,
   ToNextLevel,
 } from "@/types/student-support";
+import { crossOverStream } from "@/lib/constants";
 
 /** The trimmed, lower-cased stream labels that mean JEE (engineering). Also
  *  the AI Test Insights listed-Student rule, which has no blank default. */
 export const ENGINEERING_STREAM_VALUES: readonly string[] = ["engineering", "engg", "pcm"];
+/** The trimmed, lower-cased stream labels that mean NEET (medical). */
+export const MEDICAL_STREAM_VALUES: readonly string[] = ["medical", "med", "pcb"];
 
 /** JEE (engineering) or NEET (medical) from a stream label, else null. The
  *  warehouse spells streams many ways (PCM, Engg, engineering, PCB, Med …). */
 export function examStream(stream: string | null | undefined): "engineering" | "medical" | null {
   const s = (stream || "").trim().toLowerCase();
   if (ENGINEERING_STREAM_VALUES.includes(s)) return "engineering";
-  if (["medical", "med", "pcb"].includes(s)) return "medical";
+  if (MEDICAL_STREAM_VALUES.includes(s)) return "medical";
   return null;
 }
 
@@ -28,6 +31,19 @@ export function examStream(stream: string | null | undefined): "engineering" | "
  *  JEE tests and chapters. */
 export function studentExamStream(stream: string | null | undefined): "engineering" | "medical" {
   return examStream(stream) ?? "engineering";
+}
+
+/** Whether a student's sitting of a test counts: bigquery.ts testCohort, for
+ *  one student. Everyone who sat it, except at a physical centre a JEE student
+ *  (PCM, Engg …) on a NEET test or the other way round. No stream, PCMB or any
+ *  other label counts; JNV NVS counts everyone. */
+export function inTestCohort(
+  studentStream: string | null | undefined,
+  testStream: string | null | undefined,
+  program: string | null | undefined,
+): boolean {
+  const left = crossOverStream(testStream, program);
+  return !left || examStream(studentStream) !== left;
 }
 
 /** Whether a test counts for a student of this exam stream: a test with no
