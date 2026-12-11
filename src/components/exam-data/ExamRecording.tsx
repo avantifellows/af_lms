@@ -6,7 +6,7 @@
 // response the tab already loaded and the drafts in this browser. An account
 // that can edit gets the Applied / Not applied toggle, `×`, and the number
 // and reason inputs; a view-only account sees status, number and reason as
-// text. NVS Exams with a session stay view-only for everyone until #638.
+// text. A JEE Mains session is recorded like any other exam.
 import { useId, useState } from "react";
 
 import { formatExamDate } from "@/components/exam-data/exam-dates";
@@ -17,7 +17,6 @@ import {
   APPLICATION_NUMBER_MAX_LENGTH,
   NOT_APPLIED_REASON_MAX_LENGTH,
   examTileCounts,
-  nvsExamNameHasSession,
   registrationDaysLeft,
   type ExamApplicationCounts,
 } from "@/lib/nvs-exam-rules";
@@ -493,13 +492,11 @@ export default function ExamRecording({
   recording: ExamRecordingState;
   onChangeExam: () => void;
 }) {
-  // Temporary, until #638: an exam with a session is view-only for everyone.
-  const editable = canEdit && !nvsExamNameHasSession(exam.name);
   return (
     <div className="space-y-4">
       <RecordingForBar exam={exam} today={today} onChangeExam={onChangeExam} />
       <ExamTiles exam={exam} students={students} isDraft={(student) => recording.isDraft(exam.id, student)} />
-      <StudentsTable exam={exam} exams={exams} students={students} recording={editable ? recording : null} />
+      <StudentsTable exam={exam} exams={exams} students={students} recording={canEdit ? recording : null} />
     </div>
   );
 }

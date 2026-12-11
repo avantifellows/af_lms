@@ -41,15 +41,6 @@ export function nvsExamName(examName: string, session: number | null): string {
   return session == null ? examName : `${examName} Session ${session}`;
 }
 
-/**
- * Temporary, until #638 records JEE Mains by session: whether an NVS Exam's
- * name (as `nvsExamName` builds it) says it has a session. Such an exam stays
- * view-only on the tab, and the write API refuses it.
- */
-export function nvsExamNameHasSession(name: string): boolean {
-  return / Session \d+$/.test(name);
-}
-
 /** Exam Preparing For values of an NVS Exam, in list order; an exam with none comes after them. */
 const NVS_EXAM_PREPARING_FOR = ["Engineering", "Medical", "CA", "CLAT", "NDA"] as const;
 

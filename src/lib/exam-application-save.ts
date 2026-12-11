@@ -3,10 +3,14 @@ import type { PoolClient } from "pg";
 import { LATEST_EXAM_YEAR } from "@/lib/competitive-exams";
 import { withTransaction } from "@/lib/db";
 import {
+  appliedSessionKeys,
   createExamRecordWithoutPlaintext,
   deleteExamRecord,
   patchExamRecordWithoutPlaintext,
+  type ExamRecordCreateWithoutPlaintext,
+  type ExamRecordPatchWithoutPlaintext,
   type HistoryContext,
+  type SessionNotApplied,
 } from "@/lib/db-service-exam-records";
 import { loadListedStudents, loadStudentApplications, loadVisibleNvsExams } from "@/lib/exam-data";
 import type { NvsExam } from "@/lib/nvs-exam-list";
@@ -82,6 +86,8 @@ interface StudentRecord {
   applicationNumber: string | null;
   notAppliedReason: string | null;
   sessionsApplied: number[];
+  /** `session_not_applied`: session number (as text) → its optional reason. */
+  sessionNotApplied: SessionNotApplied;
 }
 
 interface StudentRecordDbRow {
@@ -93,6 +99,7 @@ interface StudentRecordDbRow {
   application_number: string | null;
   not_applied_reason: string | null;
   sessions_applied: Array<string | number> | null;
+  session_not_applied: SessionNotApplied | null;
 }
 
 /** Every row of the Student, oldest first, read inside the save's transaction. */
@@ -105,7 +112,8 @@ async function readStudentRecords(client: PoolClient, studentId: number): Promis
             ser.application_status,
             ser.application_number,
             ser.not_applied_reason,
-            ser.sessions_applied
+            ser.sessions_applied,
+            ser.session_not_applied
        FROM student_exam_record ser
        JOIN exam e ON e.id = ser.exam_id
       WHERE ser.student_id = $1
@@ -121,27 +129,54 @@ async function readStudentRecords(client: PoolClient, studentId: number): Promis
     applicationNumber: row.application_number,
     notAppliedReason: row.not_applied_reason,
     sessionsApplied: (row.sessions_applied ?? []).map(Number),
+    sessionNotApplied: row.session_not_applied ?? {},
   }));
 }
 
-/** What the save cannot store: Applied without a number, or a number or reason that is too long. */
-function invalidIntent(intent: SaveIntent): string | null {
+const NUMBER_MISSING = "Enter the application number";
+
+/**
+ * What the save cannot store: a number or reason that is too long, or Applied
+ * without a number. For a session of JEE Mains the number may be left out,
+ * since the row may already hold the one both sessions share: that is known
+ * only once the row is read.
+ */
+function invalidIntent(intent: SaveIntent, session: number | null): string | null {
   if (intent.status === "applied") {
-    if (intent.applicationNumber == null) return "Enter the application number";
+    if (intent.applicationNumber == null) return session == null ? NUMBER_MISSING : null;
     if (!isValidApplicationNumber(intent.applicationNumber)) return "The application number is too long";
   }
   if (intent.status === "not_applied" && !isValidNotAppliedReason(intent.reason)) return "The reason is too long";
   return null;
 }
 
-/** Whether the row already says what the intent asks for. */
-function alreadyStored(intent: SaveIntent, target: StudentRecord | undefined): boolean {
-  if (intent.status === "not_recorded") return !target;
-  if (!target) return false;
-  if (intent.status === "applied") {
-    return target.status === "applied" && storedText(target.applicationNumber) === intent.applicationNumber;
+/**
+ * The intent with its number filled in: an Applied for a session that came
+ * without a number takes the one the `applied` row already holds.
+ */
+function withSharedNumber(intent: SaveIntent, target: StudentRecord | undefined): SaveIntent {
+  if (intent.status !== "applied" || intent.applicationNumber != null) return intent;
+  return { ...intent, applicationNumber: target?.status === "applied" ? storedText(target.applicationNumber) : null };
+}
+
+/** The sessions the row is applied for: `sessions_applied` of an `applied` row. */
+const appliedSessions = (row: StudentRecord): number[] => (row.status === "applied" ? row.sessionsApplied : []);
+
+/** Whether the row already says what the intent asks for, for the whole exam or for one session of it. */
+function alreadyStored(intent: SaveIntent, target: StudentRecord | undefined, session: number | null): boolean {
+  if (!target) return intent.status === "not_recorded";
+  if (session == null) {
+    if (intent.status === "not_recorded") return false;
+    if (intent.status === "applied") {
+      return target.status === "applied" && storedText(target.applicationNumber) === intent.applicationNumber;
+    }
+    return target.status !== "applied" && storedText(target.notAppliedReason) === intent.reason;
   }
-  return target.status !== "applied" && storedText(target.notAppliedReason) === intent.reason;
+  const applied = appliedSessions(target).includes(session);
+  const notApplied = target.sessionNotApplied[String(session)];
+  if (intent.status === "applied") return applied && storedText(target.applicationNumber) === intent.applicationNumber;
+  if (intent.status === "not_applied") return !applied && notApplied != null && storedText(notApplied.reason) === intent.reason;
+  return !applied && notApplied == null;
 }
 
 /**
@@ -159,35 +194,78 @@ class DbServiceCallFailed extends Error {
   name = "DbServiceCallFailed";
 }
 
-/**
- * The one DB Service call a save makes for an exam without a session (PRD
- * §5), or none: no row and Not recorded.
- */
-async function writeIntent({
-  studentId,
-  exam,
-  intent,
-  target,
-  history,
-}: {
-  studentId: number;
-  exam: NvsExam;
-  intent: SaveIntent;
-  target: StudentRecord | undefined;
-  history: HistoryContext;
-}): Promise<void> {
-  if (intent.status === "not_recorded") {
-    if (target) await deleteExamRecord(target.id, history);
-    return;
-  }
+/** The one DB Service call a save makes. */
+type ExamRecordCall =
+  | { call: "create"; fields: Omit<ExamRecordCreateWithoutPlaintext, "student_id" | "exam_id" | "exam_year"> }
+  | { call: "patch"; id: number; fields: ExamRecordPatchWithoutPlaintext }
+  | { call: "delete"; id: number };
+
+/** The call for an exam without a session (PRD §5, first write table), or none: no row and Not recorded. */
+function wholeExamCall(intent: SaveIntent, target: StudentRecord | undefined): ExamRecordCall | null {
+  if (intent.status === "not_recorded") return target ? { call: "delete", id: target.id } : null;
   const fields =
     intent.status === "applied"
       ? { application_status: "applied" as const, application_number: intent.applicationNumber ?? undefined }
       : { application_status: "not_applied" as const, not_applied_reason: intent.reason };
-  if (target) await patchExamRecordWithoutPlaintext(target.id, fields, history);
+  return target ? { call: "patch", id: target.id, fields } : { call: "create", fields };
+}
+
+/**
+ * The call for one session of an exam whose sessions share a row (JEE Mains;
+ * PRD §5, second write table), or none. With `A` = the sessions the row is
+ * applied for and `M` = its `session_not_applied`: Applied gives `A ∪ {s}`
+ * and `M − s`; Not applied gives `A − s` and `M + {s: {reason}}`; Not
+ * recorded gives `A − s` and `M − s`. The row stays `applied` while a session
+ * is left applied, turns `not_applied` while only not-applied sessions are
+ * left, and is deleted when nothing is left.
+ */
+function sessionCall(intent: SaveIntent, target: StudentRecord | undefined, session: number): ExamRecordCall | null {
+  const key = String(session);
+  if (!target) {
+    if (intent.status === "not_recorded") return null;
+    return {
+      call: "create",
+      fields:
+        intent.status === "applied"
+          ? { application_status: "applied", application_number: intent.applicationNumber ?? undefined, sessions_applied: [session] }
+          : { application_status: "not_applied", session_not_applied: { [key]: { reason: intent.reason } } },
+    };
+  }
+
+  const stored = appliedSessions(target);
+  const sessions = stored.filter((applied) => applied !== session);
+  if (intent.status === "applied") sessions.push(session);
+  sessions.sort((a, b) => a - b);
+  const notApplied: SessionNotApplied = {};
+  for (const [other, entry] of Object.entries(target.sessionNotApplied)) {
+    if (other !== key) notApplied[other] = { reason: entry?.reason ?? null };
+  }
+  if (intent.status === "not_applied") notApplied[key] = { reason: intent.reason };
+  const patch = (fields: ExamRecordPatchWithoutPlaintext): ExamRecordCall => ({ call: "patch", id: target.id, fields });
+
+  if (sessions.length > 0) {
+    return patch({
+      // `applied`, and `session_not_applied` without any session now applied for (null once empty).
+      ...appliedSessionKeys(notApplied, sessions),
+      ...(intent.status === "applied" ? { application_number: intent.applicationNumber ?? undefined } : {}),
+      sessions_applied: sessions,
+    });
+  }
+  const anyNotApplied = Object.keys(notApplied).length > 0;
+  // An `applied` row recorded elsewhere without sessions is never flipped to
+  // `not_applied` or deleted from this tab: only its `session_not_applied` changes.
+  if (target.status === "applied" && stored.length === 0) return patch({ session_not_applied: anyNotApplied ? notApplied : null });
+  if (anyNotApplied) return patch({ application_status: "not_applied", session_not_applied: notApplied });
+  return { call: "delete", id: target.id };
+}
+
+/** Sends the one DB Service call of a save. */
+async function sendCall(call: ExamRecordCall, studentId: number, exam: NvsExam, history: HistoryContext): Promise<void> {
+  if (call.call === "delete") await deleteExamRecord(call.id, history);
+  else if (call.call === "patch") await patchExamRecordWithoutPlaintext(call.id, call.fields, history);
   else {
     await createExamRecordWithoutPlaintext(
-      { student_id: studentId, exam_id: exam.examId, exam_year: LATEST_EXAM_YEAR, ...fields },
+      { student_id: studentId, exam_id: exam.examId, exam_year: LATEST_EXAM_YEAR, ...call.fields },
       history,
     );
   }
@@ -221,7 +299,7 @@ export async function recordExamApplication({
 }): Promise<RecordExamApplicationResult> {
   const request = parseRequest(body);
   if (!request) return refused(400, "Invalid request");
-  const { studentId, intent } = request;
+  const { studentId } = request;
 
   const visibleExams = await loadVisibleNvsExams();
   const exam = visibleExams.find((candidate) => candidate.id === request.examId);
@@ -229,26 +307,24 @@ export async function recordExamApplication({
   const listed = await loadListedStudents(schoolId);
   if (!listed.some((student) => student.id === studentId)) return refused(404, "Student not found");
 
-  // Temporary, until #638 records JEE Mains by session.
-  if (exam.session != null) {
-    return refused(409, "Exams with sessions cannot be recorded here yet", { code: "session_exams_not_yet_recordable" });
-  }
   // An exam that has opened stays recordable however long ago it closed.
   if (!hasOpened(exam, today)) return refused(409, "Registration for this exam has not opened", { code: "not_open" });
-  const invalid = invalidIntent(intent);
+  const invalid = invalidIntent(request.intent, exam.session);
   if (invalid) return refused(422, invalid);
 
   const history: HistoryContext = { source: HISTORY_SOURCE, actorEmail };
-  let duplicate: StudentRecord | undefined;
+  let refusal: { numberMissing: true } | { duplicate: StudentRecord } | undefined;
   try {
-    duplicate = await withTransaction(async (client) => {
+    refusal = await withTransaction(async (client) => {
       await lockStudentExamData(client, studentId);
       const records = await readStudentRecords(client, studentId);
       const target = examRecordTargetRow(
         records.filter((record) => record.examYear === LATEST_EXAM_YEAR),
         exam.examId,
       );
-      if (alreadyStored(intent, target)) return undefined;
+      const intent = withSharedNumber(request.intent, target);
+      if (intent.status === "applied" && intent.applicationNumber == null) return { numberMissing: true as const };
+      if (alreadyStored(intent, target, exam.session)) return undefined;
       if (intent.status === "applied") {
         // Any other row of the Student: any exam, any year, hidden NVS Exams
         // included. It also stops the DB Service's upsert-by-number from
@@ -256,10 +332,12 @@ export async function recordExamApplication({
         const other = records.find(
           (record) => record.id !== target?.id && sameApplicationNumber(record.applicationNumber, intent.applicationNumber),
         );
-        if (other) return other;
+        if (other) return { duplicate: other };
       }
+      const call = exam.session == null ? wholeExamCall(intent, target) : sessionCall(intent, target, exam.session);
+      if (!call) return undefined;
       try {
-        await writeIntent({ studentId, exam, intent, target, history });
+        await sendCall(call, studentId, exam, history);
       } catch (error) {
         throw new DbServiceCallFailed(error instanceof Error ? error.message : "unknown error");
       }
@@ -271,8 +349,9 @@ export async function recordExamApplication({
     console.error("Exam Application save failed:", error.message);
     return refused(502, "The entry could not be saved");
   }
-  if (duplicate) {
-    const usedFor = usedForName(duplicate);
+  if (refusal && "numberMissing" in refusal) return refused(422, NUMBER_MISSING);
+  if (refusal) {
+    const usedFor = usedForName(refusal.duplicate);
     return refused(409, `This application number is already used for ${usedFor}`, {
       code: "duplicate_application_number",
       usedFor,

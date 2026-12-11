@@ -158,17 +158,17 @@ sessions offers it to both sessions, and a session marked Not applied on an appl
 it). Only the visible exams are mapped: a hidden exam has no key in either map, and a hidden
 `exam` row's records are not read at all. An absent `applications` key is Not recorded.
 
-**Exam Application save (#637).** `POST /api/school/[udise]/exam-data/applications`
+**Exam Application save (#637, JEE Mains sessions #638).** `POST /api/school/[udise]/exam-data/applications`
 (`recordExamApplication` in `src/lib/exam-application-save.ts`) turns one save intent
 (`{ studentId, examId, status, applicationNumber?, reason? }`; `examId` is the NVS Exam id, never a
 row id) into **at most one** DB Service call and answers `{ student: { id, applications,
 sharedNumbers } }` read fresh (`loadStudentApplications`). Order after the gate: 400 malformed body →
 404 exam not a visible NVS Exam of the year → 404 Student not a listed Student of this School
-(`loadListedStudents`, the read route's rule) → temporary 409 `session_exams_not_yet_recordable` for
-an exam with a session (until #638) → 409 `not_open` unless `hasOpened(exam, today)` (so an opened
+(`loadListedStudents`, the read route's rule) → 409 `not_open` unless `hasOpened(exam, today)` (so an opened
 exam stays recordable however long ago it closed, in or out of To record) → 422 (Applied without a
 number, number over 255 characters once trimmed, reason over 1000; limits and `storedText` trimming
-live in the rules module). Then one `withTransaction` holding
+live in the rules module; for a JEE Mains session the missing-number 422 is decided only after the
+row is read, see below). Then one `withTransaction` holding
 `pg_advisory_xact_lock(hashtextextended('nvs_exam_data:<studentId>', 0))` (the JEE form's lock shape)
 reads **all** the Student's rows on the transaction's client (any exam, any year; no password
 column), resolves the target row (`examRecordTargetRow`: the 2027 rows of the exam, oldest `applied`
@@ -188,6 +188,32 @@ DELETE). The calls go through the plaintext-free client functions
 `not_applied` row) and `deleteExamRecord`, so a response body is never read. A DB Service refusal
 or failure is a 502 (transaction rolled back, nothing assumed saved; the browser reloads that
 Student's entry); a Postgres failure is a 500. Both log the error message only.
+
+**JEE Mains sessions on one shared row (#638).** An NVS Exam with a session `s` writes the same
+target row through `sessionCall` (PRD §5, second write table). `A` = `sessions_applied` of an
+`applied` row (a `not_applied` row has none), `M` = `session_not_applied`. Applied: `A' = A ∪ {s}`,
+`M' = M − s`; Not applied: `A' = A − s`, `M' = M + {s: {reason}}`; Not recorded: `A' = A − s`,
+`M' = M − s`. Then exactly one call:
+
+| Result | Call |
+|---|---|
+| No row, Applied | POST `{student_id, exam_id, exam_year: 2027, application_status: "applied", application_number, sessions_applied: [s]}` |
+| No row, Not applied | POST `{…, application_status: "not_applied", session_not_applied: {s: {reason}}}` (no `not_applied_reason`) |
+| No row, Not recorded | nothing |
+| `A'` not empty | PATCH `{application_status: "applied", sessions_applied: A', session_not_applied: M' or null}`, plus `application_number` only when the intent is Applied |
+| `A'` empty, `M'` not empty | PATCH `{application_status: "not_applied", session_not_applied: M'}` (the DB Service clears number and sessions) |
+| `A'` and `M'` empty | DELETE |
+| Guard: `applied` row with no `sessions_applied`, Not applied or Not recorded | PATCH `{session_not_applied: M' or null}` only: never flipped or deleted here |
+
+`M'` is built through `appliedSessionKeys`, so a PATCH never names a session on both sides. A save
+equal to what is stored makes no call, which includes Not recorded for a session with no entry
+(clearing one session leaves the other untouched). The row holds one number: Applied may omit
+`applicationNumber` and then uses the `applied` row's number (`withSharedNumber`); with none
+anywhere it is a 422, returned from inside the transaction. A number sent for one session replaces
+the row's, so both sessions show it. The duplicate check still looks only at the Student's *other*
+rows, so the sibling session's number is never refused. On the tab, choosing Applied when
+`sharedNumbers[examId]` is set sends `{ status: "applied" }` at once (no number, no draft); the
+answer shows the number in the editable input.
 
 **One visible-School predicate.** `findVisibleSchool` (`src/lib/school-lookup.ts`) resolves a School
 by UDISE or code as the School page does — the historical JNV set plus any School linked to an active

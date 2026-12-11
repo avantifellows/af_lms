@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
-// The Exam Data Tab write route (#613, slice #637) through the real gate,
+// The Exam Data Tab write route (#613, slices #637 and #638) through the real gate,
 // permission layer, NVS exam list reader, rules, save and DB Service client:
 // only the session, the Postgres boundary (`query` and the transaction's
 // client) and global `fetch` (the DB Service) are stubbed. Expected requests
@@ -572,22 +572,6 @@ describe("POST /api/school/[udise]/exam-data/applications — refusals", () => {
     expect(dbServiceRequests().map(({ method, body }) => [method, body.exam_id])).toEqual([["POST", examRowId]]);
   });
 
-  // Temporary, until #638 records JEE Mains by session.
-  it.each([
-    ["JEE Mains Session 1", 1],
-    ["JEE Mains Session 2", 2],
-  ])("answers a temporary 409 for %s: exams with a session cannot be recorded yet", async (_label, examId) => {
-    const response = await post({ studentId: 101, examId, status: "applied", applicationNumber: "JEE-1" });
-
-    expect(response.status).toBe(409);
-    expect(await response.json()).toEqual({
-      error: "Exams with sessions cannot be recorded here yet",
-      code: "session_exams_not_yet_recordable",
-    });
-    expect(mockWithTransaction).not.toHaveBeenCalled();
-    expect(mockFetch).not.toHaveBeenCalled();
-  });
-
   it.each([
     ["Applied without a number", { status: "applied" }],
     ["Applied with a blank number", { status: "applied", applicationNumber: "   " }],
@@ -752,5 +736,540 @@ describe("POST /api/school/[udise]/exam-data/applications — DB Service refusal
     const response = await post(notApplied);
 
     expect(response.headers.get("Cache-Control")).toBe("no-store");
+  });
+});
+
+// JEE Mains is two NVS Exams on the Student's one JEE Mains row (`exam` 11):
+// NVS Exam 1 is Session 1, NVS Exam 2 is Session 2 (PRD §5, second write table).
+const JEE_ROW_URL = "https://db.test/api/student-exam-record/501";
+
+describe("POST /api/school/[udise]/exam-data/applications — JEE Mains sessions, no row yet", () => {
+  it.each([
+    ["Session 1", 1, [1]],
+    ["Session 2", 2, [2]],
+  ])("Applied for %s: creates an applied row for exam year 2027 holding the number and only that session", async (_label, examId, sessions) => {
+    const response = await post({ studentId: 101, examId, status: "applied", applicationNumber: " JEE-777 " });
+
+    expect(response.status).toBe(200);
+    expect(dbServiceRequests()).toEqual([
+      {
+        method: "POST",
+        url: "https://db.test/api/student-exam-record",
+        body: {
+          student_id: 101,
+          exam_id: 11,
+          exam_year: 2027,
+          application_status: "applied",
+          application_number: "JEE-777",
+          sessions_applied: sessions,
+          ...HISTORY,
+        },
+      },
+    ]);
+  });
+
+  it.each([
+    ["Session 1, with a reason", 1, { reason: " Fee not paid " }, { "1": { reason: "Fee not paid" } }],
+    ["Session 2, with a reason", 2, { reason: "Fee not paid" }, { "2": { reason: "Fee not paid" } }],
+    ["Session 2, without a reason", 2, {}, { "2": { reason: null } }],
+  ])("Not applied for %s: creates a not_applied row for exam year 2027 naming only that session", async (_label, examId, sent, sessionNotApplied) => {
+    const response = await post({ studentId: 101, examId, status: "not_applied", ...sent });
+
+    expect(response.status).toBe(200);
+    expect(dbServiceRequests()).toEqual([
+      {
+        method: "POST",
+        url: "https://db.test/api/student-exam-record",
+        body: {
+          student_id: 101,
+          exam_id: 11,
+          exam_year: 2027,
+          application_status: "not_applied",
+          session_not_applied: sessionNotApplied,
+          ...HISTORY,
+        },
+      },
+    ]);
+  });
+
+  it.each([
+    ["Session 1", 1],
+    ["Session 2", 2],
+  ])("Not recorded for %s: sends nothing", async (_label, examId) => {
+    // An earlier year's JEE Mains row is not this year's row.
+    examRecordRows = [examRecord(400, 101, 11, { exam_year: 2026, application_number: "JEE-OLD", sessions_applied: [1, 2] })];
+
+    const response = await post({ studentId: 101, examId, status: "not_recorded" });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ student: { id: 101, applications: {}, sharedNumbers: {} } });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+});
+
+/** The Student's one JEE Mains 2027 row, as stored. */
+const jeeRow = (overrides: Record<string, unknown>) => examRecord(501, 101, 11, overrides);
+const jeeNotApplied = (sessionNotApplied: Record<string, { reason: string | null }>) =>
+  jeeRow({ application_status: "not_applied", session_not_applied: sessionNotApplied });
+
+const patchJeeRow = (body: Record<string, unknown>) => ({ method: "PATCH", url: JEE_ROW_URL, body: { ...body, ...HISTORY } });
+const deleteJeeRow = {
+  method: "DELETE",
+  url: `${JEE_ROW_URL}?history_source=nvs_exam_data&history_actor_email=recorder%40avantifellows.org`,
+  body: null,
+};
+
+describe("POST /api/school/[udise]/exam-data/applications — JEE Mains sessions, the row exists", () => {
+  it.each([
+    [
+      "Session 2, Session 1 applied",
+      jeeRow({ application_number: "JEE-1", sessions_applied: [1] }),
+      { examId: 2, applicationNumber: "JEE-1" },
+      { application_status: "applied", application_number: "JEE-1", sessions_applied: [1, 2], session_not_applied: null },
+    ],
+    [
+      "Session 1, Session 2 applied",
+      jeeRow({ application_number: "JEE-1", sessions_applied: [2] }),
+      { examId: 1, applicationNumber: "JEE-1" },
+      { application_status: "applied", application_number: "JEE-1", sessions_applied: [1, 2], session_not_applied: null },
+    ],
+    [
+      "Session 2, which was not applied while Session 1 is applied",
+      jeeRow({ application_number: "JEE-1", sessions_applied: [1], session_not_applied: { "2": { reason: "Fee not paid" } } }),
+      { examId: 2, applicationNumber: "JEE-1" },
+      { application_status: "applied", application_number: "JEE-1", sessions_applied: [1, 2], session_not_applied: null },
+    ],
+    [
+      "Session 2, on a row that is not applied for either session",
+      jeeNotApplied({ "1": { reason: "Unwell" }, "2": { reason: null } }),
+      { examId: 2, applicationNumber: " JEE-9 " },
+      { application_status: "applied", application_number: "JEE-9", sessions_applied: [2], session_not_applied: { "1": { reason: "Unwell" } } },
+    ],
+    [
+      "Session 1, on a row that is not applied for Session 1 only",
+      jeeNotApplied({ "1": { reason: "Unwell" } }),
+      { examId: 1, applicationNumber: "JEE-9" },
+      { application_status: "applied", application_number: "JEE-9", sessions_applied: [1], session_not_applied: null },
+    ],
+  ])("Applied for %s: patches the row applied with the number, the session added and its not-applied entry gone", async (_label, stored, sent, body) => {
+    examRecordRows = [stored];
+
+    const response = await post({ studentId: 101, status: "applied", ...sent });
+
+    expect(response.status).toBe(200);
+    expect(dbServiceRequests()).toEqual([patchJeeRow(body)]);
+  });
+
+  it.each([
+    [
+      "Session 2, both sessions applied",
+      jeeRow({ application_number: "JEE-1", sessions_applied: [1, 2] }),
+      { examId: 2, reason: " Fee not paid " },
+      { application_status: "applied", sessions_applied: [1], session_not_applied: { "2": { reason: "Fee not paid" } } },
+    ],
+    [
+      "Session 2, Session 1 applied and Session 2 not recorded",
+      jeeRow({ application_number: "JEE-1", sessions_applied: [1] }),
+      { examId: 2 },
+      { application_status: "applied", sessions_applied: [1], session_not_applied: { "2": { reason: null } } },
+    ],
+    [
+      "Session 1, Session 2 applied and Session 1 not recorded",
+      jeeRow({ application_number: "JEE-1", sessions_applied: [2] }),
+      { examId: 1, reason: "Unwell" },
+      { application_status: "applied", sessions_applied: [2], session_not_applied: { "1": { reason: "Unwell" } } },
+    ],
+    [
+      "Session 2 with a new reason, Session 1 applied",
+      jeeRow({ application_number: "JEE-1", sessions_applied: [1], session_not_applied: { "2": { reason: "Unwell" } } }),
+      { examId: 2, reason: "Fee not paid" },
+      { application_status: "applied", sessions_applied: [1], session_not_applied: { "2": { reason: "Fee not paid" } } },
+    ],
+  ])("Not applied for %s: the row stays applied for the other session, without a number in the request", async (_label, stored, sent, body) => {
+    examRecordRows = [stored];
+
+    const response = await post({ studentId: 101, status: "not_applied", ...sent });
+
+    expect(response.status).toBe(200);
+    expect(dbServiceRequests()).toEqual([patchJeeRow(body)]);
+  });
+
+  it.each([
+    [
+      "Session 1, the only session applied",
+      jeeRow({ application_number: "JEE-1", sessions_applied: [1] }),
+      { examId: 1, reason: "Withdrew" },
+      { application_status: "not_applied", session_not_applied: { "1": { reason: "Withdrew" } } },
+    ],
+    [
+      "Session 2, the only session applied, Session 1 already not applied",
+      jeeRow({ application_number: "JEE-1", sessions_applied: [2], session_not_applied: { "1": { reason: "Unwell" } } }),
+      { examId: 2 },
+      { application_status: "not_applied", session_not_applied: { "1": { reason: "Unwell" }, "2": { reason: null } } },
+    ],
+    [
+      "Session 2, on a row that is not applied for Session 1",
+      jeeNotApplied({ "1": { reason: "Unwell" } }),
+      { examId: 2, reason: "Fee not paid" },
+      { application_status: "not_applied", session_not_applied: { "1": { reason: "Unwell" }, "2": { reason: "Fee not paid" } } },
+    ],
+    [
+      "Session 1 with a new reason, on a row that is not applied for Session 1",
+      jeeNotApplied({ "1": { reason: "Unwell" } }),
+      { examId: 1, reason: "Fee not paid" },
+      { application_status: "not_applied", session_not_applied: { "1": { reason: "Fee not paid" } } },
+    ],
+  ])("Not applied for %s: no session is left applied, so the row is patched not_applied", async (_label, stored, sent, body) => {
+    examRecordRows = [stored];
+
+    const response = await post({ studentId: 101, status: "not_applied", ...sent });
+
+    expect(response.status).toBe(200);
+    expect(dbServiceRequests()).toEqual([patchJeeRow(body)]);
+  });
+
+  it.each([
+    [
+      "Session 2, both sessions applied: the row stays applied for Session 1",
+      jeeRow({ application_number: "JEE-1", sessions_applied: [1, 2] }),
+      2,
+      patchJeeRow({ application_status: "applied", sessions_applied: [1], session_not_applied: null }),
+    ],
+    [
+      "Session 2, not applied while Session 1 is applied: only its not-applied entry goes",
+      jeeRow({ application_number: "JEE-1", sessions_applied: [1], session_not_applied: { "2": { reason: "Fee not paid" } } }),
+      2,
+      patchJeeRow({ application_status: "applied", sessions_applied: [1], session_not_applied: null }),
+    ],
+    [
+      "Session 1, applied while Session 2 is not applied: the row is patched not_applied for Session 2",
+      jeeRow({ application_number: "JEE-1", sessions_applied: [1], session_not_applied: { "2": { reason: "Fee not paid" } } }),
+      1,
+      patchJeeRow({ application_status: "not_applied", session_not_applied: { "2": { reason: "Fee not paid" } } }),
+    ],
+    [
+      "Session 1, on a row not applied for both: Session 2 keeps its entry",
+      jeeNotApplied({ "1": { reason: "Unwell" }, "2": { reason: null } }),
+      1,
+      patchJeeRow({ application_status: "not_applied", session_not_applied: { "2": { reason: null } } }),
+    ],
+    ["Session 1, the only entry on an applied row: the row is deleted", jeeRow({ application_number: "JEE-1", sessions_applied: [1] }), 1, deleteJeeRow],
+    ["Session 2, the only entry on a not_applied row: the row is deleted", jeeNotApplied({ "2": { reason: "Fee not paid" } }), 2, deleteJeeRow],
+  ])("Not recorded for %s", async (_label, stored, examId, request) => {
+    examRecordRows = [stored];
+
+    const response = await post({ studentId: 101, examId, status: "not_recorded" });
+
+    expect(response.status).toBe(200);
+    expect(dbServiceRequests()).toEqual([request]);
+  });
+
+  it.each([
+    ["Session 2 while only Session 1 is applied", jeeRow({ application_number: "JEE-1", sessions_applied: [1] }), 2],
+    ["Session 1 while only Session 2 is not applied", jeeNotApplied({ "2": { reason: "Fee not paid" } }), 1],
+  ])("Not recorded for %s, which has no entry: sends nothing, so the other session is untouched", async (_label, stored, examId) => {
+    examRecordRows = [stored];
+
+    const response = await post({ studentId: 101, examId, status: "not_recorded" });
+
+    expect(response.status).toBe(200);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * A DB Service that keeps what it is sent, the way db-service#915 stores these
+ * calls: a create makes row 501, a PATCH changes only the keys sent, a row
+ * that turns `not_applied` loses its number and sessions, a DELETE removes it.
+ */
+function dbServiceStores() {
+  mockFetch.mockImplementation(async (url: string, init: RequestInit) => {
+    const id = Number(String(url).split("?")[0].split("/").pop());
+    if (init.method === "DELETE") {
+      examRecordRows = examRecordRows.filter((record) => Number(record.id) !== id);
+      return new Response(null, { status: 204 });
+    }
+    const sent = JSON.parse(String(init.body));
+    const stored = init.method === "PATCH" ? examRecordRows.find((record) => Number(record.id) === id) : undefined;
+    const record: Record<string, unknown> = { ...(stored ?? examRecord(501, sent.student_id, sent.exam_id)) };
+    for (const key of ["application_status", "application_number", "sessions_applied", "session_not_applied"]) {
+      if (key in sent) record[key] = sent[key];
+    }
+    if (record.application_status === "not_applied") Object.assign(record, { application_number: null, sessions_applied: null });
+    examRecordRows = [...examRecordRows.filter((other) => other.id !== record.id), record as ReturnType<typeof examRecord>];
+    return new Response("{}", { status: 200 });
+  });
+}
+
+describe("POST /api/school/[udise]/exam-data/applications — JEE Mains sessions read back", () => {
+  it("Applied for Session 1 and Not applied for Session 2 on one row reads back as exactly that", async () => {
+    dbServiceStores();
+
+    await post({ studentId: 101, examId: 1, status: "applied", applicationNumber: "JEE-1" });
+    const response = await post({ studentId: 101, examId: 2, status: "not_applied", reason: "Fee not paid" });
+
+    expect(await response.json()).toEqual({
+      student: {
+        id: 101,
+        applications: {
+          1: { status: "applied", applicationNumber: "JEE-1", reason: null },
+          2: { status: "not_applied", applicationNumber: null, reason: "Fee not paid" },
+        },
+        // The row's number stays on offer to the session that is not Applied.
+        sharedNumbers: { 2: "JEE-1" },
+      },
+    });
+    expect(examRecordRows).toHaveLength(1);
+  });
+
+  it("Not applied for Session 1 and Applied for Session 2 on one row reads back as exactly that", async () => {
+    dbServiceStores();
+
+    await post({ studentId: 101, examId: 1, status: "not_applied" });
+    const response = await post({ studentId: 101, examId: 2, status: "applied", applicationNumber: "JEE-2" });
+
+    expect(await response.json()).toEqual({
+      student: {
+        id: 101,
+        applications: {
+          1: { status: "not_applied", applicationNumber: null, reason: null },
+          2: { status: "applied", applicationNumber: "JEE-2", reason: null },
+        },
+        sharedNumbers: { 1: "JEE-2" },
+      },
+    });
+    expect(examRecordRows).toHaveLength(1);
+  });
+
+  it("clearing one session leaves the other as it was; the row goes only when neither has an entry left", async () => {
+    examRecordRows = [jeeRow({ application_number: "JEE-1", sessions_applied: [1, 2] })];
+    dbServiceStores();
+
+    const afterSession2 = await post({ studentId: 101, examId: 2, status: "not_recorded" });
+
+    expect(await afterSession2.json()).toEqual({
+      student: {
+        id: 101,
+        applications: { 1: { status: "applied", applicationNumber: "JEE-1", reason: null } },
+        sharedNumbers: { 2: "JEE-1" },
+      },
+    });
+    expect(dbServiceRequests().map(({ method }) => method)).toEqual(["PATCH"]);
+
+    const afterSession1 = await post({ studentId: 101, examId: 1, status: "not_recorded" });
+
+    expect(await afterSession1.json()).toEqual({ student: { id: 101, applications: {}, sharedNumbers: {} } });
+    expect(dbServiceRequests().map(({ method }) => method)).toEqual(["PATCH", "DELETE"]);
+  });
+
+  it("a new number sent for one session is the number both sessions show afterwards", async () => {
+    examRecordRows = [jeeRow({ application_number: "JEE-1", sessions_applied: [1, 2] })];
+    dbServiceStores();
+
+    const response = await post({ studentId: 101, examId: 2, status: "applied", applicationNumber: "JEE-2" });
+
+    expect(dbServiceRequests()).toEqual([
+      patchJeeRow({ application_status: "applied", application_number: "JEE-2", sessions_applied: [1, 2], session_not_applied: null }),
+    ]);
+    expect(await response.json()).toEqual({
+      student: {
+        id: 101,
+        applications: {
+          1: { status: "applied", applicationNumber: "JEE-2", reason: null },
+          2: { status: "applied", applicationNumber: "JEE-2", reason: null },
+        },
+        sharedNumbers: {},
+      },
+    });
+  });
+});
+
+describe("POST /api/school/[udise]/exam-data/applications — JEE Mains, the one shared number", () => {
+  it("Applied for the second session with no number in the request uses the number the first holds", async () => {
+    examRecordRows = [jeeRow({ application_number: "JEE-1", sessions_applied: [1] })];
+
+    const response = await post({ studentId: 101, examId: 2, status: "applied" });
+
+    expect(response.status).toBe(200);
+    expect(dbServiceRequests()).toEqual([
+      patchJeeRow({ application_status: "applied", application_number: "JEE-1", sessions_applied: [1, 2], session_not_applied: null }),
+    ]);
+  });
+
+  it.each([
+    ["no row", [] as Array<ReturnType<typeof examRecord>>],
+    ["a row that is not applied for the other session", [jeeNotApplied({ "1": { reason: null } })]],
+    ["a number only on last year's JEE Mains row", [examRecord(400, 101, 11, { exam_year: 2026, application_number: "JEE-OLD", sessions_applied: [1] })]],
+    ["a number only on another exam's row", [examRecord(401, 101, 17, { application_number: "KCET-1" })]],
+  ])("answers 422 for Applied without a number when there is %s", async (_label, stored) => {
+    examRecordRows = stored;
+
+    const response = await post({ studentId: 101, examId: 2, status: "applied" });
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({ error: "Enter the application number" });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("never refuses the sibling session's own number as a duplicate", async () => {
+    examRecordRows = [jeeRow({ application_number: "JEE-1", sessions_applied: [1] })];
+
+    const response = await post({ studentId: 101, examId: 2, status: "applied", applicationNumber: " jee-1 " });
+
+    expect(response.status).toBe(200);
+    expect(dbServiceRequests()).toEqual([
+      patchJeeRow({ application_status: "applied", application_number: "jee-1", sessions_applied: [1, 2], session_not_applied: null }),
+    ]);
+  });
+
+  it.each([
+    ["no JEE Mains row yet", [examRecord(401, 101, 17, { application_number: "KCET-1" })]],
+    [
+      "the other session applied",
+      [examRecord(401, 101, 17, { application_number: "KCET-1" }), jeeRow({ application_number: "JEE-1", sessions_applied: [1] })],
+    ],
+  ])("still refuses a number held by another exam's row, with %s", async (_label, stored) => {
+    examRecordRows = stored;
+
+    const response = await post({ studentId: 101, examId: 2, status: "applied", applicationNumber: "kcet-1" });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "duplicate_application_number", usedFor: "KCET" });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["Applied with the stored number", jeeRow({ application_number: "JEE-1", sessions_applied: [1] }), { examId: 1, status: "applied", applicationNumber: " JEE-1 " }],
+    ["Applied with no number, for a session already applied", jeeRow({ application_number: "JEE-1", sessions_applied: [1] }), { examId: 1, status: "applied" }],
+    [
+      "Not applied with the stored reason",
+      jeeRow({ application_number: "JEE-1", sessions_applied: [1], session_not_applied: { "2": { reason: "Fee not paid" } } }),
+      { examId: 2, status: "not_applied", reason: "Fee not paid " },
+    ],
+    ["Not applied with no reason, none stored", jeeNotApplied({ "2": { reason: null } }), { examId: 2, status: "not_applied" }],
+  ])("%s makes no DB Service call", async (_label, stored, sent) => {
+    examRecordRows = [stored];
+
+    const response = await post({ studentId: 101, ...sent });
+
+    expect(response.status).toBe(200);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+});
+
+// A JEE Mains row recorded elsewhere (the Exams tab before sessions, an
+// import): applied, with a number, and no sessions.
+describe("POST /api/school/[udise]/exam-data/applications — JEE Mains, an applied row without sessions", () => {
+  it.each([
+    [
+      "Not applied for Session 1",
+      { sessions_applied: null },
+      { examId: 1, status: "not_applied", reason: "Unwell" },
+      { "1": { reason: "Unwell" } },
+    ],
+    [
+      "Not applied for Session 2, Session 1 already not applied",
+      { sessions_applied: [], session_not_applied: { "1": { reason: "Unwell" } } },
+      { examId: 2, status: "not_applied" },
+      { "1": { reason: "Unwell" }, "2": { reason: null } },
+    ],
+    [
+      "Not recorded for Session 1, both sessions not applied",
+      { sessions_applied: null, session_not_applied: { "1": { reason: "Unwell" }, "2": { reason: null } } },
+      { examId: 1, status: "not_recorded" },
+      { "2": { reason: null } },
+    ],
+    [
+      "Not recorded for Session 1, the only session not applied",
+      { sessions_applied: null, session_not_applied: { "1": { reason: "Unwell" } } },
+      { examId: 1, status: "not_recorded" },
+      null,
+    ],
+  ])("%s changes only session_not_applied: the row is not flipped or deleted", async (_label, stored, sent, sessionNotApplied) => {
+    examRecordRows = [jeeRow({ application_number: "JEE-1", ...stored })];
+
+    const response = await post({ studentId: 101, ...sent });
+
+    expect(response.status).toBe(200);
+    expect(dbServiceRequests()).toEqual([patchJeeRow({ session_not_applied: sessionNotApplied })]);
+  });
+
+  it("Not recorded for a session with no entry sends nothing", async () => {
+    examRecordRows = [jeeRow({ application_number: "JEE-1", sessions_applied: null })];
+
+    const response = await post({ studentId: 101, examId: 1, status: "not_recorded" });
+
+    expect(response.status).toBe(200);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("Not applied then cleared: the row stays applied with its number, still offered to both sessions", async () => {
+    examRecordRows = [jeeRow({ application_number: "JEE-1", sessions_applied: null })];
+    dbServiceStores();
+
+    const notAppliedAnswer = await post({ studentId: 101, examId: 1, status: "not_applied", reason: "Unwell" });
+
+    expect(await notAppliedAnswer.json()).toEqual({
+      student: {
+        id: 101,
+        applications: { 1: { status: "not_applied", applicationNumber: null, reason: "Unwell" } },
+        sharedNumbers: { 1: "JEE-1", 2: "JEE-1" },
+      },
+    });
+
+    const cleared = await post({ studentId: 101, examId: 1, status: "not_recorded" });
+
+    expect(await cleared.json()).toEqual({ student: { id: 101, applications: {}, sharedNumbers: { 1: "JEE-1", 2: "JEE-1" } } });
+    expect(dbServiceRequests().map(({ method }) => method)).toEqual(["PATCH", "PATCH"]);
+  });
+
+  it("Applied for a session with no number in the request uses the row's number", async () => {
+    examRecordRows = [jeeRow({ application_number: "JEE-1", sessions_applied: null, session_not_applied: { "2": { reason: "Unwell" } } })];
+
+    const response = await post({ studentId: 101, examId: 2, status: "applied" });
+
+    expect(response.status).toBe(200);
+    expect(dbServiceRequests()).toEqual([
+      patchJeeRow({ application_status: "applied", application_number: "JEE-1", sessions_applied: [2], session_not_applied: null }),
+    ]);
+  });
+});
+
+describe("POST /api/school/[udise]/exam-data/applications — JEE Mains, one session is never both applied and not applied", () => {
+  const rows = [
+    jeeRow({ application_number: "JEE-1", sessions_applied: [1] }),
+    jeeRow({ application_number: "JEE-1", sessions_applied: [2] }),
+    jeeRow({ application_number: "JEE-1", sessions_applied: [1, 2] }),
+    jeeRow({ application_number: "JEE-1", sessions_applied: [1], session_not_applied: { "2": { reason: "Fee not paid" } } }),
+    jeeRow({ application_number: "JEE-1", sessions_applied: [2], session_not_applied: { "1": { reason: null } } }),
+    jeeRow({ application_number: "JEE-1", sessions_applied: null }),
+    jeeRow({ application_number: "JEE-1", sessions_applied: null, session_not_applied: { "1": { reason: null }, "2": { reason: null } } }),
+    jeeNotApplied({ "1": { reason: "Unwell" } }),
+    jeeNotApplied({ "1": { reason: "Unwell" }, "2": { reason: null } }),
+  ];
+  const intents = [{ status: "applied", applicationNumber: "JEE-2" }, { status: "applied" }, { status: "not_applied", reason: "Changed" }, { status: "not_recorded" }];
+
+  it("no PATCH names a session in both sessions_applied and session_not_applied", async () => {
+    const overlaps: unknown[] = [];
+    let patches = 0;
+    for (const stored of rows) {
+      for (const examId of [1, 2]) {
+        for (const intent of intents) {
+          mockFetch.mockClear();
+          examRecordRows = [stored];
+          await post({ studentId: 101, examId, ...intent });
+          for (const { method, body } of dbServiceRequests()) {
+            if (method !== "PATCH") continue;
+            patches += 1;
+            const notApplied = Object.keys(body.session_not_applied ?? {});
+            if ((body.sessions_applied ?? []).some((session: number) => notApplied.includes(String(session)))) overlaps.push({ stored, examId, intent, body });
+          }
+        }
+      }
+    }
+
+    expect(overlaps).toEqual([]);
+    // The sweep did reach the DB Service.
+    expect(patches).toBeGreaterThan(30);
   });
 });

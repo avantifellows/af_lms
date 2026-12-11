@@ -120,8 +120,18 @@ export function useExamRecording({
     return {
       state,
       chooseApplied: () => {
-        // Applied is saved only with a number: until then the row is a draft.
-        if (!state.draft && entry?.status !== "applied") set({ draft: EMPTY_DRAFT });
+        if (state.draft || entry?.status === "applied") return;
+        // JEE Mains: the other session already holds the number both share, so
+        // Applied saves at once. No number is sent: the server uses the row's.
+        const shared = student.sharedNumbers[examId];
+        if (shared) {
+          void save({ status: "applied" }, (usedFor) => ({
+            draft: { number: shared, problem: usedFor == null ? "failed" : { usedFor } },
+          }));
+          return;
+        }
+        // Otherwise Applied is saved only with a number: until then the row is a draft.
+        set({ draft: EMPTY_DRAFT });
       },
       chooseNotApplied: () => {
         if (entry?.status === "not_applied") {

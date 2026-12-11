@@ -205,6 +205,8 @@ export interface ExamRecordCreateWithoutPlaintext {
   /** `not_applied` only; null for no reason. */
   not_applied_reason?: string | null;
   sessions_applied?: number[];
+  /** A `not_applied` row for an exam with sessions: the sessions not applied for, each with its optional reason. */
+  session_not_applied?: SessionNotApplied;
   /** Only ever null: clears the legacy plaintext. Send it with a ciphertext. */
   application_password?: null;
   application_password_ciphertext?: string;
@@ -248,6 +250,7 @@ const CREATE_KEYS = [
   "application_number",
   "not_applied_reason",
   "sessions_applied",
+  "session_not_applied",
   "application_password",
   "application_password_ciphertext",
 ] as const;

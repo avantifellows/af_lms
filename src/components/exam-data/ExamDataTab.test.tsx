@@ -512,16 +512,13 @@ describe("ExamDataTab", () => {
   });
 
   it.each([
-    ["a view-only account", false, "View NEET"],
-    // Temporary, until #638: an NVS Exam with a session is view-only for everyone.
-    ["an account that can edit, on an exam with a session", true, "Record for JEE Mains Session 1"],
-  ])("gives %s no toggle, inputs or ×: status, number and reason are text", async (_label, canEdit, button) => {
-    await pick(button, threeExams(), { students: fourStudents(), canEdit });
+    ["an exam without a session", "View NEET", ["Applied", "Not applied", "Not recorded", "Not applied"]],
+    ["a JEE Mains session", "View JEE Mains Session 1", ["Applied", "Not recorded", "Not recorded", "Not recorded"]],
+  ])("gives a view-only account no toggle, inputs or × on %s: status, number and reason are text", async (_label, button, statuses) => {
+    await pick(button, threeExams(), { students: fourStudents(), canEdit: false });
 
     const table = screen.getByRole("table", { name: "Students" });
-    expect(tableRows().map((cells) => cells[2])).toEqual(
-      canEdit ? ["Applied", "Not recorded", "Not recorded", "Not recorded"] : ["Applied", "Not applied", "Not recorded", "Not applied"],
-    );
+    expect(tableRows().map((cells) => cells[2])).toEqual(statuses);
     for (const role of ["button", "textbox", "checkbox", "radio", "switch", "combobox"]) {
       expect(within(table).queryByRole(role)).not.toBeInTheDocument();
     }
@@ -544,7 +541,7 @@ describe("ExamDataTab", () => {
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
 
-  // ---- Recording (#637): edit accounts, NVS Exams without a session ----
+  // ---- Recording (#637, #638): edit accounts ----
 
   const SAVE_URL = "/api/school/24120100101/exam-data/applications";
   const isSave = (init?: RequestInit) => init?.method === "POST";
@@ -874,6 +871,109 @@ describe("ExamDataTab", () => {
     expect(studentRow("Asha Patel")).toHaveAttribute("data-draft", "true");
     expect(cells("Asha Patel")[3]).toHaveTextContent("Not saved yet. Enter the application number");
     expect(loads()).toBe(1);
+  });
+
+  // ---- JEE Mains (#638): Session 1 and Session 2 share one number ----
+
+  // Both sessions open on 12 Dec 2026; the tests record Session 2 (NVS Exam 2).
+  const jeeExams = () => [
+    exam({ id: 1, name: "JEE Mains Session 1", opensOn: "2026-11-01", closesOn: "2026-12-20", inToRecord: true }),
+    exam({ id: 2, name: "JEE Mains Session 2", opensOn: "2026-12-01", closesOn: "2026-12-31", inToRecord: true }),
+  ];
+  // Asha applied for Session 1, so its number is on offer to Session 2; Bhavin has nothing; Chirag is not applied for Session 2.
+  const jeeStudents = () => [
+    student({ id: 1, name: "Asha Patel", applications: { 1: applied("JEE-1") }, sharedNumbers: { 2: "JEE-1" } }),
+    student({ id: 2, name: "Bhavin Shah" }),
+    student({ id: 3, name: "Chirag Dave", applications: { 1: applied("JEE-3"), 2: notApplied("Fee not paid") }, sharedNumbers: { 2: "JEE-3" } }),
+  ];
+  const recordSession2 = (answers: Array<() => unknown>) =>
+    record(answers, {
+      button: "Record for JEE Mains Session 2",
+      load: () => ok(response(jeeExams(), "2026-12-12", { students: jeeStudents(), canEdit: true })),
+    });
+
+  it("records a JEE Mains session like any other exam: toggle, × and fields for an account that can edit", async () => {
+    const user = await recordSession2([() => saved(2, { 2: notApplied() })]);
+
+    expect(["Asha Patel", "Bhavin Shah", "Chirag Dave"].map(pressed)).toEqual([[], [], ["Not applied"]]);
+    expect(within(cells("Chirag Dave")[4]).getByRole("textbox", { name: "Reason not applied for Chirag Dave" })).toHaveValue("Fee not paid");
+    expect(within(studentRow("Chirag Dave")).getByRole("button", { name: "Clear entry for Chirag Dave" })).toBeInTheDocument();
+
+    await user.click(within(studentRow("Bhavin Shah")).getByRole("button", { name: "Not applied" }));
+
+    await waitFor(() => expect(pressed("Bhavin Shah")).toEqual(["Not applied"]));
+    expect(saves()).toEqual([{ url: SAVE_URL, body: { studentId: 2, examId: 2, status: "not_applied" } }]);
+  });
+
+  it("JEE Mains: choosing Applied when the other session holds a number saves at once with it, shown in an editable input, with no draft", async () => {
+    let answer: (value: unknown) => void = () => {};
+    const user = await recordSession2([
+      () => new Promise((resolve) => (answer = resolve)),
+      () => saved(1, { 1: applied("JEE-2"), 2: applied("JEE-2") }),
+    ]);
+    expect(tileCounts()).toEqual(["3", "0", "1", "2"]);
+
+    await user.click(within(studentRow("Asha Patel")).getByRole("button", { name: "Applied" }));
+
+    // Sent at once, without a number: the server uses the one Session 1 holds.
+    expect(saves()).toEqual([{ url: SAVE_URL, body: { studentId: 1, examId: 2, status: "applied" } }]);
+    // No draft while the save is on its way.
+    expect(studentRow("Asha Patel")).not.toHaveAttribute("data-draft");
+    expect(studentRow("Asha Patel")).not.toHaveClass("bg-warning-bg");
+    expect(studentRow("Asha Patel")).not.toHaveTextContent("Not saved");
+
+    answer(saved(1, { 1: applied("JEE-1"), 2: applied("JEE-1") }));
+
+    await waitFor(() => expect(cells("Asha Patel")[3]).toHaveTextContent("Saved"));
+    const number = () => within(cells("Asha Patel")[3]).getByRole("textbox", { name: "Application number for Asha Patel" });
+    expect(number()).toHaveValue("JEE-1");
+    expect(number()).toBeEnabled();
+    expect(pressed("Asha Patel")).toEqual(["Applied"]);
+    expect(studentRow("Asha Patel")).not.toHaveAttribute("data-draft");
+    expect(tileCounts()).toEqual(["3", "1", "1", "1"]);
+    expect(cells("Asha Patel")[5]).toHaveTextContent("JEE Mains Session 1");
+
+    // The input stays editable: a changed number is a save like any other.
+    await user.clear(number());
+    await user.type(number(), "JEE-2{Enter}");
+
+    await waitFor(() => expect(number()).toHaveValue("JEE-2"));
+    expect(saves()[1]).toEqual({ url: SAVE_URL, body: { studentId: 1, examId: 2, status: "applied", applicationNumber: "JEE-2" } });
+    await waitFor(() => expect(cells("Asha Patel")[3]).toHaveTextContent("Saved"));
+    expect(loads()).toBe(1);
+  });
+
+  it("JEE Mains: Applied over a Not applied session saves at once too when the other session holds a number", async () => {
+    const user = await recordSession2([() => saved(3, { 1: applied("JEE-3"), 2: applied("JEE-3") })]);
+
+    await user.click(within(studentRow("Chirag Dave")).getByRole("button", { name: "Applied" }));
+
+    await waitFor(() => expect(cells("Chirag Dave")[3]).toHaveTextContent("Saved"));
+    expect(saves()).toEqual([{ url: SAVE_URL, body: { studentId: 3, examId: 2, status: "applied" } }]);
+    expect(within(cells("Chirag Dave")[3]).getByRole("textbox")).toHaveValue("JEE-3");
+    expect(studentRow("Chirag Dave")).not.toHaveAttribute("data-draft");
+  });
+
+  it("JEE Mains: Applied is still a draft when neither session holds a number", async () => {
+    const user = await recordSession2([]);
+
+    await user.click(within(studentRow("Bhavin Shah")).getByRole("button", { name: "Applied" }));
+
+    expect(studentRow("Bhavin Shah")).toHaveAttribute("data-draft", "true");
+    expect(cells("Bhavin Shah")[3]).toHaveTextContent("Not saved yet. Enter the application number");
+    expect(saves()).toEqual([]);
+  });
+
+  it("JEE Mains: when the at-once save fails, the row is a draft holding the shared number", async () => {
+    const user = await recordSession2([() => refusedSave(502, { error: "The entry could not be saved" })]);
+
+    await user.click(within(studentRow("Asha Patel")).getByRole("button", { name: "Applied" }));
+
+    await waitFor(() => expect(cells("Asha Patel")[3]).toHaveTextContent("Not saved. Please try again"));
+    expect(studentRow("Asha Patel")).toHaveAttribute("data-draft", "true");
+    expect(within(cells("Asha Patel")[3]).getByRole("textbox")).toHaveValue("JEE-1");
+    expect(tileCounts()).toEqual(["3", "0", "1", "2"]);
+    await waitFor(() => expect(loads()).toBe(2));
   });
 
   it("never polls: after saves, the only requests are the first load and the saves themselves", async () => {
