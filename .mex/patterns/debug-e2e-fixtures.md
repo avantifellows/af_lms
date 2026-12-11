@@ -14,7 +14,7 @@ edges:
     condition: when failures are in PM school visit flows
   - target: context/data-access.md
     condition: when fixture rows need to match schema/read-path expectations
-last_updated: 2026-11-20
+last_updated: 2026-12-11
 ---
 
 # Debug E2E Fixtures
@@ -62,6 +62,8 @@ expectations, or fixture rows missing a relationship the app now requires.
 - The test DB is reset once per run and Blended rows cannot be deleted, so a Blended spec that saves entries changes later specs' fixture facts (specs run alphabetically). Give a writing spec its own Mentor and Mentees, one set per viewport — as `BLENDED_MENTOR_C` / `LOGGING_MENTEES` do for `blended-learning-log-entry.spec.ts` (#445) and `ACTION_ITEM_MENTEES` do for `blended-learning-action-items.spec.ts` (#446) and `FLAG_MENTEES` for `blended-learning-mentor-flags.spec.ts` (#447) and `LEGACY_CONVERSATION_MENTEES` (Profile Doc summary on their links row and open Profile Doc Action Items) for `blended-learning-legacy-conversation.spec.ts` — and never assert on another spec's writable rows. Native `sr-only` radios make `locator.check()` time out ("label intercepts pointer events"); keep the radio visible, as `RadioPair` does. Tiptap toolbar buttons need `onMouseDown` `preventDefault`, otherwise keys typed right after a toolbar click are lost while `focus()` waits a frame.
 - `blended-learning-manage.spec.ts` pushes Common Action Items only to Mentor D's `MANAGE_MENTEES` (by Mentor or by pasted Student IDs), never to "all" or a grade (that would add open items to every other spec's Mentees), and deletes the Resources it adds; previews for "all"/grade are read-only API calls. Its specs run serially (`describe.configure({ mode: "serial" })`), so one failure skips the rest.
 - Visit action schemas should match the canonical validator shape; do not revive older legacy payload forms just to make an e2e pass.
+- A git worktree under `.agent-worktrees/` has no `e2e/fixtures/db-dump.sql` (git-ignored), so `resetDatabase()` throws "DB dump not found". Link the main checkout's copy (`ln -s <main af_lms>/e2e/fixtures/db-dump.sql e2e/fixtures/db-dump.sql`) and remove only the link afterwards. Every checkout shares the `af_lms_test` database and ports 3001/3902, so first make sure no other checkout's `playwright test` is running: a second `resetDatabase()` drops the first run's database.
+- `FATAL ERROR: Reached heap limit` (exit 134) right after `N passed` and `[MR] generating report data ...` is the monocart coverage reporter running out of Node's default heap, not a failing test (#630, 2026-12-11, three specs, ~0.65 GB of `.v8-coverage`). Rerun with `NODE_OPTIONS=--max-old-space-size=8192`. The reporter also deletes the tracked `coverage/coverage-summary.json`; restore it with `git checkout -- coverage/coverage-summary.json` before committing.
 
 ## Verify
 - [ ] Targeted Playwright spec passes.

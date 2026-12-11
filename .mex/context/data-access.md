@@ -21,7 +21,7 @@ edges:
     condition: when adding a write that must proxy to the DB Service
   - target: patterns/add-api-route.md
     condition: when adding a route that reads or writes
-last_updated: 2026-12-07
+last_updated: 2026-12-11
 ---
 
 # Data Access
@@ -58,6 +58,17 @@ migrations (`20261125120000_add_exam_link_to_lms_student_documents.sql`,
 `20261130193832_add_exam_acknowledgement_record_check_to_lms_student_documents.sql`, and
 `20261130193835_create_student_exam_record_history.sql`, all re-runnable and `pg_dump`-verified
 identical to Ecto).
+
+**NVS Exam Data columns (db-service#915, af_lms#613; ADR 0015).** `student_exam_record` gains
+`application_status` (varchar, not null, default `applied`, CHECK `applied` | `not_applied`; rows
+written before it read `applied`), `not_applied_reason` (text) and `session_not_applied` (jsonb).
+`exam_occurrence` gains `registration_start_date` (date), `registration_end_date` changes from
+free text to a date, and `exam_occurrence_exam_id_year_session_unique_index` makes
+`(exam_id, year, COALESCE(exam_session, 0))` unique. Both tables stay DB Service-written. E2E
+mirrors the two migrations as `20261210085623_add_application_status_to_student_exam_record.sql`
+and `20261210085625_add_registration_window_to_exam_occurrence.sql` (#915 at `e921a9ce`,
+re-runnable, `pg_dump`-verified identical to Ecto, slice #630). As of #630 only the E2E schema has
+them: no af_lms reader, writer or DB Service stub rule uses them yet.
 
 **One visible-School predicate.** `findVisibleSchool` (`src/lib/school-lookup.ts`) resolves a School
 by UDISE or code as the School page does — the historical JNV set plus any School linked to an active

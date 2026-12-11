@@ -12,7 +12,7 @@ edges:
     condition: when the e2e run itself fails
   - target: context/data-access.md
     condition: for which tables LMS reads and writes directly
-last_updated: 2026-11-24
+last_updated: 2026-12-11
 ---
 
 # Mirror db-service schema in e2e
@@ -64,6 +64,15 @@ and `20261030120000_add_blended_learning_screener_feedback.sql`, 2026-10-28; col
   2026-11-24). Apply it twice to the SQL scratch DB before the diff to prove it. To run only the new
   `.exs` files, point the migrate snippet's `Path.wildcard` at the temp dir holding them; the base
   for both scratch DBs can be the stub parents plus the earlier fixture SQL files the table needs.
+- A column retype (`ALTER COLUMN … TYPE … USING …`) is not re-runnable as written: on the second
+  run the `USING` expression meets the new type (`btrim(date)` fails). Wrap it in a `DO` block that
+  checks `information_schema.columns.data_type` first, as
+  `20261210085625_add_registration_window_to_exam_occurrence.sql` does (db-service#915, 2026-12-11).
+  The dump only shows the type, so also seed rows the `USING` must convert (blank, spaces, an ISO
+  date, NULL) into both scratch DBs and compare `SELECT` output.
+- When the dump's own table is the base (e.g. `student_exam_record`, `exam_occurrence`), build both
+  scratch DBs from the dump's DDL for that table (`CREATE TABLE`, sequence, default, pkey, indexes,
+  FKs, cut from `db-dump.sql` by line number) plus the earlier fixture SQL that alters it.
 
 ## Verify
 - [ ] `diff` of the two schema dumps is empty.
