@@ -7,18 +7,35 @@
 // that can edit gets the Applied / Not applied toggle, `×`, and the number
 // and reason inputs; a view-only account sees status, number and reason as
 // text. A JEE Mains session is recorded like any other exam.
+//
+// Every account can narrow the table (status with counts, Exam Preparing For,
+// search), page it 25 at a time, and download the narrowed list as an .xlsx
+// built in the browser. While any row is a draft an amber note says how many
+// and can list just them. The filters live in this component's state, so
+// Change exam, which unmounts it, clears them.
 import { useId, useState } from "react";
 
 import { formatExamDate } from "@/components/exam-data/exam-dates";
 import type { ExamDraft, ExamRecordingState, RowRecording } from "@/components/exam-data/useExamRecording";
 import { Tile } from "@/components/test-attendance/MonthPage";
-import { Button, Card } from "@/components/ui";
+import { Button, Card, Input } from "@/components/ui";
+import { downloadExamData } from "@/lib/exam-data-export";
+import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import {
+  ALL_EXAM_STUDENTS,
   APPLICATION_NUMBER_MAX_LENGTH,
+  EXAM_DRAFTS_ONLY,
+  EXAM_PREPARING_FOR_NOT_SET,
+  EXAM_STATUS_FILTERS,
   NOT_APPLIED_REASON_MAX_LENGTH,
+  NVS_EXAM_PREPARING_FOR,
+  examStatusFilterCounts,
   examTileCounts,
+  filterExamStudents,
   registrationDaysLeft,
   type ExamApplicationCounts,
+  type ExamStatusFilter,
+  type ExamStudentFilters,
 } from "@/lib/nvs-exam-rules";
 import type { ExamApplication, ExamDataExam, ExamDataStudent } from "@/types/exam-data";
 
@@ -417,63 +434,226 @@ function StudentRow({ student, exam, otherExams }: { student: ExamDataStudent; e
 
 const COLUMNS = ["Student", "Exam Preparing For", "Status", "Application number", "Reason not applied", "Other exams applied"];
 
+/** The list shows this many Students until Show all. */
+const PAGE_SIZE = 25;
+
+const STATUS_FILTER_LABEL: Record<ExamStatusFilter, string> = {
+  all: "All",
+  not_recorded: "Not recorded",
+  applied: "Applied",
+  not_applied: "Not applied",
+};
+
+/** The five streams and `Not set`, as on the Student's tag. */
+const STREAM_FILTER_OPTIONS = [
+  { value: "all", label: "All" },
+  ...NVS_EXAM_PREPARING_FOR.map((stream) => ({ value: stream as string, label: stream as string })),
+  { value: EXAM_PREPARING_FOR_NOT_SET, label: "Not set" },
+];
+
 /**
- * Every listed Student with what is recorded for the picked exam. One table
- * at every width: it scrolls sideways inside its card, never the page.
+ * What narrows the list: the status buttons, each with how many Students it
+ * would show, Exam Preparing For, and a search on name, Student ID or APAAR ID.
+ */
+function ListFilters({
+  filters,
+  counts,
+  onChange,
+}: {
+  filters: ExamStudentFilters;
+  counts: Record<ExamStatusFilter, number>;
+  onChange: (filters: ExamStudentFilters) => void;
+}) {
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+        <SegmentedControl
+          label="Status"
+          wrap
+          options={EXAM_STATUS_FILTERS.map((value) => ({
+            value,
+            label: (
+              <>
+                {STATUS_FILTER_LABEL[value]} <span className="font-mono font-medium">{counts[value]}</span>
+              </>
+            ),
+          }))}
+          // No button is pressed while only the drafts are listed.
+          value={filters.status === EXAM_DRAFTS_ONLY ? null : filters.status}
+          onChange={(status) => onChange({ ...filters, status })}
+        />
+        <SegmentedControl
+          label="Exam Preparing For"
+          wrap
+          options={STREAM_FILTER_OPTIONS}
+          value={filters.examPreparingFor}
+          onChange={(examPreparingFor) => onChange({ ...filters, examPreparingFor })}
+        />
+      </div>
+      <Input
+        type="search"
+        aria-label="Search students"
+        placeholder="Search by name, Student ID or APAAR ID"
+        className="sm:max-w-sm"
+        value={filters.search}
+        onChange={(event) => onChange({ ...filters, search: event.target.value })}
+      />
+    </div>
+  );
+}
+
+/**
+ * The amber note shown while any row is a draft: how many Students are marked
+ * Applied without a saved number, with a way to list just them and a way back.
+ */
+function MissingNumberNote({ count, onShowThem, onShowAll }: { count: number; onShowThem: () => void; onShowAll: () => void }) {
+  return (
+    <div
+      role="status"
+      className="flex flex-col gap-2 rounded-lg border border-warning-border bg-warning-bg p-3 sm:flex-row sm:items-center sm:justify-between"
+    >
+      <p className="text-sm font-medium text-warning-text">
+        {count === 1 ? "1 student marked Applied still needs" : `${count} students marked Applied still need`} an application number
+        (missing, or already used for another exam)
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="secondary" size="sm" onClick={onShowThem}>
+          Show them
+        </Button>
+        <Button variant="secondary" size="sm" onClick={onShowAll}>
+          Show all students
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The listed Students with what is recorded for the picked exam, narrowed by
+ * the filters. A draft counts as Not recorded in them. One table at every
+ * width: it scrolls sideways inside its card, never the page.
  */
 function StudentsTable({
+  schoolUdise,
   exam,
   exams,
   students,
+  isDraft,
   recording,
 }: {
+  /** For the downloaded file's name. */
+  schoolUdise: string;
   exam: ExamDataExam;
   exams: ExamDataExam[];
   students: ExamDataStudent[];
+  isDraft: (student: ExamDataStudent) => boolean;
   /** Null for a view-only table. */
   recording: ExamRecordingState | null;
 }) {
+  // Kept here, so Change exam (which unmounts the picked exam) clears them.
+  const [chosenFilters, setFilters] = useState<ExamStudentFilters>(ALL_EXAM_STUDENTS);
+  const [showAll, setShowAll] = useState(false);
+  const draftCount = students.filter(isDraft).length;
+  // Once the last draft is saved or dropped there are none to list: every Student shows again.
+  const filters = chosenFilters.status === EXAM_DRAFTS_ONLY && draftCount === 0 ? ALL_EXAM_STUDENTS : chosenFilters;
+  // A changed filter or search starts again on the first page.
+  const changeFilters = (next: ExamStudentFilters) => {
+    setFilters(next);
+    setShowAll(false);
+  };
   const otherExams = exams.filter((other) => other.id !== exam.id);
+  const rows = filterExamStudents(students, exam.id, filters, isDraft);
+  const shown = showAll ? rows : rows.slice(0, PAGE_SIZE);
+  const [downloadFailed, setDownloadFailed] = useState(false);
+  // The file holds every Student the filters leave, not only the rows on
+  // screen, built from what is loaded here: no request.
+  const download = async () => {
+    setDownloadFailed(false);
+    try {
+      await downloadExamData({ exam, students, filters, isDraft }, schoolUdise);
+    } catch {
+      setDownloadFailed(true);
+    }
+  };
   return (
     <Card elevation="sm" className="min-w-0 space-y-3 p-4">
-      <h3 className="text-sm font-bold text-text-primary">Students</h3>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 className="text-sm font-bold text-text-primary">Students</h3>
+        {students.length > 0 && (
+          <Button variant="secondary" onClick={() => void download()}>
+            Download this list
+          </Button>
+        )}
+      </div>
+      {downloadFailed && (
+        <p role="alert" className="text-sm text-danger">
+          Couldn&apos;t download this list. Please try again.
+        </p>
+      )}
       {students.length === 0 ? (
         <p className="py-4 text-center text-sm text-text-muted">No Grade 12 students to show.</p>
       ) : (
-        <div className="overflow-x-auto">
-          <table aria-label="Students" className="w-full min-w-[52rem] text-sm">
-            <thead>
-              <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-text-muted">
-                {COLUMNS.map((column) => (
-                  <th key={column} scope="col" className="whitespace-nowrap px-3 py-2 font-medium">
-                    {column}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {students.map((student) =>
-                recording ? (
-                  <EditableStudentRow
-                    key={student.id}
-                    student={student}
-                    exam={exam}
-                    otherExams={otherExams}
-                    recording={recording.forRow(exam.id, student)}
-                  />
-                ) : (
-                  <StudentRow key={student.id} student={student} exam={exam} otherExams={otherExams} />
-                ),
+        <>
+          <ListFilters filters={filters} counts={examStatusFilterCounts(students, exam.id, filters, isDraft)} onChange={changeFilters} />
+          {draftCount > 0 && (
+            <MissingNumberNote
+              count={draftCount}
+              onShowThem={() => changeFilters({ ...ALL_EXAM_STUDENTS, status: EXAM_DRAFTS_ONLY })}
+              onShowAll={() => changeFilters(ALL_EXAM_STUDENTS)}
+            />
+          )}
+          {rows.length === 0 ? (
+            <p className="py-4 text-center text-sm text-text-muted">No students match these filters</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table aria-label="Students" className="w-full min-w-[52rem] text-sm">
+                <thead>
+                  <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-text-muted">
+                    {COLUMNS.map((column) => (
+                      <th key={column} scope="col" className="whitespace-nowrap px-3 py-2 font-medium">
+                        {column}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((student) =>
+                    recording ? (
+                      <EditableStudentRow
+                        key={student.id}
+                        student={student}
+                        exam={exam}
+                        otherExams={otherExams}
+                        recording={recording.forRow(exam.id, student)}
+                      />
+                    ) : (
+                      <StudentRow key={student.id} student={student} exam={exam} otherExams={otherExams} />
+                    ),
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {rows.length > PAGE_SIZE && (
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="font-mono text-xs text-text-secondary">
+                Showing {shown.length} of {rows.length}
+              </p>
+              {!showAll && (
+                <Button variant="secondary" size="sm" onClick={() => setShowAll(true)}>
+                  Show all
+                </Button>
               )}
-            </tbody>
-          </table>
-        </div>
+            </div>
+          )}
+        </>
       )}
     </Card>
   );
 }
 
 export default function ExamRecording({
+  schoolUdise,
   exam,
   exams,
   students,
@@ -482,6 +662,7 @@ export default function ExamRecording({
   recording,
   onChangeExam,
 }: {
+  schoolUdise: string;
   exam: ExamDataExam;
   /** Every visible NVS Exam, in list order: the source of Other exams applied. */
   exams: ExamDataExam[];
@@ -492,11 +673,12 @@ export default function ExamRecording({
   recording: ExamRecordingState;
   onChangeExam: () => void;
 }) {
+  const isDraft = (student: ExamDataStudent) => recording.isDraft(exam.id, student);
   return (
     <div className="space-y-4">
       <RecordingForBar exam={exam} today={today} onChangeExam={onChangeExam} />
-      <ExamTiles exam={exam} students={students} isDraft={(student) => recording.isDraft(exam.id, student)} />
-      <StudentsTable exam={exam} exams={exams} students={students} recording={canEdit ? recording : null} />
+      <ExamTiles exam={exam} students={students} isDraft={isDraft} />
+      <StudentsTable schoolUdise={schoolUdise} exam={exam} exams={exams} students={students} isDraft={isDraft} recording={canEdit ? recording : null} />
     </div>
   );
 }

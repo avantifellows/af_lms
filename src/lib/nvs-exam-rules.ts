@@ -41,8 +41,8 @@ export function nvsExamName(examName: string, session: number | null): string {
   return session == null ? examName : `${examName} Session ${session}`;
 }
 
-/** Exam Preparing For values of an NVS Exam, in list order; an exam with none comes after them. */
-const NVS_EXAM_PREPARING_FOR = ["Engineering", "Medical", "CA", "CLAT", "NDA"] as const;
+/** The Exam Preparing For streams, in list order; an exam (or a Student) with none comes after them. */
+export const NVS_EXAM_PREPARING_FOR = ["Engineering", "Medical", "CA", "CLAT", "NDA"] as const;
 
 /** The fields that decide an NVS Exam's place in the list. */
 export interface NvsExamOrderFields {
@@ -350,6 +350,101 @@ export function examTileCounts<S extends CountedStudent & { examPreparingFor: st
             isDraft,
           ),
   };
+}
+
+/** Where a listed Student stands for one NVS Exam. */
+export type ExamListStatus = "applied" | "not_applied" | "not_recorded";
+
+/**
+ * A listed Student's Exam Application Status for one NVS Exam as the list,
+ * its filter and the download read it: a draft is Not recorded, whatever the
+ * server still holds.
+ */
+export function examListStatus<S extends CountedStudent>(
+  student: S,
+  examId: number,
+  isDraft: (student: S) => boolean = noDraft,
+): ExamListStatus {
+  if (isDraft(student)) return "not_recorded";
+  return student.applications[examId]?.status ?? "not_recorded";
+}
+
+/** The status filter's values, in button order. */
+export const EXAM_STATUS_FILTERS = ["all", "not_recorded", "applied", "not_applied"] as const;
+export type ExamStatusFilter = (typeof EXAM_STATUS_FILTERS)[number];
+
+/** The Exam Preparing For filter's value for Students with no stream. */
+export const EXAM_PREPARING_FOR_NOT_SET = "not_set";
+
+/** Lists only the drafts: what the missing-number note's `Show them` asks for. Not one of the status buttons. */
+export const EXAM_DRAFTS_ONLY = "drafts";
+
+/** What narrows the Students list of a picked NVS Exam. */
+export interface ExamStudentFilters {
+  status: ExamStatusFilter | typeof EXAM_DRAFTS_ONLY;
+  /** "all", one of the Exam Preparing For streams, or `EXAM_PREPARING_FOR_NOT_SET`. */
+  examPreparingFor: string;
+  /** Matched against name, Student ID and APAAR ID, without regard to case. */
+  search: string;
+}
+
+/** No filter: every listed Student. */
+export const ALL_EXAM_STUDENTS: ExamStudentFilters = { status: "all", examPreparingFor: "all", search: "" };
+
+/** A listed Student as the list filters read them. */
+type FilteredStudent = CountedStudent & {
+  name: string;
+  studentId: string | null;
+  apaarId: string | null;
+  examPreparingFor: string | null;
+};
+
+/** Whether a Student passes the Exam Preparing For filter and the search: everything but the status. */
+function matchesStreamAndSearch(student: FilteredStudent, filters: ExamStudentFilters): boolean {
+  if (filters.examPreparingFor !== "all") {
+    const stream = student.examPreparingFor ?? EXAM_PREPARING_FOR_NOT_SET;
+    if (stream !== filters.examPreparingFor) return false;
+  }
+  const search = filters.search.trim().toLowerCase();
+  if (search === "") return true;
+  return [student.name, student.studentId, student.apaarId].some((value) => value?.toLowerCase().includes(search));
+}
+
+/**
+ * The listed Students the filters leave, in the order given: status, Exam
+ * Preparing For and search all have to match. A draft is Not recorded, and
+ * `EXAM_DRAFTS_ONLY` leaves only the drafts.
+ */
+export function filterExamStudents<S extends FilteredStudent>(
+  students: readonly S[],
+  examId: number,
+  filters: ExamStudentFilters,
+  isDraft: (student: S) => boolean = noDraft,
+): S[] {
+  const hasStatus = (student: S) => {
+    if (filters.status === "all") return true;
+    if (filters.status === EXAM_DRAFTS_ONLY) return isDraft(student);
+    return examListStatus(student, examId, isDraft) === filters.status;
+  };
+  return students.filter((student) => matchesStreamAndSearch(student, filters) && hasStatus(student));
+}
+
+/**
+ * The count on each status filter button: how many Students that button
+ * would list with the Exam Preparing For filter and the search as they are.
+ */
+export function examStatusFilterCounts<S extends FilteredStudent>(
+  students: readonly S[],
+  examId: number,
+  filters: ExamStudentFilters,
+  isDraft: (student: S) => boolean = noDraft,
+): Record<ExamStatusFilter, number> {
+  const counts = examApplicationCounts(
+    students.filter((student) => matchesStreamAndSearch(student, filters)),
+    examId,
+    isDraft,
+  );
+  return { all: counts.students, not_recorded: counts.notRecorded, applied: counts.applied, not_applied: counts.notApplied };
 }
 
 /** The longest application number the DB Service stores, counted after trimming. */

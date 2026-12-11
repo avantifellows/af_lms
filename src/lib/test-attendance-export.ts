@@ -51,12 +51,13 @@ const trimSheetName = (name: string) => name.trim().replace(/^'+|'+$/g, "").trim
  * A worksheet name Excel accepts, from a Monthly Test label. Labels are free
  * text kept outside the LMS, and ExcelJS throws for `* ? : \ / [ ]`, a single
  * quote at either end, an empty name or "History". Forbidden characters become
- * spaces, and the name is cut to 31 characters; "Monthly Test" when nothing is left.
+ * spaces, and the name is cut to 31 characters; "Monthly Test" (or the given
+ * fallback) when nothing is left. The Exam Data download names its sheet with it too.
  */
-function excelSheetName(label: string): string {
+export function excelSheetName(label: string, fallback = DEFAULT_SHEET_NAME): string {
   const cleaned = trimSheetName(label.replace(/[*?:\\/[\]]/g, " ").replace(/\s+/g, " "));
   const name = trimSheetName(cleaned.slice(0, SHEET_NAME_MAX));
-  return name === "" || name === "History" ? DEFAULT_SHEET_NAME : name;
+  return name === "" || name === "History" ? fallback : name;
 }
 
 /**
@@ -131,7 +132,7 @@ const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.s
  * the top, the first and last columns wider. ExcelJS is imported here, not at
  * the top of the module, so it loads only when someone downloads.
  */
-export async function testAttendanceWorkbook(sheet: TestAttendanceSheet): Promise<ArrayBuffer> {
+export async function testAttendanceWorkbook(sheet: Pick<TestAttendanceSheet, "name" | "header" | "rows">): Promise<ArrayBuffer> {
   const { default: ExcelJS } = await import("exceljs");
   const workbook = new ExcelJS.Workbook();
   const worksheet = workbook.addWorksheet(sheet.name, { views: [{ state: "frozen", ySplit: 1 }] });

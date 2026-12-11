@@ -291,6 +291,7 @@ export default function ExamDataTab({ schoolUdise }: { schoolUdise: string }) {
   if (pickedExam) {
     return (
       <ExamRecording
+        schoolUdise={schoolUdise}
         exam={pickedExam}
         exams={exams}
         students={students}

@@ -191,7 +191,29 @@ test.describe("Exam Data tab", () => {
       expect(await pageOverflow()).toBeLessThanOrEqual(0);
       await page.setViewportSize({ width: 360, height: 740 });
 
-      // Change exam returns to the overview; CLAT shows the Not applied entry and NEET as another exam applied.
+      // The list's controls work on the phone (#639): status with counts, Exam Preparing For, search, download.
+      const statusFilter = page.getByRole("group", { name: "Status", exact: true });
+      const streamFilter = page.getByRole("group", { name: "Exam Preparing For", exact: true });
+      const search = page.getByRole("searchbox", { name: "Search students" });
+      await expect(statusFilter.getByRole("button")).toHaveText(["All 1", "Not recorded 0", "Applied 1", "Not applied 0"]);
+      await statusFilter.getByRole("button", { name: "Not recorded 0" }).click();
+      await expect(page.getByText("No students match these filters")).toBeVisible();
+      await expect(table).toHaveCount(0);
+      await statusFilter.getByRole("button", { name: "Applied 1" }).click();
+      await streamFilter.getByRole("button", { name: "Medical" }).click();
+      await search.fill("e2e-ta-12");
+      await expect(table.getByRole("row")).toHaveCount(2);
+      const download = page.waitForEvent("download");
+      await page.getByRole("button", { name: "Download this list" }).click();
+      expect((await download).suggestedFilename()).toMatch(/^exam-data-\d+-neet\.xlsx$/);
+      // A filter that leaves nobody; none of the controls widens the page.
+      await streamFilter.getByRole("button", { name: "NDA" }).click();
+      await expect(statusFilter.getByRole("button")).toHaveText(["All 0", "Not recorded 0", "Applied 0", "Not applied 0"]);
+      await expect(page.getByText("No students match these filters")).toBeVisible();
+      expect(await pageOverflow()).toBeLessThanOrEqual(0);
+
+      // Change exam returns to the overview and clears those filters: CLAT lists the Student again,
+      // with the Not applied entry and NEET as another exam applied.
       await bar.getByRole("button", { name: "Change exam" }).click();
       await expect(page.getByRole("region", { name: "Recording for" })).toHaveCount(0);
       await page.getByRole("button", { name: "Record for CLAT" }).click();

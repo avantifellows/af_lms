@@ -215,6 +215,22 @@ rows, so the sibling session's number is never refused. On the tab, choosing App
 `sharedNumbers[examId]` is set sends `{ status: "applied" }` at once (no number, no draft); the
 answer shows the number in the editable input.
 
+**Exam Data list: filters, paging and download (#639).** All in the browser, from the response the
+tab already loaded plus the drafts held by `useExamRecording`: no request and no server export
+route. The rules are in the client-safe `src/lib/nvs-exam-rules.ts`: `examListStatus` (a draft is
+Not recorded, whatever is saved), `filterExamStudents` (status AND Exam Preparing For AND search;
+search is a trimmed, case-insensitive substring of name, Student ID or APAAR ID; `not_set` matches
+a Student with no stream; `EXAM_DRAFTS_ONLY` as the status lists only the drafts) and
+`examStatusFilterCounts` (each status button's count, over the Students the other two filters
+leave). `downloadExamData` (`src/lib/exam-data-export.ts`) builds the `.xlsx` from the same
+`filterExamStudents` call as the table, so the file holds every matching Student (not only the 25
+on screen): nine text columns (`Student Name`, `Student ID`, `APAAR ID`, `Category`, `Gender`,
+`Exam Preparing For`, `Status`, `Application number`, `Reason not applied`), the number only for
+Applied, the reason only for Not applied, neither for a draft. It reuses the Test Attendance
+writer (`testAttendanceWorkbook`, `excelSheetName`) and `saveBlob`; the file is
+`exam-data-<udise>-<exam slug>.xlsx`. The file carries application numbers, which the viewer
+already sees on the tab; no password column is read anywhere on this path.
+
 **One visible-School predicate.** `findVisibleSchool` (`src/lib/school-lookup.ts`) resolves a School
 by UDISE or code as the School page does — the historical JNV set plus any School linked to an active
 centre. A route that filters on `af_school_category = 'JNV'` alone 404s for the centre Schools whose

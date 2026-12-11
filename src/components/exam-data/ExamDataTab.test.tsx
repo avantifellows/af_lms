@@ -1,8 +1,13 @@
+import ExcelJS from "exceljs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import ExamDataTab from "./ExamDataTab";
+
+// The download hands its file to the save helper; the tests read that file back.
+const { saveBlob } = vi.hoisted(() => ({ saveBlob: vi.fn() }));
+vi.mock("@/lib/file-download", () => ({ saveBlob }));
 
 // The Exam Data Tab (#613) with `fetch` stubbed: what it asks for and what it
 // shows. Expected text is written by hand from the PRD and the response below.
@@ -56,6 +61,7 @@ const failed = (status: number) => ({ ok: false, status, json: async () => ({ er
 
 beforeEach(() => {
   mockFetch.mockReset();
+  saveBlob.mockReset();
   vi.stubGlobal("fetch", mockFetch);
 });
 
@@ -522,8 +528,9 @@ describe("ExamDataTab", () => {
     for (const role of ["button", "textbox", "checkbox", "radio", "switch", "combobox"]) {
       expect(within(table).queryByRole(role)).not.toBeInTheDocument();
     }
-    // The only control with an exam picked is Change exam.
-    expect(screen.getAllByRole("button").map((control) => control.textContent)).toEqual(["Change exam"]);
+    // Outside the table there is nothing that records either: no toggle and no ×.
+    expect(screen.queryByRole("group", { name: /^Status for / })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Clear entry for / })).not.toBeInTheDocument();
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
@@ -974,6 +981,404 @@ describe("ExamDataTab", () => {
     expect(within(cells("Asha Patel")[3]).getByRole("textbox")).toHaveValue("JEE-1");
     expect(tileCounts()).toEqual(["3", "0", "1", "2"]);
     await waitFor(() => expect(loads()).toBe(2));
+  });
+
+  // ---- Following up (#639): filters, search, paging, the missing-number note ----
+
+  const statusFilter = () => screen.getByRole("group", { name: "Status" });
+  /** The status filter's buttons as text, in order: each label with its count. */
+  const statusCounts = () =>
+    within(statusFilter())
+      .getAllByRole("button")
+      .map((button) => button.textContent);
+  /** Which status filter button is pressed. */
+  const statusPressed = () =>
+    within(statusFilter())
+      .getAllByRole("button", { pressed: true })
+      .map((button) => button.textContent);
+  /** The names of the Students in the table, in order. */
+  const shownNames = () =>
+    within(screen.getByRole("table", { name: "Students" }))
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => row.querySelector("td p")?.textContent);
+
+  it("filters the Students by status, each status button with its count", async () => {
+    // NEET: Asha applied, Bhavin and Diya not applied, Chirag has nothing saved.
+    const user = await record([]);
+
+    expect(statusCounts()).toEqual(["All 4", "Not recorded 1", "Applied 1", "Not applied 2"]);
+    expect(statusPressed()).toEqual(["All 4"]);
+    expect(shownNames()).toEqual(["Asha Patel", "Bhavin Shah", "Chirag Dave", "Diya Mehta"]);
+
+    await user.click(within(statusFilter()).getByRole("button", { name: "Not applied 2" }));
+    expect(shownNames()).toEqual(["Bhavin Shah", "Diya Mehta"]);
+    expect(statusPressed()).toEqual(["Not applied 2"]);
+
+    await user.click(within(statusFilter()).getByRole("button", { name: "Not recorded 1" }));
+    expect(shownNames()).toEqual(["Chirag Dave"]);
+
+    await user.click(within(statusFilter()).getByRole("button", { name: "Applied 1" }));
+    expect(shownNames()).toEqual(["Asha Patel"]);
+
+    await user.click(within(statusFilter()).getByRole("button", { name: "All 4" }));
+    expect(shownNames()).toEqual(["Asha Patel", "Bhavin Shah", "Chirag Dave", "Diya Mehta"]);
+    // Filtering reads the loaded response: no request.
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  // Seven listed Students for KCET (NVS Exam 5): two Engineering, one per other Exam Preparing For value, one with none.
+  const streamStudents = () => [
+    student({ id: 1, name: "Asha Patel", studentId: "2401001", apaarId: "111122223333", examPreparingFor: "Engineering", applications: { 5: applied("KCET-1") } }),
+    student({ id: 2, name: "Bhavin Shah", studentId: "2401002", examPreparingFor: "Engineering" }),
+    student({ id: 3, name: "Chirag Dave", apaarId: "999988887777", examPreparingFor: "Medical", applications: { 5: notApplied() } }),
+    student({ id: 4, name: "Diya Mehta", studentId: "2402004", examPreparingFor: "CA" }),
+    student({ id: 5, name: "Esha Shah", examPreparingFor: "CLAT", applications: { 5: applied("KCET-5") } }),
+    student({ id: 6, name: "Farhan Ali", studentId: "2401006", examPreparingFor: "NDA" }),
+    student({ id: 7, name: "Gita Rao", apaarId: "555566667777" }),
+  ];
+  const streamFilter = () => screen.getByRole("group", { name: "Exam Preparing For" });
+  const search = () => screen.getByRole("searchbox", { name: "Search students" });
+
+  it("filters by Exam Preparing For: the five streams and Not set", async () => {
+    const user = await record([], { students: streamStudents(), button: "Record for KCET" });
+
+    expect(
+      within(streamFilter())
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["All", "Engineering", "Medical", "CA", "CLAT", "NDA", "Not set"]);
+
+    await user.click(within(streamFilter()).getByRole("button", { name: "Engineering" }));
+    expect(shownNames()).toEqual(["Asha Patel", "Bhavin Shah"]);
+    // The status counts are of the Students the other filters leave.
+    expect(statusCounts()).toEqual(["All 2", "Not recorded 1", "Applied 1", "Not applied 0"]);
+
+    await user.click(within(streamFilter()).getByRole("button", { name: "Not set" }));
+    expect(shownNames()).toEqual(["Gita Rao"]);
+
+    await user.click(within(streamFilter()).getByRole("button", { name: "All" }));
+    expect(shownNames()).toHaveLength(7);
+  });
+
+  it.each([
+    ["part of a name, in any case", "sHAh", ["Bhavin Shah", "Esha Shah"]],
+    ["a Student ID", "2402004", ["Diya Mehta"]],
+    ["part of a Student ID", "24010", ["Asha Patel", "Bhavin Shah", "Farhan Ali"]],
+    ["an APAAR ID", "999988887777", ["Chirag Dave"]],
+    ["text with spaces around it", "  gita ", ["Gita Rao"]],
+  ])("searches on %s", async (_label, text, names) => {
+    const user = await record([], { students: streamStudents(), button: "Record for KCET" });
+
+    await user.type(search(), text);
+
+    expect(shownNames()).toEqual(names);
+  });
+
+  it("combines status, Exam Preparing For and search, and says so when no Student matches", async () => {
+    const user = await record([], { students: streamStudents(), button: "Record for KCET" });
+
+    await user.type(search(), "shah");
+    expect(statusCounts()).toEqual(["All 2", "Not recorded 1", "Applied 1", "Not applied 0"]);
+
+    await user.click(within(statusFilter()).getByRole("button", { name: "Applied 1" }));
+    expect(shownNames()).toEqual(["Esha Shah"]);
+
+    await user.click(within(streamFilter()).getByRole("button", { name: "Engineering" }));
+    // Bhavin Shah is the only Engineering "shah", and he has not applied.
+    expect(statusCounts()).toEqual(["All 1", "Not recorded 1", "Applied 0", "Not applied 0"]);
+    expect(screen.getByText("No students match these filters")).toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+
+    await user.click(within(statusFilter()).getByRole("button", { name: "Not recorded 1" }));
+    expect(shownNames()).toEqual(["Bhavin Shah"]);
+    expect(screen.queryByText("No students match these filters")).not.toBeInTheDocument();
+  });
+
+  /** `count` listed Students named "Student 01", "Student 02", …; every third one (03, 06, …) applied for NEET. */
+  const manyStudents = (count: number) =>
+    Array.from({ length: count }, (_, index) => {
+      const number = String(index + 1).padStart(2, "0");
+      return student({
+        id: index + 1,
+        name: `Student ${number}`,
+        studentId: `24010${number}`,
+        applications: (index + 1) % 3 === 0 ? { 8: applied(`NEET-${number}`) } : {},
+      });
+    });
+
+  it("shows the first 25 matching Students, then the rest on Show all", async () => {
+    const user = await record([], { students: manyStudents(30) });
+
+    expect(shownNames()).toHaveLength(25);
+    expect(shownNames()[0]).toBe("Student 01");
+    expect(shownNames()[24]).toBe("Student 25");
+    expect(screen.getByText("Showing 25 of 30")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Show all" }));
+
+    expect(shownNames()).toHaveLength(30);
+    expect(shownNames()[29]).toBe("Student 30");
+    expect(screen.getByText("Showing 30 of 30")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show all" })).not.toBeInTheDocument();
+  });
+
+  it("pages the matching Students, not the whole list, and starts again at 25 when a filter changes", async () => {
+    // 80 Students: 26 applied (03, 06, … 78), 54 have nothing saved.
+    const user = await record([], { students: manyStudents(80) });
+
+    await user.click(within(statusFilter()).getByRole("button", { name: "Not recorded 54" }));
+    expect(screen.getByText("Showing 25 of 54")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Show all" }));
+    expect(shownNames()).toHaveLength(54);
+
+    await user.click(within(statusFilter()).getByRole("button", { name: "Applied 26" }));
+    expect(shownNames()).toHaveLength(25);
+    expect(shownNames()[24]).toBe("Student 75");
+    expect(screen.getByText("Showing 25 of 26")).toBeInTheDocument();
+
+    // A list that fits on one page has no paging line.
+    await user.type(search(), "Student 7");
+    expect(shownNames()).toEqual(["Student 72", "Student 75", "Student 78"]);
+    expect(screen.queryByText(/^Showing /)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show all" })).not.toBeInTheDocument();
+  });
+
+  /** Chooses Applied on a row and leaves the number empty: a draft. */
+  const draftApplied = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
+    await user.click(within(studentRow(name)).getByRole("button", { name: "Applied" }));
+    await user.tab();
+  };
+  const missingNumberNote = () => screen.queryByRole("status");
+
+  it("counts a draft as Not recorded in the status filter, whatever is saved for that Student", async () => {
+    const user = await record([]);
+    expect(statusCounts()).toEqual(["All 4", "Not recorded 1", "Applied 1", "Not applied 2"]);
+
+    // Bhavin is saved as Not applied; choosing Applied without a number makes his row a draft.
+    await draftApplied(user, "Bhavin Shah");
+    expect(statusCounts()).toEqual(["All 4", "Not recorded 2", "Applied 1", "Not applied 1"]);
+
+    // Asha is saved as Applied; blanking her number makes her row a draft too.
+    await user.clear(within(cells("Asha Patel")[3]).getByRole("textbox"));
+    await user.tab();
+    expect(statusCounts()).toEqual(["All 4", "Not recorded 3", "Applied 0", "Not applied 1"]);
+
+    await user.click(within(statusFilter()).getByRole("button", { name: "Not recorded 3" }));
+    expect(shownNames()).toEqual(["Asha Patel", "Bhavin Shah", "Chirag Dave"]);
+    // In the list a draft still shows as Applied, tinted amber.
+    expect(pressed("Bhavin Shah")).toEqual(["Applied"]);
+    expect(studentRow("Bhavin Shah")).toHaveAttribute("data-draft", "true");
+
+    await user.click(within(statusFilter()).getByRole("button", { name: "Not applied 1" }));
+    expect(shownNames()).toEqual(["Diya Mehta"]);
+    expect(saves()).toEqual([]);
+  });
+
+  it("shows an amber note only while a draft exists, with how many Students still need a number", async () => {
+    const user = await record([
+      () => refusedSave(409, { code: "duplicate_application_number", usedFor: "KCET" }),
+      () => saved(3, { 8: applied("NEET-3") }),
+      () => saved(1, { 8: applied("NEET-1"), 5: applied("KCET-1") }),
+    ]);
+    expect(missingNumberNote()).not.toBeInTheDocument();
+
+    // A number that is missing.
+    await draftApplied(user, "Chirag Dave");
+    expect(missingNumberNote()).toHaveTextContent(
+      "1 student marked Applied still needs an application number (missing, or already used for another exam)",
+    );
+    expect(missingNumberNote()).toHaveClass("bg-warning-bg");
+    expect(
+      within(missingNumberNote()!)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Show them", "Show all students"]);
+
+    // A number already used for another exam.
+    const ashaNumber = () => within(cells("Asha Patel")[3]).getByRole("textbox");
+    await user.clear(ashaNumber());
+    await user.type(ashaNumber(), "KCET-1{Enter}");
+    await waitFor(() => expect(cells("Asha Patel")[3]).toHaveTextContent("Not saved: already used for KCET"));
+    expect(missingNumberNote()).toHaveTextContent(
+      "2 students marked Applied still need an application number (missing, or already used for another exam)",
+    );
+
+    // Each saved number takes its Student out of the count; the note goes with the last draft.
+    await user.type(within(cells("Chirag Dave")[3]).getByRole("textbox"), "NEET-3{Enter}");
+    await waitFor(() => expect(cells("Chirag Dave")[3]).toHaveTextContent("Saved"));
+    expect(missingNumberNote()).toHaveTextContent("1 student marked Applied still needs an application number");
+
+    await user.clear(ashaNumber());
+    await user.type(ashaNumber(), "NEET-1{Enter}");
+    await waitFor(() => expect(cells("Asha Patel")[3]).toHaveTextContent("Saved"));
+    expect(missingNumberNote()).not.toBeInTheDocument();
+  });
+
+  it("Show them lists exactly the drafts, whatever the filters were, and Show all students restores the list", async () => {
+    const user = await record([() => saved(3, { 8: applied("NEET-3") }), () => saved(1, { 8: applied("NEET-1"), 5: applied("KCET-1") })]);
+    await draftApplied(user, "Chirag Dave");
+    await user.clear(within(cells("Asha Patel")[3]).getByRole("textbox"));
+    await user.tab();
+    // Filters that leave neither draft in the list.
+    await user.click(within(statusFilter()).getByRole("button", { name: "Not applied 2" }));
+    await user.type(search(), "diya");
+    expect(shownNames()).toEqual(["Diya Mehta"]);
+
+    await user.click(screen.getByRole("button", { name: "Show them" }));
+
+    expect(shownNames()).toEqual(["Asha Patel", "Chirag Dave"]);
+    expect(search()).toHaveValue("");
+    // No status button is pressed: the list is the drafts, not a status.
+    expect(within(statusFilter()).queryAllByRole("button", { pressed: true })).toEqual([]);
+    // Asha and Chirag (the drafts) are Not recorded; Bhavin and Diya are saved as Not applied.
+    expect(statusCounts()).toEqual(["All 4", "Not recorded 2", "Applied 0", "Not applied 2"]);
+
+    await user.click(screen.getByRole("button", { name: "Show all students" }));
+
+    expect(shownNames()).toEqual(["Asha Patel", "Bhavin Shah", "Chirag Dave", "Diya Mehta"]);
+    expect(statusPressed()).toEqual(["All 4"]);
+
+    // While only the drafts are listed, a Student leaves the list once their number is saved…
+    await user.click(screen.getByRole("button", { name: "Show them" }));
+    await user.type(within(cells("Chirag Dave")[3]).getByRole("textbox"), "NEET-3{Enter}");
+    await waitFor(() => expect(shownNames()).toEqual(["Asha Patel"]));
+    // …and when the last draft is saved, every Student is listed again.
+    await user.type(within(cells("Asha Patel")[3]).getByRole("textbox"), "NEET-1{Enter}");
+    await waitFor(() => expect(shownNames()).toEqual(["Asha Patel", "Bhavin Shah", "Chirag Dave", "Diya Mehta"]));
+    expect(statusPressed()).toEqual(["All 4"]);
+    expect(missingNumberNote()).not.toBeInTheDocument();
+  });
+
+  // ---- Download this list (#639) ----
+
+  /** Waits for the one downloaded file and reads it back: its name and every row as the text of its cells. */
+  const downloadedFile = async () => {
+    await waitFor(() => expect(saveBlob).toHaveBeenCalledTimes(1));
+    const [blob, filename] = saveBlob.mock.calls[0] as [Blob, string];
+    const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as ArrayBuffer);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsArrayBuffer(blob);
+    });
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(bytes);
+    const worksheet = workbook.worksheets[0];
+    const rows: string[][] = [];
+    worksheet.eachRow({ includeEmpty: true }, (row) => {
+      rows.push(Array.from({ length: worksheet.columnCount }, (_, index) => row.getCell(index + 1).text));
+    });
+    return { filename, sheet: worksheet.name, rows };
+  };
+  const FILE_HEADER = [
+    "Student Name",
+    "Student ID",
+    "APAAR ID",
+    "Category",
+    "Gender",
+    "Exam Preparing For",
+    "Status",
+    "Application number",
+    "Reason not applied",
+  ];
+
+  it("Download this list saves every Student matching the filters, not only the 25 shown, with a draft as Not recorded", async () => {
+    // 45 Students: 15 applied (03, 06, … 45), 30 have nothing saved.
+    const user = await record([], { students: manyStudents(45) });
+    // Student 03's saved number is blanked: a draft, so 31 are Not recorded.
+    await user.clear(within(cells("Student 03")[3]).getByRole("textbox"));
+    await user.tab();
+    await user.click(within(statusFilter()).getByRole("button", { name: "Not recorded 31" }));
+    expect(screen.getByText("Showing 25 of 31")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Download this list" }));
+
+    const { filename, sheet, rows } = await downloadedFile();
+    expect(filename).toBe("exam-data-24120100101-neet.xlsx");
+    expect(sheet).toBe("NEET");
+    expect(rows).toHaveLength(32);
+    expect(rows[0]).toEqual(FILE_HEADER);
+    expect(rows.slice(1, 4)).toEqual([
+      ["Student 01", "2401001", "", "", "", "Not set", "Not recorded", "", ""],
+      ["Student 02", "2401002", "", "", "", "Not set", "Not recorded", "", ""],
+      // The draft: saved as Applied with NEET-03, written as Not recorded with no number.
+      ["Student 03", "2401003", "", "", "", "Not set", "Not recorded", "", ""],
+    ]);
+    // Past the 25 on screen.
+    expect(rows[31]).toEqual(["Student 44", "2401044", "", "", "", "Not set", "Not recorded", "", ""]);
+    expect([...new Set(rows.slice(1).map((row) => row[6]))]).toEqual(["Not recorded"]);
+    // Built from what is loaded: no request.
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("Download this list follows the search and Exam Preparing For too", async () => {
+    const user = await record([], { students: streamStudents(), button: "Record for KCET" });
+    await user.click(within(streamFilter()).getByRole("button", { name: "Engineering" }));
+    await user.type(search(), "2401");
+
+    await user.click(screen.getByRole("button", { name: "Download this list" }));
+
+    const { filename, sheet, rows } = await downloadedFile();
+    expect(filename).toBe("exam-data-24120100101-kcet.xlsx");
+    expect(sheet).toBe("KCET");
+    expect(rows).toEqual([
+      FILE_HEADER,
+      ["Asha Patel", "2401001", "111122223333", "", "", "Engineering", "Applied", "KCET-1", ""],
+      ["Bhavin Shah", "2401002", "", "", "", "Engineering", "Not recorded", "", ""],
+    ]);
+  });
+
+  it("says so when the list cannot be downloaded", async () => {
+    saveBlob.mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    const user = await record([]);
+
+    await user.click(screen.getByRole("button", { name: "Download this list" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't download this list. Please try again.");
+  });
+
+  it("lets a view-only account filter, search and download", async () => {
+    const user = await pick("View NEET", threeExams(), { students: fourStudents(), canEdit: false });
+
+    expect(statusCounts()).toEqual(["All 4", "Not recorded 1", "Applied 1", "Not applied 2"]);
+    await user.click(within(statusFilter()).getByRole("button", { name: "Not applied 2" }));
+    expect(shownNames()).toEqual(["Bhavin Shah", "Diya Mehta"]);
+    await user.click(within(streamFilter()).getByRole("button", { name: "Medical" }));
+    await user.type(search(), "999988887777");
+    expect(shownNames()).toEqual(["Bhavin Shah"]);
+
+    await user.click(screen.getByRole("button", { name: "Download this list" }));
+
+    expect((await downloadedFile()).rows).toEqual([
+      FILE_HEADER,
+      ["Bhavin Shah", "", "999988887777", "Gen", "Male", "Medical", "Not applied", "", "Chose engineering"],
+    ]);
+    // Still nothing that records.
+    expect(screen.queryByRole("group", { name: /^Status for / })).not.toBeInTheDocument();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("Change exam clears the filters and the search", async () => {
+    const user = await record([]);
+    await user.click(within(statusFilter()).getByRole("button", { name: "Not applied 2" }));
+    await user.click(within(streamFilter()).getByRole("button", { name: "Medical" }));
+    await user.type(search(), "bhavin");
+    expect(shownNames()).toEqual(["Bhavin Shah"]);
+
+    await user.click(screen.getByRole("button", { name: "Change exam" }));
+    await user.click(screen.getByRole("button", { name: "Record for NEET" }));
+
+    expect(shownNames()).toEqual(["Asha Patel", "Bhavin Shah", "Chirag Dave", "Diya Mehta"]);
+    expect(statusPressed()).toEqual(["All 4"]);
+    expect(
+      within(streamFilter())
+        .getAllByRole("button", { pressed: true })
+        .map((button) => button.textContent),
+    ).toEqual(["All"]);
+    expect(search()).toHaveValue("");
   });
 
   it("never polls: after saves, the only requests are the first load and the saves themselves", async () => {
