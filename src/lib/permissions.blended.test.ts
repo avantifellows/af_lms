@@ -31,13 +31,13 @@ const EXISTING_FEATURES: Feature[] = [
   "students",
   "visits",
   "curriculum",
-  "academic_mentorship",
   "holistic_mentorship",
   "performance",
   "summary_stats",
   "pm_dashboard",
   "quiz_sessions",
   "teacher_feedback",
+  "ai_test_insights",
 ];
 
 function blendedPermission(

@@ -20,6 +20,8 @@ import {
   validateHolisticChallengeCategories, type HolisticChallengeCategoryCode, type HolisticChallengeCategoryGroup,
 } from "@/lib/holistic-challenge-categories";
 import { HOLISTIC_ANSWER_MAX_LENGTH } from "@/lib/holistic-answer-limit";
+import { useDraftAutosave, useDraftAutosaveRefs } from "@/hooks/use-draft-autosave";
+import { NO_LEAVE_GUARD_ATTR, useNotesNavigationGuard } from "@/hooks/use-notes-navigation-guard";
 import { appendDictation } from "@/lib/holistic-dictation-text";
 import { HOLISTIC_FOLLOW_UP_QUESTIONS, type HolisticFollowUpQuestionKey } from "@/lib/holistic-follow-up-questions";
 import { holisticStudentPhaseHref, type HolisticStudentPhaseSource } from "@/lib/holistic-links";
@@ -76,16 +78,8 @@ type NotesValue = {
 type CategoryGroup = (typeof HOLISTIC_CHALLENGE_CATEGORY_GROUPS)[number];
 type OpenSelectedPhase = Extract<HolisticStudentPhaseDetail["selectedPhase"], { guidanceMarkdown: string }>;
 type PhaseNavigationItem = HolisticStudentPhaseDetail["phases"][number];
-type BrowserNavigation = EventTarget & {
-  traverseTo: (key: string) => { committed: Promise<unknown> };
-};
-type BrowserNavigateEvent = Event & {
-  navigationType: string;
-  destination: { key: string };
-};
 type NotesSnapshot = Pick<NotesEditorProps, "notes" | "notesRevision">;
 type NotesRouter = ReturnType<typeof useRouter>;
-type BeforeNotesNavigation = () => boolean | Promise<boolean>;
 type PhaseSection = "notes" | "follow_up";
 type PhaseRefreshState = {
   busy: Record<PhaseSection, boolean>;
@@ -162,11 +156,6 @@ function useSyncSectionBusy(refresh: PhaseRefreshCoordinator, section: PhaseSect
   }, [busy, refresh, section]);
   useEffect(() => () => refresh.resetSectionBusy(section), [refresh, section]);
 }
-
-function browserNavigation() {
-  return (window as typeof window & { navigation?: BrowserNavigation }).navigation ?? null;
-}
-
 function notesRefreshUrls() {
   try {
     const value = JSON.parse(window.sessionStorage.getItem(NOTES_REFRESH_URLS) ?? "[]");
@@ -184,6 +173,11 @@ function markCurrentNotesForRefresh() {
   } catch {
     // The navigation guard still protects the write when session storage is unavailable.
   }
+}
+
+/** A draft editor marks its page for a refresh when the navigation guard lets the Mentor leave. */
+function refreshOnLeave(draftEditor: boolean) {
+  return draftEditor ? markCurrentNotesForRefresh : undefined;
 }
 
 function notesRefreshPending() {
@@ -400,121 +394,6 @@ function shouldHydrateNotes({ serverRevision, acceptedRevision, authoritative, b
   return !busy;
 }
 
-function clickedNavigationAnchor(event: MouseEvent) {
-  const modified = [event.metaKey, event.ctrlKey, event.shiftKey, event.altKey].some(Boolean);
-  if (event.defaultPrevented || event.button !== 0 || modified) return null;
-  const anchor = (event.target as Element | null)?.closest<HTMLAnchorElement>("a") ?? null;
-  if (!anchor || anchor.target === "_blank" || anchor.hasAttribute("download")
-    || anchor.hasAttribute("data-skip-leave-guard")) return null;
-  return anchor;
-}
-
-function followNavigationAnchor(anchor: HTMLAnchorElement, router: NotesRouter) {
-  const target = new URL(anchor.href, window.location.href);
-  if (target.origin === window.location.origin && !target.pathname.startsWith("/api/")) {
-    router.push(`${target.pathname}${target.search}${target.hash}`);
-    return;
-  }
-  window.location.assign(target.href);
-}
-
-function useBeforeUnloadWarning(active: boolean) {
-  useEffect(() => {
-    if (!active) return;
-    const handleUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = "";
-    };
-    window.addEventListener("beforeunload", handleUnload);
-    return () => window.removeEventListener("beforeunload", handleUnload);
-  }, [active]);
-}
-
-// Shared across concurrent guards (Notes + Follow-up pop-up) so one approved
-// browser Back replay does not trigger the other guard's prompt (#614).
-let replayingBrowserHistory = false;
-
-function useNotesNavigationGuard({
-  beforeNavigation, guardNeeded, draftEditor, router,
-}: {
-  beforeNavigation: BeforeNotesNavigation;
-  guardNeeded: boolean;
-  draftEditor: boolean;
-  router: NotesRouter;
-}) {
-  const historyGuardInFlight = useRef(false);
-  const guardNeededRef = useRef(guardNeeded);
-  const beforeNavigationRef = useRef(beforeNavigation);
-  const draftEditorRef = useRef(draftEditor);
-
-  useEffect(() => {
-    guardNeededRef.current = guardNeeded;
-    beforeNavigationRef.current = beforeNavigation;
-    draftEditorRef.current = draftEditor;
-  }, [beforeNavigation, draftEditor, guardNeeded]);
-
-  useEffect(() => {
-    const navigation = browserNavigation();
-    if (!navigation) return;
-    const handleHistoryNavigation = (rawEvent: Event) => {
-      const event = rawEvent as BrowserNavigateEvent;
-      const cannotGuard = [replayingBrowserHistory, event.defaultPrevented, !guardNeededRef.current,
-        !event.cancelable, !event.destination.key].some(Boolean);
-      if (event.navigationType !== "traverse" || cannotGuard) return;
-      event.preventDefault();
-      if (historyGuardInFlight.current) return;
-      historyGuardInFlight.current = true;
-      const finishGuard = (allowed: boolean) => {
-        if (!allowed) {
-          historyGuardInFlight.current = false;
-          return;
-        }
-        if (draftEditorRef.current) markCurrentNotesForRefresh();
-        replayingBrowserHistory = true;
-        window.setTimeout(() => {
-          try {
-            void navigation.traverseTo(event.destination.key).committed.then(() => {
-              router.refresh();
-            }).catch(() => undefined).finally(() => {
-              replayingBrowserHistory = false;
-              historyGuardInFlight.current = false;
-            });
-          } catch {
-            replayingBrowserHistory = false;
-            historyGuardInFlight.current = false;
-          }
-        }, 0);
-      };
-      const decision = beforeNavigationRef.current();
-      if (typeof decision === "boolean") finishGuard(decision);
-      else void decision.then(finishGuard).catch(() => finishGuard(false));
-    };
-    navigation.addEventListener("navigate", handleHistoryNavigation);
-    return () => navigation.removeEventListener("navigate", handleHistoryNavigation);
-  }, [router]);
-
-  useEffect(() => {
-    if (!guardNeeded) return;
-    const handleClick = (event: MouseEvent) => {
-      const anchor = clickedNavigationAnchor(event);
-      if (!anchor) return;
-      event.preventDefault();
-      event.stopPropagation();
-      void Promise.resolve(beforeNavigation()).then((allowed) => {
-        if (!allowed) return;
-        if (draftEditorRef.current) markCurrentNotesForRefresh();
-        followNavigationAnchor(anchor, router);
-      });
-    };
-    document.addEventListener("click", handleClick, true);
-    return () => {
-      document.removeEventListener("click", handleClick, true);
-    };
-  }, [beforeNavigation, guardNeeded, router]);
-
-  useBeforeUnloadWarning(guardNeeded);
-}
-
 type NotesRefusalKind =
   | { kind: "closed" }
   | { kind: "replaced"; currentPhaseId: number | null }
@@ -555,7 +434,6 @@ function useNotesFreezeLatch(
   }, [onReplacedWhileWriting]);
   return { closedWhileWriting, frozenRef, freeze, freezeReplaced };
 }
-
 function useNotesEditorState(props: NotesEditorProps) {
   const initialValue = snapshotValue(props.questions, props);
   const initialEditor = initialEditorState(props);
@@ -601,10 +479,7 @@ function useNotesEditorRefs(
   props: NotesEditorProps,
   state: Pick<NotesEditorState, "initialValue" | "initialRevision">
 ) {
-  const savedRef = useRef(JSON.stringify(state.initialValue));
-  const queuedRef = useRef<NotesValue | null>(null);
-  const inFlightRef = useRef<Promise<boolean> | null>(null);
-  const autosaveTimerRef = useRef<number | null>(null);
+  const autosaveRefs = useDraftAutosaveRefs<NotesValue>(state.initialValue);
   const textareasRef = useRef<Record<number, HTMLTextAreaElement | null>>({});
   const categoryFieldsetsRef = useRef<Partial<Record<HolisticChallengeCategoryGroup, HTMLFieldSetElement | null>>>({});
   const hydratedServerRevisionRef = useRef(initialNotesRevision(props));
@@ -619,7 +494,7 @@ function useNotesEditorRefs(
     [],
   );
   return {
-    savedRef, queuedRef, inFlightRef, autosaveTimerRef, textareasRef, categoryFieldsetsRef,
+    ...autosaveRefs, textareasRef, categoryFieldsetsRef,
     hydratedServerRevisionRef, mutationRevisionRef, setTextarea, setCategoryFieldset,
   };
 }
@@ -716,66 +591,29 @@ function useNotesDraftAutosave({ state, refs, mutate, canAutosave, autosaveEnabl
   autosaveEnabled: boolean;
 }) {
   const { value: notesValue, status, setStatus, setError, setConflict, setSavedValue, failSave, frozenRef } = state;
-  const { queuedRef, inFlightRef, autosaveTimerRef, savedRef } = refs;
-  const pump = useCallback(() => {
-    if (inFlightRef.current) return inFlightRef.current;
-    const work = (async () => {
-      while (queuedRef.current) {
-        // Frozen while a save was in flight: what was queued behind it is never sent.
-        if (frozenRef.current) {
-          queuedRef.current = null;
-          return false;
-        }
-        const value = queuedRef.current;
-        queuedRef.current = null;
-        setStatus("saving");
-        setError("");
-        setConflict(false);
-        try {
-          await mutate("draft", value);
-          if (!frozenRef.current) markCurrentNotesForRefresh();
-          savedRef.current = JSON.stringify(value);
-          setSavedValue(value);
-        } catch (caught) {
-          failSave(caught, "Could not save Notes");
-          return false;
-        }
-      }
-      setStatus("saved");
-      return true;
-    })().finally(() => { inFlightRef.current = null; });
-    inFlightRef.current = work;
-    return work;
-  }, [failSave, frozenRef, inFlightRef, mutate, queuedRef, savedRef, setConflict, setError,
-    setSavedValue, setStatus]);
-
-  const cancelAutosaveTimer = useCallback(() => {
-    if (autosaveTimerRef.current === null) return;
-    window.clearTimeout(autosaveTimerRef.current);
-    autosaveTimerRef.current = null;
-  }, [autosaveTimerRef]);
-
-  const flushDraft = useCallback(async () => {
-    cancelAutosaveTimer();
-    if (!canAutosave) return true;
-    if (JSON.stringify(notesValue) !== savedRef.current || status === "failed") queuedRef.current = notesValue;
-    while (queuedRef.current || inFlightRef.current) {
-      if (!(await pump())) return false;
-    }
-    return true;
-  }, [notesValue, canAutosave, cancelAutosaveTimer, inFlightRef, pump, queuedRef, savedRef, status]);
-
-  useEffect(() => {
-    if (!autosaveEnabled || JSON.stringify(notesValue) === savedRef.current) return;
-    autosaveTimerRef.current = window.setTimeout(() => {
-      autosaveTimerRef.current = null;
-      queuedRef.current = notesValue;
-      void pump();
-    }, 750);
-    return cancelAutosaveTimer;
-  }, [notesValue, autosaveEnabled, autosaveTimerRef, cancelAutosaveTimer, pump, queuedRef, savedRef]);
-
-  return flushDraft;
+  const { savedRef, queuedRef, inFlightRef, timerRef } = refs;
+  return useDraftAutosave({
+    value: notesValue,
+    refs: { savedRef, queuedRef, inFlightRef, timerRef },
+    enabled: autosaveEnabled,
+    canFlush: canAutosave,
+    failed: status === "failed",
+    delayMs: 750,
+    save: (value) => mutate("draft", value),
+    // Frozen while a save was in flight: what was queued behind it is never sent.
+    isStopped: () => frozenRef.current,
+    onSaving: () => {
+      setStatus("saving");
+      setError("");
+      setConflict(false);
+    },
+    onSaved: (value) => {
+      if (!frozenRef.current) markCurrentNotesForRefresh();
+      setSavedValue(value);
+    },
+    onFailed: (caught) => failSave(caught, "Could not save Notes"),
+    onDrained: () => setStatus("saved"),
+  });
 }
 
 // The Post-Session Notes recorder. The words land at the end of the box's
@@ -985,7 +823,10 @@ function useNotesEditorGuard({
 
   const guardNeeded = replacedUnsaved || notesGuardNeeded(frozenWhileWriting, submittedEditDirty, draftNeedsGuard);
   useNotesNavigationGuard({
-    beforeNavigation, guardNeeded, draftEditor: canAutosave, router,
+    beforeNavigation,
+    guardNeeded,
+    onLeave: refreshOnLeave(canAutosave),
+    router,
   });
   return { unacceptedNotes, discardSubmittedChanges, canEdit: canEditSubmittedNotes(editable, notesState) };
 }
@@ -1169,7 +1010,7 @@ function ReplacedWhileWritingAlert({ href }: { href: string | null }) {
       <strong>This Phase was replaced while you were writing.</strong>{" "}
       Nothing more can be saved here. Copy anything you need, then{" "}
       {href
-        ? <Link href={href} data-skip-leave-guard="true" className="font-semibold text-accent underline hover:opacity-80">open the current Phase</Link>
+        ? <Link href={href} {...{ [NO_LEAVE_GUARD_ATTR]: "" }} className="font-semibold text-accent underline hover:opacity-80">open the current Phase</Link>
         : "open the current Phase"}.
     </p>
   </div>;
@@ -2674,7 +2515,6 @@ function useFollowUpModalController(props: AddFollowUpModalProps) {
   useNotesNavigationGuard({
     beforeNavigation: confirmLeaveReplaced,
     guardNeeded: props.open && freeze.frozenReplaced && hasAnyText,
-    draftEditor: false,
     router,
   });
   // The Phase closed or was replaced under this note (its Save or a clip was refused):
