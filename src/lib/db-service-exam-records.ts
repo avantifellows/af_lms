@@ -198,7 +198,12 @@ export interface ExamRecordCreateWithoutPlaintext {
   student_id: number;
   exam_id: number;
   exam_year: number;
-  application_number: string;
+  /** Left out, the DB Service creates the row `applied`. */
+  application_status?: ExamApplicationStatus;
+  /** Required unless the row is created `not_applied`, which holds no number. */
+  application_number?: string;
+  /** `not_applied` only; null for no reason. */
+  not_applied_reason?: string | null;
   sessions_applied?: number[];
   /** Only ever null: clears the legacy plaintext. Send it with a ciphertext. */
   application_password?: null;
@@ -208,6 +213,8 @@ export interface ExamRecordCreateWithoutPlaintext {
 export interface ExamRecordPatchWithoutPlaintext {
   application_status?: ExamApplicationStatus;
   application_number?: string;
+  /** With `not_applied`; null clears the stored reason. */
+  not_applied_reason?: string | null;
   exam_year?: number;
   sessions_applied?: number[];
   /** Null clears the map. Must not name a session in `sessions_applied`. */
@@ -237,7 +244,9 @@ const CREATE_KEYS = [
   "student_id",
   "exam_id",
   "exam_year",
+  "application_status",
   "application_number",
+  "not_applied_reason",
   "sessions_applied",
   "application_password",
   "application_password_ciphertext",
@@ -245,6 +254,7 @@ const CREATE_KEYS = [
 const PATCH_KEYS = [
   "application_status",
   "application_number",
+  "not_applied_reason",
   "exam_year",
   "sessions_applied",
   "session_not_applied",

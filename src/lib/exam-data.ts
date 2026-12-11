@@ -33,7 +33,7 @@ type ListedStudent = Omit<ExamDataStudent, "applications" | "sharedNumbers">;
  * The School's listed Students, in roster order. A roster row with no student
  * record cannot hold an Exam Application, so it is left out.
  */
-async function loadListedStudents(schoolId: string | number): Promise<ListedStudent[]> {
+export async function loadListedStudents(schoolId: string | number): Promise<ListedStudent[]> {
   const { students } = await getSchoolRoster(schoolId, { examRecords: false });
   return students
     .filter(isExamDataStudent)
@@ -103,6 +103,20 @@ async function readExamRecords(studentIds: number[], examIds: number[]): Promise
   return byStudent;
 }
 
+/** The year's visible NVS Exams, in list order. Hidden exams are nowhere on the tab. */
+export async function loadVisibleNvsExams(): Promise<NvsExam[]> {
+  return (await listNvsExams(LATEST_EXAM_YEAR)).filter((exam) => exam.visible).sort(compareNvsExams);
+}
+
+/** One Student's saved entries for the visible NVS Exams, read fresh. */
+export async function loadStudentApplications(
+  studentId: number,
+  visibleExams: NvsExam[],
+): Promise<Pick<ExamDataStudent, "id" | "applications" | "sharedNumbers">> {
+  const records = await readExamRecords([studentId], [...new Set(visibleExams.map((exam) => exam.examId))]);
+  return { id: studentId, ...examApplicationsFor(records.get(studentId) ?? [], visibleExams) };
+}
+
 /** The listed Students with their saved entries for the visible NVS Exams. */
 async function loadStudents(schoolId: string | number, visibleExams: NvsExam[]): Promise<ExamDataStudent[]> {
   const listed = await loadListedStudents(schoolId);
@@ -130,7 +144,7 @@ export async function loadExamData({
   canEdit: boolean;
   today: string;
 }): Promise<ExamDataResponse> {
-  const visibleExams = (await listNvsExams(LATEST_EXAM_YEAR)).filter((exam) => exam.visible).sort(compareNvsExams);
+  const visibleExams = await loadVisibleNvsExams();
   const exams = visibleExams.map((exam) => ({
     id: exam.id,
     name: nvsExamName(exam.examName, exam.session),

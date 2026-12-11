@@ -7,12 +7,16 @@
 // announced yet, worked out by the NVS exam rules for the server's `today`.
 // No exam is picked on load; a To record card or an Other exams line picks
 // one, which is kept in component state (not the URL) and shown by
-// `ExamRecording`. Read-only in this slice: nobody gets edit controls. A
-// failed load shows an error with Retry, never an empty overview.
+// `ExamRecording`. An account that can edit records there; each save's answer
+// replaces that Student's entries, so every count is recomputed in the
+// browser, and a draft (Applied without a saved number) counts as Not
+// recorded on the cards too. A failed load shows an error with Retry, never
+// an empty overview.
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import ExamRecording from "@/components/exam-data/ExamRecording";
 import { formatExamDate } from "@/components/exam-data/exam-dates";
+import { useExamRecording } from "@/components/exam-data/useExamRecording";
 import { Button, Card } from "@/components/ui";
 import {
   examApplicationCounts,
@@ -21,7 +25,7 @@ import {
   toRecordCardState,
   type ToRecordCardState,
 } from "@/lib/nvs-exam-rules";
-import type { ExamDataExam, ExamDataResponse, ExamDataStudent } from "@/types/exam-data";
+import type { ExamApplicationSaveResponse, ExamDataExam, ExamDataResponse, ExamDataStudent } from "@/types/exam-data";
 
 type LoadState = { status: "loading" } | { status: "failed" } | { status: "loaded"; data: ExamDataResponse };
 
@@ -61,6 +65,8 @@ interface OverviewContext {
   students: ExamDataStudent[];
   today: string;
   canEdit: boolean;
+  /** Whether a Student's row for an exam is a draft, which counts as Not recorded. */
+  isDraft: (examId: number, student: ExamDataStudent) => boolean;
   onPick: (examId: number) => void;
 }
 
@@ -71,8 +77,16 @@ const percent = (part: number, whole: number) => (whole === 0 ? 0 : (part / whol
  * applied out of the listed Students), a bar (green Applied, grey Not
  * applied, the rest empty) and the three counts, Not recorded in red.
  */
-function RecordingProgress({ exam, students }: { exam: ExamDataExam; students: ExamDataStudent[] }) {
-  const counts = examApplicationCounts(students, exam.id);
+function RecordingProgress({
+  exam,
+  students,
+  isDraft,
+}: {
+  exam: ExamDataExam;
+  students: ExamDataStudent[];
+  isDraft: OverviewContext["isDraft"];
+}) {
+  const counts = examApplicationCounts(students, exam.id, (student) => isDraft(exam.id, student));
   const legend = [
     { label: "Applied", count: counts.applied, dot: "bg-success", tone: "text-text-secondary" },
     { label: "Not applied", count: counts.notApplied, dot: "bg-text-muted", tone: "text-text-secondary" },
@@ -104,7 +118,7 @@ function RecordingProgress({ exam, students }: { exam: ExamDataExam; students: E
   );
 }
 
-function ToRecordCard({ exam, students, today, canEdit, onPick }: OverviewContext & { exam: ExamDataExam }) {
+function ToRecordCard({ exam, students, today, canEdit, isDraft, onPick }: OverviewContext & { exam: ExamDataExam }) {
   const { tone, line } = toRecordCardState(exam, today);
   const classes = TONE_CLASSES[tone];
   return (
@@ -113,7 +127,7 @@ function ToRecordCard({ exam, students, today, canEdit, onPick }: OverviewContex
         <p className="text-sm font-bold text-text-primary">{exam.name}</p>
         <p className="text-xs text-text-secondary">{examDates(exam)}</p>
         <p className={`text-sm font-medium ${classes.line}`}>{line}</p>
-        <RecordingProgress exam={exam} students={students} />
+        <RecordingProgress exam={exam} students={students} isDraft={isDraft} />
         <div className="mt-auto pt-3">
           <Button variant={canEdit ? "primary" : "secondary"} size="sm" className="w-full" onClick={() => onPick(exam.id)}>
             {canEdit ? "Record for" : "View"} {exam.name}
@@ -213,11 +227,47 @@ function useExamData(schoolUdise: string) {
     void load();
   }, [load]);
 
-  return { state, retry };
+  /** Replaces what the tab holds for one Student with their entries as the server holds them. */
+  const updateStudent = useCallback((fresh: ExamApplicationSaveResponse["student"]) => {
+    setState((current) =>
+      current.status !== "loaded"
+        ? current
+        : {
+            status: "loaded",
+            data: {
+              ...current.data,
+              students: current.data.students.map((student) =>
+                student.id === fresh.id
+                  ? { ...student, applications: fresh.applications, sharedNumbers: fresh.sharedNumbers }
+                  : student,
+              ),
+            },
+          },
+    );
+  }, []);
+
+  /** After a failed save nothing is assumed saved: reads that Student's entries again. */
+  const reloadStudent = useCallback(
+    async (studentId: number) => {
+      try {
+        const response = await fetch(`/api/school/${encodeURIComponent(schoolUdise)}/exam-data`);
+        if (!response.ok) return;
+        const fresh = ((await response.json()) as ExamDataResponse).students.find((student) => student.id === studentId);
+        if (fresh) updateStudent(fresh);
+      } catch {
+        // The tab keeps showing what it last loaded.
+      }
+    },
+    [schoolUdise, updateStudent],
+  );
+
+  return { state, retry, updateStudent, reloadStudent };
 }
 
 export default function ExamDataTab({ schoolUdise }: { schoolUdise: string }) {
-  const { state, retry } = useExamData(schoolUdise);
+  const { state, retry, updateStudent, reloadStudent } = useExamData(schoolUdise);
+  // Drafts live here, above the overview and the picked exam, so both count them the same way.
+  const recording = useExamRecording({ schoolUdise, onSaved: updateStudent, reloadStudent });
   // The picked NVS Exam lives here, not in the URL: a reload opens the overview again.
   const [pickedExamId, setPickedExamId] = useState<number | null>(null);
 
@@ -245,6 +295,8 @@ export default function ExamDataTab({ schoolUdise }: { schoolUdise: string }) {
         exams={exams}
         students={students}
         today={today}
+        canEdit={canEdit}
+        recording={recording}
         onChangeExam={() => setPickedExamId(null)}
       />
     );
@@ -259,5 +311,14 @@ export default function ExamDataTab({ schoolUdise }: { schoolUdise: string }) {
     );
   }
 
-  return <ExamOverview exams={exams} students={students} today={today} canEdit={canEdit} onPick={setPickedExamId} />;
+  return (
+    <ExamOverview
+      exams={exams}
+      students={students}
+      today={today}
+      canEdit={canEdit}
+      isDraft={recording.isDraft}
+      onPick={setPickedExamId}
+    />
+  );
 }

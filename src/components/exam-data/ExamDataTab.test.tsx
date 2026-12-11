@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import ExamDataTab from "./ExamDataTab";
@@ -462,8 +462,8 @@ describe("ExamDataTab", () => {
       .slice(1)
       .map((row) => within(row).getAllByRole("cell").map((cell) => cell.textContent));
 
-  it("lists every listed Student with what is recorded for the picked exam", async () => {
-    await pick("Record for NEET", threeExams(), { students: fourStudents() });
+  it("lists every listed Student with what is recorded for the picked exam, as text for a view-only account", async () => {
+    await pick("View NEET", threeExams(), { students: fourStudents(), canEdit: false });
 
     const table = screen.getByRole("table", { name: "Students" });
     expect(within(table).getAllByRole("columnheader").map((header) => header.textContent)).toEqual([
@@ -486,7 +486,7 @@ describe("ExamDataTab", () => {
   });
 
   it("shows the picked exam's own entries when another exam is picked", async () => {
-    await pick("Record for KCET", threeExams(), { students: fourStudents() });
+    await pick("View KCET", threeExams(), { students: fourStudents(), canEdit: false });
 
     expect(tableRows()).toEqual([
       ["Asha Patel2401001OBC · Female", "Engineering", "Applied", "KCET-1", "—", "JEE Mains Session 1NEET"],
@@ -512,12 +512,16 @@ describe("ExamDataTab", () => {
   });
 
   it.each([
-    ["an account that can edit", true, "Record for NEET"],
     ["a view-only account", false, "View NEET"],
-  ])("gives %s no edit controls: status, number and reason are text", async (_label, canEdit, button) => {
+    // Temporary, until #638: an NVS Exam with a session is view-only for everyone.
+    ["an account that can edit, on an exam with a session", true, "Record for JEE Mains Session 1"],
+  ])("gives %s no toggle, inputs or ×: status, number and reason are text", async (_label, canEdit, button) => {
     await pick(button, threeExams(), { students: fourStudents(), canEdit });
 
     const table = screen.getByRole("table", { name: "Students" });
+    expect(tableRows().map((cells) => cells[2])).toEqual(
+      canEdit ? ["Applied", "Not recorded", "Not recorded", "Not recorded"] : ["Applied", "Not applied", "Not recorded", "Not applied"],
+    );
     for (const role of ["button", "textbox", "checkbox", "radio", "switch", "combobox"]) {
       expect(within(table).queryByRole(role)).not.toBeInTheDocument();
     }
@@ -538,5 +542,352 @@ describe("ExamDataTab", () => {
 
     expect(screen.getByText("No Grade 12 students to show.")).toBeInTheDocument();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
+
+  // ---- Recording (#637): edit accounts, NVS Exams without a session ----
+
+  const SAVE_URL = "/api/school/24120100101/exam-data/applications";
+  const isSave = (init?: RequestInit) => init?.method === "POST";
+
+  /** What the write API answers on success: the Student's entries read fresh. */
+  const saved = (id: number, applications: Record<number, unknown>, sharedNumbers: Record<number, string> = {}) =>
+    ok({ student: { id, applications, sharedNumbers } });
+  const refusedSave = (status: number, body: Record<string, unknown> = { error: "Refused" }) => ({ ok: false, status, json: async () => body });
+
+  // Four listed Students with fixed ids; the tests record NEET (NVS Exam 8) on 12 Dec 2026.
+  const recordingStudents = () => [
+    student({ id: 1, name: "Asha Patel", examPreparingFor: "Medical", applications: { 8: applied("NEET-1"), 5: applied("KCET-1") } }),
+    student({ id: 2, name: "Bhavin Shah", examPreparingFor: "Medical", applications: { 8: notApplied("Chose engineering") } }),
+    student({ id: 3, name: "Chirag Dave", examPreparingFor: "Engineering" }),
+    student({ id: 4, name: "Diya Mehta", applications: { 8: notApplied() } }),
+  ];
+
+  /**
+   * Opens the tab as an account that can edit and picks an exam. Each save
+   * (POST) is answered by the next of `saves`; every load answers `load()`.
+   */
+  async function record(
+    saves: Array<() => unknown>,
+    { students = recordingStudents(), button = "Record for NEET", load }: { students?: unknown[]; button?: string; load?: () => unknown } = {},
+  ) {
+    const firstLoad = ok(response(threeExams(), "2026-12-12", { students, canEdit: true }));
+    mockFetch.mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (!isSave(init)) return load ? load() : firstLoad;
+      const next = saves.shift();
+      if (!next) throw new Error("A save the test did not expect");
+      return next();
+    });
+    const user = userEvent.setup();
+    render(<ExamDataTab schoolUdise="24120100101" />);
+    await user.click(await screen.findByRole("button", { name: button }));
+    return user;
+  }
+
+  /** Every save sent so far: its URL and parsed body. */
+  const saves = () =>
+    mockFetch.mock.calls
+      .filter(([, init]) => isSave(init))
+      .map(([url, init]) => ({ url, body: JSON.parse(String(init.body)) }));
+  const loads = () => mockFetch.mock.calls.filter(([, init]) => !isSave(init)).length;
+
+  const studentRow = (name: string) => screen.getByText(name).closest("tr") as HTMLElement;
+  const cells = (name: string) => within(studentRow(name)).getAllByRole("cell");
+  /** Which of the toggle's two buttons is pressed, or null. */
+  const pressed = (name: string) =>
+    within(studentRow(name))
+      .queryAllByRole("button", { pressed: true })
+      .map((button) => button.textContent);
+  /** Each tile's count over all Grade 12, in tile order: Grade 12 students, Applied, Not applied, Not recorded. */
+  const tileCounts = () =>
+    ["Grade 12 students", "Applied", "Not applied", "Not recorded"].map((name) => tileLines(name)[1].split(" ")[0]);
+
+  it("saves Not applied on click, then shows the reason input marked Optional", async () => {
+    const user = await record([() => saved(3, { 8: notApplied() })]);
+    expect(tileCounts()).toEqual(["4", "1", "2", "1"]);
+    expect(studentRow("Chirag Dave")).toHaveAttribute("data-status", "not_recorded");
+
+    await user.click(within(studentRow("Chirag Dave")).getByRole("button", { name: "Not applied" }));
+
+    await waitFor(() => expect(pressed("Chirag Dave")).toEqual(["Not applied"]));
+    expect(saves()).toEqual([{ url: SAVE_URL, body: { studentId: 3, examId: 8, status: "not_applied" } }]);
+    expect(studentRow("Chirag Dave")).toHaveAttribute("data-status", "not_applied");
+    // The number does not apply; the reason is an empty input marked Optional.
+    expect(cells("Chirag Dave")[3]).toHaveTextContent("—");
+    expect(within(cells("Chirag Dave")[4]).getByRole("textbox")).toHaveValue("");
+    expect(cells("Chirag Dave")[4]).toHaveTextContent("Optional");
+    // Tiles are recomputed from the answer, with no reload.
+    expect(tileCounts()).toEqual(["4", "1", "3", "0"]);
+    expect(loads()).toBe(1);
+  });
+
+  it("gives an account that can edit a toggle on every row, × only where there is an entry, and — where a field does not apply", async () => {
+    await record([]);
+
+    expect(["Asha Patel", "Bhavin Shah", "Chirag Dave", "Diya Mehta"].map(pressed)).toEqual([["Applied"], ["Not applied"], [], ["Not applied"]]);
+    const controls = (name: string) =>
+      within(studentRow(name))
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label") ?? button.textContent);
+    expect(controls("Asha Patel")).toEqual(["Applied", "Not applied", "Clear entry for Asha Patel"]);
+    expect(controls("Chirag Dave")).toEqual(["Applied", "Not applied"]);
+    // Applied: the saved number in an input, noted Saved; the reason does not apply.
+    expect(within(cells("Asha Patel")[3]).getByRole("textbox", { name: "Application number for Asha Patel" })).toHaveValue("NEET-1");
+    expect(cells("Asha Patel")[3]).toHaveTextContent("Saved");
+    expect(cells("Asha Patel")[4].textContent).toBe("—");
+    // Not applied: the number does not apply; a stored reason is noted Saved, an empty one Optional.
+    expect(cells("Bhavin Shah")[3].textContent).toBe("—");
+    expect(within(cells("Bhavin Shah")[4]).getByRole("textbox", { name: "Reason not applied for Bhavin Shah" })).toHaveValue("Chose engineering");
+    expect(cells("Bhavin Shah")[4]).toHaveTextContent("Saved");
+    expect(cells("Diya Mehta")[4]).toHaveTextContent("Optional");
+    // Not recorded: neither applies.
+    expect([cells("Chirag Dave")[3].textContent, cells("Chirag Dave")[4].textContent]).toEqual(["—", "—"]);
+    expect(saves()).toEqual([]);
+  });
+
+  it.each([
+    ["leaving the field", async (user: ReturnType<typeof userEvent.setup>) => user.tab()],
+    ["Enter", async (user: ReturnType<typeof userEvent.setup>) => user.keyboard("{Enter}")],
+  ])("saves the reason on %s and shows Saved once stored", async (_label, commit) => {
+    const user = await record([() => saved(4, { 8: notApplied("Fee not paid") })]);
+    const reason = () => within(cells("Diya Mehta")[4]).getByRole("textbox");
+
+    await user.type(reason(), "  Fee not paid ");
+    expect(saves()).toEqual([]);
+    await commit(user);
+
+    await waitFor(() => expect(cells("Diya Mehta")[4]).toHaveTextContent("Saved"));
+    expect(saves()).toEqual([{ url: SAVE_URL, body: { studentId: 4, examId: 8, status: "not_applied", reason: "Fee not paid" } }]);
+    expect(reason()).toHaveValue("Fee not paid");
+    expect(cells("Diya Mehta")[4]).not.toHaveTextContent("Optional");
+  });
+
+  it("does not save a reason or a number that is left as it is stored, and saves a blanked reason as none", async () => {
+    const user = await record([() => saved(2, { 8: notApplied() })]);
+
+    await user.click(within(cells("Bhavin Shah")[4]).getByRole("textbox"));
+    await user.tab();
+    await user.click(within(cells("Asha Patel")[3]).getByRole("textbox"));
+    await user.tab();
+    expect(saves()).toEqual([]);
+
+    await user.clear(within(cells("Bhavin Shah")[4]).getByRole("textbox"));
+    await user.tab();
+
+    await waitFor(() => expect(cells("Bhavin Shah")[4]).toHaveTextContent("Optional"));
+    expect(saves()).toEqual([{ url: SAVE_URL, body: { studentId: 2, examId: 8, status: "not_applied", reason: null } }]);
+  });
+
+  it.each([
+    ["leaving the field", async (user: ReturnType<typeof userEvent.setup>) => user.tab()],
+    ["Enter", async (user: ReturnType<typeof userEvent.setup>) => user.keyboard("{Enter}")],
+  ])("keeps Applied as a draft until a number is typed, then saves it on %s", async (_label, commit) => {
+    const user = await record([() => saved(3, { 8: applied("NEET-9") })]);
+
+    await user.click(within(studentRow("Chirag Dave")).getByRole("button", { name: "Applied" }));
+
+    // A draft: shown as Applied with an amber tint, nothing sent, counted as Not recorded.
+    expect(pressed("Chirag Dave")).toEqual(["Applied"]);
+    expect(studentRow("Chirag Dave")).toHaveAttribute("data-draft", "true");
+    expect(studentRow("Chirag Dave")).toHaveClass("bg-warning-bg");
+    expect(cells("Chirag Dave")[3]).toHaveTextContent("Not saved yet. Enter the application number");
+    expect(cells("Chirag Dave")[4].textContent).toBe("—");
+    expect(tileCounts()).toEqual(["4", "1", "2", "1"]);
+    expect(tileLines("Not recorded")[2]).toBe("0 of 2 in Medical not recorded");
+    expect(saves()).toEqual([]);
+
+    const number = within(cells("Chirag Dave")[3]).getByRole("textbox", { name: "Application number for Chirag Dave" });
+    expect(number).toHaveFocus();
+    await user.type(number, " NEET-9 ");
+    expect(saves()).toEqual([]);
+    await commit(user);
+
+    await waitFor(() => expect(cells("Chirag Dave")[3]).toHaveTextContent("Saved"));
+    expect(saves()).toEqual([{ url: SAVE_URL, body: { studentId: 3, examId: 8, status: "applied", applicationNumber: "NEET-9" } }]);
+    expect(within(cells("Chirag Dave")[3]).getByRole("textbox")).toHaveValue("NEET-9");
+    expect(studentRow("Chirag Dave")).not.toHaveAttribute("data-draft");
+    expect(studentRow("Chirag Dave")).not.toHaveClass("bg-warning-bg");
+    expect(tileCounts()).toEqual(["4", "2", "2", "0"]);
+    expect(loads()).toBe(1);
+  });
+
+  it("leaves the field empty: still a draft, with nothing sent", async () => {
+    const user = await record([]);
+
+    await user.click(within(studentRow("Chirag Dave")).getByRole("button", { name: "Applied" }));
+    await user.tab();
+
+    expect(studentRow("Chirag Dave")).toHaveAttribute("data-draft", "true");
+    expect(cells("Chirag Dave")[3]).toHaveTextContent("Not saved yet. Enter the application number");
+    expect(saves()).toEqual([]);
+  });
+
+  it("keeps a number refused as a duplicate as a draft, naming the exam it is used for", async () => {
+    const user = await record([
+      () => refusedSave(409, { error: "Already used", code: "duplicate_application_number", usedFor: "KCET" }),
+      () => saved(3, { 8: applied("NEET-9") }),
+    ]);
+
+    await user.click(within(studentRow("Chirag Dave")).getByRole("button", { name: "Applied" }));
+    await user.keyboard("KCET-1{Enter}");
+
+    await waitFor(() => expect(cells("Chirag Dave")[3]).toHaveTextContent("Not saved: already used for KCET"));
+    expect(saves()).toEqual([{ url: SAVE_URL, body: { studentId: 3, examId: 8, status: "applied", applicationNumber: "KCET-1" } }]);
+    // Still a draft holding what was typed, counted as Not recorded; a refusal is not a failure, so nothing is reloaded.
+    expect(studentRow("Chirag Dave")).toHaveAttribute("data-draft", "true");
+    expect(within(cells("Chirag Dave")[3]).getByRole("textbox")).toHaveValue("KCET-1");
+    expect(tileCounts()).toEqual(["4", "1", "2", "1"]);
+    expect(loads()).toBe(1);
+
+    // Leaving the refused number as it is does not send it again; a corrected one saves.
+    await user.click(within(cells("Chirag Dave")[3]).getByRole("textbox"));
+    await user.tab();
+    expect(saves()).toHaveLength(1);
+    await user.clear(within(cells("Chirag Dave")[3]).getByRole("textbox"));
+    await user.keyboard("NEET-9{Enter}");
+
+    await waitFor(() => expect(cells("Chirag Dave")[3]).toHaveTextContent("Saved"));
+    expect(studentRow("Chirag Dave")).not.toHaveAttribute("data-draft");
+    expect(tileCounts()).toEqual(["4", "2", "2", "0"]);
+  });
+
+  it("turns a saved Applied row into a draft when its number is blanked, sending nothing", async () => {
+    const user = await record([() => saved(1, { 8: applied("NEET-1"), 5: applied("KCET-1") })]);
+    expect(tileCounts()).toEqual(["4", "1", "2", "1"]);
+
+    await user.clear(within(cells("Asha Patel")[3]).getByRole("textbox"));
+    await user.tab();
+
+    expect(studentRow("Asha Patel")).toHaveAttribute("data-draft", "true");
+    expect(pressed("Asha Patel")).toEqual(["Applied"]);
+    expect(cells("Asha Patel")[3]).toHaveTextContent("Not saved yet. Enter the application number");
+    // The server keeps the saved entry; the browser counts the row as Not recorded.
+    expect(saves()).toEqual([]);
+    expect(tileCounts()).toEqual(["4", "0", "2", "2"]);
+
+    // Typing the number back is a save like any other, and ends the draft.
+    await user.type(within(cells("Asha Patel")[3]).getByRole("textbox"), "NEET-1{Enter}");
+
+    await waitFor(() => expect(studentRow("Asha Patel")).not.toHaveAttribute("data-draft"));
+    expect(saves()).toEqual([{ url: SAVE_URL, body: { studentId: 1, examId: 8, status: "applied", applicationNumber: "NEET-1" } }]);
+    expect(tileCounts()).toEqual(["4", "1", "2", "1"]);
+  });
+
+  it("keeps a failed Applied save as a draft and reloads that Student's entry", async () => {
+    // Meanwhile someone else recorded KCET for Chirag and changed Asha's NEET number.
+    const reloaded = recordingStudents().map((listed) =>
+      listed.id === 3 ? { ...listed, applications: { 5: applied("KCET-3") } } : listed.id === 1 ? { ...listed, applications: { 8: applied("NEET-CHANGED") } } : listed,
+    );
+    let loadsAnswered = 0;
+    const user = await record([() => refusedSave(502, { error: "The entry could not be saved" })], {
+      load: () =>
+        ok(response(threeExams(), "2026-12-12", { students: ++loadsAnswered === 1 ? recordingStudents() : reloaded, canEdit: true })),
+    });
+
+    await user.click(within(studentRow("Chirag Dave")).getByRole("button", { name: "Applied" }));
+    await user.keyboard("NEET-9{Enter}");
+
+    await waitFor(() => expect(cells("Chirag Dave")[3]).toHaveTextContent("Not saved. Please try again"));
+    // Nothing is assumed saved: a draft holding what was typed, counted as Not recorded.
+    expect(studentRow("Chirag Dave")).toHaveAttribute("data-draft", "true");
+    expect(within(cells("Chirag Dave")[3]).getByRole("textbox")).toHaveValue("NEET-9");
+    expect(tileCounts()).toEqual(["4", "1", "2", "1"]);
+    // That Student's entry was read again; nobody else's row changed.
+    await waitFor(() => expect(cells("Chirag Dave")[5]).toHaveTextContent("KCET"));
+    expect(loads()).toBe(2);
+    expect(within(cells("Asha Patel")[3]).getByRole("textbox")).toHaveValue("NEET-1");
+  });
+
+  it.each([
+    ["an error answer", () => refusedSave(502, { error: "The entry could not be saved" })],
+    ["a network failure", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ])("says so when a Not applied save gets %s, and shows that Student's entry as reloaded", async (_label, fail) => {
+    const user = await record([fail]);
+
+    await user.click(within(studentRow("Chirag Dave")).getByRole("button", { name: "Not applied" }));
+
+    expect(await within(studentRow("Chirag Dave")).findByRole("alert")).toHaveTextContent("Couldn't save. Please try again.");
+    await waitFor(() => expect(loads()).toBe(2));
+    expect(pressed("Chirag Dave")).toEqual([]);
+    expect(studentRow("Chirag Dave")).toHaveAttribute("data-status", "not_recorded");
+    expect(tileCounts()).toEqual(["4", "1", "2", "1"]);
+  });
+
+  it("clears a saved entry back to Not recorded with ×", async () => {
+    const user = await record([() => saved(1, { 5: applied("KCET-1") })]);
+
+    await user.click(within(studentRow("Asha Patel")).getByRole("button", { name: "Clear entry for Asha Patel" }));
+
+    await waitFor(() => expect(studentRow("Asha Patel")).toHaveAttribute("data-status", "not_recorded"));
+    expect(saves()).toEqual([{ url: SAVE_URL, body: { studentId: 1, examId: 8, status: "not_recorded" } }]);
+    expect(pressed("Asha Patel")).toEqual([]);
+    expect([cells("Asha Patel")[3].textContent, cells("Asha Patel")[4].textContent]).toEqual(["—", "—"]);
+    expect(within(studentRow("Asha Patel")).queryByRole("button", { name: /Clear entry/ })).not.toBeInTheDocument();
+    expect(tileCounts()).toEqual(["4", "0", "2", "2"]);
+  });
+
+  it("drops a draft with × without sending anything when nothing is saved", async () => {
+    const user = await record([]);
+
+    await user.click(within(studentRow("Chirag Dave")).getByRole("button", { name: "Applied" }));
+    await user.click(within(studentRow("Chirag Dave")).getByRole("button", { name: "Clear entry for Chirag Dave" }));
+
+    expect(studentRow("Chirag Dave")).not.toHaveAttribute("data-draft");
+    expect(studentRow("Chirag Dave")).toHaveAttribute("data-status", "not_recorded");
+    expect(saves()).toEqual([]);
+  });
+
+  it("shows a draft over a saved Not applied entry as Applied, and going back to Not applied sends nothing", async () => {
+    const user = await record([]);
+
+    await user.click(within(studentRow("Bhavin Shah")).getByRole("button", { name: "Applied" }));
+
+    expect(pressed("Bhavin Shah")).toEqual(["Applied"]);
+    expect(studentRow("Bhavin Shah")).toHaveAttribute("data-draft", "true");
+    expect(cells("Bhavin Shah")[4].textContent).toBe("—");
+    // Counted as Not recorded, though the server still holds Not applied.
+    expect(tileCounts()).toEqual(["4", "1", "1", "2"]);
+
+    await user.click(within(studentRow("Bhavin Shah")).getByRole("button", { name: "Not applied" }));
+
+    expect(pressed("Bhavin Shah")).toEqual(["Not applied"]);
+    expect(within(cells("Bhavin Shah")[4]).getByRole("textbox")).toHaveValue("Chose engineering");
+    expect(tileCounts()).toEqual(["4", "1", "2", "1"]);
+    expect(saves()).toEqual([]);
+  });
+
+  it("counts a draft as Not recorded on the exam's To record card, and keeps it when the exam is picked again", async () => {
+    const user = await record([]);
+    await user.clear(within(cells("Asha Patel")[3]).getByRole("textbox"));
+    await user.tab();
+
+    await user.click(screen.getByRole("button", { name: "Change exam" }));
+
+    const card = screen.getByRole("button", { name: "Record for NEET" }).closest("li") as HTMLElement;
+    expect(within(card).getByText("2 of 4 recorded")).toBeInTheDocument();
+    expect(within(card).getByRole("img", { name: "NEET: 0 applied, 2 not applied, 2 not recorded, of 4" })).toBeInTheDocument();
+    // Another exam's card is unaffected by NEET's draft.
+    const kcet = screen.getByRole("button", { name: "Record for KCET" }).closest("li") as HTMLElement;
+    expect(within(kcet).getByText("1 of 4 recorded")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Record for NEET" }));
+
+    expect(studentRow("Asha Patel")).toHaveAttribute("data-draft", "true");
+    expect(cells("Asha Patel")[3]).toHaveTextContent("Not saved yet. Enter the application number");
+    expect(loads()).toBe(1);
+  });
+
+  it("never polls: after saves, the only requests are the first load and the saves themselves", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = await record([() => saved(3, { 8: notApplied() })]);
+      await user.click(within(studentRow("Chirag Dave")).getByRole("button", { name: "Not applied" }));
+      await waitFor(() => expect(pressed("Chirag Dave")).toEqual(["Not applied"]));
+
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

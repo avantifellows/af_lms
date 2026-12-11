@@ -41,6 +41,15 @@ export function nvsExamName(examName: string, session: number | null): string {
   return session == null ? examName : `${examName} Session ${session}`;
 }
 
+/**
+ * Temporary, until #638 records JEE Mains by session: whether an NVS Exam's
+ * name (as `nvsExamName` builds it) says it has a session. Such an exam stays
+ * view-only on the tab, and the write API refuses it.
+ */
+export function nvsExamNameHasSession(name: string): boolean {
+  return / Session \d+$/.test(name);
+}
+
 /** Exam Preparing For values of an NVS Exam, in list order; an exam with none comes after them. */
 const NVS_EXAM_PREPARING_FOR = ["Engineering", "Medical", "CA", "CLAT", "NDA"] as const;
 
@@ -216,8 +225,14 @@ export interface ExamApplications {
   sharedNumbers: Record<number, string>;
 }
 
-/** The row an NVS Exam reads: the Student's oldest `applied` row for the exam, else their oldest. */
-function targetRow(rows: readonly ExamRecordRow[], examId: number): ExamRecordRow | undefined {
+/**
+ * The row an NVS Exam reads and writes, out of a Student's rows for the exam
+ * year: their oldest `applied` row for the exam, else their oldest.
+ */
+export function examRecordTargetRow<T extends { id: number; examId: number; status: string }>(
+  rows: readonly T[],
+  examId: number,
+): T | undefined {
   const oldestFirst = rows.filter((row) => row.examId === examId).sort((a, b) => a.id - b.id);
   return oldestFirst.find((row) => row.status === "applied") ?? oldestFirst[0];
 }
@@ -275,7 +290,7 @@ export function examApplicationsFor(
 ): ExamApplications {
   const result: ExamApplications = { applications: {}, sharedNumbers: {} };
   for (const exam of exams) {
-    const row = targetRow(rows, exam.examId);
+    const row = examRecordTargetRow(rows, exam.examId);
     if (!row) continue;
     const { application, sharedNumber } = exam.session == null ? readWholeExam(row) : readSession(row, exam.session);
     if (application) result.applications[exam.id] = application;
@@ -295,14 +310,25 @@ export interface ExamApplicationCounts {
   recorded: number;
 }
 
-/** Counts the given listed Students' Exam Application Status for one NVS Exam. */
-export function examApplicationCounts(
-  students: ReadonlyArray<{ applications: Record<number, ExamApplication> }>,
+/** A listed Student as the counts read them. */
+type CountedStudent = { applications: Record<number, ExamApplication> };
+
+const noDraft = () => false;
+
+/**
+ * Counts the given listed Students' Exam Application Status for one NVS Exam.
+ * A draft (Applied chosen in the browser, no valid number saved yet) counts
+ * as Not recorded, whatever the server still holds for that Student.
+ */
+export function examApplicationCounts<S extends CountedStudent>(
+  students: readonly S[],
   examId: number,
+  isDraft: (student: S) => boolean = noDraft,
 ): ExamApplicationCounts {
   let applied = 0;
   let notApplied = 0;
   for (const student of students) {
+    if (isDraft(student)) continue;
     const status = student.applications[examId]?.status;
     if (status === "applied") applied += 1;
     else if (status === "not_applied") notApplied += 1;
@@ -316,19 +342,52 @@ export function examApplicationCounts(
  * an exam with an Exam Preparing For stream, the Students with that stream.
  * An exam with no stream has no second line.
  */
-export function examTileCounts(
-  students: ReadonlyArray<{ examPreparingFor: string | null; applications: Record<number, ExamApplication> }>,
+export function examTileCounts<S extends CountedStudent & { examPreparingFor: string | null }>(
+  students: readonly S[],
   exam: { id: number; examPreparingFor: string | null },
+  isDraft: (student: S) => boolean = noDraft,
 ): { all: ExamApplicationCounts; stream: ExamApplicationCounts | null } {
   const stream = exam.examPreparingFor;
   return {
-    all: examApplicationCounts(students, exam.id),
+    all: examApplicationCounts(students, exam.id, isDraft),
     stream:
       stream == null
         ? null
         : examApplicationCounts(
             students.filter((student) => student.examPreparingFor === stream),
             exam.id,
+            isDraft,
           ),
   };
+}
+
+/** The longest application number the DB Service stores, counted after trimming. */
+export const APPLICATION_NUMBER_MAX_LENGTH = 255;
+
+/** The longest Not applied reason the DB Service stores. */
+export const NOT_APPLIED_REASON_MAX_LENGTH = 1000;
+
+/** Length as the DB Service counts it: characters, not UTF-16 units. */
+const characterCount = (value: string) => [...value].length;
+
+/** Text as it is stored: trimmed, and null when nothing is left. */
+export function storedText(value: string | null | undefined): string | null {
+  return value?.trim() || null;
+}
+
+/** Whether an application number can be saved: 1 to 255 characters once trimmed. */
+export function isValidApplicationNumber(value: string | null | undefined): boolean {
+  const number = storedText(value);
+  return number != null && characterCount(number) <= APPLICATION_NUMBER_MAX_LENGTH;
+}
+
+/** Whether a Not applied reason can be saved: optional, up to 1000 characters once trimmed. */
+export function isValidNotAppliedReason(value: string | null | undefined): boolean {
+  return characterCount(storedText(value) ?? "") <= NOT_APPLIED_REASON_MAX_LENGTH;
+}
+
+/** Whether two application numbers are the same number: compared trimmed and without regard to case. */
+export function sameApplicationNumber(a: string | null | undefined, b: string | null | undefined): boolean {
+  const [left, right] = [storedText(a), storedText(b)];
+  return left != null && right != null && left.toLowerCase() === right.toLowerCase();
 }

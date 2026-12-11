@@ -158,6 +158,37 @@ sessions offers it to both sessions, and a session marked Not applied on an appl
 it). Only the visible exams are mapped: a hidden exam has no key in either map, and a hidden
 `exam` row's records are not read at all. An absent `applications` key is Not recorded.
 
+**Exam Application save (#637).** `POST /api/school/[udise]/exam-data/applications`
+(`recordExamApplication` in `src/lib/exam-application-save.ts`) turns one save intent
+(`{ studentId, examId, status, applicationNumber?, reason? }`; `examId` is the NVS Exam id, never a
+row id) into **at most one** DB Service call and answers `{ student: { id, applications,
+sharedNumbers } }` read fresh (`loadStudentApplications`). Order after the gate: 400 malformed body →
+404 exam not a visible NVS Exam of the year → 404 Student not a listed Student of this School
+(`loadListedStudents`, the read route's rule) → temporary 409 `session_exams_not_yet_recordable` for
+an exam with a session (until #638) → 409 `not_open` unless `hasOpened(exam, today)` (so an opened
+exam stays recordable however long ago it closed, in or out of To record) → 422 (Applied without a
+number, number over 255 characters once trimmed, reason over 1000; limits and `storedText` trimming
+live in the rules module). Then one `withTransaction` holding
+`pg_advisory_xact_lock(hashtextextended('nvs_exam_data:<studentId>', 0))` (the JEE form's lock shape)
+reads **all** the Student's rows on the transaction's client (any exam, any year; no password
+column), resolves the target row (`examRecordTargetRow`: the 2027 rows of the exam, oldest `applied`
+else oldest) and writes: Applied → POST `{student_id, exam_id, exam_year: 2027, application_status:
+"applied", application_number}` or PATCH `{application_status: "applied", application_number}`; Not
+applied → POST `{…, application_status: "not_applied", not_applied_reason}` or PATCH
+`{application_status: "not_applied", not_applied_reason}` (the reason is always sent, null for
+none, so blanking it clears it); Not recorded → DELETE, or nothing with no row. A save equal to
+what is stored makes no call. Before an Applied write the number must not be on any **other** row of
+the Student (trimmed, case-insensitive; other exams, hidden NVS Exams, other years): 409
+`duplicate_application_number` with `usedFor` = that row's `exam.name`, plus ` Session N` when the
+row is applied for exactly one session and the year when it is not 2027; no DB Service call. Every
+call carries `history_source: "nvs_exam_data"` and the actor's email (body fields; query string on
+DELETE). The calls go through the plaintext-free client functions
+(`createExamRecordWithoutPlaintext` / `patchExamRecordWithoutPlaintext`, which now also send
+`application_status` and `not_applied_reason`; `application_number` is optional on create for a
+`not_applied` row) and `deleteExamRecord`, so a response body is never read. A DB Service refusal
+or failure is a 502 (transaction rolled back, nothing assumed saved; the browser reloads that
+Student's entry); a Postgres failure is a 500. Both log the error message only.
+
 **One visible-School predicate.** `findVisibleSchool` (`src/lib/school-lookup.ts`) resolves a School
 by UDISE or code as the School page does — the historical JNV set plus any School linked to an active
 centre. A route that filters on `af_school_category = 'JNV'` alone 404s for the centre Schools whose

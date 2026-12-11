@@ -71,7 +71,7 @@ test.describe("Exam Data tab", () => {
     await expect(teacherTabs.getByRole("tab", { name: "Exam Data" })).toHaveCount(0);
   });
 
-  test("the overview sorts dated exams into its sections, shows recording progress, and a picked exam lists the Student read-only", async ({ page }) => {
+  test("the overview sorts dated exams into its sections, shows recording progress, and a picked exam lists the Student with what is saved", async ({ page }) => {
     // Registration windows as day offsets from today (IST), the day the server works with.
     const windows: Array<{ exam: string; session: number | null; opens: number; closes: number; switchedOff?: boolean }> = [
       { exam: "CLAT", session: null, opens: -10, closes: 20 },
@@ -152,7 +152,8 @@ test.describe("Exam Data tab", () => {
       // Nothing pushes the page wider than the phone.
       expect(await pageOverflow()).toBeLessThanOrEqual(0);
 
-      // Pick NEET: the bar, the tiles and the Student with the saved entry, with nothing to edit.
+      // Pick NEET: the bar, the tiles and the Student with the saved entry. Nothing is recorded here:
+      // the recording journey has its own spec.
       await page.getByRole("button", { name: "Record for NEET" }).click();
       const bar = page.getByRole("region", { name: "Recording for" });
       await expect(bar.getByRole("heading", { name: "NEET" })).toBeVisible();
@@ -163,17 +164,18 @@ test.describe("Exam Data tab", () => {
       await expect(page.getByRole("region", { name: "Not recorded" })).toContainText("0 of 1 in Medical not recorded");
       const table = page.getByRole("table", { name: "Students" });
       await expect(table.getByRole("row")).toHaveCount(2);
-      await expect(table.getByRole("row").nth(1).getByRole("cell")).toHaveText([
-        /^Uday Twelve\s*E2E-TA-12$/,
-        "Medical",
-        "Applied",
-        "E2E-NEET-12",
-        "—",
-        "None",
-      ]);
-      for (const role of ["button", "textbox", "checkbox", "radio"] as const) {
-        await expect(table.getByRole(role)).toHaveCount(0);
-      }
+      // An account that can edit sees the entry in the toggle and the number input.
+      const studentRow = table.getByRole("row").nth(1);
+      const studentCells = studentRow.getByRole("cell");
+      await expect(studentCells.nth(0)).toHaveText(/^Uday Twelve\s*E2E-TA-12$/);
+      await expect(studentCells.nth(1)).toHaveText("Medical");
+      await expect(studentRow).toHaveAttribute("data-status", "applied");
+      await expect(studentRow.getByRole("button", { name: "Applied", exact: true })).toHaveAttribute("aria-pressed", "true");
+      await expect(studentRow.getByRole("button", { name: "Not applied" })).toHaveAttribute("aria-pressed", "false");
+      await expect(studentCells.nth(3).getByRole("textbox", { name: "Application number for Uday Twelve" })).toHaveValue("E2E-NEET-12");
+      await expect(studentCells.nth(3)).toContainText("Saved");
+      await expect(studentCells.nth(4)).toHaveText("—");
+      await expect(studentCells.nth(5)).toHaveText("None");
 
       // On the phone the table scrolls sideways inside its card; the page does not.
       const tableBox = () =>
@@ -194,19 +196,20 @@ test.describe("Exam Data tab", () => {
       await expect(page.getByRole("region", { name: "Recording for" })).toHaveCount(0);
       await page.getByRole("button", { name: "Record for CLAT" }).click();
       await expect(page.getByRole("region", { name: "Recording for" }).getByRole("heading", { name: "CLAT" })).toBeVisible();
-      await expect(table.getByRole("row").nth(1).getByRole("cell")).toHaveText([
-        /^Uday Twelve\s*E2E-TA-12$/,
-        "Medical",
-        "Not applied",
-        "—",
-        "Prefers medicine",
-        "NEET",
-      ]);
+      await expect(studentRow).toHaveAttribute("data-status", "not_applied");
+      await expect(studentRow.getByRole("button", { name: "Not applied" })).toHaveAttribute("aria-pressed", "true");
+      await expect(studentCells.nth(3)).toHaveText("—");
+      await expect(studentCells.nth(4).getByRole("textbox", { name: "Reason not applied for Uday Twelve" })).toHaveValue("Prefers medicine");
+      await expect(studentCells.nth(4)).toContainText("Saved");
+      await expect(studentCells.nth(5)).toHaveText("NEET");
       // A closed exam can still be opened from Other exams.
       await page.getByRole("button", { name: "Change exam" }).click();
       await page.getByRole("region", { name: "Other exams" }).getByRole("button", { name: "NDA" }).click();
       await expect(page.getByRole("region", { name: "Recording for" })).toContainText(/Registration closed on .*You can still record or correct entries/);
-      await expect(table.getByRole("row").nth(1).getByRole("cell").nth(2)).toHaveText("Not recorded");
+      await expect(studentRow).toHaveAttribute("data-status", "not_recorded");
+      await expect(studentRow.getByRole("button", { pressed: true })).toHaveCount(0);
+      await expect(studentCells.nth(3)).toHaveText("—");
+      await expect(studentCells.nth(4)).toHaveText("—");
     } finally {
       if (examRecordIds.length > 0) {
         await pool.query(`DELETE FROM student_exam_record WHERE id = ANY($1::bigint[])`, [examRecordIds]);

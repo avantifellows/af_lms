@@ -51,3 +51,20 @@ export interface ExamDataResponse {
   /** The School's listed Students, in roster order. */
   students: ExamDataStudent[];
 }
+
+/** `POST /api/school/[udise]/exam-data/applications`: one save for one Student and one NVS Exam. */
+export interface ExamApplicationSaveRequest {
+  studentId: number;
+  /** The NVS Exam id. The server resolves the row; a client never sends one. */
+  examId: number;
+  status: "applied" | "not_applied" | "not_recorded";
+  /** Applied only. */
+  applicationNumber?: string;
+  /** Not applied only; optional. */
+  reason?: string | null;
+}
+
+/** Its 200 answer: the Student's entries for every visible NVS Exam, read fresh. */
+export interface ExamApplicationSaveResponse {
+  student: Pick<ExamDataStudent, "id" | "applications" | "sharedNumbers">;
+}

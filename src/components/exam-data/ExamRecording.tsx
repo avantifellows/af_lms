@@ -3,14 +3,24 @@
 // The Exam Data Tab with an NVS Exam picked (#613): the `Recording for` bar
 // with the registration banner and Change exam, four tiles, and the Students
 // table. Every count comes from the client-safe NVS exam rules, from the
-// response the tab already loaded. Read-only in this slice: nobody gets a
-// toggle, an input or a clear button; status, number and reason are text.
-import { useId } from "react";
+// response the tab already loaded and the drafts in this browser. An account
+// that can edit gets the Applied / Not applied toggle, `×`, and the number
+// and reason inputs; a view-only account sees status, number and reason as
+// text. NVS Exams with a session stay view-only for everyone until #638.
+import { useId, useState } from "react";
 
 import { formatExamDate } from "@/components/exam-data/exam-dates";
+import type { ExamDraft, ExamRecordingState, RowRecording } from "@/components/exam-data/useExamRecording";
 import { Tile } from "@/components/test-attendance/MonthPage";
 import { Button, Card } from "@/components/ui";
-import { examTileCounts, registrationDaysLeft, type ExamApplicationCounts } from "@/lib/nvs-exam-rules";
+import {
+  APPLICATION_NUMBER_MAX_LENGTH,
+  NOT_APPLIED_REASON_MAX_LENGTH,
+  examTileCounts,
+  nvsExamNameHasSession,
+  registrationDaysLeft,
+  type ExamApplicationCounts,
+} from "@/lib/nvs-exam-rules";
 import type { ExamApplication, ExamDataExam, ExamDataStudent } from "@/types/exam-data";
 
 /** "(8 days left)", "(1 day left)", and "(today)" on the closing day. */
@@ -77,8 +87,17 @@ function CountTile({ name, count, caption, streamLine }: { name: string; count: 
  * `Grade 12 students`, `Applied`, `Not applied`, `Not recorded` for the
  * picked exam. An exam with no Exam Preparing For stream has no second line.
  */
-function ExamTiles({ exam, students }: { exam: ExamDataExam; students: ExamDataStudent[] }) {
-  const { all, stream } = examTileCounts(students, exam);
+function ExamTiles({
+  exam,
+  students,
+  isDraft,
+}: {
+  exam: ExamDataExam;
+  students: ExamDataStudent[];
+  /** A draft counts as Not recorded. */
+  isDraft: (student: ExamDataStudent) => boolean;
+}) {
+  const { all, stream } = examTileCounts(students, exam, isDraft);
   const inStream = (count: (counts: ExamApplicationCounts) => number, status: string) =>
     stream && `${count(stream)} of ${stream.students} in ${exam.examPreparingFor} ${status}`;
   return (
@@ -169,8 +188,9 @@ function StudentCell({ student }: { student: ExamDataStudent }) {
   );
 }
 
-/** Not recorded rows carry a light tint. */
+/** Not recorded rows carry a light tint; a draft carries an amber one. */
 const ROW_TINT: Record<RowStatus, string> = { applied: "", not_applied: "", not_recorded: "bg-bg-card-alt" };
+const DRAFT_TINT = "bg-warning-bg";
 
 /** What a row shows for the picked exam: the number only when Applied, the reason only when Not applied. */
 function rowEntry(student: ExamDataStudent, examId: number): { status: RowStatus; number: string | null; reason: string | null } {
@@ -179,6 +199,203 @@ function rowEntry(student: ExamDataStudent, examId: number): { status: RowStatus
   return application.status === "applied"
     ? { status: "applied", number: application.applicationNumber, reason: null }
     : { status: "not_applied", number: null, reason: application.reason };
+}
+
+const FIELD =
+  "w-full min-w-36 rounded-md border border-border bg-bg-card px-2 py-1.5 text-sm text-text-primary focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 disabled:cursor-not-allowed disabled:bg-bg-card-alt";
+const NOTE = "mt-1 text-xs";
+
+const TOGGLE_BUTTON =
+  "min-h-9 whitespace-nowrap px-2.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-60";
+
+/** The `Applied` / `Not applied` toggle and, once the row has an entry or a draft, `×` to clear it. */
+function StatusToggle({ student, status, recording }: { student: ExamDataStudent; status: RowStatus; recording: RowRecording }) {
+  const { saving, failed } = recording.state;
+  const choices: Array<{ value: RowStatus; label: string; onClick: () => void; active: string }> = [
+    { value: "applied", label: "Applied", onClick: recording.chooseApplied, active: "bg-success text-white" },
+    { value: "not_applied", label: "Not applied", onClick: recording.chooseNotApplied, active: "bg-text-secondary text-white" },
+  ];
+  return (
+    <>
+      <div role="group" aria-label={`Status for ${student.name}`} className="flex items-center gap-1.5">
+        <div className="inline-flex overflow-hidden rounded-lg border border-border bg-bg-card">
+          {choices.map(({ value, label, onClick, active }) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={status === value}
+              disabled={saving}
+              onClick={onClick}
+              className={`${TOGGLE_BUTTON} ${status === value ? active : "text-text-secondary hover:bg-bg-card-alt"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {status !== "not_recorded" && (
+          <button
+            type="button"
+            aria-label={`Clear entry for ${student.name}`}
+            title="Clear"
+            disabled={saving}
+            onClick={recording.clear}
+            className="min-h-9 min-w-9 rounded-lg text-base text-text-muted hover:bg-bg-card-alt hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            ×
+          </button>
+        )}
+      </div>
+      {failed && (
+        <p role="alert" className={`${NOTE} text-danger`}>
+          Couldn&apos;t save. Please try again.
+        </p>
+      )}
+    </>
+  );
+}
+
+/** The one line under the number field: what the system holds for what the field shows. */
+function numberNote({ draft, saving, text, saved }: { draft?: ExamDraft; saving?: boolean; text: string; saved: string | null }) {
+  if (saving) return { text: "Saving…", tone: "text-text-muted" };
+  if (draft) {
+    if (draft.problem === "missing") return { text: "Not saved yet. Enter the application number", tone: "text-warning-text" };
+    if (draft.problem === "failed") return { text: "Not saved. Please try again", tone: "text-danger" };
+    return { text: `Not saved: already used for ${draft.problem.usedFor}`, tone: "text-danger" };
+  }
+  return saved != null && text.trim() === saved ? { text: "Saved", tone: "text-success" } : null;
+}
+
+/** The application number of an Applied row: saved when the field is left (blur) or on Enter. */
+function NumberField({
+  student,
+  saved,
+  recording,
+  autoFocus,
+  onLeave,
+}: {
+  student: ExamDataStudent;
+  saved: string | null;
+  recording: RowRecording;
+  autoFocus: boolean;
+  onLeave: () => void;
+}) {
+  const { draft, saving } = recording.state;
+  const [text, setText] = useState(draft ? draft.number : (saved ?? ""));
+  const note = numberNote({ draft, saving, text, saved });
+  return (
+    <>
+      <input
+        type="text"
+        aria-label={`Application number for ${student.name}`}
+        className={`${FIELD} font-mono`}
+        value={text}
+        maxLength={APPLICATION_NUMBER_MAX_LENGTH}
+        disabled={saving}
+        // Only right after Applied is chosen, so the number can be typed at once.
+        autoFocus={autoFocus}
+        onChange={(event) => setText(event.target.value)}
+        onBlur={() => {
+          onLeave();
+          recording.saveNumber(text);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.currentTarget.blur();
+        }}
+      />
+      {note && <p className={`${NOTE} ${note.tone}`}>{note.text}</p>}
+    </>
+  );
+}
+
+/** The optional reason of a Not applied row: saved when the field is left (blur) or on Enter. */
+function ReasonField({ student, saved, recording }: { student: ExamDataStudent; saved: string | null; recording: RowRecording }) {
+  const [text, setText] = useState(saved ?? "");
+  const { saving } = recording.state;
+  const stored = saved != null && text.trim() === saved;
+  return (
+    <>
+      <input
+        type="text"
+        aria-label={`Reason not applied for ${student.name}`}
+        className={FIELD}
+        value={text}
+        maxLength={NOT_APPLIED_REASON_MAX_LENGTH}
+        disabled={saving}
+        onChange={(event) => setText(event.target.value)}
+        onBlur={() => recording.saveReason(text)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.currentTarget.blur();
+        }}
+      />
+      <p className={`${NOTE} ${stored ? "text-success" : "text-text-muted"}`}>{saving ? "Saving…" : stored ? "Saved" : "Optional"}</p>
+    </>
+  );
+}
+
+/** A row an edit account records on: the toggle, `×`, and the field that applies to the status. */
+function EditableStudentRow({
+  student,
+  exam,
+  otherExams,
+  recording,
+}: {
+  student: ExamDataStudent;
+  exam: ExamDataExam;
+  otherExams: ExamDataExam[];
+  recording: RowRecording;
+}) {
+  const entry = rowEntry(student, exam.id);
+  const { draft } = recording.state;
+  // A draft shows as Applied, whatever the server still holds.
+  const status: RowStatus = draft ? "applied" : entry.status;
+  const [focusNumber, setFocusNumber] = useState(false);
+  return (
+    <tr
+      data-status={status}
+      data-draft={draft ? "true" : undefined}
+      aria-busy={recording.state.saving || undefined}
+      className={`border-b border-border align-top last:border-0 ${draft ? DRAFT_TINT : ROW_TINT[status]}`}
+    >
+      <StudentCell student={student} />
+      <td className="px-3 py-2">
+        <ExamPreparingForTag value={student.examPreparingFor} />
+      </td>
+      <td className="whitespace-nowrap px-3 py-2">
+        <StatusToggle
+          student={student}
+          status={status}
+          recording={{
+            ...recording,
+            chooseApplied: () => {
+              setFocusNumber(true);
+              recording.chooseApplied();
+            },
+          }}
+        />
+      </td>
+      <td className="px-3 py-2">
+        {status === "applied" ? (
+          <NumberField
+            // What is saved or drafted changed: the field starts again from it.
+            key={`${entry.number ?? ""}|${draft?.number ?? ""}|${draft ? "draft" : "saved"}`}
+            student={student}
+            saved={entry.number}
+            recording={recording}
+            autoFocus={focusNumber}
+            onLeave={() => setFocusNumber(false)}
+          />
+        ) : (
+          EMPTY_CELL
+        )}
+      </td>
+      <td className="min-w-40 max-w-64 px-3 py-2">
+        {status === "not_applied" ? <ReasonField key={entry.reason ?? ""} student={student} saved={entry.reason} recording={recording} /> : EMPTY_CELL}
+      </td>
+      <td className="min-w-40 px-3 py-2">
+        <OtherExamsApplied student={student} otherExams={otherExams} />
+      </td>
+    </tr>
+  );
 }
 
 function StudentRow({ student, exam, otherExams }: { student: ExamDataStudent; exam: ExamDataExam; otherExams: ExamDataExam[] }) {
@@ -205,7 +422,18 @@ const COLUMNS = ["Student", "Exam Preparing For", "Status", "Application number"
  * Every listed Student with what is recorded for the picked exam. One table
  * at every width: it scrolls sideways inside its card, never the page.
  */
-function StudentsTable({ exam, exams, students }: { exam: ExamDataExam; exams: ExamDataExam[]; students: ExamDataStudent[] }) {
+function StudentsTable({
+  exam,
+  exams,
+  students,
+  recording,
+}: {
+  exam: ExamDataExam;
+  exams: ExamDataExam[];
+  students: ExamDataStudent[];
+  /** Null for a view-only table. */
+  recording: ExamRecordingState | null;
+}) {
   const otherExams = exams.filter((other) => other.id !== exam.id);
   return (
     <Card elevation="sm" className="min-w-0 space-y-3 p-4">
@@ -225,9 +453,19 @@ function StudentsTable({ exam, exams, students }: { exam: ExamDataExam; exams: E
               </tr>
             </thead>
             <tbody>
-              {students.map((student) => (
-                <StudentRow key={student.id} student={student} exam={exam} otherExams={otherExams} />
-              ))}
+              {students.map((student) =>
+                recording ? (
+                  <EditableStudentRow
+                    key={student.id}
+                    student={student}
+                    exam={exam}
+                    otherExams={otherExams}
+                    recording={recording.forRow(exam.id, student)}
+                  />
+                ) : (
+                  <StudentRow key={student.id} student={student} exam={exam} otherExams={otherExams} />
+                ),
+              )}
             </tbody>
           </table>
         </div>
@@ -241,6 +479,8 @@ export default function ExamRecording({
   exams,
   students,
   today,
+  canEdit,
+  recording,
   onChangeExam,
 }: {
   exam: ExamDataExam;
@@ -248,13 +488,18 @@ export default function ExamRecording({
   exams: ExamDataExam[];
   students: ExamDataStudent[];
   today: string;
+  canEdit: boolean;
+  /** The saves and drafts of this browser. */
+  recording: ExamRecordingState;
   onChangeExam: () => void;
 }) {
+  // Temporary, until #638: an exam with a session is view-only for everyone.
+  const editable = canEdit && !nvsExamNameHasSession(exam.name);
   return (
     <div className="space-y-4">
       <RecordingForBar exam={exam} today={today} onChangeExam={onChangeExam} />
-      <ExamTiles exam={exam} students={students} />
-      <StudentsTable exam={exam} exams={exams} students={students} />
+      <ExamTiles exam={exam} students={students} isDraft={(student) => recording.isDraft(exam.id, student)} />
+      <StudentsTable exam={exam} exams={exams} students={students} recording={editable ? recording : null} />
     </div>
   );
 }
