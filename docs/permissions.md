@@ -234,7 +234,7 @@ Session Notes; a `read_only` Teacher gets `view`), `view` for Program Manager, P
 Learning roles and the Alumni Manager). It is NVS-gated, so a user with only JNV NVS gets
 `none`.
 
-- **Tab:** "AI Test Insights", right after Teacher Feedback, on a Centre page whose centre has
+- **Tab:** "Test Insights" (renamed from "AI Test Insights" on 11 Dec 2026), right after Teacher Feedback, on a Centre page whose centre has
   a physical-centre Program (every Program but JNV NVS), or a School page whose School has at
   least one such active centre, and only where the user's list scope (below) is not empty, the
   same rule the list route uses: a centre-seated user (an Admin below level 3 with a seat

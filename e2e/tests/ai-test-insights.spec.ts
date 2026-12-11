@@ -44,7 +44,7 @@ import {
 } from "../helpers/fake-ai-mentorship-guide";
 import { CURRENT_ACADEMIC_YEAR, PROGRAM_IDS } from "../../src/lib/constants";
 
-const TAB = "AI Test Insights";
+const TAB = "Test Insights";
 
 function tabBar(page: Page) {
   return page.getByRole("tablist", { name: "School sections" });
@@ -67,7 +67,7 @@ async function listedRows(page: Page): Promise<string[][]> {
 }
 
 async function shownRows(page: Page): Promise<string[][]> {
-  const table = page.getByRole("table", { name: "AI Test Insights students" });
+  const table = page.getByRole("table", { name: "Test Insights students" });
   await expect(table).toBeVisible();
   return table.locator("tbody tr").evaluateAll((rows) =>
     rows.map((row) => {
@@ -257,8 +257,8 @@ test.describe("AI Test Insights tab", () => {
 
     await search.fill("Divya");
     await expect(adminPage.getByText("No Students match your search.")).toBeVisible();
-    await expect(adminPage.getByRole("table", { name: "AI Test Insights students" })).toHaveCount(0);
-    await expect(adminPage.getByText("Couldn't load AI Test Insights")).toHaveCount(0);
+    await expect(adminPage.getByRole("table", { name: "Test Insights students" })).toHaveCount(0);
+    await expect(adminPage.getByText("Couldn't load Test Insights")).toHaveCount(0);
 
     await search.fill("");
     await grade.selectOption("All");
@@ -373,7 +373,7 @@ test.describe("AI Test Insights tab", () => {
       await expect(adminPage).toHaveURL(new RegExp(`/ai-test-insights/students/${ids.studentIds.asha}$`));
       expect(await studentCard(adminPage)).toEqual(AI_TEST_INSIGHTS_CARDS.asha);
 
-      await adminPage.getByRole("link", { name: "Back to AI Test Insights" }).click();
+      await adminPage.getByRole("link", { name: "Back to Test Insights" }).click();
       await expect(adminPage).toHaveURL(new RegExp(`/school/${AI_TEST_INSIGHTS_SCHOOL.code}\\?tab=ai_test_insights$`));
       expect(await shownRows(adminPage)).toEqual(AI_TEST_INSIGHTS_SCHOOL_LIST);
     });
@@ -389,7 +389,7 @@ test.describe("AI Test Insights tab", () => {
       // Esha is on both centres: the Nodal page's Batch is the Nodal one.
       expect(await studentCard(adminPage)).toEqual(AI_TEST_INSIGHTS_CARDS.eshaFromNodal);
 
-      await adminPage.getByRole("link", { name: "Back to AI Test Insights" }).click();
+      await adminPage.getByRole("link", { name: "Back to Test Insights" }).click();
       await expect(adminPage).toHaveURL(new RegExp(`/centre/${ids.nodalCentreId}\\?tab=ai_test_insights$`));
       expect(await shownRows(adminPage)).toEqual(AI_TEST_INSIGHTS_NODAL_CENTRE_LIST);
     });
@@ -401,7 +401,7 @@ test.describe("AI Test Insights tab", () => {
       // A centre of another School lists no Student here; it changes nothing.
       await adminPage.goto(studentUrl("esha", ids.otherCentreId));
       expect(await studentCard(adminPage)).toEqual(AI_TEST_INSIGHTS_CARDS.eshaFromCoe);
-      await expect(adminPage.getByRole("link", { name: "Back to AI Test Insights" })).toHaveAttribute(
+      await expect(adminPage.getByRole("link", { name: "Back to Test Insights" })).toHaveAttribute(
         "href",
         `/school/${AI_TEST_INSIGHTS_SCHOOL.code}?tab=ai_test_insights`,
       );
@@ -1828,7 +1828,7 @@ test.describe("AI Test Insights tab", () => {
         await signInAs(page, AI_TEST_INSIGHTS_PERSONAS.teacher);
         await page.goto(studentUrl("bhavya"));
         const notes = notesOf(page);
-        const back = page.getByRole("link", { name: "Back to AI Test Insights" });
+        const back = page.getByRole("link", { name: "Back to Test Insights" });
 
         await notes.getByLabel("Areas of concern").fill(TYPED);
         await back.click();
@@ -2465,14 +2465,14 @@ test.describe("AI Test Insights tab", () => {
             questions.push(dialog.message());
             void dialog.dismiss();
           });
-          await page.getByRole("link", { name: "Back to AI Test Insights" }).click();
+          await page.getByRole("link", { name: "Back to Test Insights" }).click();
           await expect.poll(() => questions).toEqual(["Your Session Notes are not saved. Leave this page anyway?"]);
           await expect(page).toHaveURL(new RegExp(`/ai-test-insights/students/${ids.studentIds.bhavya}$`));
           await expect(history.getByLabel("Areas of concern")).toHaveValue(TYPED);
 
           // Put back as opened, the edit holds nothing to lose: Back leaves with no question.
           await history.getByRole("button", { name: "Cancel" }).click();
-          await page.getByRole("link", { name: "Back to AI Test Insights" }).click();
+          await page.getByRole("link", { name: "Back to Test Insights" }).click();
           await expect(page).toHaveURL(new RegExp(`/school/${AI_TEST_INSIGHTS_SCHOOL.code}\\?tab=ai_test_insights$`));
           expect(questions).toHaveLength(1);
           expect((await readInsightSessions(pool, ids.studentIds.bhavya)).map((row) => row.areasOfConcern)).toEqual([CONCERN]);

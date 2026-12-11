@@ -247,7 +247,7 @@ describe("AI Test Insights Student page", () => {
     await renderPage("1005", { centre: "401" });
 
     expect(mockResolveAccess).toHaveBeenCalledWith("1005", { centre: "401" });
-    expect(screen.getByRole("link", { name: "Back to AI Test Insights" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Back to Test Insights" })).toHaveAttribute(
       "href",
       "/school/JNV001?tab=ai_test_insights",
     );
@@ -259,7 +259,7 @@ describe("AI Test Insights Student page", () => {
     await renderPage("1005", { centre: ["302", "301"] });
 
     expect(mockResolveAccess).toHaveBeenCalledWith("1005", { centre: "302" });
-    expect(screen.getByRole("link", { name: "Back to AI Test Insights" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Back to Test Insights" })).toHaveAttribute(
       "href",
       "/centre/302?tab=ai_test_insights",
     );

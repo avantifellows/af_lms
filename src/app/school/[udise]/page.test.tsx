@@ -1403,7 +1403,7 @@ describe("SchoolPage (server component)", () => {
 
         await renderPage();
 
-        expect(screen.getByTestId("tab-ai_test_insights")).toHaveTextContent("AI Test Insights");
+        expect(screen.getByTestId("tab-ai_test_insights")).toHaveTextContent("Test Insights");
         const order = tabOrder();
         // Teacher Feedback is not a Teacher's tab; the next tab before it is Quiz Sessions.
         const before = order.includes("teacher_feedback") ? "teacher_feedback" : "quiz_sessions";

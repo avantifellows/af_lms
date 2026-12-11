@@ -423,7 +423,7 @@ describe("GET /api/school/[udise]/ai-test-insights — response", () => {
       const response = await get();
 
       expect(response.status).toBe(500);
-      expect(await response.json()).toEqual({ error: "Failed to load AI Test Insights" });
+      expect(await response.json()).toEqual({ error: "Failed to load Test Insights" });
       consoleError.mockRestore();
     },
   );
@@ -448,7 +448,7 @@ describe("GET /api/school/[udise]/ai-test-insights — response", () => {
     const response = await get();
 
     expect(response.status).toBe(500);
-    expect(await response.json()).toEqual({ error: "Failed to load AI Test Insights" });
+    expect(await response.json()).toEqual({ error: "Failed to load Test Insights" });
     const logged = JSON.stringify(consoleError.mock.calls);
     expect(logged).toContain("DatabaseError");
     expect(logged).not.toContain("Asha");
@@ -468,7 +468,7 @@ describe("GET /api/school/[udise]/ai-test-insights — response", () => {
     const response = await get();
 
     expect(response.status).toBe(500);
-    expect(await response.json()).toEqual({ error: "Failed to load AI Test Insights" });
+    expect(await response.json()).toEqual({ error: "Failed to load Test Insights" });
     const logged = JSON.stringify(consoleError.mock.calls);
     expect(logged).toContain("DatabaseError");
     expect(logged).not.toContain("staff@");

@@ -27,7 +27,7 @@ function GuardHarness({
   useNotesNavigationGuard({ beforeNavigation, guardNeeded, onLeave, router });
   return (
     <div>
-      <a href={BACK_HREF}>Back to AI Test Insights</a>
+      <a href={BACK_HREF}>Back to Test Insights</a>
       <a
         href={PDF_HREF}
         data-no-leave-guard=""
@@ -75,13 +75,13 @@ describe("useNotesNavigationGuard", () => {
     );
 
     beforeNavigation.mockReturnValueOnce(false);
-    fireEvent.click(screen.getByRole("link", { name: "Back to AI Test Insights" }));
+    fireEvent.click(screen.getByRole("link", { name: "Back to Test Insights" }));
     await waitFor(() => expect(beforeNavigation).toHaveBeenCalledTimes(1));
     expect(push).not.toHaveBeenCalled();
     expect(onLeave).not.toHaveBeenCalled();
 
     beforeNavigation.mockReturnValueOnce(true);
-    fireEvent.click(screen.getByRole("link", { name: "Back to AI Test Insights" }));
+    fireEvent.click(screen.getByRole("link", { name: "Back to Test Insights" }));
     await waitFor(() => expect(push).toHaveBeenCalledWith("/school/JNV001?tab=ai_test_insights"));
     expect(onLeave).toHaveBeenCalledTimes(1);
   });

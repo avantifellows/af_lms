@@ -101,7 +101,7 @@ const COMPLETED: InsightRequestView = {
 
 let onSubmitted: ReturnType<typeof vi.fn<() => void>>;
 
-/** Where the Student page's in-app "Back to AI Test Insights" link goes. */
+/** Where the Student page's in-app "Back to Test Insights" link goes. */
 const BACK_PATH = "/school/JNV001?tab=ai_test_insights";
 
 /** The section with the page's read of the history route, as the Student page gives it, under its Back link. */
@@ -109,7 +109,7 @@ function NotesWithRead({ openRequest, unsavedEdit = false }: { openRequest: Insi
   const sessions = useAiTestInsightsSessions(SESSIONS_URL);
   return (
     <>
-      <a href={BACK_PATH}>Back to AI Test Insights</a>
+      <a href={BACK_PATH}>Back to Test Insights</a>
       <AiTestInsightsSessionNotes
         sessions={sessions}
         sessionsUrl={SESSIONS_URL}
@@ -489,7 +489,7 @@ describe("AiTestInsightsSessionNotes", () => {
   });
 
   describe("the page's in-app Back link", () => {
-    const back = () => fireEvent.click(screen.getByRole("link", { name: "Back to AI Test Insights" }));
+    const back = () => fireEvent.click(screen.getByRole("link", { name: "Back to Test Insights" }));
     let confirmSpy: ReturnType<typeof vi.spyOn>;
 
     beforeEach(() => {
