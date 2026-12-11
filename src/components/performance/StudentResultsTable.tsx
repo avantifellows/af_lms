@@ -44,7 +44,7 @@ const STATUS_LABEL: Record<StudentQuestionRow["status"], string> = {
 };
 const STATUS_CLASS: Record<StudentQuestionRow["status"], string> = {
   correct: "text-accent",
-  partial: "text-warning",
+  partial: "text-warning-text",
   wrong: "text-danger",
   skipped: "text-text-muted",
 };
@@ -91,7 +91,7 @@ function OnTrackCell({ status }: { status: string | null }) {
   }
   if (status === "Not Qualified") {
     return (
-      <span className="inline-flex items-center px-2 py-0.5 text-xs font-bold uppercase tracking-wide rounded border bg-warning-bg text-warning border-warning/30">
+      <span className="inline-flex items-center px-2 py-0.5 text-xs font-bold uppercase tracking-wide rounded border bg-warning-bg text-warning-text border-warning-border/30">
         Off track
       </span>
     );

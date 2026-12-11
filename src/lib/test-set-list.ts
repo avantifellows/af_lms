@@ -4,7 +4,9 @@
 // auth group, switched on, and starts in the current academic year; Papers
 // are grouped by the IST calendar month they start in, and the Monthly Test is
 // named after that month. This is the only module that knows the rule, so a
-// future PMU calendar can replace it behind the same function.
+// future PMU calendar can replace it behind the same functions:
+// `getNvsTestSets()` (Test Attendance) and `readNvsPapers()` (each Paper
+// session, for the NVS Performance tab's Paper catalogue, #553).
 //
 // Checked on production, 20 Nov 2026: the rule finds exactly the switched-on
 // Papers of the PMU Firestore list it replaces (60 Papers, July to November),
@@ -12,6 +14,8 @@
 
 import { CURRENT_ACADEMIC_YEAR } from "@/lib/constants";
 import { query } from "@/lib/db";
+import { dbIstTimestampToUtcIso } from "@/lib/quiz-session-time";
+import type { NvsPaperSession } from "@/types/nvs-performance";
 import { TEST_ATTENDANCE_GRADES, type TestSet } from "@/types/test-attendance";
 
 /** `session.meta_data.group` of NVS sessions. */
@@ -64,24 +68,116 @@ export function testSetsFrom(rows: PaperRow[]): TestSet[] {
 }
 
 /**
- * The NVS Monthly Tests of the current academic year as `{label, quizIds}`,
- * oldest month first. Throws when the `session` read fails.
+ * The Monthly Test rule as SQL, from `FROM session` on, with its parameters:
+ * switched-on System-wide Mandated Test sessions for Grade 11 and 12 in the
+ * NVS auth group, with a quiz id, starting in the current academic year, in
+ * start-time order. The one copy every reader here uses.
  */
-export async function getNvsTestSets(): Promise<TestSet[]> {
-  const { from, to } = academicYearBounds();
-  const rows = await query<PaperRow>(
-    `SELECT platform_id,
-            to_char(start_time, 'YYYY-MM') AS month
-       FROM session
-      WHERE meta_data->>'test_purpose' = $1
+/** What makes a `session` row an NVS Paper, binding $1–$3 (see NVS_PAPER_PARAMS). */
+const NVS_PAPER_WHERE = `meta_data->>'test_purpose' = $1
         AND meta_data->>'group' = $2
-        AND meta_data->>'grade' = ANY($3::text[])
+        AND meta_data->>'grade' = ANY($3::text[])`;
+const NVS_PAPER_PARAMS = [MANDATED_TEST_PURPOSE, NVS_AUTH_GROUP, TEST_ATTENDANCE_GRADES.map(String)];
+
+function monthlyTestPapersSql(): { from: string; params: unknown[] } {
+  const { from, to } = academicYearBounds();
+  return {
+    from: `FROM session
+      WHERE ${NVS_PAPER_WHERE}
         AND is_active = true
         AND start_time >= $4::timestamp
         AND start_time < $5::timestamp
         AND COALESCE(btrim(platform_id), '') <> ''
       ORDER BY start_time, platform_id`,
-    [MANDATED_TEST_PURPOSE, NVS_AUTH_GROUP, TEST_ATTENDANCE_GRADES.map(String), from, to],
+    params: [...NVS_PAPER_PARAMS, from, to],
+  };
+}
+
+/**
+ * Which of these sessions (by `session.session_id`, the key BigQuery's
+ * `session_id` and the combined-report routes use) are NVS Monthly Test
+ * Papers. The Monthly Test rule without its on/off, quiz id and academic-year
+ * parts, so a switched-off Paper or an earlier year's still counts: callers
+ * use it to keep NVS Papers away from viewers who may not see NVS results
+ * (#607). Throws when the `session` read fails.
+ */
+export async function nvsMonthlyTestSessionKeys(sessionKeys: string[]): Promise<Set<string>> {
+  const keys = [...new Set(sessionKeys.filter(Boolean))];
+  if (keys.length === 0) return new Set();
+  const rows = await query<{ session_id: string }>(
+    `SELECT session_id FROM session
+      WHERE ${NVS_PAPER_WHERE}
+        AND session_id = ANY($4::text[])`,
+    [...NVS_PAPER_PARAMS, keys],
+  );
+  return new Set(rows.map((row) => row.session_id));
+}
+
+/**
+ * The NVS Monthly Tests of the current academic year as `{label, quizIds}`,
+ * oldest month first. Throws when the `session` read fails.
+ */
+export async function getNvsTestSets(): Promise<TestSet[]> {
+  const { from, params } = monthlyTestPapersSql();
+  const rows = await query<PaperRow>(
+    `SELECT platform_id,
+            to_char(start_time, 'YYYY-MM') AS month
+       ${from}`,
+    params,
   );
   return testSetsFrom(rows);
+}
+
+interface PaperSessionRow {
+  session_id: string;
+  session_key: string | null;
+  platform_id: string;
+  name: string | null;
+  grade: string;
+  month: string;
+  start_time: string | null;
+  end_time: string | null;
+}
+
+/** `session.start_time`/`end_time` hold IST wall clock; null when missing or unreadable. */
+function istToUtc(value: string | null): string | null {
+  if (!value) return null;
+  try {
+    return dbIstTimestampToUtcIso(value) || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Every session of the current academic year's NVS Monthly Test Papers, under
+ * the same rule as `getNvsTestSets()`, in start-time order: quiz id, session
+ * id and key (`session_id`), name, grade, IST start month, and opening and
+ * closing time (UTC ISO). The Paper Series rule (`src/lib/nvs-paper-series.ts`)
+ * builds the Paper catalogue from these. Throws when the `session` read fails.
+ */
+export async function readNvsPapers(): Promise<NvsPaperSession[]> {
+  const { from, params } = monthlyTestPapersSql();
+  const rows = await query<PaperSessionRow>(
+    `SELECT id::text AS session_id,
+            session_id AS session_key,
+            platform_id,
+            name,
+            meta_data->>'grade' AS grade,
+            to_char(start_time, 'YYYY-MM') AS month,
+            start_time::text AS start_time,
+            end_time::text AS end_time
+       ${from}`,
+    params,
+  );
+  return rows.map((row) => ({
+    quizId: row.platform_id.trim(),
+    sessionId: row.session_id,
+    sessionKey: row.session_key?.trim() || null,
+    name: row.name ?? "",
+    grade: Number(row.grade),
+    month: row.month,
+    opensAt: istToUtc(row.start_time),
+    closesAt: istToUtc(row.end_time),
+  }));
 }

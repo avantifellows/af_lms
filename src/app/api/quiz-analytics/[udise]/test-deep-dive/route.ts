@@ -56,10 +56,10 @@ function withTimeSpent(
 export const GET = withSessionRead(
   "Test deep dive",
   "Failed to fetch test deep dive data",
-  async ({ auth, program, grade, sessionId, stream }, udise) => {
+  async ({ auth, programFilter, grade, sessionId, stream }, udise) => {
     const [data, times] = await Promise.all([
-      getTestDeepDiveFromDynamo(auth.school.id, auth.school.name, grade, sessionId, program, stream),
-      lookupTimeSpent(udise, grade, sessionId, program, stream),
+      getTestDeepDiveFromDynamo(auth.school.id, auth.school.name, grade, sessionId, programFilter, stream),
+      lookupTimeSpent(udise, grade, sessionId, programFilter, stream),
     ]);
     if (!data) {
       return NextResponse.json(

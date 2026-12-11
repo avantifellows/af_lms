@@ -63,6 +63,7 @@ const FEATURE_PERMISSIONS: Record<Feature, Record<UserRole, FeatureAccess>> = {
   pm_dashboard:  { teacher: "none",  program_manager: "view",  program_admin: "view",  admin: "view" },
   test_attendance: { teacher: "none", program_manager: "none", program_admin: "none", admin: "view" },
   exam_passwords:  { teacher: "view", program_manager: "view", program_admin: "view", admin: "view" },
+  nvs_performance: { teacher: "none", program_manager: "none", program_admin: "none", admin: "view" },
   ai_test_insights: { teacher: "edit", program_manager: "view", program_admin: "view", admin: "view" },
 };
 ```
@@ -83,6 +84,8 @@ Certain features are restricted to users who have CoE or Nodal program access. U
 - pm_dashboard
 - summary_stats
 - ai_test_insights
+
+`test_attendance`, `exam_passwords` and `nvs_performance` are not NVS-gated: the matrix value applies.
 
 ### The Matrix Lives in Code, Not the Database
 
@@ -135,7 +138,8 @@ The school page query fetches `program_id` per student via a LATERAL join.
 `PMU_ROLES`, `isPmuRole(role)` and `PMU_PROGRAM_ID` (= `PROGRAM_IDS.NVS`) live in the
 client-safe `src/lib/constants.ts`.
 
-- **Matrix:** explicit columns — `students: "edit"`, `performance: "view"`, `test_attendance: "view"`, every other feature `"none"` at every level. `read_only` downgrades `students` to view; `test_attendance` has no edit level, so it stays view.
+- **Matrix:** explicit columns — `students: "edit"`, `performance: "view"`, `test_attendance: "view"`, `nvs_performance: "view"`, every other feature `"none"` at every level. `read_only` downgrades `students` to view; `test_attendance` and `nvs_performance` have no edit level, so they stay view.
+- **NVS Performance (#553, #584, #607):** both PMU roles, and `admin`, have the `nvs_performance` feature (view): on any JNV School page, PMU roles always see NVS Performance as the whole Performance tab (even with an empty roster); an `admin` sees it as the "JNV NVS" program tab once the roster has a Test Attendance listed NVS Student (and renders it directly without waiting on `/grades` when the roster is NVS-only). `GET /api/school/[udise]/nvs-performance` and its month detail check School scope, the PMU pin and `nvs_performance`, then refuse any non-JNV School for every role, before any read. Every other role is `none`: `teacher`, `program_manager` and `program_admin` see no NVS performance anywhere (the quiz-analytics routes answer 403 when they name "JNV NVS", at a JNV School their Performance reads leave out JNV NVS Students and NVS Monthly Test sessions even when no program is named, and combined reports also refuse any non-monthly session that JNV NVS students sat, keyed by `auth.school.udise_code` and failing closed when missing). `nvs_performance` viewers stay a subset of `performance` viewers. Full detail: `.mex/context/permissions.md`.
 - **Test Attendance (#517):** both PMU roles, and `admin`, can view the Test Attendance tab on a JNV NVS School page (a School page, never a Centre page, of a JNV School with at least one listed NVS Student in Grade 11 or 12). It is view only: the tab shows attendance and lets them download its lists (built in the browser from what the tab loaded; there is no separate export route), and nothing on it edits data. `GET /api/school/[udise]/test-attendance` checks School scope and the `test_attendance` feature, then refuses any non-JNV School for every role. Every other role is `none`. Full detail: `.mex/context/permissions.md`.
 - **Program context:** `getProgramContextSync` returns `{ hasAccess: true, programIds: [64], isNVSOnly: true, hasCoEOrNodal: false }` before any admin, seat or `program_ids` logic. CoE/Nodal ids, level 3 and seats never widen it.
 - **Scope:** `resolveScope` skips the centre-seat lookup. Level 3 → `{ schools: "all", centres: ∅, programs: ∅ }`; levels 1/2 keep explicit codes and lazy regions only. `isCentreSeated`, `getCentreConfinement` and `canAccessCentreSync` are false, and `canViewCentre` denies outright (no School fallback).
@@ -202,9 +206,10 @@ page and API denies them (`getUserPermission` returns `null` for them).
 | pm_dashboard | none | view | view | view |
 | exam_passwords | view | view | view | view |
 | test_attendance | none | none | none | view |
+| nvs_performance | none | none | none | view |
 | ai_test_insights | edit | view | view | view |
 
-`test_attendance` is `view` only for `admin` here; the PMU roles (`pmu_manager`, `pmu_govt_school_user`) are the others who get it (see "PMU roles" above).
+`test_attendance` and `nvs_performance` are `view` only for `admin` here; the PMU roles (`pmu_manager`, `pmu_govt_school_user`) are the others who get them (see "PMU roles" above). `performance` covers physical-centre programs only for Teacher, Program Manager and Program Admin: at a JNV School their Performance never shows JNV NVS Students or NVS Monthly Test results (#584, #607).
 
 `exam_passwords` is the right to reveal a Student's decrypted exam-portal password on the
 Edit Student Exams tab. It sits on top of the tab's own gate (edit rights on the Student,
@@ -321,9 +326,10 @@ Learning roles and the Alumni Manager). It is NVS-gated, so a user with only JNV
 | pm_dashboard | none | none | none | view |
 | exam_passwords | view | view | view | view |
 | test_attendance | none | none | none | view |
+| nvs_performance | none | none | none | view |
 | ai_test_insights | none | none | none | view |
 
-NVS-only users can edit students and view performance. `exam_passwords` and `test_attendance` are not NVS-gated, so the matrix value applies (the Exams tab itself never shows a JNV NVS Student's password). Test Attendance for NVS staff comes through the PMU roles, not Teacher / Program Manager / Program Admin (ADR 0007). The other features are gated off by the NVS restriction.
+NVS-only Teachers, Program Managers and Program Admins can edit students but see no NVS performance (#584, #607): `performance` stays `view` in the matrix, but JNV NVS is refused to anyone without `nvs_performance`, so the Performance tab is hidden on a School page whose Students are all NVS, and at a mixed JNV School it shows only the other programs, with JNV NVS Students and NVS Monthly Test sessions left out. NVS performance is for `admin` and the PMU roles (`nvs_performance`). `exam_passwords`, `test_attendance` and `nvs_performance` are not NVS-gated, so the matrix value applies (the Exams tab itself never shows a JNV NVS Student's password). Test Attendance and NVS Performance for NVS staff come through the PMU roles, not Teacher / Program Manager / Program Admin (ADR 0007). The other features are gated off by the NVS restriction.
 
 ---
 
@@ -387,3 +393,4 @@ Additional rules:
 - Sees all schools in Jaipur region
 - At a shared school: sees all students, can only edit NVS students
 - Visits, curriculum, PM dashboard, summary stats all hidden (NVS-gated)
+- No NVS performance: the Performance tab is hidden at NVS-only schools and leaves out JNV NVS students elsewhere (that is for `admin` and the PMU roles)

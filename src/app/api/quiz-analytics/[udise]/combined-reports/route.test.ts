@@ -19,7 +19,11 @@ vi.mock("@/lib/school-students", () => ({
   getSchoolRoster: vi.fn(),
   filterActiveRosterStudents: vi.fn(),
 }));
-vi.mock("@/lib/bigquery", () => ({ isSessionOnlyForProgram: vi.fn() }));
+vi.mock("@/lib/bigquery", () => ({
+  isSessionOnlyForProgram: vi.fn(),
+  hasNvsStudentsInSession: vi.fn(),
+}));
+vi.mock("@/lib/test-set-list", () => ({ nvsMonthlyTestSessionKeys: vi.fn() }));
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 
@@ -30,13 +34,15 @@ import {
 } from "@/lib/reporting-service";
 import type { CombinedReportJob } from "@/lib/reporting-service";
 import { getSessionWindow } from "@/lib/combined-report-eligibility";
-import { isSessionOnlyForProgram } from "@/lib/bigquery";
+import { hasNvsStudentsInSession, isSessionOnlyForProgram } from "@/lib/bigquery";
+import { nvsMonthlyTestSessionKeys } from "@/lib/test-set-list";
 import {
   getSchoolRoster,
   filterActiveRosterStudents,
 } from "@/lib/school-students";
 import { GET, POST } from "./route";
 import {
+  ADMIN_PERMISSION,
   PMU_GOVT_PERMISSION,
   PMU_MANAGER_PERMISSION,
   jsonRequest,
@@ -51,7 +57,7 @@ const mockRoster = vi.mocked(getSchoolRoster);
 const mockFilter = vi.mocked(filterActiveRosterStudents);
 const mockSessionPin = vi.mocked(isSessionOnlyForProgram);
 
-const SCHOOL = { id: "1", code: "34054", name: "JNV Palghar", region: "West" };
+const SCHOOL = { id: "1", code: "34054", udise_code: "27361106702", name: "JNV Palghar", region: "West" };
 const URL_BASE =
   "http://localhost/api/quiz-analytics/27361106702/combined-reports";
 const SESSION = "EnableStudents_abc";
@@ -390,5 +396,140 @@ describe("combined-reports session pin for other roles", () => {
     expect(res.status).toBe(202);
     expect(mockSubmit).toHaveBeenCalledTimes(1);
     expect(mockSessionPin).not.toHaveBeenCalled();
+  });
+});
+
+// A `program` that isn't a string never reaches the program pin or the
+// cohort (#610 review 3): `{"exclude":"x"}` would otherwise pass as a
+// ProgramFilter and put JNV NVS Students back into a teacher's roster (#607).
+describe("combined-reports POST with a program that isn't a string", () => {
+  const TEACHER_PERMISSION = {
+    email: "teacher@avantifellows.org",
+    level: 1 as const,
+    role: "teacher" as const,
+    school_codes: [SCHOOL.code],
+    regions: null,
+    program_ids: [1],
+    read_only: false,
+  };
+  const JNV = { ...SCHOOL, af_school_category: "JNV" };
+
+  function post(body: unknown) {
+    return jsonRequest(URL_BASE, { method: "POST", body });
+  }
+
+  function expectNoWork() {
+    expect(mockSessionPin).not.toHaveBeenCalled();
+    expect(nvsMonthlyTestSessionKeys).not.toHaveBeenCalled();
+    expect(mockWindow).not.toHaveBeenCalled();
+    expect(mockRoster).not.toHaveBeenCalled();
+    expect(mockFilter).not.toHaveBeenCalled();
+    expect(mockSubmit).not.toHaveBeenCalled();
+  }
+
+  beforeEach(() => {
+    mockWindow.mockResolvedValue(ENDED);
+    mockList.mockResolvedValue([]);
+    mockSubmit.mockResolvedValue({ job_id: "j1", status: "queued" });
+    mockSessionPin.mockResolvedValue(false);
+  });
+
+  it("400s a teacher's {\"program\":{\"exclude\":\"x\"}} at a JNV before any work", async () => {
+    mockAuth.mockResolvedValue({ authorized: true, school: JNV, readOnly: false, permission: TEACHER_PERMISSION });
+
+    const res = await POST(post({ session_id: "CoE_session", grade: 12, program: { exclude: "x" } }), routeParams({ udise: "27361106702" }));
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "program must be a string" });
+    expectNoWork();
+  });
+
+  it.each([
+    ["teacher", TEACHER_PERMISSION],
+    ["PMU Manager", PMU_MANAGER_PERMISSION],
+    ["admin", ADMIN_PERMISSION],
+  ])("400s an object, array, number, boolean or null program for %s", async (_label, permission) => {
+    mockAuth.mockResolvedValue({ authorized: true, school: JNV, readOnly: false, permission });
+    for (const program of [{ exclude: "JNV NVS" }, ["JNV NVS"], 1, false, null]) {
+      const res = await POST(post({ session_id: SESSION, grade: 12, program }), routeParams({ udise: "27361106702" }));
+      expect(res.status).toBe(400);
+    }
+    expectNoWork();
+  });
+
+  it("400s a body that isn't an object", async () => {
+    mockAuth.mockResolvedValue({ authorized: true, school: JNV, readOnly: false, permission: TEACHER_PERMISSION });
+    for (const body of [null, ["x"], "x"]) {
+      const res = await POST(post(body), routeParams({ udise: "27361106702" }));
+      expect(res.status).toBe(400);
+    }
+    expectNoWork();
+  });
+
+  it("still leaves JNV NVS out of a teacher's cohort when no program is named", async () => {
+    mockAuth.mockResolvedValue({ authorized: true, school: JNV, readOnly: false, permission: TEACHER_PERMISSION });
+    vi.mocked(nvsMonthlyTestSessionKeys).mockResolvedValue(new Set());
+    vi.mocked(hasNvsStudentsInSession).mockResolvedValue(false);
+
+    const res = await POST(post({ session_id: "CoE_session", grade: 12 }), routeParams({ udise: "27361106702" }));
+
+    expect(res.status).toBe(202);
+    expect(mockFilter).toHaveBeenCalledWith(expect.anything(), { grade: 12, program: { exclude: "JNV NVS" }, stream: undefined });
+  });
+});
+
+// Edge cases of refuseCombinedReportSession (canonical UDISE, blank/missing
+// udise_code, 502 fail-closed, monthly vs non-monthly) are unit-tested in
+// src/lib/performance-session-pin.test.ts; keep per-route wiring checks here.
+describe("combined-reports session guard wiring at a JNV School", () => {
+  const TEACHER_PERMISSION = {
+    email: "teacher@avantifellows.org",
+    level: 1 as const,
+    role: "teacher" as const,
+    school_codes: [SCHOOL.code],
+    regions: null,
+    program_ids: [1],
+    read_only: false,
+  };
+  const JNV = { ...SCHOOL, af_school_category: "JNV" };
+  const NON_MONTHLY_NVS = "EnableStudents_summer_opt";
+
+  beforeEach(() => {
+    mockAuth.mockResolvedValue({ authorized: true, school: JNV, readOnly: false, permission: TEACHER_PERMISSION });
+    mockWindow.mockResolvedValue(ENDED);
+    mockList.mockResolvedValue([job("done")]);
+    mockSubmit.mockResolvedValue({ job_id: "j1", status: "queued" });
+    vi.mocked(nvsMonthlyTestSessionKeys).mockResolvedValue(new Set());
+  });
+
+  it("GET and POST 403 a non-monthly NVS session without listing or submitting", async () => {
+    vi.mocked(hasNvsStudentsInSession).mockResolvedValue(true);
+
+    const getRes = await GET(
+      new Request(`${URL_BASE}?session_id=${NON_MONTHLY_NVS}`),
+      routeParams({ udise: "27361106702" }),
+    );
+    expect(getRes.status).toBe(403);
+
+    const postRes = await POST(
+      jsonRequest(URL_BASE, { method: "POST", body: { session_id: NON_MONTHLY_NVS, grade: 12 } }),
+      routeParams({ udise: "27361106702" }),
+    );
+    expect(postRes.status).toBe(403);
+    expect(hasNvsStudentsInSession).toHaveBeenCalledWith("27361106702", NON_MONTHLY_NVS);
+    expect(mockList).not.toHaveBeenCalled();
+    expect(mockSubmit).not.toHaveBeenCalled();
+  });
+
+  it("GET lists jobs when the non-monthly session has no JNV NVS students", async () => {
+    vi.mocked(hasNvsStudentsInSession).mockResolvedValue(false);
+
+    const res = await GET(
+      new Request(`${URL_BASE}?session_id=CoE_only`),
+      routeParams({ udise: "27361106702" }),
+    );
+
+    expect(res.status).toBe(200);
+    expect(mockList).toHaveBeenCalledWith("CoE_only", SCHOOL.code);
   });
 });

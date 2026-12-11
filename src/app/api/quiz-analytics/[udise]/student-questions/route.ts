@@ -6,8 +6,8 @@ import type { StudentQuestionLevelData } from "@/types/quiz";
 export const GET = withSessionRead(
   "Student questions",
   "Failed to fetch student question-level data",
-  async ({ program, grade, sessionId, stream }, udise) => {
-    const questions = await getStudentQuestionLevelData(udise, grade, sessionId, program, stream);
+  async ({ programFilter, grade, sessionId, stream }, udise) => {
+    const questions = await getStudentQuestionLevelData(udise, grade, sessionId, programFilter, stream);
     return NextResponse.json<StudentQuestionLevelData>({ questions });
   },
 );

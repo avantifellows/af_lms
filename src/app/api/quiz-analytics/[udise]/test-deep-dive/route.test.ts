@@ -18,6 +18,7 @@ import { getTestDeepDiveFromDynamo } from "@/lib/dynamodb";
 import { getStudentTimeSpentData, isSessionOnlyForProgram } from "@/lib/bigquery";
 import { GET } from "./route";
 import {
+  ADMIN_PERMISSION,
   PMU_GOVT_PERMISSION,
   PMU_MANAGER_PERMISSION,
   routeParams,
@@ -260,7 +261,7 @@ describe("GET /api/quiz-analytics/[udise]/test-deep-dive", () => {
     }
 
     it("merges overall and per-subject time onto matching students, null otherwise", async () => {
-      mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL });
+      mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL, readOnly: false, permission: ADMIN_PERMISSION });
       mockGetDeepDive.mockResolvedValue(nvsDeepDive());
       mockGetTimeSpent.mockResolvedValue(
         new Map([
@@ -292,7 +293,7 @@ describe("GET /api/quiz-analytics/[udise]/test-deep-dive", () => {
 
     it("returns the scores with null times when the BigQuery lookup hangs", async () => {
       vi.useFakeTimers();
-      mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL });
+      mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL, readOnly: false, permission: ADMIN_PERMISSION });
       mockGetDeepDive.mockResolvedValue(nvsDeepDive());
       mockGetTimeSpent.mockReturnValue(new Promise(() => {}));
       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -311,7 +312,7 @@ describe("GET /api/quiz-analytics/[udise]/test-deep-dive", () => {
     });
 
     it("still returns 200 with null times when the BigQuery lookup rejects", async () => {
-      mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL });
+      mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL, readOnly: false, permission: ADMIN_PERMISSION });
       mockGetDeepDive.mockResolvedValue(nvsDeepDive());
       mockGetTimeSpent.mockRejectedValue(new Error("BQ down"));
       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -333,7 +334,7 @@ describe("GET /api/quiz-analytics/[udise]/test-deep-dive", () => {
     });
 
     it("still returns 500 when DynamoDB fails", async () => {
-      mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL });
+      mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL, readOnly: false, permission: ADMIN_PERMISSION });
       mockGetDeepDive.mockRejectedValue(new Error("DynamoDB timeout"));
       mockGetTimeSpent.mockResolvedValue(new Map());
       vi.spyOn(console, "error").mockImplementation(() => {});
@@ -347,7 +348,7 @@ describe("GET /api/quiz-analytics/[udise]/test-deep-dive", () => {
     });
 
     it("still returns 404 when DynamoDB has no results", async () => {
-      mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL });
+      mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL, readOnly: false, permission: ADMIN_PERMISSION });
       mockGetDeepDive.mockResolvedValue(null);
       mockGetTimeSpent.mockResolvedValue(new Map());
 

@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { authorizeSchoolAccess } from "@/lib/api-auth";
-import { resolvePerformanceProgram } from "@/lib/performance-program";
-import { refusePmuSessionOr502 } from "@/lib/performance-session-pin";
+import { authorizePerformanceRead } from "@/lib/performance-program";
+import { refuseNvsMonthlyTestSession, refusePmuSessionOr502 } from "@/lib/performance-session-pin";
+import type { ProgramFilter } from "@/lib/program-filter";
 
 type AuthorizedSchool = Extract<
   Awaited<ReturnType<typeof authorizeSchoolAccess>>,
@@ -12,53 +13,33 @@ export type SessionReadRequest =
   | {
       ok: true;
       auth: AuthorizedSchool;
+      /** Canonical school UDISE (`auth.school.udise_code?.trim() || udise`). */
+      schoolUdise: string;
       program: string | undefined;
+      /** What the reads filter on (authorizePerformanceRead's programFilter). */
+      programFilter: ProgramFilter;
       grade: number;
       sessionId: string;
       stream: string | undefined;
     }
   | { ok: false; response: NextResponse };
 
-type PerformanceReadRequest =
-  | { ok: true; auth: AuthorizedSchool; url: URL; program: string | undefined }
-  | { ok: false; response: NextResponse };
-
-/** Every Performance route's opening: School access, then the program the
- *  caller may read (the PMU program pin, resolvePerformanceProgram). */
-async function authorizePerformanceRead(request: Request, udise: string): Promise<PerformanceReadRequest> {
-  const auth = await authorizeSchoolAccess(udise, { feature: "performance" });
-  if (!auth.authorized) return { ok: false, response: auth.response };
-  const url = new URL(request.url);
-  const pinned = resolvePerformanceProgram(auth.permission, url.searchParams.get("program") || undefined);
-  if (!pinned.ok) return { ok: false, response: pinned.response };
-  return { ok: true, auth, url, program: pinned.program };
-}
-
-type AuthorizedPerformanceRead = Extract<PerformanceReadRequest, { ok: true }>;
-
-/** A Performance GET route behind authorizePerformanceRead. */
-export function withPerformanceRead(
-  handler: (read: AuthorizedPerformanceRead, udise: string) => Promise<NextResponse>,
-): (request: Request, context: { params: Promise<{ udise: string }> }) => Promise<NextResponse> {
-  return async (request, { params }) => {
-    const { udise } = await params;
-    const read = await authorizePerformanceRead(request, udise);
-    return read.ok ? handler(read, udise) : read.response;
-  };
-}
+export type AuthorizedSessionRead = Extract<SessionReadRequest, { ok: true }>;
 
 // The shared gate for Performance routes that read one caller-named test
 // session's results (test-deep-dive, test-questions, student-questions), in
 // order: School access, the PMU program pin, grade/sessionId validation, then
 // the PMU session pin (403 for a session that is not a JNV NVS test at this
-// School, 502 when that lookup fails). Other roles skip the session lookup.
+// School, 502 when that lookup fails), then, for a caller who hides JNV NVS
+// (#607), 403 for an NVS Monthly Test session (502 when that lookup fails).
+// Other callers skip both session lookups.
 export async function authorizeSessionRead(
   request: Request,
   udise: string,
 ): Promise<SessionReadRequest> {
   const read = await authorizePerformanceRead(request, udise);
   if (!read.ok) return read;
-  const { auth, url } = read;
+  const { auth, url, schoolUdise, program, programFilter } = read;
   const gradeParam = url.searchParams.get("grade");
   const sessionId = url.searchParams.get("sessionId");
 
@@ -68,13 +49,17 @@ export async function authorizeSessionRead(
   const grade = Number(gradeParam);
   if (!Number.isInteger(grade)) return refuse("grade must be an integer");
 
-  const outside = await refusePmuSessionOr502(auth.permission, udise, sessionId);
+  const outside = await refusePmuSessionOr502(auth.permission, schoolUdise, sessionId);
   if (outside) return { ok: false, response: outside };
+  const nvsSession = await refuseNvsMonthlyTestSession(read.hidesNvs, sessionId);
+  if (nvsSession) return { ok: false, response: nvsSession };
 
   return {
     ok: true,
     auth,
-    program: read.program,
+    schoolUdise,
+    program,
+    programFilter,
     grade,
     sessionId,
     stream: url.searchParams.get("stream")?.toLowerCase() || undefined,
@@ -84,8 +69,6 @@ export async function authorizeSessionRead(
 function refuse(error: string): SessionReadRequest {
   return { ok: false, response: NextResponse.json({ error }, { status: 400 }) };
 }
-
-export type AuthorizedSessionRead = Extract<SessionReadRequest, { ok: true }>;
 
 /**
  * A session-read GET handler: the gate above, then `handler`; anything it
@@ -101,7 +84,7 @@ export function withSessionRead(
     const read = await authorizeSessionRead(request, udise);
     if (!read.ok) return read.response;
     try {
-      return await handler(read, udise);
+      return await handler(read, read.schoolUdise);
     } catch (error) {
       console.error(`${label} error:`, error);
       return NextResponse.json({ error: failure }, { status: 500 });

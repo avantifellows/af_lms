@@ -8,8 +8,10 @@ import type {
   TestQuestionLevelRow,
   StudentQuestionRow,
 } from "@/types/quiz";
-import { CURRENT_ACADEMIC_YEAR, isNvsProgram } from "@/lib/constants";
+import { CURRENT_ACADEMIC_YEAR, PMU_PROGRAM_ID, PROGRAM_ID_TO_LABEL, isNvsProgram } from "@/lib/constants";
 import { alRank } from "@/lib/academic-level";
+import { ENGINEERING_STREAM_VALUES, MEDICAL_STREAM_VALUES } from "@/lib/student-support-rules";
+import { keptProgram, programFilterSql, type ProgramFilter } from "@/lib/program-filter";
 
 let bigQueryClient: BigQuery | null = null;
 
@@ -62,17 +64,27 @@ const JEE_NEET = "('engineering', 'medical')";
 
 /**
  * Who a test counts (Pritam, 8 Dec): everyone who sat it, except, at a physical
- * centre, a JEE student on a NEET test or the other way round. Students with no
- * stream, or a pcm/pcmb stream, count; JNV NVS counts everyone. A SQL condition
- * on the fact's test_stream and student_stream; the card, the report's tabs and
- * the comparison all use it.
+ * centre, a JEE student (PCM, Engg …) on a NEET test or the other way round.
+ * Students with no stream, or a PCMB stream, count; JNV NVS counts everyone.
+ * A SQL condition on the fact's test_stream and student_stream; the card, the
+ * report's tabs and the comparison all use it.
  */
-export function testCohort(program: string | null | undefined): string {
-  if (isNvsProgram(program)) return "TRUE";
+export function testCohort(program: ProgramFilter | null | undefined): string {
+  if (isNvsProgram(keptProgram(program ?? undefined))) return "TRUE";
   return `NOT IFNULL(
     LOWER(test_stream) IN ${JEE_NEET}
-    AND LOWER(student_stream) IN ${JEE_NEET}
-    AND LOWER(student_stream) != LOWER(test_stream), FALSE)`;
+    AND ${examStreamSql("student_stream")} != LOWER(test_stream), FALSE)`;
+}
+
+const sqlList = (values: readonly string[]) => `(${values.map((v) => `'${v}'`).join(", ")})`;
+
+/** A stream column read as an exam stream, as student-support-rules
+ *  examStream does: 'engineering' for PCM, Engg …, 'medical' for PCB, Med …,
+ *  NULL for anything else (no stream, PCMB, CA …). */
+export function examStreamSql(column: string): string {
+  const s = `LOWER(TRIM(${column}))`;
+  return `(CASE WHEN ${s} IN ${sqlList(ENGINEERING_STREAM_VALUES)} THEN 'engineering'
+    WHEN ${s} IN ${sqlList(MEDICAL_STREAM_VALUES)} THEN 'medical' END)`;
 }
 
 
@@ -160,9 +172,9 @@ export async function getAvailablePrograms(udise: string): Promise<string[]> {
 /**
  * Get distinct grades that have quiz data for a school + program.
  */
-export async function getAvailableGrades(udise: string, program?: string): Promise<number[]> {
+export async function getAvailableGrades(udise: string, program?: ProgramFilter): Promise<number[]> {
   const client = getBigQueryClient();
-  const programFilter = program ? `AND student_program = @program` : "";
+  const { sql: programFilter, params: programParams } = programFilterSql(program);
   const query = `
     SELECT DISTINCT student_grade
     FROM ${FACT_TABLE}
@@ -174,7 +186,7 @@ export async function getAvailableGrades(udise: string, program?: string): Promi
     ORDER BY student_grade
   `;
   const params: Record<string, string | number> = { udise };
-  if (program) params.program = program;
+  Object.assign(params, programParams);
   const [rows] = await client.query({ query, params });
   return rows.map((r: { student_grade: number }) => r.student_grade);
 }
@@ -224,19 +236,19 @@ function summariseEnrolment(
 export async function getBatchOverviewData(
   udise: string,
   grade: number,
-  program?: string,
+  program?: ProgramFilter,
   stream?: string
 ): Promise<BatchOverviewRaw> {
   const client = getBigQueryClient();
-  const programFilter = program ? `AND student_program = @program` : "";
+  const { sql: programFilter, params: programParams } = programFilterSql(program);
   const streamFilter = stream ? `AND LOWER(student_stream) = @stream` : "";
   // NVS schools only track System-wide Mandated Tests on this overview. A static
   // literal, so it needs no param; enrollment counts are unaffected.
-  const purposeFilter = isNvsProgram(program)
+  const purposeFilter = isNvsProgram(keptProgram(program))
     ? `AND test_purpose = 'system_wide_mandated'`
     : "";
   const params: Record<string, string | number> = { udise, grade };
-  if (program) params.program = program;
+  Object.assign(params, programParams);
   if (stream) params.stream = stream;
   const cardCohort = `section = 'overall' ${SUBMITTED_ONLY} AND ${testCohort(program)}`;
 
@@ -642,20 +654,18 @@ function sessionResultsScope(
   udise: string,
   grade: number,
   sessionId: string,
-  program?: string,
+  program?: ProgramFilter,
   stream?: string
 ): { params: Record<string, string | number>; where: string } {
-  const params: Record<string, string | number> = { udise, grade, sessionId };
+  const { sql: programSql, params: programParams } = programFilterSql(program);
+  const params: Record<string, string | number> = { udise, grade, sessionId, ...programParams };
   const conditions = [
     "student_school_udise_code = @udise",
     "student_grade = @grade",
     "session_id = @sessionId",
     `academic_year = '${CURRENT_ACADEMIC_YEAR}'`,
   ];
-  if (program) {
-    params.program = program;
-    conditions.push("student_program = @program");
-  }
+  if (programSql) conditions.push(programSql.replace(/^AND\s+/, ""));
   if (stream) {
     params.stream = stream;
     conditions.push("LOWER(student_stream) = @stream");
@@ -673,7 +683,7 @@ export async function getTestQuestionLevelData(
   udise: string,
   grade: number,
   sessionId: string,
-  program?: string,
+  program?: ProgramFilter,
   stream?: string
 ): Promise<TestQuestionLevelRow[]> {
   const client = getBigQueryClient();
@@ -748,7 +758,7 @@ export async function getStudentQuestionLevelData(
   udise: string,
   grade: number,
   sessionId: string,
-  program?: string,
+  program?: ProgramFilter,
   stream?: string
 ): Promise<StudentQuestionRow[]> {
   const client = getBigQueryClient();
@@ -828,7 +838,7 @@ export async function getStudentTimeSpentData(
   udise: string,
   grade: number,
   sessionId: string,
-  program?: string,
+  program?: ProgramFilter,
   stream?: string
 ): Promise<Map<string, StudentTimeSpent>> {
   const client = getBigQueryClient();
@@ -904,4 +914,26 @@ export async function isSessionOnlyForProgram(
   const row = (rows as { in_program: number | string; other_program: number | string }[])[0];
   if (!row) return false;
   return Number(row.in_program) > 0 && Number(row.other_program) === 0;
+}
+
+/**
+ * Whether any JNV NVS student has a result row in this session at this School
+ * (including non-monthly sessions such as practice, optional or mock tests).
+ * Used to keep saved combined reports that may contain JNV NVS students away
+ * from callers who hide JNV NVS (#607). Throws when the warehouse can't be read.
+ */
+export async function hasNvsStudentsInSession(udise: string, sessionId: string): Promise<boolean> {
+  const [rows] = await getBigQueryClient().query({
+    query: `
+      SELECT 1 AS has_nvs
+        FROM ${FACT_TABLE}
+       WHERE student_school_udise_code = @udise
+         AND session_id = @sessionId
+         AND student_program = @program
+       LIMIT 1
+    `,
+    params: { udise, sessionId, program: PROGRAM_ID_TO_LABEL[PMU_PROGRAM_ID] },
+    types: { udise: "STRING", sessionId: "STRING", program: "STRING" },
+  });
+  return (rows as unknown[]).length > 0;
 }

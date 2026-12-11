@@ -17,6 +17,7 @@ import { getBatchOverviewData } from "@/lib/bigquery";
 import { getCmsTestChapters } from "@/lib/question-analytics";
 import { GET } from "./route";
 import {
+  ADMIN_PERMISSION,
   PMU_GOVT_PERMISSION,
   PMU_MANAGER_PERMISSION,
   routeParams,
@@ -212,7 +213,7 @@ describe("batch-overview chapter details", () => {
   });
 
   it("skips the lookup for JNV NVS", async () => {
-    mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL });
+    mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL, readOnly: false, permission: ADMIN_PERMISSION });
     mockGetBatchOverview.mockResolvedValue(overview);
     const res = await GET(makeRequest("12", { program: "JNV NVS" }), routeParams({ udise: "1234" }));
     expect(res.status).toBe(200);

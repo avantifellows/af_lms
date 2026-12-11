@@ -1,12 +1,17 @@
 import { NextResponse } from "next/server";
 import { authorizeSchoolAccess } from "./api-auth";
 import { isNvsProgram } from "./constants";
-import { performancePrograms, resolvePerformanceProgram } from "./performance-program";
+import {
+  canonicalSchoolUdise,
+  performancePrograms,
+  resolvePerformanceProgram,
+} from "./performance-program";
 
 export type StudentSupportRequest =
   | {
       ok: true;
       permission: Parameters<typeof performancePrograms>[0];
+      schoolUdise: string;
       program: string;
       grade: number;
       schoolCode: string;
@@ -64,6 +69,7 @@ async function authorizeStudentSupportRead(
   return {
     ok: true,
     permission: auth.permission,
+    schoolUdise: canonicalSchoolUdise(auth.school, udise),
     program: pinned.program!,
     grade,
     schoolCode: auth.school.code,
@@ -82,7 +88,7 @@ export function withStudentSupportRead(
     const { udise } = await params;
     const req = await authorizeStudentSupportRead(request, udise, allowNvs);
     if (!req.ok) return req.response;
-    return handler(req, udise);
+    return handler(req, req.schoolUdise);
   };
 }
 

@@ -162,8 +162,16 @@ describe("getBatchOverviewData", () => {
     await getBatchOverviewData("11223344", 12, program);
     const sql = mocks.mockQueryFn.mock.calls[0][0].query;
     expect(sql).toContain(testCohort(program));
-    expect(sql.includes("LOWER(student_stream) != LOWER(test_stream)")).toBe(dropsCrossOvers);
+    expect(sql.includes("!= LOWER(test_stream)")).toBe(dropsCrossOvers);
     expect(sql).not.toContain("student_stream = test_stream");
+  });
+
+  it("reads a student's stream as an exam stream in the cohort: PCM / Engg as JEE, PCB / Med as NEET", async () => {
+    const { examStreamSql, testCohort } = await import("./bigquery");
+    const exam = examStreamSql("student_stream");
+    expect(exam).toContain("LOWER(TRIM(student_stream)) IN ('engineering', 'engg', 'pcm') THEN 'engineering'");
+    expect(exam).toContain("LOWER(TRIM(student_stream)) IN ('medical', 'med', 'pcb') THEN 'medical'");
+    expect(testCohort("EMRS CoE")).toContain(`${exam} != LOWER(test_stream)`);
   });
 
   it("filters the test list by stream but leaves the enrolment query unfiltered", async () => {
@@ -853,6 +861,26 @@ describe("isSessionOnlyForProgram", () => {
     await expect(
       isSessionOnlyForProgram("11223344", "sess-1", "JNV NVS")
     ).rejects.toThrow("BQ error");
+  });
+});
+
+describe("hasNvsStudentsInSession", () => {
+  it("checks for any JNV NVS row for the School and session", async () => {
+    const { hasNvsStudentsInSession } = await import("./bigquery");
+    mocks.mockQueryFn.mockResolvedValueOnce([[{ has_nvs: 1 }]]);
+    await expect(hasNvsStudentsInSession("27361106702", "EnableStudents_opt")).resolves.toBe(true);
+
+    const [call] = mocks.mockQueryFn.mock.calls[0];
+    expect(call.query).toContain("`avantifellows.production_dbt_final.fact_student_test_results_overall`");
+    expect(call.query).toContain("LIMIT 1");
+    expect(call.params).toEqual({
+      udise: "27361106702",
+      sessionId: "EnableStudents_opt",
+      program: "JNV NVS",
+    });
+
+    mocks.mockQueryFn.mockResolvedValueOnce([[]]);
+    await expect(hasNvsStudentsInSession("27361106702", "CoE_session")).resolves.toBe(false);
   });
 });
 

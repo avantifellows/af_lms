@@ -7,9 +7,11 @@ import {
   FACT_TABLE,
   SUBMITTED_ONLY,
   getBigQueryClient,
+  examStreamSql,
   testCohort,
 } from "@/lib/bigquery";
 import { combineCohorts } from "@/lib/question-aggregates";
+import { keptProgram, programFilterSql, type ProgramFilter } from "@/lib/program-filter";
 import type {
   ChapterTestMeta,
   ChapterTestReportData,
@@ -35,7 +37,8 @@ export interface SessionScope {
   udise: string;
   grade: number;
   sessionId: string;
-  program?: string;
+  /** A program, or a program left out (#607); see ProgramFilter. */
+  program?: ProgramFilter;
   stream?: string;
 }
 
@@ -45,7 +48,8 @@ function scopeFilters(scope: SessionScope) {
     grade: scope.grade,
     sessionId: scope.sessionId,
   };
-  if (scope.program) params.program = scope.program;
+  const program = programFilterSql(scope.program);
+  Object.assign(params, program.params);
   if (scope.stream) params.stream = scope.stream;
   const sql = `
       student_school_udise_code = @udise
@@ -56,7 +60,7 @@ function scopeFilters(scope: SessionScope) {
       -- One cohort for "X appeared", the averages, the gender split and every
       -- question: the overview card's (bigquery.ts testCohort).
       AND ${testCohort(scope.program)}
-      ${scope.program ? "AND student_program = @program" : ""}
+      ${program.sql}
       ${scope.stream ? "AND LOWER(student_stream) = @stream" : ""}`;
   return { sql, params };
 }
@@ -226,7 +230,7 @@ async function getSessionSummary(scope: SessionScope): Promise<SessionSummary | 
   return {
     meta: summaryMeta(first, scope.sessionId),
     testStream,
-    program: scope.program ?? onlyProgram(list),
+    program: keptProgram(scope.program) ?? onlyProgram(list),
     gender: list.map((r) => ({
       gender: String(r.gender),
       students: toNum(r.students),
@@ -244,9 +248,10 @@ async function getSessionSummary(scope: SessionScope): Promise<SessionSummary | 
  *  them, less the other of JEE/NEET at a physical centre (testCohort). */
 async function getEnrolledForTest(scope: SessionScope, testStream: string | null): Promise<number | null> {
   const params: Record<string, string | number> = { udise: scope.udise, grade: scope.grade };
-  if (scope.program) params.program = scope.program;
+  const program = programFilterSql(scope.program);
+  Object.assign(params, program.params);
   if (scope.stream) params.stream = scope.stream;
-  const other = crossOverStream(testStream, scope.program);
+  const other = crossOverStream(testStream, keptProgram(scope.program));
   if (other) params.other = other;
   const query = `
     SELECT COUNT(DISTINCT enrollment_user_id) AS total
@@ -254,8 +259,8 @@ async function getEnrolledForTest(scope: SessionScope, testStream: string | null
     WHERE student_school_udise_code = @udise
       AND student_grade = @grade
       AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
-      ${other ? "AND LOWER(IFNULL(student_stream, '')) != @other" : ""}
-      ${scope.program ? "AND student_program = @program" : ""}
+      ${other ? `AND IFNULL(${examStreamSql("student_stream")}, '') != @other` : ""}
+      ${program.sql}
       ${scope.stream ? "AND LOWER(student_stream) = @stream" : ""}
   `;
   const [rows] = await getBigQueryClient().query({ query, params });
@@ -297,7 +302,8 @@ async function getSchoolComparison(
   const params: Record<string, string | number | string[]> = {
     cmsTestId, programs, grade: scope.grade, udise: scope.udise, sessionId: scope.sessionId,
   };
-  if (scope.program) params.program = scope.program;
+  const scopeProgram = programFilterSql(scope.program);
+  Object.assign(params, scopeProgram.params);
   if (scope.stream) params.stream = scope.stream;
   const query = `
     WITH first_sittings AS (
@@ -309,7 +315,7 @@ async function getSchoolComparison(
         AND ${testCohort(program)}
         AND student_program IN UNNEST(@programs)
         AND student_grade = @grade
-        AND (student_school_udise_code != @udise OR (session_id = @sessionId ${scope.program ? "AND student_program = @program" : ""}))
+        AND (student_school_udise_code != @udise OR (session_id = @sessionId ${scopeProgram.sql}))
         ${scope.stream ? "AND LOWER(student_stream) = @stream" : ""}
       QUALIFY ROW_NUMBER() OVER (
         PARTITION BY enrollment_user_id, section ORDER BY start_date, session_id

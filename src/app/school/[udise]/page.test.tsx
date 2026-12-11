@@ -194,16 +194,32 @@ vi.mock("@/components/PerformanceTab", () => ({
   default: ({
     schoolUdise,
     lockedProgram,
+    nvsView,
+    offerNvsProgram,
   }: {
     schoolUdise: string;
     lockedProgram?: string;
+    nvsView?: React.ReactNode;
+    offerNvsProgram?: boolean;
   }) => (
     <div
       data-testid="performance-tab"
       data-school-udise={schoolUdise}
       data-locked-program={lockedProgram ?? ""}
+      data-offer-nvs-program={offerNvsProgram === undefined ? "" : String(offerNvsProgram)}
     >
       PerformanceTab
+      {nvsView}
+    </div>
+  ),
+}));
+
+// The real NVS Performance tab fetches on mount; its own tests cover it.
+vi.mock("@/components/nvs-performance/NvsPerformanceTab", () => ({
+  __esModule: true,
+  default: ({ schoolUdise }: { schoolUdise: string }) => (
+    <div data-testid="nvs-performance-tab" data-school-udise={schoolUdise}>
+      NvsPerformanceTab
     </div>
   ),
 }));
@@ -908,10 +924,12 @@ describe("SchoolPage (server component)", () => {
       expect(tabIds()).toEqual(expected);
     });
 
+    // #553/#584: Performance is hidden on an NVS-only School for teacher,
+    // program_manager and program_admin (NVS performance is admin + PMU only).
     it.each([
-      ["teacher", ["enrollment", "curriculum", "performance", "quiz_sessions"]],
-      ["program_manager", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "visits"]],
-      ["program_admin", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "visits"]],
+      ["teacher", ["enrollment", "curriculum", "quiz_sessions"]],
+      ["program_manager", ["enrollment", "curriculum", "quiz_sessions", "teacher_feedback", "visits"]],
+      ["program_admin", ["enrollment", "curriculum", "quiz_sessions", "teacher_feedback", "visits"]],
       ["admin", ["enrollment", "curriculum", "performance", "test_attendance", "quiz_sessions", "teacher_feedback", "visits"]],
       ["pmu_manager", ["enrollment", "performance", "test_attendance"]],
       ["pmu_govt_school_user", ["enrollment", "performance", "test_attendance"]],
@@ -1189,15 +1207,13 @@ describe("SchoolPage (server component)", () => {
         expect(screen.queryByRole("button", { name: "Bulk Upload" })).not.toBeInTheDocument();
       });
 
-      it("locks the Performance tab to JNV NVS", async () => {
+      it("renders the NVS Performance tab directly instead of the legacy Performance tab", async () => {
         await setupPmuPage();
 
         await renderPage();
 
-        expect(screen.getByTestId("performance-tab")).toHaveAttribute(
-          "data-locked-program",
-          "JNV NVS",
-        );
+        expect(screen.getByTestId("nvs-performance-tab")).toBeInTheDocument();
+        expect(screen.queryByTestId("performance-tab")).not.toBeInTheDocument();
       });
 
       it("hides the tabs the matrix gives PMU roles no access to", async () => {
@@ -1319,7 +1335,7 @@ describe("SchoolPage (server component)", () => {
 
         await renderPage();
 
-        expect(screen.getByTestId("tab-performance")).toBeInTheDocument();
+        expect(screen.getByTestId("tab-enrollment")).toBeInTheDocument();
         expect(screen.queryByTestId("tab-test_attendance")).not.toBeInTheDocument();
       },
     );
@@ -1349,6 +1365,207 @@ describe("SchoolPage (server component)", () => {
 
       expect(screen.getByTestId("tab-performance")).toBeInTheDocument();
       expect(screen.queryByTestId("tab-test_attendance")).not.toBeInTheDocument();
+    });
+  });
+
+  // NVS Performance (#553): NVS Schools only. Real matrix, so the
+  // `nvs_performance` row decides the role part of the rule.
+  describe("NVS Performance view", () => {
+    const listedStudent = () =>
+      makeStudent({ group_user_id: "gu-nvs", user_id: "u-nvs", grade: 11, student_program_ids: [64] });
+
+    async function setupViewer(
+      role: string,
+      { schoolOverrides = {}, permissionOverrides = {}, students = [listedStudent()] }: {
+        schoolOverrides?: Record<string, unknown>;
+        permissionOverrides?: Record<string, unknown>;
+        students?: ReturnType<typeof makeStudent>[];
+      } = {},
+    ) {
+      setupAdminDefaults(schoolOverrides);
+      const actual = await vi.importActual<typeof import("@/lib/permissions")>("@/lib/permissions");
+      const pmu = role === "pmu_manager" || role === "pmu_govt_school_user";
+      mockGetUserPermission.mockResolvedValue(
+        makePermission({
+          role,
+          ...(pmu
+            ? { level: 1, school_codes: ["70705"], program_ids: [64] }
+            : { level: 3, school_codes: null, program_ids: [1, 64] }),
+          ...permissionOverrides,
+        }),
+      );
+      mockGetFeatureAccess.mockImplementation(actual.getFeatureAccess);
+      if (pmu) mockGetProgramContextSync.mockImplementation(actual.getProgramContextSync);
+      mockProcessStudents.mockResolvedValue({ students, issues: [] });
+    }
+
+    const performance = () => screen.getByTestId("tab-content-performance");
+
+    it.each([
+      ["pmu_manager", {}],
+      ["pmu_govt_school_user", {}],
+      ["read_only pmu_govt_school_user", { read_only: true }],
+    ] as const)("is the whole Performance tab for %s", async (label, permissionOverrides) => {
+      await setupViewer(label.replace("read_only ", ""), { permissionOverrides });
+
+      await renderPage();
+
+      expect(within(performance()).getByTestId("nvs-performance-tab")).toHaveAttribute("data-school-udise", "24120100101");
+      expect(within(performance()).queryByTestId("performance-tab")).not.toBeInTheDocument();
+    });
+
+    it.each(["pmu_manager", "pmu_govt_school_user"] as const)(
+      "is the whole Performance tab for %s on a JNV School even with an empty roster",
+      async (role) => {
+        await setupViewer(role, { students: [] });
+
+        await renderPage();
+
+        expect(within(performance()).getByTestId("nvs-performance-tab")).toHaveAttribute("data-school-udise", "24120100101");
+        expect(within(performance()).queryByTestId("performance-tab")).not.toBeInTheDocument();
+      },
+    );
+
+    it("is the whole Performance tab for pmu_manager even when students are not on the Test Attendance list", async () => {
+      await setupViewer("pmu_manager", {
+        students: [makeStudent({ grade: 10, student_program_ids: [64] })],
+      });
+
+      await renderPage();
+
+      expect(within(performance()).getByTestId("nvs-performance-tab")).toBeInTheDocument();
+      expect(within(performance()).queryByTestId("performance-tab")).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ["admin", {}],
+      ["read_only admin", { read_only: true }],
+    ] as const)("is the whole Performance tab (skipping legacy PerformanceTab) for %s at an NVS-only JNV School", async (_label, permissionOverrides) => {
+      await setupViewer("admin", { permissionOverrides });
+
+      await renderPage();
+
+      expect(within(performance()).getByTestId("nvs-performance-tab")).toHaveAttribute("data-school-udise", "24120100101");
+      expect(within(performance()).queryByTestId("performance-tab")).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ["admin", {}],
+      ["read_only admin", { read_only: true }],
+    ] as const)("is the JNV NVS program view inside PerformanceTab for %s at a mixed JNV School", async (_label, permissionOverrides) => {
+      await setupViewer("admin", {
+        permissionOverrides,
+        schoolOverrides: { centre_program_ids: [1, 64] },
+        students: [
+          listedStudent(),
+          makeStudent({ group_user_id: "gu-coe", user_id: "u-coe", program_id: 1, program_name: "JNV CoE", student_program_ids: [1] }),
+        ],
+      });
+
+      await renderPage();
+
+      const tab = within(performance()).getByTestId("performance-tab");
+      expect(within(tab).getByTestId("nvs-performance-tab")).toHaveAttribute("data-school-udise", "24120100101");
+    });
+
+    // Teachers, Program Managers and program admins lose the NVS view (#553):
+    // an NVS-only School hides Performance for them; a mixed School keeps it
+    // for its other programs (the grades route drops JNV NVS from their
+    // program tabs); a physical-centre School is unchanged.
+    describe.each(["teacher", "program_manager", "program_admin"])("for %s", (role) => {
+      const coeStudent = () =>
+        makeStudent({ group_user_id: "gu-coe", user_id: "u-coe", program_id: 1, program_name: "JNV CoE", student_program_ids: [1] });
+
+      it("hides the Performance tab at a JNV School whose roster has only NVS students", async () => {
+        await setupViewer(role, {
+          students: [
+            listedStudent(),
+            makeStudent({ group_user_id: "gu-nvs-12", user_id: "u-nvs-12", grade: 12, student_program_ids: [64] }),
+            makeStudent({ group_user_id: "gu-nvs-drop", user_id: "u-nvs-drop", status: "dropout", student_program_ids: [], dropout_program_ids: [64] }),
+          ],
+        });
+
+        await renderPage();
+
+        expect(screen.queryByTestId("tab-performance")).not.toBeInTheDocument();
+        expect(screen.getByTestId("tab-enrollment")).toBeInTheDocument();
+      });
+
+      it("keeps the old Performance tab, with no NVS view, at a mixed JNV School", async () => {
+        await setupViewer(role, {
+          schoolOverrides: { centre_program_ids: [1, 64] },
+          students: [listedStudent(), coeStudent()],
+        });
+
+        await renderPage();
+
+        expect(within(performance()).getByTestId("performance-tab")).toBeInTheDocument();
+        expect(screen.queryByTestId("nvs-performance-tab")).not.toBeInTheDocument();
+      });
+
+      it("keeps the Performance tab at a physical-centre School", async () => {
+        await setupViewer(role, {
+          schoolOverrides: { af_school_category: "Punjab CoE", centre_program_ids: [74] },
+          students: [
+            makeStudent({ program_id: 74, program_name: "Punjab CoE", student_program_ids: [74] }),
+          ],
+        });
+
+        await renderPage();
+
+        expect(within(performance()).getByTestId("performance-tab")).toBeInTheDocument();
+      });
+
+      it("hides the Performance tab at a mixed JNV School when the viewer has only program_ids: [64] (P2 #9)", async () => {
+        await setupViewer(role, {
+          schoolOverrides: { centre_program_ids: [1, 64] },
+          permissionOverrides: { program_ids: [64] },
+          students: [listedStudent(), coeStudent()],
+        });
+        const actual = await vi.importActual<typeof import("@/lib/permissions")>("@/lib/permissions");
+        mockGetProgramContextSync.mockImplementation(actual.getProgramContextSync);
+
+        await renderPage();
+
+        expect(screen.queryByTestId("tab-performance")).not.toBeInTheDocument();
+        expect(screen.getByTestId("tab-enrollment")).toBeInTheDocument();
+      });
+    });
+
+    it("is not shown at a non-JNV School", async () => {
+      await setupViewer("admin", { schoolOverrides: { af_school_category: "Punjab CoE", centre_program_ids: [94] } });
+
+      await renderPage();
+
+      expect(within(performance()).getByTestId("performance-tab")).toBeInTheDocument();
+      expect(screen.queryByTestId("nvs-performance-tab")).not.toBeInTheDocument();
+    });
+
+    it("still passes NvsPerformanceTab to PerformanceTab (without proactive offer) for Admin at a mixed JNV School with 0 active G11/G12 NVS students (P2 #5)", async () => {
+      await setupViewer("admin", {
+        schoolOverrides: { centre_program_ids: [1, 64] },
+        students: [
+          makeStudent({ group_user_id: "gu-coe", user_id: "u-coe", program_id: 1, program_name: "JNV CoE", student_program_ids: [1] }),
+          makeStudent({ group_user_id: "gu-13", user_id: "u-13", grade: 13, student_program_ids: [64] }),
+        ],
+      });
+
+      await renderPage();
+
+      const tab = within(performance()).getByTestId("performance-tab");
+      expect(tab).toHaveAttribute("data-offer-nvs-program", "false");
+      expect(within(tab).getByTestId("nvs-performance-tab")).toHaveAttribute("data-school-udise", "24120100101");
+    });
+
+    it("renders NvsPerformanceTab as the whole Performance tab for Admin at an NVS-only JNV School with only G13 NVS students (P2 #5)", async () => {
+      await setupViewer("admin", {
+        students: [makeStudent({ group_user_id: "gu-13", user_id: "u-13", grade: 13, student_program_ids: [64] })],
+      });
+
+      await renderPage();
+
+      expect(within(performance()).getByTestId("nvs-performance-tab")).toHaveAttribute("data-school-udise", "24120100101");
+      expect(within(performance()).queryByTestId("performance-tab")).not.toBeInTheDocument();
     });
   });
 

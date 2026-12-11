@@ -41,6 +41,7 @@ function permission(overrides: Partial<UserPermission> = {}): UserPermission {
 const SCHOOL_ROW = {
   id: "101",
   code: "70705",
+  udise_code: "24140100101",
   name: "JNV Bhavnagar",
   region: "West",
   af_school_category: "JNV",
@@ -86,6 +87,7 @@ describe("authorizeSchoolAccess", () => {
     await authorizeSchoolAccess("70705");
 
     const [sql, params] = mockQuery.mock.calls[0] as [string, unknown[]];
+    expect(sql).toContain("udise_code");
     expect(sql).toContain("udise_code = $1 OR code = $1");
     expect(params).toEqual(["70705"]);
   });

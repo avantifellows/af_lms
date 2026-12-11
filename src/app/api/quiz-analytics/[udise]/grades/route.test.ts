@@ -173,7 +173,7 @@ describe("GET /api/quiz-analytics/[udise]/grades", () => {
       role: "program_manager",
       school_codes: [],
       regions: null,
-      program_ids: [64],
+      program_ids: [2],
       read_only: false,
       scope: {
         schools: new Set(["70705"]),
@@ -182,36 +182,63 @@ describe("GET /api/quiz-analytics/[udise]/grades", () => {
       },
     });
     mockGetGrades.mockResolvedValue([11]);
-    mockGetPrograms.mockResolvedValue(["JNV CoE", "JNV NVS"]);
+    mockGetPrograms.mockResolvedValue(["JNV CoE", "JNV Nodal"]);
 
     const res = await GET(
       new Request("http://localhost/api/quiz-analytics/1234/grades"),
       routeParams({ udise: "1234" })
     );
-    await expect(res.json()).resolves.toEqual({ grades: [11], programs: ["JNV NVS"] });
+    await expect(res.json()).resolves.toEqual({ grades: [11], programs: ["JNV Nodal"] });
   });
 
-  it("gives a non-admin with no program_ids no programs", async () => {
-    authorizedAs({
-      email: "teacher@example.com",
-      level: 1,
-      role: "teacher",
-      school_codes: ["70705"],
-      regions: null,
-      program_ids: null,
-      read_only: false,
+  it.each([null, [], [64]])(
+    "refuses a non-admin with no readable performance programs (program_ids=%j) with 403",
+    async (program_ids) => {
+      authorizedAs({
+        email: "teacher@example.com",
+        level: 1,
+        role: "teacher",
+        school_codes: ["70705"],
+        regions: null,
+        program_ids,
+        read_only: false,
+      });
+      mockGetGrades.mockResolvedValue([11]);
+      mockGetPrograms.mockResolvedValue(["JNV CoE", "JNV NVS"]);
+
+      const res = await GET(
+        new Request("http://localhost/api/quiz-analytics/1234/grades"),
+        routeParams({ udise: "1234" })
+      );
+      expect(res.status).toBe(403);
+      await expect(res.json()).resolves.toEqual({ error: "Access denied" });
+      expect(mockGetGrades).not.toHaveBeenCalled();
+      expect(mockGetPrograms).not.toHaveBeenCalled();
+    },
+  );
+
+  it("passes canonical auth.school.udise_code to BigQuery when URL param is a 5-digit school code", async () => {
+    mockAuth.mockResolvedValue({
+      authorized: true,
+      school: { ...SCHOOL, udise_code: "24120100101" },
+      readOnly: false,
+      permission: ADMIN_PERMISSION,
     });
-    mockGetGrades.mockResolvedValue([11]);
-    mockGetPrograms.mockResolvedValue(["JNV CoE", "JNV NVS"]);
+    mockGetGrades.mockResolvedValue([12]);
+    mockGetPrograms.mockResolvedValue(["JNV CoE"]);
 
     const res = await GET(
-      new Request("http://localhost/api/quiz-analytics/1234/grades"),
-      routeParams({ udise: "1234" })
+      new Request("http://localhost/api/quiz-analytics/70705/grades"),
+      routeParams({ udise: "70705" })
     );
-    await expect(res.json()).resolves.toEqual({ grades: [11], programs: [] });
+    expect(res.status).toBe(200);
+    expect(mockGetGrades).toHaveBeenCalledWith("24120100101", undefined);
+    expect(mockGetPrograms).toHaveBeenCalledWith("24120100101");
   });
 
-  it("does not filter programs when there is no permission row", async () => {
+  // JNV NVS is offered only to nvs_performance viewers (#553), so it fails
+  // closed when there is no row to show the caller is one.
+  it("does not filter physical-centre programs when there is no permission row, but drops JNV NVS", async () => {
     authorizedAs(null);
     mockGetGrades.mockResolvedValue([11]);
     mockGetPrograms.mockResolvedValue(["JNV CoE", "JNV NVS"]);
@@ -220,7 +247,7 @@ describe("GET /api/quiz-analytics/[udise]/grades", () => {
       new Request("http://localhost/api/quiz-analytics/1234/grades"),
       routeParams({ udise: "1234" })
     );
-    await expect(res.json()).resolves.toEqual({ grades: [11], programs: ["JNV CoE", "JNV NVS"] });
+    await expect(res.json()).resolves.toEqual({ grades: [11], programs: ["JNV CoE"] });
   });
 
   it("returns empty grades array when none exist", async () => {

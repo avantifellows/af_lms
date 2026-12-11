@@ -8,6 +8,7 @@ import type { BatchOverviewData, TestTrendPoint } from "@/types/quiz";
 import type { TestCategory } from "../PerformanceTab";
 import { RetainedHeightFrame } from "./PerformanceStates";
 import { crossOverStream } from "@/lib/constants";
+import { examStream } from "@/lib/student-support-rules";
 
 const CHAPTER_FORMATS = ["chapter_test", "combined_chapter_test", "homework"];
 
@@ -101,8 +102,9 @@ interface Props {
 function enrolledFor(test: TestTrendPoint, data: BatchOverviewData, program?: string): number | null {
   if (data.totalEnrolled == null) return null;
   const other = crossOverStream(test.test_stream, program);
+  if (!other) return data.totalEnrolled;
   const left = Object.entries(data.enrolledByStream)
-    .filter(([stream]) => stream.toLowerCase() === other)
+    .filter(([stream]) => examStream(stream) === other)
     .reduce((n, [, count]) => n + count, 0);
   return data.totalEnrolled - left;
 }
