@@ -1,4 +1,4 @@
-// AI Test Insights (#550): the tests an AI Summary can cover, for the AI
+// AI Test Insights (#550): the tests a Summary can cover, for the AI
 // Summary card's test picker. Server-only (BigQuery). Callers pass the `user.id`
 // from a Student access context, so the Student is already in the user's
 // scope. Parameterised; never interpolate the Student or the year into the

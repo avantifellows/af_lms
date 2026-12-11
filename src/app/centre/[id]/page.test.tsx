@@ -566,7 +566,7 @@ describe("CentrePage → RosterPage (centre scope)", () => {
 
         await renderCentre();
 
-        expect(screen.getByTestId("tab-ai_test_insights")).toHaveTextContent("AI Test Insights");
+        expect(screen.getByTestId("tab-ai_test_insights")).toHaveTextContent("Test Insights");
         const order = tabOrder();
         const before = order.includes("teacher_feedback") ? "teacher_feedback" : "quiz_sessions";
         expect(order[order.indexOf(before) + 1]).toBe("ai_test_insights");

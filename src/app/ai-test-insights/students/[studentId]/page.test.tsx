@@ -129,11 +129,11 @@ describe("AI Test Insights Student page", () => {
     expect(within(card).getByRole("heading", { name: "Esha Ekka" })).toBeInTheDocument();
   });
 
-  it("puts the AI Summary card after the performance card and reads the Student's tests for it once", async () => {
+  it("puts the Summary card after the performance card and reads the Student's tests for it once", async () => {
     await renderPage("1005");
 
     const regions = screen.getAllByRole("region").map((region) => region.getAttribute("aria-label"));
-    expect(regions).toEqual(["Student", "Performance", "AI Summary", "Session Notes", "History"]);
+    expect(regions).toEqual(["Student", "Performance", "Summary", "Session Notes", "History"]);
     const testReads = askedUrls().filter((url) => url.pathname.endsWith("/tests"));
     expect(testReads.map((url) => url.pathname)).toEqual(["/api/ai-test-insights/students/1005/tests"]);
   });
@@ -173,7 +173,7 @@ describe("AI Test Insights Student page", () => {
 
     await renderPage("1005");
 
-    const summary = screen.getByRole("region", { name: "AI Summary" });
+    const summary = screen.getByRole("region", { name: "Summary" });
     const checkbox = await within(summary).findByRole("checkbox", { name: /Mock Test 1/ });
     expect(checkbox).toBeChecked();
     expect(checkbox).toBeDisabled();
@@ -192,7 +192,7 @@ describe("AI Test Insights Student page", () => {
 
     await renderPage("1005");
 
-    const summary = screen.getByRole("region", { name: "AI Summary" });
+    const summary = screen.getByRole("region", { name: "Summary" });
     expect(await within(summary).findByRole("alert")).toHaveTextContent("Tests could not be loaded");
     const card = screen.getByRole("region", { name: "Student" });
     expect(within(card).getByRole("heading", { name: "Esha Ekka" })).toBeInTheDocument();
@@ -200,7 +200,7 @@ describe("AI Test Insights Student page", () => {
     expect(within(screen.getByRole("region", { name: "Performance" })).getByText("Loading test results…")).toBeInTheDocument();
   });
 
-  it("shows the Student's latest request on the AI Summary card, read on the server", async () => {
+  it("shows the Student's latest request on the Summary card, read on the server", async () => {
     mockLatestRequest.mockResolvedValue({
       requestKey: "key-1",
       state: "running",
@@ -214,12 +214,12 @@ describe("AI Test Insights Student page", () => {
     await renderPage("1005");
 
     expect(mockLatestRequest).toHaveBeenCalledWith(1005);
-    const summary = screen.getByRole("region", { name: "AI Summary" });
-    expect(within(summary).getByText("Writing the AI Summary. This usually takes about 4 minutes.")).toBeInTheDocument();
+    const summary = screen.getByRole("region", { name: "Summary" });
+    expect(within(summary).getByText("Writing the Summary. This usually takes about 4 minutes.")).toBeInTheDocument();
     expect(within(summary).queryByRole("button", { name: "Generate" })).not.toBeInTheDocument();
   });
 
-  it("asks for an AI Summary with the centre the page named", async () => {
+  it("asks for a Summary with the centre the page named", async () => {
     mockResolveAccess.mockResolvedValue({ authorized: true, student: CONTEXT, centreNamedByPage: true, actor: ACTOR });
     const fetchMock = vi.fn<(input: string, init?: RequestInit) => Promise<unknown>>((input) => {
       if (String(input).endsWith("/tests")) {
@@ -234,7 +234,7 @@ describe("AI Test Insights Student page", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await renderPage("1005", { centre: "302" });
-    const summary = screen.getByRole("region", { name: "AI Summary" });
+    const summary = screen.getByRole("region", { name: "Summary" });
     await within(summary).findByRole("checkbox", { name: /Mock Test 1/ });
     within(summary).getByRole("button", { name: "Generate" }).click();
 
@@ -247,7 +247,7 @@ describe("AI Test Insights Student page", () => {
     await renderPage("1005", { centre: "401" });
 
     expect(mockResolveAccess).toHaveBeenCalledWith("1005", { centre: "401" });
-    expect(screen.getByRole("link", { name: "Back to AI Test Insights" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Back to Test Insights" })).toHaveAttribute(
       "href",
       "/school/JNV001?tab=ai_test_insights",
     );
@@ -259,7 +259,7 @@ describe("AI Test Insights Student page", () => {
     await renderPage("1005", { centre: ["302", "301"] });
 
     expect(mockResolveAccess).toHaveBeenCalledWith("1005", { centre: "302" });
-    expect(screen.getByRole("link", { name: "Back to AI Test Insights" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Back to Test Insights" })).toHaveAttribute(
       "href",
       "/centre/302?tab=ai_test_insights",
     );

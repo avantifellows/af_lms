@@ -1,6 +1,6 @@
 // The lines under one completed Test Insight (#564, #576): the tests it was
 // made from, named from the page's test picker read ("an earlier test" for an
-// id the picker does not hold), and who asked for it and when. The AI Summary
+// id the picker does not hold), and who asked for it and when. The Summary
 // card and the History timeline share it. Client-safe.
 import {
   formatInsightRequestTime,
