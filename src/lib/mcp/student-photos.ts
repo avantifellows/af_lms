@@ -3,18 +3,22 @@ import { canAccessStudent } from "@/lib/permissions";
 import { listDocuments } from "@/lib/db-service-documents";
 import { presignDocumentPage } from "@/lib/s3";
 
-// Student photographs for the MCP `get_student_photos` tool: the images a
-// student's Documents tab shows under "Student Photograph", as short-lived S3
-// links. Same gate as the Documents tab's page viewer (canAccessStudent), run
-// for the MCP caller. Returns IDs and links only: no names, no contact details.
+// Student photos for the MCP `get_student_photos` tool, as short-lived S3
+// links. A student's Communications portraits (`comms_portrait`, loaded by
+// scripts/import-student-photographs.ts) come first; a student with none falls
+// back to the centre's own `student_photograph`. Same gate as the Documents
+// tab's page viewer (canAccessStudent), run for the MCP caller. Returns IDs and
+// links only: no names, no contact details.
 
 export const MAX_PHOTO_STUDENTS = 50;
 export const PHOTO_URL_TTL_SECONDS = 600; // matches the Documents viewer
 
-const DOCUMENT_TYPE = "student_photograph";
+const PORTRAIT_TYPE = "comms_portrait";
+const CENTRE_PHOTO_TYPE = "student_photograph";
 
 export interface StudentPhoto {
   document_id: number;
+  document_type: typeof PORTRAIT_TYPE | typeof CENTRE_PHOTO_TYPE;
   variant: string | null; // e.g. colour / bnw / cutout, when the upload recorded one
   source: string | null; // e.g. comms-2026-placement-portraits; null for a centre upload
   mime_type: string;
@@ -57,14 +61,15 @@ export async function getStudentPhotos(email: string, studentIds: string[]): Pro
       continue;
     }
     try {
-      const docs = (await listDocuments(pk)).filter(
-        (d) => d.document_type === DOCUMENT_TYPE && !d.deleted_at && d.student_id === pk,
-      );
+      const live = (await listDocuments(pk)).filter((d) => !d.deleted_at && d.student_id === pk);
+      const portraits = live.filter((d) => d.document_type === PORTRAIT_TYPE);
+      const docs = portraits.length ? portraits : live.filter((d) => d.document_type === CENTRE_PHOTO_TYPE);
       const photos: StudentPhoto[] = [];
       for (const doc of docs) {
         for (const page of doc.pages ?? []) {
           photos.push({
             document_id: doc.id,
+            document_type: doc.document_type as StudentPhoto["document_type"],
             variant: str(doc.metadata?.variant),
             source: str(doc.metadata?.source),
             mime_type: page.mime_type,

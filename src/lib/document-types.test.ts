@@ -47,10 +47,12 @@ describe("documentTypeLabel", () => {
   it("labels picker types, the JEE form's confirmation page, and shows anything else as stored", () => {
     expect(documentTypeLabel("income_certificate")).toBe("Income Certificate");
     expect(documentTypeLabel("jee_main_confirmation")).toBe("JEE Main confirmation page");
+    expect(documentTypeLabel("comms_portrait")).toBe("Communications portrait");
     expect(documentTypeLabel("something_else")).toBe("something_else");
   });
 
   it("does not offer the confirmation page in the upload picker", () => {
     expect(isValidDocumentType("jee_main_confirmation")).toBe(false);
+    expect(isValidDocumentType("comms_portrait")).toBe(false);
   });
 });

@@ -43,6 +43,7 @@ Lookup table for all pattern files in this directory. Check here before starting
 | [debug-holistic-progress.md](debug-holistic-progress.md) | Diagnosing empty 500 responses, JSON parse errors, or slow Holistic Admin progress |
 | [deploy-staging-pr.md](deploy-staging-pr.md) | Setting up a reviewed LMS PR on shared staging for QA |
 | [holistic-privacy-erasure.md](holistic-privacy-erasure.md) | Extending Holistic privacy erasure across immutable content and audit tables |
+| [import-comms-portraits.md](import-comms-portraits.md) | Loading the Communications team's student portraits as `comms_portrait` documents (`npm run photos:import`), building its manifest, and what `get_student_photos` returns |
 | [load-blended-learning-links.md](load-blended-learning-links.md) | Loading or refreshing Blended Learning Profile Doc / Screener Links (and the optional legacy last-contact date from Profile Docs) from the Profile Dashboard workbook |
 | [lms-owned-history-write.md](lms-owned-history-write.md) | Writing to an LMS-owned append-only history table (flag updates, Visit Concern events): lock, check, change status, append, in one transaction |
 | [manage-blended-learning-team-leads.md](manage-blended-learning-team-leads.md) | Starting or ending a Blended Learning Supervision (a team-lead Mentor viewing another Mentor's Students, read-only) in Manage → Team leads |

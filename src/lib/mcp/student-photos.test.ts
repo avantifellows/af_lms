@@ -53,6 +53,7 @@ describe("getStudentPhotos", () => {
     expect(r.photos).toHaveLength(1);
     expect(r.photos[0]).toMatchObject({
       document_id: 1,
+      document_type: "student_photograph",
       variant: "colour",
       source: "comms-2026-placement-portraits",
       mime_type: "image/jpeg",
@@ -60,6 +61,33 @@ describe("getStudentPhotos", () => {
     });
     expect(mockPresign).toHaveBeenCalledWith(expect.objectContaining({ ttlSeconds: PHOTO_URL_TTL_SECONDS }));
     expect(mockAccess).toHaveBeenCalledWith({ user: { email: "pm@avantifellows.org" } }, 10);
+  });
+
+  it("prefers Communications portraits, and falls back to the centre's photo only when there are none", async () => {
+    mockQuery.mockResolvedValue([
+      { id: 10, student_id: "A" },
+      { id: 20, student_id: "B" },
+    ] as never);
+    mockAccess.mockResolvedValue(true);
+    mockList
+      .mockResolvedValueOnce([
+        doc({ id: 1, document_type: "student_photograph" }),
+        doc({ id: 2, document_type: "comms_portrait", metadata: { variant: "colour" } }),
+        doc({ id: 3, document_type: "comms_portrait", metadata: { variant: "bnw" } }),
+        doc({ id: 4, document_type: "comms_portrait", deleted_at: "2026-12-01T00:00:00" }),
+      ] as never)
+      .mockResolvedValueOnce([
+        doc({ id: 5, student_id: 20, document_type: "student_photograph" }),
+        doc({ id: 6, student_id: 20, document_type: "comms_portrait", deleted_at: "2026-12-01T00:00:00" }),
+      ] as never);
+
+    const [a, b] = await getStudentPhotos("pm@avantifellows.org", ["A", "B"]);
+    if (a.status !== "ok" || b.status !== "ok") throw new Error("expected ok");
+    expect(a.photos.map((p) => [p.document_id, p.document_type, p.variant])).toEqual([
+      [2, "comms_portrait", "colour"],
+      [3, "comms_portrait", "bnw"],
+    ]);
+    expect(b.photos.map((p) => [p.document_id, p.document_type])).toEqual([[5, "student_photograph"]]);
   });
 
   it("refuses a student outside the caller's scope without listing documents", async () => {
