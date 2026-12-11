@@ -31,7 +31,7 @@ Five backends. Picking the wrong one for a write is a real bug — read this bef
 ## 1. PostgreSQL — `query()` (the default)
 `import { query } from "@/lib/db"` → `query<RowType>(sql, params)`. Returns `rows`.
 - **All reads** (lists, dashboards, detail pages, scope resolution).
-- **Direct writes** for LMS-owned tables only: PM visits (`lms_pm_school_visits`, `lms_pm_school_visit_actions`), curriculum (including Curriculum Plans: `lms_curriculum_plans`, `lms_curriculum_plan_chapters`, `lms_curriculum_plan_assignments`, written through `src/lib/curriculum-plans.ts` (Plan Assignments, by plan and by Centre, plus Centre coverage through `src/lib/curriculum-plan-assignments.ts`) in `withTransaction()` with the plan row locked `FOR UPDATE`; the plan schema preflight (`checkCurriculumPlansSchema`) lists every column those writes use, audit columns included, so a partly applied migration 503s; db-service owns their migrations, mirrored by `e2e/fixtures/migrations/20261019120000_add_lms_curriculum_plans.sql` and `20261023091700_widen_lms_curriculum_plan_exam_tracks.sql`, which lets `exam_tracks` include `cet` and indexes the remaining foreign keys), permissions/centre tables, Academic Mentor-Mentee Mappings, Holistic Mentorship product records, and intervention flags (`lms_student_intervention_flags` + append-only `lms_student_intervention_flag_updates`; a DB trigger allows only clearing `body`; mirrored for e2e, idempotently, by `e2e/fixtures/migrations/20261027130000_add_lms_student_intervention_flags.sql`).
+- **Direct writes** for LMS-owned tables only: PM visits (`lms_pm_school_visits`, `lms_pm_school_visit_actions`), curriculum (including Curriculum Plans: `lms_curriculum_plans`, `lms_curriculum_plan_chapters`, `lms_curriculum_plan_assignments`, written through `src/lib/curriculum-plans.ts` (Plan Assignments, by plan and by Centre, plus Centre coverage through `src/lib/curriculum-plan-assignments.ts`) in `withTransaction()` with the plan row locked `FOR UPDATE`; the plan schema preflight (`checkCurriculumPlansSchema`) lists every column those writes use, audit columns included, so a partly applied migration 503s; db-service owns their migrations, mirrored by `e2e/fixtures/migrations/20261019120000_add_lms_curriculum_plans.sql` and `20261023091700_widen_lms_curriculum_plan_exam_tracks.sql`, which lets `exam_tracks` include `cet` and indexes the remaining foreign keys), permissions/centre tables, Academic Mentor-Mentee Mappings, Holistic Mentorship product records, intervention flags (`lms_student_intervention_flags` + append-only `lms_student_intervention_flag_updates`; a DB trigger allows only clearing `body`; mirrored for e2e, idempotently, by `e2e/fixtures/migrations/20261027130000_add_lms_student_intervention_flags.sql`), and NVS Exam switches (`lms_nvs_exam_config`; db-service migrates and seeds it; mirrored for e2e by `e2e/fixtures/migrations/20261210101453_create_lms_nvs_exam_config.sql`; see its paragraph below).
 - Holistic Profile regeneration first records an attributable request atomically in Postgres, then calls the configured ETL collection endpoint at `/{request_key}/enqueue` with the matching `APP_ENV` in the body. No Student data is sent. Ambiguous network outcomes remain queued for retry; confirmed rejection is recorded as failed without replacing the previous Profile.
 - Curriculum eligible Centres (#417) have one definition: `src/lib/curriculum-eligible-centres.ts`. `ELIGIBLE_CENTRE_TRACKS_FROM_SQL` (`centres c` + `school s` + `centre_exam_tracks cet`) and `ELIGIBLE_CENTRE_SQL` (active, physical, JNV) are static fragments. Plan assignment (by plan, by Centre, Centre coverage) and the Curriculum Summary's `scoped_centres` both build their queries from them, so the Centres you can assign match the Centres the Summary shows. `loadTracksWithContent(db, { gradeIds } | { gradeNumbers })` returns the Grade's in-syllabus LMS Chapter Exam Config tracks, keyed by Grade number. Change the rule there, never in a copy.
 - Multi-statement writes: `withTransaction(async (client) => { ... })` (no nesting — it throws).
@@ -69,6 +69,23 @@ mirrors the two migrations as `20261210085623_add_application_status_to_student_
 and `20261210085625_add_registration_window_to_exam_occurrence.sql` (#915 at `e921a9ce`,
 re-runnable, `pg_dump`-verified identical to Ecto, slice #630). As of #630 only the E2E schema has
 them: no af_lms reader, writer or DB Service stub rule uses them yet.
+
+**`lms_nvs_exam_config` (NVS Exam switches; af_lms#613/#629; ADR 0015) is LMS-owned and written
+directly** (no DB Service API; Admin edits on `/admin/nvs-exams` will write it, and the Exam Data
+Tab reads it). db-service owns its migration `20261210101453_create_lms_nvs_exam_config.exs`, folded
+into db-service#915. One row per NVS Exam: `exam_occurrence_id` (not null, FK → `exam_occurrence`,
+unique index `lms_nvs_exam_config_exam_occurrence_id_index`), `exam_preparing_for` (nullable,
+CHECK `Engineering` | `Medical` | `CA` | `CLAT` | `NDA`), `visible` (default true), `to_record_off`
+(the manual-off override, default false), `updated_by` (Admin email), timestamps. Its id is the
+NVS Exam id. The migration seeds the 15 starting NVS Exams for exam year 2027 (an `exam_occurrence`
+per exam and session, created only if missing and with no registration dates, plus a visible,
+override-off config row; an `exam` name missing from an environment is skipped silently, so check
+for 15 rows after deploying). E2E mirrors it, seed included, as
+`e2e/fixtures/migrations/20261210101453_create_lms_nvs_exam_config.sql` (#915 at `e921a9ce`,
+re-runnable; `pg_dump`-identical, and the seed gives the same rows as the `.exs`; slice #631), so a
+fresh `resetDatabase()` has 15 config rows: JEE Mains sessions 1 and 2, JEE Advanced, KCET, MHT CET,
+GUJCET and WBJEE (Engineering), NEET (Medical), CA, CLAT, NDA, and CUET, NIFTEE, NCHMJEE and NEST
+(no Exam Preparing For). As of #631 no af_lms code reads or writes it yet.
 
 **One visible-School predicate.** `findVisibleSchool` (`src/lib/school-lookup.ts`) resolves a School
 by UDISE or code as the School page does — the historical JNV set plus any School linked to an active
