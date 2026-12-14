@@ -21,7 +21,7 @@ edges:
     condition: when adding a write that must proxy to the DB Service
   - target: patterns/add-api-route.md
     condition: when adding a route that reads or writes
-last_updated: 2026-12-11
+last_updated: 2026-12-14
 ---
 
 # Data Access
@@ -58,6 +58,16 @@ migrations (`20261125120000_add_exam_link_to_lms_student_documents.sql`,
 `20261130193832_add_exam_acknowledgement_record_check_to_lms_student_documents.sql`, and
 `20261130193835_create_student_exam_record_history.sql`, all re-runnable and `pg_dump`-verified
 identical to Ecto).
+
+**G10 Boards (`g10_boards`, db-service#921, #645)** are owned and migrated by db-service
+(`20261214123329_create_g10_boards.exs`): 43 boards (`code`, `name`, `board_group` National / State /
+Open schooling, `sort_order` 1–43, `is_active`, `search_aliases` for older short forms), unique
+`code` (`g10_boards_code_unique`); `student.g10_board` stores the `code`. LMS only reads the table,
+through `query()`, and never writes it. E2E mirrors it, rows included, in
+`e2e/fixtures/migrations/20261214123329_create_g10_boards.sql` (re-runnable; DDL and `SELECT` rows
+verified identical to Ecto at db-service `8243c51f`); `e2e/tests/g10-boards-fixture.spec.ts` checks
+the 43 rows after a fresh reset against the PRD's board table. The same PR's one-time `PWD-` Category
+fix is production data repair and is not mirrored.
 
 **One visible-School predicate.** `findVisibleSchool` (`src/lib/school-lookup.ts`) resolves a School
 by UDISE or code as the School page does — the historical JNV set plus any School linked to an active
