@@ -510,12 +510,20 @@ describe("combined-reports session guard wiring at a JNV School", () => {
       routeParams({ udise: "27361106702" }),
     );
     expect(getRes.status).toBe(403);
+    await expect(getRes.json()).resolves.toEqual({
+      error: "Access denied",
+      code: "nvs_shared_session",
+    });
 
     const postRes = await POST(
       jsonRequest(URL_BASE, { method: "POST", body: { session_id: NON_MONTHLY_NVS, grade: 12 } }),
       routeParams({ udise: "27361106702" }),
     );
     expect(postRes.status).toBe(403);
+    await expect(postRes.json()).resolves.toEqual({
+      error: "Access denied",
+      code: "nvs_shared_session",
+    });
     expect(hasNvsStudentsInSession).toHaveBeenCalledWith("27361106702", NON_MONTHLY_NVS);
     expect(mockList).not.toHaveBeenCalled();
     expect(mockSubmit).not.toHaveBeenCalled();

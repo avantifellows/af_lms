@@ -226,8 +226,9 @@ export function matchView(path: string): { view: LmsView; params: Record<string,
 const GRADES_VIEW = "/api/quiz-analytics/[udise]/grades";
 
 // For programScoped views: the requested program must be one the LMS's own
-// grades route offers this caller at this school (it filters by the caller's
-// program_ids). Returns an error message, or null when the call may proceed.
+// grades route offers this caller at this school (it filters via
+// performancePrograms: row program_ids plus centre seats, never JNV NVS
+// without nvs_performance). Returns an error message, or null when the call may proceed.
 // Must run inside `runAsMcpCaller`.
 export async function programGuard(
   match: { view: LmsView; params: Record<string, string> },

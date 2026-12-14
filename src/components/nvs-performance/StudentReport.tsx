@@ -230,7 +230,7 @@ function SittingsTable({ sittings }: { sittings: NvsStudentReportSitting[] }) {
         ))}
       </ul>
 
-      <div className="hidden sm:block">
+      <div className="hidden sm:block overflow-x-auto">
         <table aria-label="Sitting by sitting" className="w-full text-sm">
           <thead>
             <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-text-muted">
@@ -311,7 +311,7 @@ function SubjectsTable({ months, subjects }: { months: string[]; subjects: NvsSt
               </li>
             ))}
           </ul>
-          <div className="hidden sm:block">
+          <div className="hidden sm:block overflow-x-auto">
             <table aria-label="Subjects sitting by sitting" className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-text-muted">

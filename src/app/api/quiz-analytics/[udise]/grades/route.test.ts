@@ -166,7 +166,7 @@ describe("GET /api/quiz-analytics/[udise]/grades", () => {
     });
   });
 
-  it("keeps the row's program_ids for a non-PMU role (seat programs do not widen it)", async () => {
+  it("includes centre-seat programs alongside the row's program_ids for a non-PMU role", async () => {
     authorizedAs({
       email: "pm@example.com",
       level: 1,
@@ -182,13 +182,46 @@ describe("GET /api/quiz-analytics/[udise]/grades", () => {
       },
     });
     mockGetGrades.mockResolvedValue([11]);
-    mockGetPrograms.mockResolvedValue(["JNV CoE", "JNV Nodal"]);
+    mockGetPrograms.mockResolvedValue(["JNV CoE", "JNV Nodal", "JNV NVS"]);
 
     const res = await GET(
       new Request("http://localhost/api/quiz-analytics/1234/grades"),
       routeParams({ udise: "1234" })
     );
-    await expect(res.json()).resolves.toEqual({ grades: [11], programs: ["JNV Nodal"] });
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      grades: [11],
+      programs: ["JNV CoE", "JNV Nodal"],
+    });
+  });
+
+  it("offers a seat-only teacher their centre's program (and never JNV NVS)", async () => {
+    authorizedAs({
+      email: "teacher@example.com",
+      level: 1,
+      role: "teacher",
+      school_codes: [],
+      regions: null,
+      program_ids: [],
+      read_only: false,
+      scope: {
+        schools: new Set(["70705"]),
+        centres: new Set([7]),
+        programs: new Set([1, 64]),
+      },
+    });
+    mockGetGrades.mockResolvedValue([11]);
+    mockGetPrograms.mockResolvedValue(["JNV CoE", "JNV Nodal", "JNV NVS"]);
+
+    const res = await GET(
+      new Request("http://localhost/api/quiz-analytics/1234/grades"),
+      routeParams({ udise: "1234" })
+    );
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      grades: [11],
+      programs: ["JNV CoE"],
+    });
   });
 
   it.each([null, [], [64]])(

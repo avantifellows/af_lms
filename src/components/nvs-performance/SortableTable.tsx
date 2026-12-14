@@ -326,7 +326,7 @@ export default function SortableTable<Row>({
         ))}
       </ul>
 
-      <div className="hidden sm:block">
+      <div className="hidden sm:block overflow-x-auto">
         <table aria-label={label} className="w-full text-sm">
           <thead>
             <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-text-muted">

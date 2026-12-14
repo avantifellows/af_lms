@@ -161,10 +161,15 @@ describe("refuseCombinedReportSession", () => {
       mockHasNvs.mockResolvedValue(true);
       const res = await refuseCombinedReportSession({ permission: TEACHER, school: JNV }, "EnableStudents_opt");
       expect(res?.status).toBe(403);
+      await expect(res?.json()).resolves.toEqual({
+        error: "Access denied",
+        code: "nvs_shared_session",
+      });
       expect(mockHasNvs).toHaveBeenCalledWith("27360205901", "EnableStudents_opt");
 
       const hidden = await refuseCombinedReportSession({ permission: PM, school: JNV }, "EnableStudents_opt", 404);
       expect(hidden?.status).toBe(404);
+      await expect(hidden?.json()).resolves.toEqual({ error: "Not found" });
     });
 
     it("allows non-monthly sessions with no JNV NVS students", async () => {

@@ -410,12 +410,14 @@ describe("PerformanceTab", () => {
 
   // P2 #9 defense in depth: if /grades returns non-empty grades but empty
   // programs on a school page, never render an unscoped BatchOverview.
-  it("shows no-quiz-data notice and never renders BatchOverview when programs is empty even if grades are present", async () => {
+  it("shows no-viewable-programs notice and never renders BatchOverview when programs is empty even if grades are present", async () => {
     vi.stubGlobal("fetch", mockGradesResponse([11, 12], []));
 
     render(<PerformanceTab schoolUdise="12345" />);
 
-    expect(await screen.findByText("No quiz data available for this school yet.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("No quiz data for programs you can view at this school.")
+    ).toBeInTheDocument();
     expect(screen.queryByTestId("batch-overview")).not.toBeInTheDocument();
     expect(batchOverviewRenders).toHaveLength(0);
   });

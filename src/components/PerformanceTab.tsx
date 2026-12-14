@@ -128,7 +128,7 @@ export default function PerformanceTab({
   if (!lockedProgram && programs.length === 0) {
     return (
       <RetainedHeightFrame loading={false}>
-        <PerformanceNotice>No quiz data available for this school yet.</PerformanceNotice>
+        <PerformanceNotice>No quiz data for programs you can view at this school.</PerformanceNotice>
       </RetainedHeightFrame>
     );
   }

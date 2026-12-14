@@ -159,8 +159,7 @@ export function withPerformanceRead(
  * getProgramContextSync gives them: their program_ids plus the program of
  * each centre seat, so a teacher whose access comes only from their seat can
  * read their centre's program; never JNV NVS without `nvs_performance`
- * (#553). (The grades route still offers only the program_ids' programs, so
- * MCP's program guard is narrower for them.)
+ * (#553). Used by both `/grades` (and MCP's `programGuard`) and the read routes.
  */
 export function performancePrograms(permission: UserPermission | null | undefined): "all" | Set<string> {
   if (!permission || permission.role === "admin") return "all";

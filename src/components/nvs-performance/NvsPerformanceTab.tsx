@@ -8,7 +8,8 @@
 // It opens on the latest month with results, whole school; the period strip
 // offers All year (its month-by-month charts) before the months. View state
 // (period, Grade filter, Compare, the open Paper's page) is component state, not the
-// URL; "← Back to whole school" returns to the month and Grade it left. The
+// URL; the month stays mounted, hidden, while a Paper is open, so "← Back to
+// whole school" returns to the month, Grade, list state and scroll it left. The
 // month ends with its Students list (PF-E), whose rows open to subjects and
 // chapters and download as Excel, built in the browser. A
 // month's chapter and question detail (By paper's chapter counts, a Paper's
@@ -332,14 +333,22 @@ function OpenPaperView({
   details: Record<string, MonthDetailState>;
   load: (month: string, again?: boolean) => void;
 } & Omit<ComponentProps<typeof PaperPage>, "detail" | "detailStatus" | "onRetryDetail">) {
+  const top = useRef<HTMLDivElement>(null);
+  // A Paper opens at its top, whichever row of By paper it came from.
+  useEffect(() => {
+    top.current?.scrollIntoView?.({ block: "start" });
+  }, [page.paperKey]);
+
   const detail = paperMonth == null ? undefined : details[paperMonth];
   return (
-    <PaperPage
-      {...page}
-      detail={loadedDetail(detail)}
-      detailStatus={detail?.status ?? "loading"}
-      onRetryDetail={() => paperMonth != null && load(paperMonth, true)}
-    />
+    <div ref={top}>
+      <PaperPage
+        {...page}
+        detail={loadedDetail(detail)}
+        detailStatus={detail?.status ?? "loading"}
+        onRetryDetail={() => paperMonth != null && load(paperMonth, true)}
+      />
+    </div>
   );
 }
 
@@ -366,6 +375,8 @@ function LoadedView({
   const [compare, setCompare] = useState<ReadonlySet<CompareKey>>(() => new Set());
   // The Paper whose page is open; null on the whole-school view.
   const [openPaper, setOpenPaper] = useState<string | null>(null);
+  // Where the page was scrolled when a Paper opened, to return there.
+  const monthScroll = useRef(0);
   const { allYear, month } = periodOf(picked, months, data.papers);
   const paperMonth = paperMonthOf(data, openPaper);
   // All year needs no month's detail.
@@ -379,39 +390,48 @@ function LoadedView({
     );
   }
 
-  if (openPaper != null) {
-    return (
-      <OpenPaperView
-        data={data}
-        paperKey={openPaper}
-        paperMonth={paperMonth}
-        details={details}
-        load={load}
-        schoolUdise={schoolUdise}
-        schoolCode={schoolCode}
-        compare={compare}
-        onCompareChange={setCompare}
-        onPick={setOpenPaper}
-        onBack={() => setOpenPaper(null)}
-      />
-    );
-  }
-
   const filters = <PeriodFilters months={months} grade={grade} period={allYear ? ALL_YEAR : month} onGrade={setGrade} onPeriod={setPicked} />;
   if (allYear) return <AllYearView data={data} grade={grade} schoolCode={schoolCode} schoolName={schoolName} filters={filters} />;
   return (
-    <MonthView
-      data={data}
-      month={month}
-      grade={grade}
-      schoolCode={schoolCode}
-      filters={filters}
-      detail={details[month]}
-      compare={compare}
-      onCompareChange={setCompare}
-      onRetryDetail={() => load(month, true)}
-      onOpenPaper={setOpenPaper}
-    />
+    <div className="space-y-4">
+      {openPaper != null && (
+        <OpenPaperView
+          data={data}
+          paperKey={openPaper}
+          paperMonth={paperMonth}
+          details={details}
+          load={load}
+          schoolUdise={schoolUdise}
+          schoolCode={schoolCode}
+          compare={compare}
+          onCompareChange={setCompare}
+          onPick={setOpenPaper}
+          onBack={() => {
+            setOpenPaper(null);
+            const scrollY = monthScroll.current;
+            if (scrollY > 0) requestAnimationFrame(() => window.scrollTo({ top: scrollY }));
+          }}
+        />
+      )}
+      {/* Kept mounted while a Paper is open, so the Students tab, filters, sort, open rows and scroll survive. */}
+      <div hidden={openPaper != null}>
+        <MonthView
+          data={data}
+          month={month}
+          grade={grade}
+          schoolCode={schoolCode}
+          filters={filters}
+          detail={details[month]}
+          compare={compare}
+          onCompareChange={setCompare}
+          onRetryDetail={() => load(month, true)}
+          onOpenPaper={(paperKey) => {
+            monthScroll.current = window.scrollY;
+            setOpenPaper(paperKey);
+          }}
+        />
+      </div>
+    </div>
   );
 }
 

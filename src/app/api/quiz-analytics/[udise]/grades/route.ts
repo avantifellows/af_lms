@@ -1,38 +1,28 @@
 import { NextResponse } from "next/server";
 import { getAvailableGrades, getAvailablePrograms } from "@/lib/bigquery";
-import { canReadNvsPerformance, withPerformanceRead } from "@/lib/performance-program";
-import { PROGRAM_ID_TO_LABEL, isNvsProgram, isPmuRole } from "@/lib/constants";
+import {
+  canReadNvsPerformance,
+  performancePrograms,
+  withPerformanceRead,
+} from "@/lib/performance-program";
+import { isNvsProgram } from "@/lib/constants";
 
-function labelsFor(programIds: number[]): Set<string> {
-  return new Set(
-    programIds
-      .map((id) => PROGRAM_ID_TO_LABEL[id])
-      .filter((label): label is string => Boolean(label))
-  );
-}
-
-export const GET = withPerformanceRead(async ({ auth, program, programFilter }, udise) => {
+export const GET = withPerformanceRead(async ({ auth, programFilter }, udise) => {
   try {
     const [grades, allPrograms] = await Promise.all([
       getAvailableGrades(udise, programFilter),
       getAvailablePrograms(udise),
     ]);
 
-    // Restrict program tabs to the ones the user is assigned to.
-    // Admins see every program available for the school.
-    // PMU roles see only their pinned program (JNV NVS), never the row's raw
-    // program_ids. JNV NVS is offered only to `nvs_performance` viewers
-    // (#553): teachers, Program Managers and program admins lose it, and MCP's
-    // program guard reads this list.
-    const permission = auth.permission;
-    let programs = allPrograms;
-    if (permission && isPmuRole(permission.role)) {
-      programs = allPrograms.filter((p) => p === program);
-    } else if (permission && permission.role !== "admin") {
-      const allowedLabels = labelsFor(permission.program_ids || []);
-      programs = allPrograms.filter((p) => allowedLabels.has(p));
-    }
-    if (!canReadNvsPerformance(permission)) {
+    // Restrict program tabs to the ones the caller may read via
+    // performancePrograms (all for admins, JNV NVS for PMU roles, row
+    // program_ids plus centre-seat programs for other roles). JNV NVS is
+    // offered only to `nvs_performance` viewers (#553) and fails closed when
+    // there is no permission row; MCP's program guard reads this list.
+    const allowed = performancePrograms(auth.permission);
+    let programs =
+      allowed === "all" ? allPrograms : allPrograms.filter((p) => allowed.has(p));
+    if (!canReadNvsPerformance(auth.permission)) {
       programs = programs.filter((p) => !isNvsProgram(p));
     }
 

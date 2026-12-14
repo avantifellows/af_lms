@@ -158,6 +158,59 @@ describe("NvsPerformanceTab — views", () => {
     expect(screen.getByRole("table", { name: "By paper" })).toBeInTheDocument();
   });
 
+  it("scrolls the Paper view into view when opened, and restores scroll position on Back", async () => {
+    const user = userEvent.setup();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      cb(0);
+      return 0;
+    });
+    const originalScrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+    Object.defineProperty(window, "scrollY", { value: 420, configurable: true });
+
+    try {
+      render(<NvsPerformanceTab schoolUdise="S1" schoolCode="14042" schoolName="JNV Test School" />);
+      await within(await screen.findByRole("table", { name: "By paper" })).findByText("1 of 1");
+
+      await user.click(within(jeeRow()).getByRole("button", { name: "Open" }));
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" });
+
+      await user.click(screen.getByRole("button", { name: "← Back to whole school" }));
+      expect(scrollTo).toHaveBeenCalledWith({ top: 420 });
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+      if (originalScrollY) Object.defineProperty(window, "scrollY", originalScrollY);
+      else Object.defineProperty(window, "scrollY", { value: 0, configurable: true });
+      scrollTo.mockRestore();
+      raf.mockRestore();
+    }
+  });
+
+  it("preserves MonthView Students tab and search input across opening a Paper and going back", async () => {
+    const user = userEvent.setup();
+    render(<NvsPerformanceTab schoolUdise="S1" schoolCode="14042" schoolName="JNV Test School" />);
+    await within(await screen.findByRole("table", { name: "By paper" })).findByText("1 of 1");
+
+    const allStudentsBtn = screen.getByRole("button", { name: /^All students/ });
+    await user.click(allStudentsBtn);
+    expect(allStudentsBtn).toHaveAttribute("aria-pressed", "true");
+
+    const searchInput = screen.getByRole("searchbox", { name: "Search name or student ID" });
+    await user.type(searchInput, "Asha");
+    expect(searchInput).toHaveValue("Asha");
+
+    await user.click(within(jeeRow()).getByRole("button", { name: "Open" }));
+    expect(screen.getByRole("heading", { name: "Grade 11 · JEE" })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Period" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "← Back to whole school" }));
+    expect(screen.getByRole("button", { name: /^All students/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("searchbox", { name: "Search name or student ID" })).toHaveValue("Asha");
+  });
+
   it("opens a student's report from All year, and goes back to the year", async () => {
     const user = userEvent.setup();
     render(<NvsPerformanceTab schoolUdise="S1" schoolCode="14042" schoolName="JNV Test School" />);

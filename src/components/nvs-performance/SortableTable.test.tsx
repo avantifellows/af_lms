@@ -124,6 +124,12 @@ describe("SortableTable", () => {
     expect(cards.map((card) => card.textContent)).toEqual(["Chitra card", "Bina card", "Dev card", "Asha card"]);
   });
 
+  it("scrolls horizontally inside its desktop wrapper on narrow screens", () => {
+    renderTable();
+
+    expect(table().parentElement).toHaveClass("hidden", "sm:block", "overflow-x-auto");
+  });
+
   it("lets phones choose a sort column, toggle direction, and reset to default order", async () => {
     const user = userEvent.setup();
     renderTable();

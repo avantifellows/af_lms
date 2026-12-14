@@ -9,9 +9,13 @@ import {
   isPmuRole,
 } from "@/lib/constants";
 
-function sessionRefusal(status: 403 | 404): NextResponse {
+function sessionRefusal(status: 403 | 404, code?: string): NextResponse {
   return NextResponse.json(
-    { error: status === 404 ? "Not found" : "Access denied" },
+    status === 404
+      ? { error: "Not found" }
+      : code
+        ? { error: "Access denied", code }
+        : { error: "Access denied" },
     { status },
   );
 }
@@ -101,7 +105,9 @@ async function refuseNonMonthlyNvsSession(
   } catch (error) {
     return lookupFailure("NVS session student lookup failed:", error);
   }
-  return hasNvs ? sessionRefusal(status) : null;
+  // Distinguish shared-session refusal on 403 so CombinedReportPanel can show
+  // a neutral notice instead of a red error; 404 job routes stay opaque.
+  return hasNvs ? sessionRefusal(status, "nvs_shared_session") : null;
 }
 
 export interface CombinedReportSessionAuth {

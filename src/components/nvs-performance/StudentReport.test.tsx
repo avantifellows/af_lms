@@ -94,6 +94,13 @@ describe("StudentReport", () => {
     ]);
   });
 
+  it("scrolls wide sitting and subject tables horizontally inside their desktop wrappers", () => {
+    renderReport();
+
+    expect(screen.getByRole("table", { name: "Sitting by sitting" }).parentElement).toHaveClass("hidden", "sm:block", "overflow-x-auto");
+    expect(screen.getByRole("table", { name: "Subjects sitting by sitting" }).parentElement).toHaveClass("hidden", "sm:block", "overflow-x-auto");
+  });
+
   it("goes back to All year", async () => {
     const onBack = vi.fn();
     renderReport(vi.fn(), onBack);
