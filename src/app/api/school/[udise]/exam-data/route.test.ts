@@ -464,6 +464,29 @@ describe("GET /api/school/[udise]/exam-data — the School's listed Students", (
     expect(JSON.stringify(body)).not.toMatch(/NDA-201|Hidden session reason/);
   });
 
+  it("drops an exam an Admin hides, and gives it back with its saved entries when made visible again", async () => {
+    const neet = (visible: boolean) =>
+      configRow({ id: "3", exam_id: "12", exam_name: "NEET", exam_session: null, exam_preparing_for: "Medical", opens_on: "2026-12-01", closes_on: "2027-01-07", visible });
+    rosterRows = [rosterRow(301)];
+    examRecordRows = [examRecord(701, 301, 12, { application_number: "NEET-301" })];
+
+    examRows = [neet(false)];
+    const hidden = await (await get()).json();
+    expect(hidden.exams).toEqual([]);
+    expect(hidden.students.map((student: { applications: unknown }) => student.applications)).toEqual([{}]);
+    expect(JSON.stringify(hidden)).not.toMatch(/NEET-301/);
+
+    // Made visible after it opened: listed again, not In To record, the entry intact.
+    examRows = [{ ...neet(true), to_record_off: true }];
+    const visible = await (await get()).json();
+    expect(visible.exams).toEqual([
+      { id: 3, name: "NEET", examPreparingFor: "Medical", opensOn: "2026-12-01", closesOn: "2027-01-07", inToRecord: false },
+    ]);
+    expect(visible.students.map((student: { applications: unknown }) => student.applications)).toEqual([
+      { 3: { status: "applied", applicationNumber: "NEET-301", reason: null } },
+    ]);
+  });
+
   it("reads student_exam_record once: the listed Students, exam year 2027, the visible exams, and no password column", async () => {
     examRows = mixedList();
     rosterRows = mixedRoster();

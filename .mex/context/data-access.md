@@ -113,10 +113,19 @@ claim does). The DB Service stub ignores the new keys; `exams-tab` and `blended-
 specs assert them in the request bodies.
 
 **`lms_nvs_exam_config` (NVS Exam switches; af_lms#613/#629; ADR 0015) is LMS-owned and written
-directly** (no DB Service API; Admin edits on `/admin/nvs-exams` will write it, and the Exam Data
-Tab reads it). Since #640 `/admin/nvs-exams` reads it too, through the same `listNvsExams`
-(`loadNvsExamAdminList` in `src/lib/exam-data.ts`, every exam including hidden ones, behind
-`requireAdmin`); nothing writes it yet. db-service owns its migration `20261210101453_create_lms_nvs_exam_config.exs`, folded
+directly** (no DB Service API; the Exam Data Tab reads it). Since #640 `/admin/nvs-exams` reads it
+too, through the same `listNvsExams` (`loadNvsExamAdminList` in `src/lib/exam-data.ts`, every exam
+including hidden ones, behind `requireAdmin`). Since #641 `PATCH /api/admin/nvs-exams/[id]` writes
+it: `getNvsExam(id, 2027)` reads the one row with its `exam_occurrence_id` (404 when not on this
+year's list), `nvsExamSwitchesAfter` in the rules module applies the PRD §7 switch table, and
+`saveNvsExamSwitches` stores `visible`, `to_record_off` and `updated_by` (the Admin's email, on every
+change) with one parameterised `UPDATE`. **Registration dates are not written here:** they belong to
+the shared `exam_occurrence` and go through the DB Service first, via
+`updateExamOccurrenceRegistrationWindow` in `src/lib/db-service-exam-occurrences.ts` (`PATCH
+${DB_SERVICE_URL}/exam_occurrence/:id` with both `registration_start_date` and
+`registration_end_date`, `YYYY-MM-DD` or null; note the underscore path, unlike
+`/student-exam-record`). The config row is written only after that succeeds; a refusal or failure
+answers 502 and changes nothing. Closes before Opens is refused (400) before any DB Service call. db-service owns its migration `20261210101453_create_lms_nvs_exam_config.exs`, folded
 into db-service#915. One row per NVS Exam: `exam_occurrence_id` (not null, FK → `exam_occurrence`,
 unique index `lms_nvs_exam_config_exam_occurrence_id_index`), `exam_preparing_for` (nullable,
 CHECK `Engineering` | `Medical` | `CA` | `CLAT` | `NDA`), `visible` (default true), `to_record_off`

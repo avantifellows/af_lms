@@ -5,14 +5,20 @@
 // *In To record* switch and visibility, and the summary counts above them.
 // Window state and effective *In To record* come from the server for its IST
 // `today` (`GET /api/admin/nvs-exams`); the screen only counts and words them.
+// An Admin's changes go to `PATCH /api/admin/nvs-exams/[id]`, which answers
+// the whole list read fresh, so the row and the summary are current at once.
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { formatShortExamDate } from "@/components/exam-data/exam-dates";
 import { Badge, Button, Card } from "@/components/ui";
+import { isValidRegistrationWindow, type NvsExamWindow } from "@/lib/nvs-exam-rules";
 import type { NvsExamAdminExam, NvsExamAdminResponse } from "@/types/exam-data";
 
 /** Effective *In To record* as the screen shows it: a hidden exam's switch is always off. */
 const isOn = (exam: NvsExamAdminExam) => exam.visible && exam.inToRecord;
+
+/** One change an Admin sends: both dates, visibility, or the *In To record* switch. */
+type NvsExamChange = NvsExamWindow | { visible: boolean } | { inToRecord: boolean };
 
 type LoadState = { status: "loading" } | { status: "failed" } | { status: "loaded"; data: NvsExamAdminResponse };
 
@@ -48,7 +54,25 @@ function useNvsExams() {
     void load();
   }, [load]);
 
-  return { state, retry };
+  /** Sends one change; on success the answer (the whole list) replaces what is shown. False on any failure. */
+  const save = useCallback(async (id: number, change: NvsExamChange): Promise<boolean> => {
+    const request = ++latestRequest.current;
+    try {
+      const response = await fetch(`/api/admin/nvs-exams/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(change),
+      });
+      if (!response.ok) return false;
+      const data = (await response.json()) as NvsExamAdminResponse;
+      if (request === latestRequest.current) setState({ status: "loaded", data });
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  return { state, retry, save };
 }
 
 /**
@@ -103,11 +127,56 @@ const CELL = "px-3 py-2 align-middle";
 const DATE_INPUT =
   "rounded-md border border-border bg-bg-card px-2 py-1 font-mono text-xs text-text-primary disabled:cursor-not-allowed disabled:bg-bg";
 
-/** A hidden exam's row is greyed out, all but its Visible to schools cell. */
-function ExamRow({ exam }: { exam: NvsExamAdminExam }) {
+/** Whether the switch can be used: the exam is visible and its registration has opened. */
+const canToggle = (exam: NvsExamAdminExam) =>
+  exam.visible && (exam.windowState === "open" || exam.windowState === "closed");
+
+/**
+ * One NVS Exam's row. Dates save on change (both are sent; a cleared one as
+ * null); Closes before Opens is flagged and not saved. The switch works only
+ * for a visible exam that has opened. A hidden exam's row is greyed out, all
+ * but its Visible to schools cell. A read-only admin gets no working control.
+ */
+function ExamRow({
+  exam,
+  readOnly,
+  onSave,
+}: {
+  exam: NvsExamAdminExam;
+  readOnly: boolean;
+  onSave: (change: NvsExamChange) => Promise<boolean>;
+}) {
+  // Dates being saved, or refused as Closes before Opens; null shows the saved ones.
+  const [draft, setDraft] = useState<NvsExamWindow | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
   const note = switchNote(exam);
   const on = isOn(exam);
   const cell = exam.visible ? CELL : `${CELL} opacity-50`;
+  const dates = draft ?? { opensOn: exam.opensOn, closesOn: exam.closesOn };
+  const invalid = !isValidRegistrationWindow(dates);
+  const locked = readOnly || saving;
+
+  async function save(change: NvsExamChange) {
+    setSaving(true);
+    setError(null);
+    const saved = await onSave(change);
+    setSaving(false);
+    setDraft(null);
+    if (!saved) setError(`Couldn't save ${exam.name}. Please try again.`);
+  }
+
+  function changeDate(which: keyof NvsExamWindow, value: string) {
+    const next = { ...dates, [which]: value || null };
+    setDraft(next);
+    if (!isValidRegistrationWindow(next)) {
+      setError("Closes is before Opens. Not saved.");
+      return;
+    }
+    void save(next);
+  }
+
   return (
     <tr className="border-t border-border">
       <th scope="row" className={`${cell} text-left font-medium text-text-primary`}>
@@ -124,9 +193,9 @@ function ExamRow({ exam }: { exam: NvsExamAdminExam }) {
         <input
           type="date"
           aria-label={`Opens for ${exam.name}`}
-          value={exam.opensOn ?? ""}
-          readOnly
-          disabled
+          value={dates.opensOn ?? ""}
+          onChange={(event) => changeDate("opensOn", event.target.value)}
+          disabled={locked}
           className={DATE_INPUT}
         />
       </td>
@@ -134,13 +203,21 @@ function ExamRow({ exam }: { exam: NvsExamAdminExam }) {
         <input
           type="date"
           aria-label={`Closes for ${exam.name}`}
-          value={exam.closesOn ?? ""}
-          readOnly
-          disabled
-          className={DATE_INPUT}
+          aria-invalid={invalid || undefined}
+          value={dates.closesOn ?? ""}
+          onChange={(event) => changeDate("closesOn", event.target.value)}
+          disabled={locked}
+          className={`${DATE_INPUT} ${invalid ? "border-danger" : ""}`}
         />
       </td>
-      <td className={`${cell} whitespace-nowrap text-text-secondary`}>{registrationStatus(exam)}</td>
+      <td className={`${cell} text-text-secondary`}>
+        <span className="whitespace-nowrap">{registrationStatus(exam)}</span>
+        {error && (
+          <p role="alert" className="mt-1 text-xs text-danger">
+            {error}
+          </p>
+        )}
+      </td>
       <td className={cell}>
         <div className="flex items-center gap-2">
           <button
@@ -148,8 +225,9 @@ function ExamRow({ exam }: { exam: NvsExamAdminExam }) {
             role="switch"
             aria-checked={on}
             aria-label={`In To record for ${exam.name}`}
-            disabled
-            className={`relative inline-flex h-5 w-9 shrink-0 cursor-not-allowed items-center rounded-full ${
+            disabled={locked || !canToggle(exam)}
+            onClick={() => void save({ inToRecord: !on })}
+            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full disabled:cursor-not-allowed ${
               on ? "bg-success" : "bg-border"
             }`}
           >
@@ -166,7 +244,12 @@ function ExamRow({ exam }: { exam: NvsExamAdminExam }) {
       <td className={CELL}>
         <div className="flex items-center gap-2">
           <span className="text-text-primary">{exam.visible ? "Visible" : "Hidden"}</span>
-          <Button variant="secondary" size="sm" disabled>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={locked}
+            onClick={() => void save({ visible: !exam.visible })}
+          >
             {exam.visible ? "Hide" : "Make visible"}
           </Button>
         </div>
@@ -177,10 +260,10 @@ function ExamRow({ exam }: { exam: NvsExamAdminExam }) {
 
 /**
  * `readOnly`: the viewer is a read-only admin, who sees every value and can
- * change nothing. For now every control is display-only for every admin.
+ * change nothing (the API refuses their writes too).
  */
 export default function NvsExamsAdmin({ readOnly }: { readOnly: boolean }) {
-  const { state, retry } = useNvsExams();
+  const { state, retry, save } = useNvsExams();
 
   if (state.status === "loading") {
     return <p className="py-8 text-center text-sm text-text-muted">Loading NVS Exams…</p>;
@@ -238,7 +321,7 @@ export default function NvsExamsAdmin({ readOnly }: { readOnly: boolean }) {
             </thead>
             <tbody>
               {exams.map((exam) => (
-                <ExamRow key={exam.id} exam={exam} />
+                <ExamRow key={exam.id} exam={exam} readOnly={readOnly} onSave={(change) => save(exam.id, change)} />
               ))}
             </tbody>
           </table>

@@ -93,6 +93,63 @@ export function isInToRecord(
   return exam.visible && hasOpened(exam, today) && !exam.toRecordOff;
 }
 
+/**
+ * Whether a registration window can be saved: Closes may not be before Opens.
+ * One date alone is fine (the exam stays `dates_not_set`).
+ */
+export function isValidRegistrationWindow(exam: NvsExamWindow): boolean {
+  return exam.opensOn == null || exam.closesOn == null || exam.opensOn <= exam.closesOn;
+}
+
+/** What an Admin may change on an NVS Exam: its visibility and the manual-off override behind *In To record*. */
+export interface NvsExamSwitches {
+  visible: boolean;
+  /** `lms_nvs_exam_config.to_record_off`. */
+  toRecordOff: boolean;
+}
+
+/** Whether an Admin may toggle *In To record*: only while the exam is visible and has opened. */
+export function canToggleInToRecord(exam: NvsExamWindow & { visible: boolean }, today: string): boolean {
+  return exam.visible && hasOpened(exam, today);
+}
+
+/** One `/admin/nvs-exams` change: new dates, visibility, or the *In To record* switch. */
+export type NvsExamAdminChange =
+  | { kind: "dates"; opensOn: string | null; closesOn: string | null }
+  | { kind: "visible"; visible: boolean }
+  | { kind: "inToRecord"; inToRecord: boolean };
+
+/**
+ * The switches after an Admin change (PRD §7 "Switch state"), or null when the
+ * change is refused (toggling a hidden or not-opened exam):
+ *
+ * - toggle: `to_record_off` = the opposite of the requested state;
+ * - dates: if the exam has not opened with the new dates, `to_record_off`
+ *   becomes false; otherwise it is left as it is;
+ * - hide: `visible` = false, `to_record_off` unchanged;
+ * - make visible: `visible` = true, `to_record_off` = opened. Asking an exam
+ *   that is already visible to be visible changes nothing.
+ */
+export function nvsExamSwitchesAfter(
+  exam: NvsExamWindow & NvsExamSwitches,
+  change: NvsExamAdminChange,
+  today: string,
+): NvsExamSwitches | null {
+  const { visible, toRecordOff } = exam;
+  switch (change.kind) {
+    case "inToRecord":
+      return canToggleInToRecord(exam, today) ? { visible, toRecordOff: !change.inToRecord } : null;
+    case "dates": {
+      const opened = hasOpened({ opensOn: change.opensOn, closesOn: change.closesOn }, today);
+      return { visible, toRecordOff: opened && toRecordOff };
+    }
+    case "visible":
+      if (!change.visible) return { visible: false, toRecordOff };
+      if (visible) return { visible, toRecordOff };
+      return { visible: true, toRecordOff: hasOpened(exam, today) };
+  }
+}
+
 /** Where an NVS Exam's registration window stands on a given IST day. */
 export type NvsExamWindowState = "dates_not_set" | "opening_soon" | "open" | "closed";
 

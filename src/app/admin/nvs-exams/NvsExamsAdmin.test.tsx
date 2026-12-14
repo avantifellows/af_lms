@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import NvsExamsAdmin from "./NvsExamsAdmin";
@@ -279,13 +279,10 @@ describe("NvsExamsAdmin", () => {
     expect(await summaryCount("Open now")).toBe("1");
   });
 
-  it.each([
-    ["an admin", false],
-    ["a read-only admin", true],
-  ])("gives %s every value with no working control yet", async (_label, readOnly) => {
+  it("gives a read-only admin every value with no working control", async () => {
     mockFetch.mockResolvedValue(ok(response(mixedYear())));
 
-    render(<NvsExamsAdmin readOnly={readOnly} />);
+    render(<NvsExamsAdmin readOnly />);
 
     await rowOf("NEET");
     const table = screen.getByRole("table");
@@ -297,6 +294,29 @@ describe("NvsExamsAdmin", () => {
     // 7 exams × (2 dates + 1 switch + 1 visibility button).
     expect(controls).toHaveLength(28);
     for (const control of controls) expect(control).toBeDisabled();
+    expect(within(await rowOf("CA")).getByLabelText("Opens for CA")).toHaveValue("2026-12-20");
+    expect(within(await rowOf("NEET")).getByRole("switch", { name: "In To record for NEET" })).toBeChecked();
+  });
+
+  it("lets an admin use the dates and visibility of every exam, and the switch only of a visible exam that has opened", async () => {
+    mockFetch.mockResolvedValue(ok(response(mixedYear())));
+
+    render(<NvsExamsAdmin readOnly={false} />);
+
+    await rowOf("NEET");
+    const table = screen.getByRole("table");
+    for (const control of [
+      ...within(table).getAllByLabelText(/^(Opens|Closes) for /),
+      ...within(table).getAllByRole("button", { name: /^(Hide|Make visible)$/ }),
+    ]) {
+      expect(control).toBeEnabled();
+    }
+    const switchOf = async (name: string) =>
+      within(await rowOf(name)).getByRole("switch", { name: `In To record for ${name}` });
+    // Opened and visible: open (NEET, NEST) or closed (JEE Mains Session 1, CLAT).
+    for (const name of ["JEE Mains Session 1", "NEET", "CLAT", "NEST"]) expect(await switchOf(name)).toBeEnabled();
+    // Opening soon (CA), Dates not set (CUET), hidden (NDA).
+    for (const name of ["CA", "CUET", "NDA"]) expect(await switchOf(name)).toBeDisabled();
   });
 
   it.each([
@@ -340,3 +360,177 @@ describe("NvsExamsAdmin", () => {
     expect(screen.queryByText(/^View only/)).not.toBeInTheDocument();
   });
 });
+
+/** The request the screen sent to change NVS Exam `id`. */
+function changeRequests() {
+  return mockFetch.mock.calls
+    .filter(([url]) => String(url).startsWith("/api/admin/nvs-exams/"))
+    .map(([url, init]) => ({ url, method: init.method, body: JSON.parse(init.body) }));
+}
+
+describe("NvsExamsAdmin — changes", () => {
+  // today = 10 Dec 2026 (IST).
+  const neet = (overrides: Record<string, unknown> = {}) =>
+    exam({ id: 8, name: "NEET", opensOn: "2026-12-01", closesOn: "2026-12-28", windowState: "open", inToRecord: true, ...overrides });
+  const ca = (overrides: Record<string, unknown> = {}) =>
+    exam({ id: 9, name: "CA", examPreparingFor: "CA", ...overrides });
+
+  /** First the list, then each change's answer in turn. */
+  function answers(first: unknown[], ...after: unknown[]) {
+    mockFetch.mockResolvedValueOnce(ok(response(first as ReturnType<typeof exam>[])));
+    for (const answer of after) mockFetch.mockResolvedValueOnce(answer);
+  }
+
+  it("saves a date on change, sending both dates, and shows the row and summary from the answer", async () => {
+    answers(
+      [neet(), ca()],
+      ok(
+        response([
+          neet(),
+          ca({ opensOn: "2026-12-05", closesOn: null }),
+        ]),
+      ),
+      ok(
+        response([
+          neet(),
+          ca({ opensOn: "2026-12-05", closesOn: "2026-12-31", windowState: "open", inToRecord: true }),
+        ]),
+      ),
+    );
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    const row = within(await rowOf("CA"));
+
+    // One date alone saves; the exam stays Dates not set.
+    fireEvent.change(row.getByLabelText("Opens for CA"), { target: { value: "2026-12-05" } });
+    expect(await within(await rowOf("CA")).findByText("Dates not set")).toBeInTheDocument();
+    expect(changeRequests()).toEqual([
+      { url: "/api/admin/nvs-exams/9", method: "PATCH", body: { opensOn: "2026-12-05", closesOn: null } },
+    ]);
+    expect(await summaryCount("Dates not set")).toBe("1");
+
+    fireEvent.change(within(await rowOf("CA")).getByLabelText("Closes for CA"), { target: { value: "2026-12-31" } });
+
+    expect(await within(await rowOf("CA")).findByText("Open now · closes 31 Dec")).toBeInTheDocument();
+    expect(changeRequests()[1]).toEqual({
+      url: "/api/admin/nvs-exams/9",
+      method: "PATCH",
+      body: { opensOn: "2026-12-05", closesOn: "2026-12-31" },
+    });
+    expect(await summaryCount("Open now")).toBe("2");
+    expect(await summaryCount("Dates not set")).toBe("0");
+    expect(await summaryCount("In To record")).toBe("2");
+    expect(within(await rowOf("CA")).getByRole("switch", { name: "In To record for CA" })).toBeChecked();
+  });
+
+  it("sends null for a cleared date", async () => {
+    answers([neet()], ok(response([neet({ closesOn: null, windowState: "dates_not_set", inToRecord: false })])));
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    fireEvent.change(within(await rowOf("NEET")).getByLabelText("Closes for NEET"), { target: { value: "" } });
+
+    expect(await within(await rowOf("NEET")).findByText("Dates not set")).toBeInTheDocument();
+    expect(changeRequests()).toEqual([
+      { url: "/api/admin/nvs-exams/8", method: "PATCH", body: { opensOn: "2026-12-01", closesOn: null } },
+    ]);
+  });
+
+  it("flags Closes before Opens and does not save it", async () => {
+    answers([neet()]);
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    const row = within(await rowOf("NEET"));
+    fireEvent.change(row.getByLabelText("Closes for NEET"), { target: { value: "2026-11-30" } });
+
+    expect(row.getByRole("alert")).toHaveTextContent("Closes is before Opens. Not saved.");
+    expect(row.getByLabelText("Closes for NEET")).toHaveAttribute("aria-invalid", "true");
+    expect(changeRequests()).toEqual([]);
+    // The saved state is unchanged.
+    expect(row.getByText("Open now · closes 28 Dec")).toBeInTheDocument();
+  });
+
+  it("shows an error and the saved dates again when a date save fails", async () => {
+    answers([neet()], failed(502));
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    const row = within(await rowOf("NEET"));
+    fireEvent.change(row.getByLabelText("Opens for NEET"), { target: { value: "2026-12-15" } });
+
+    expect(await row.findByRole("alert")).toHaveTextContent("Couldn't save NEET. Please try again.");
+    expect(row.getByLabelText("Opens for NEET")).toHaveValue("2026-12-01");
+  });
+
+  it("switches In To record off, and back on", async () => {
+    answers(
+      [neet()],
+      ok(response([neet({ inToRecord: false })])),
+      ok(response([neet({ inToRecord: true })])),
+    );
+    const user = userEvent.setup();
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    await user.click(within(await rowOf("NEET")).getByRole("switch", { name: "In To record for NEET" }));
+
+    await within(await rowOf("NEET")).findByRole("switch", { name: "In To record for NEET", checked: false });
+    expect(await summaryCount("In To record")).toBe("0");
+
+    await user.click(within(await rowOf("NEET")).getByRole("switch", { name: "In To record for NEET" }));
+    await within(await rowOf("NEET")).findByRole("switch", { name: "In To record for NEET", checked: true });
+    expect(await summaryCount("In To record")).toBe("1");
+
+    expect(changeRequests()).toEqual([
+      { url: "/api/admin/nvs-exams/8", method: "PATCH", body: { inToRecord: false } },
+      { url: "/api/admin/nvs-exams/8", method: "PATCH", body: { inToRecord: true } },
+    ]);
+  });
+
+  it("hides an exam: the row greys and its switch turns off and disables; Make visible brings it back", async () => {
+    answers(
+      [neet()],
+      ok(response([neet({ visible: false, inToRecord: false })])),
+      ok(response([neet({ inToRecord: false })])),
+    );
+    const user = userEvent.setup();
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    await user.click(within(await rowOf("NEET")).getByRole("button", { name: "Hide" }));
+
+    const hidden = within(await rowOf("NEET"));
+    await hidden.findByRole("button", { name: "Make visible" });
+    expect(hidden.getByText("Hidden")).toBeInTheDocument();
+    const toggle = hidden.getByRole("switch", { name: "In To record for NEET" });
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toBeDisabled();
+    expect(screen.getByRole("rowheader", { name: "NEET" })).toHaveClass("opacity-50");
+    expect(await summaryCount("In To record")).toBe("0");
+
+    await user.click(hidden.getByRole("button", { name: "Make visible" }));
+
+    const shown = within(await rowOf("NEET"));
+    await shown.findByRole("button", { name: "Hide" });
+    expect(shown.getByText("Visible")).toBeInTheDocument();
+    // Made visible after it opened: off until an Admin turns it on, and the switch works.
+    expect(shown.getByRole("switch", { name: "In To record for NEET" })).not.toBeChecked();
+    expect(shown.getByRole("switch", { name: "In To record for NEET" })).toBeEnabled();
+    expect(screen.getByRole("rowheader", { name: "NEET" })).not.toHaveClass("opacity-50");
+
+    expect(changeRequests()).toEqual([
+      { url: "/api/admin/nvs-exams/8", method: "PATCH", body: { visible: false } },
+      { url: "/api/admin/nvs-exams/8", method: "PATCH", body: { visible: true } },
+    ]);
+  });
+
+  it("shows an error and keeps the row as it was when a change is refused", async () => {
+    answers([neet()], failed(409));
+    const user = userEvent.setup();
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    await user.click(within(await rowOf("NEET")).getByRole("button", { name: "Hide" }));
+
+    const row = within(await rowOf("NEET"));
+    expect(await row.findByRole("alert")).toHaveTextContent("Couldn't save NEET. Please try again.");
+    expect(row.getByRole("button", { name: "Hide" })).toBeInTheDocument();
+    expect(row.getByRole("switch", { name: "In To record for NEET" })).toBeChecked();
+  });
+});
+

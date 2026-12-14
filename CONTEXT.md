@@ -180,6 +180,10 @@ _Avoid_: Exam registration (an Exam Application may record that the Student did 
 A Student's state for one NVS Exam: Applied, Not applied, or Not recorded when nobody has entered anything yet.
 _Avoid_: Registered, pending, blank
 
+**In To record**:
+Whether an NVS Exam shows as a card under "To record" on the Exam Data Tab, so Schools are asked to record it now. It is on while the NVS Exam is visible, both registration dates are set, the opening date (IST) has come, and no Admin has switched it off. An Admin's manual off is the one stored value, `to_record_off` on `lms_nvs_exam_config`; everything else is worked out from the dates and visibility on the day.
+_Avoid_: active, enabled, live, collecting
+
 ### Visits & Actions
 
 **Visit**:
@@ -877,7 +881,9 @@ _Avoid_: Screener Form (as a Quiz Form), Holistic Student Profile Questionnaire
 - A Student cannot have the same application number on two **NVS Exams** (including hidden ones), except "JEE Mains Session 1" and "JEE Mains Session 2"; two different Students may have the same number
 - An Applied **Exam Application** is saved only with a valid application number; until then the row is a draft: it exists only in the recording user's browser, shows as Applied, and counts as Not recorded on the **Exam Data Tab**'s cards and tiles. A row is a draft when the number field is empty, the number was refused as already used for another exam, a saved number was blanked, or the save failed; the saved entry stays as it was until a save succeeds
 - *In To record* turns on automatically on the opening date (IST) once both opening and closing dates are set; turning it off manually stays off across closing-date extensions, while pushing the opening date into the future (or clearing dates) resets the override
-- Hiding an **NVS Exam** keeps all saved **Exam Applications**, turns *In To record* off, and removes the exam everywhere on the **Exam Data Tab** (including "Other exams applied"); making it visible again leaves *In To record* off until an Admin turns it back on
+- *In To record* can be switched by an Admin only while the **NVS Exam** is visible and its registration has opened; switching it sets `to_record_off` to the opposite
+- Hiding an **NVS Exam** keeps all saved **Exam Applications**, turns *In To record* off, and removes the exam everywhere on the **Exam Data Tab** (including "Other exams applied"); `to_record_off` itself is left as it was
+- Making an **NVS Exam** visible again after its registration opened leaves *In To record* off until an Admin turns it on (`to_record_off` becomes true); making it visible before it opens lets it turn on by itself at the opening date
 
 ## Example dialogue
 

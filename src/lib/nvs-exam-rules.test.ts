@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  canToggleInToRecord,
   compareNvsExams,
   examApplicationCounts,
   examApplicationsFor,
@@ -8,8 +9,10 @@ import {
   hasOpened,
   isExamDataStudent,
   isInToRecord,
+  isValidRegistrationWindow,
   nvsExamName,
   nvsExamOverview,
+  nvsExamSwitchesAfter,
   nvsExamWindowState,
   registrationDaysLeft,
   toRecordCardState,
@@ -510,5 +513,61 @@ describe("examApplicationCounts and examTileCounts — what cards and tiles coun
       all: { students: 7, applied: 1, notApplied: 1, notRecorded: 5, recorded: 2 },
       stream: null,
     });
+  });
+});
+
+describe("isValidRegistrationWindow — Closes may not be before Opens", () => {
+  it.each([
+    [null, null, true],
+    ["2026-12-01", null, true],
+    [null, "2026-12-01", true],
+    ["2026-12-01", "2026-12-01", true],
+    ["2026-12-01", "2026-12-02", true],
+    ["2026-12-02", "2026-12-01", false],
+    ["2027-01-10", "2026-12-31", false],
+  ])("Opens %s, Closes %s → %s", (opensOn, closesOn, expected) => {
+    expect(isValidRegistrationWindow({ opensOn, closesOn })).toBe(expected);
+  });
+});
+
+describe("canToggleInToRecord and nvsExamSwitchesAfter — the switch table (PRD §7), today = 2026-12-10", () => {
+  const today = "2026-12-10";
+  const open = { opensOn: "2026-12-01", closesOn: "2026-12-20" };
+  const soon = { opensOn: "2026-12-11", closesOn: "2026-12-20" };
+  const closed = { opensOn: "2026-11-01", closesOn: "2026-11-28" };
+  const noDates = { opensOn: null, closesOn: null };
+
+  it.each([
+    ["visible, open", { ...open, visible: true }, true],
+    ["visible, opens today", { opensOn: "2026-12-10", closesOn: "2026-12-20", visible: true }, true],
+    ["visible, closed", { ...closed, visible: true }, true],
+    ["hidden, open", { ...open, visible: false }, false],
+    ["visible, opening soon", { ...soon, visible: true }, false],
+    ["visible, no dates", { ...noDates, visible: true }, false],
+    ["visible, Opens only", { opensOn: "2026-12-01", closesOn: null, visible: true }, false],
+  ])("toggle allowed when %s → %s", (_label, exam, expected) => {
+    expect(canToggleInToRecord(exam, today)).toBe(expected);
+  });
+
+  it.each([
+    // [label, exam before, change, switches after]
+    ["toggle off", { ...open, visible: true, toRecordOff: false }, { kind: "inToRecord", inToRecord: false }, { visible: true, toRecordOff: true }],
+    ["toggle on", { ...closed, visible: true, toRecordOff: true }, { kind: "inToRecord", inToRecord: true }, { visible: true, toRecordOff: false }],
+    ["toggle on a hidden exam", { ...open, visible: false, toRecordOff: false }, { kind: "inToRecord", inToRecord: false }, null],
+    ["toggle before opening", { ...soon, visible: true, toRecordOff: false }, { kind: "inToRecord", inToRecord: false }, null],
+    ["toggle without dates", { ...noDates, visible: true, toRecordOff: false }, { kind: "inToRecord", inToRecord: true }, null],
+    ["Closes extended after a manual off", { ...open, visible: true, toRecordOff: true }, { kind: "dates", opensOn: "2026-12-01", closesOn: "2027-01-15" }, { visible: true, toRecordOff: true }],
+    ["Opens moved into the future", { ...open, visible: true, toRecordOff: true }, { kind: "dates", opensOn: "2026-12-11", closesOn: "2026-12-20" }, { visible: true, toRecordOff: false }],
+    ["Closes cleared", { ...open, visible: true, toRecordOff: true }, { kind: "dates", opensOn: "2026-12-01", closesOn: null }, { visible: true, toRecordOff: false }],
+    ["dates on a hidden exam after a manual off", { ...open, visible: false, toRecordOff: true }, { kind: "dates", opensOn: "2026-12-02", closesOn: "2026-12-20" }, { visible: false, toRecordOff: true }],
+    ["hide while on", { ...open, visible: true, toRecordOff: false }, { kind: "visible", visible: false }, { visible: false, toRecordOff: false }],
+    ["hide after a manual off", { ...open, visible: true, toRecordOff: true }, { kind: "visible", visible: false }, { visible: false, toRecordOff: true }],
+    ["make visible after it opened", { ...open, visible: false, toRecordOff: false }, { kind: "visible", visible: true }, { visible: true, toRecordOff: true }],
+    ["make visible after it closed", { ...closed, visible: false, toRecordOff: false }, { kind: "visible", visible: true }, { visible: true, toRecordOff: true }],
+    ["make visible before it opens", { ...soon, visible: false, toRecordOff: true }, { kind: "visible", visible: true }, { visible: true, toRecordOff: false }],
+    ["make visible without dates", { ...noDates, visible: false, toRecordOff: true }, { kind: "visible", visible: true }, { visible: true, toRecordOff: false }],
+    ["make an already visible exam visible", { ...open, visible: true, toRecordOff: true }, { kind: "visible", visible: true }, { visible: true, toRecordOff: true }],
+  ] as const)("%s", (_label, exam, change, expected) => {
+    expect(nvsExamSwitchesAfter(exam, change, today)).toEqual(expected);
   });
 });
