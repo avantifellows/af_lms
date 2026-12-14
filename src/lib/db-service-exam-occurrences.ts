@@ -34,22 +34,56 @@ function authHeaders(): HeadersInit {
   };
 }
 
+/** A new occurrence, as the DB Service's `POST /exam_occurrence` takes it. */
+export interface ExamOccurrenceCreate extends ExamOccurrenceRegistrationWindow {
+  exam_id: number;
+  year: number;
+  /** Null for an exam that does not run in sessions. */
+  exam_session: number | null;
+}
+
 /**
- * Sets an occurrence's registration window. Both dates are always sent, so
- * the stored window is exactly the one given. The DB Service refuses Closes
- * before Opens (422).
+ * Creates an occurrence and answers its id. The DB Service refuses a second
+ * occurrence for the same exam, year and session, and Closes before Opens
+ * (422).
+ */
+export async function createExamOccurrence(occurrence: ExamOccurrenceCreate): Promise<number> {
+  const res = await fetch(`${dbServiceUrl()}/exam_occurrence`, {
+    method: "POST",
+    headers: authHeaders(),
+    body: JSON.stringify({
+      exam_id: occurrence.exam_id,
+      year: occurrence.year,
+      exam_session: occurrence.exam_session,
+      registration_start_date: occurrence.registration_start_date,
+      registration_end_date: occurrence.registration_end_date,
+    }),
+  });
+  if (!res.ok) {
+    await res.body?.cancel();
+    throw new DbServiceExamOccurrenceError("createExamOccurrence", res.status);
+  }
+  const { id } = (await res.json()) as { id: number };
+  if (!Number.isSafeInteger(id)) throw new Error("createExamOccurrence answered no id");
+  return id;
+}
+
+/**
+ * Sets an occurrence's registration window. A date left out (undefined) is
+ * not sent, so the stored one is kept; null clears it. The DB Service refuses
+ * Closes before Opens (422).
  */
 export async function updateExamOccurrenceRegistrationWindow(
   occurrenceId: number,
-  window: ExamOccurrenceRegistrationWindow,
+  window: Partial<ExamOccurrenceRegistrationWindow>,
 ): Promise<void> {
+  const body: Partial<ExamOccurrenceRegistrationWindow> = {};
+  if (window.registration_start_date !== undefined) body.registration_start_date = window.registration_start_date;
+  if (window.registration_end_date !== undefined) body.registration_end_date = window.registration_end_date;
   const res = await fetch(`${dbServiceUrl()}/exam_occurrence/${occurrenceId}`, {
     method: "PATCH",
     headers: authHeaders(),
-    body: JSON.stringify({
-      registration_start_date: window.registration_start_date,
-      registration_end_date: window.registration_end_date,
-    }),
+    body: JSON.stringify(body),
   });
   await res.body?.cancel();
   if (!res.ok) throw new DbServiceExamOccurrenceError("updateExamOccurrenceRegistrationWindow", res.status);

@@ -1,4 +1,4 @@
-import { LATEST_EXAM_YEAR } from "@/lib/competitive-exams";
+import { examSessionsFor, LATEST_EXAM_YEAR, type ExamOption } from "@/lib/competitive-exams";
 import { CURRENT_ACADEMIC_YEAR } from "@/lib/constants";
 import { query } from "@/lib/db";
 import { listNvsExams, type NvsExam } from "@/lib/nvs-exam-list";
@@ -12,8 +12,14 @@ import {
   type ExamRecordRow,
 } from "@/lib/nvs-exam-rules";
 import { getSchoolRoster } from "@/lib/school-students";
+import { listExamOptions } from "@/lib/student-exam-records";
 import { formatExamPreparingFor } from "@/lib/stream-rules";
-import type { ExamDataResponse, ExamDataStudent, NvsExamAdminResponse } from "@/types/exam-data";
+import type {
+  ExamDataResponse,
+  ExamDataStudent,
+  NvsExamAddableExam,
+  NvsExamAdminResponse,
+} from "@/types/exam-data";
 
 // Exam Data loader (#613): the Exam Data Tab's read model. Server-only. It
 // never selects a password column: the roster is read without its
@@ -159,13 +165,31 @@ export async function loadExamData({
 }
 
 /**
+ * The exams an Admin can still add to the year's list: each competitive exam
+ * in the `exam` table (given in competitive-exam order) that is not on it,
+ * hidden NVS Exams counting as on it. An exam that runs in sessions is offered
+ * once per session not on the list.
+ */
+function addableNvsExams(examOptions: readonly ExamOption[], onList: readonly NvsExam[]): NvsExamAddableExam[] {
+  const taken = new Set(onList.map((exam) => `${exam.examId}:${exam.session ?? 0}`));
+  return examOptions.flatMap(({ id, name }) => {
+    const sessions = examSessionsFor(name);
+    return (sessions.length ? sessions : [null])
+      .filter((session) => !taken.has(`${id}:${session ?? 0}`))
+      .map((session) => ({ examId: id, examSession: session, name: nvsExamName(name, session) }));
+  });
+}
+
+/**
  * The `/admin/nvs-exams` screen's read model for `today` (IST date): every
  * NVS Exam of the year, hidden ones included, in list order, with its window
- * state and effective *In To record*. The caller must already have run the
- * admin guard.
+ * state and effective *In To record*, and the exams that can still be added.
+ * The caller must already have run the admin guard.
  */
 export async function loadNvsExamAdminList(today: string): Promise<NvsExamAdminResponse> {
-  const exams = (await listNvsExams(LATEST_EXAM_YEAR)).sort(compareNvsExams).map((exam) => ({
+  const [onList, examOptions] = await Promise.all([listNvsExams(LATEST_EXAM_YEAR), listExamOptions()]);
+  const addableExams = addableNvsExams(examOptions, onList);
+  const exams = [...onList].sort(compareNvsExams).map((exam) => ({
     id: exam.id,
     name: nvsExamName(exam.examName, exam.session),
     examPreparingFor: exam.examPreparingFor,
@@ -175,5 +199,5 @@ export async function loadNvsExamAdminList(today: string): Promise<NvsExamAdminR
     inToRecord: isInToRecord(exam, today),
     visible: exam.visible,
   }));
-  return { examYear: LATEST_EXAM_YEAR, academicYear: CURRENT_ACADEMIC_YEAR, today, exams };
+  return { examYear: LATEST_EXAM_YEAR, academicYear: CURRENT_ACADEMIC_YEAR, today, exams, addableExams };
 }

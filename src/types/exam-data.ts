@@ -90,6 +90,16 @@ export interface NvsExamAdminExam {
   visible: boolean;
 }
 
+/** A competitive exam (and session) an Admin can still add to the year's list. */
+export interface NvsExamAddableExam {
+  /** The `exam` row. */
+  examId: number;
+  /** The session, for an exam that runs in sessions; else null. */
+  examSession: number | null;
+  /** `exam.name`, plus " Session N" for a session. */
+  name: string;
+}
+
 /** `GET /api/admin/nvs-exams`. */
 export interface NvsExamAdminResponse {
   examYear: number;
@@ -98,4 +108,18 @@ export interface NvsExamAdminResponse {
   today: string;
   /** Every NVS Exam of the year, hidden ones included, in list order. */
   exams: NvsExamAdminExam[];
+  /** The competitive exams not on the year's list, in competitive-exam order then session. */
+  addableExams: NvsExamAddableExam[];
+}
+
+/** `POST /api/admin/nvs-exams`: add one exam to the year's list. Answers the whole list, as GET does. */
+export interface NvsExamAddRequest {
+  examId: number;
+  /** Required for an exam that runs in sessions; absent or null otherwise. */
+  examSession?: number | null;
+  /** One of the five streams, or null for None. */
+  examPreparingFor: string | null;
+  /** IST calendar dates (YYYY-MM-DD); absent = not sent. */
+  opensOn?: string;
+  closesOn?: string;
 }

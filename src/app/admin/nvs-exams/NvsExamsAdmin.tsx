@@ -5,14 +5,20 @@
 // *In To record* switch and visibility, and the summary counts above them.
 // Window state and effective *In To record* come from the server for its IST
 // `today` (`GET /api/admin/nvs-exams`); the screen only counts and words them.
-// An Admin's changes go to `PATCH /api/admin/nvs-exams/[id]`, which answers
-// the whole list read fresh, so the row and the summary are current at once.
-import { useCallback, useEffect, useRef, useState } from "react";
+// An Admin's changes go to `PATCH /api/admin/nvs-exams/[id]`, and Add exam to
+// `POST /api/admin/nvs-exams`; both answer the whole list read fresh, so the
+// rows, the summary and the exams still offered are current at once.
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import { formatShortExamDate } from "@/components/exam-data/exam-dates";
-import { Badge, Button, Card } from "@/components/ui";
-import { isValidRegistrationWindow, type NvsExamWindow } from "@/lib/nvs-exam-rules";
-import type { NvsExamAdminExam, NvsExamAdminResponse } from "@/types/exam-data";
+import { Badge, Button, Card, FormLabel, Input, Select } from "@/components/ui";
+import { isValidRegistrationWindow, NVS_EXAM_PREPARING_FOR, type NvsExamWindow } from "@/lib/nvs-exam-rules";
+import type {
+  NvsExamAddableExam,
+  NvsExamAddRequest,
+  NvsExamAdminExam,
+  NvsExamAdminResponse,
+} from "@/types/exam-data";
 
 /** Effective *In To record* as the screen shows it: a hidden exam's switch is always off. */
 const isOn = (exam: NvsExamAdminExam) => exam.visible && exam.inToRecord;
@@ -72,7 +78,28 @@ function useNvsExams() {
     }
   }, []);
 
-  return { state, retry, save };
+  /** Adds one exam; on success the answer (the whole list) replaces what is shown. Else the refusal to show. */
+  const add = useCallback(async (request: NvsExamAddRequest): Promise<{ ok: true } | { ok: false; error: string | null }> => {
+    const requestNumber = ++latestRequest.current;
+    try {
+      const response = await fetch("/api/admin/nvs-exams", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(request),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        const error = data && typeof data.error === "string" ? data.error : null;
+        return { ok: false, error };
+      }
+      if (requestNumber === latestRequest.current) setState({ status: "loaded", data: data as NvsExamAdminResponse });
+      return { ok: true };
+    } catch {
+      return { ok: false, error: null };
+    }
+  }, []);
+
+  return { state, retry, save, add };
 }
 
 /**
@@ -258,12 +285,131 @@ function ExamRow({
   );
 }
 
+/** An offered exam's value in the dropdown: `examId:session` (session blank when it has none). */
+const addableValue = (exam: NvsExamAddableExam) => `${exam.examId}:${exam.examSession ?? ""}`;
+
+const EMPTY_ADD_FORM = { exam: "", examPreparingFor: "", opensOn: "", closesOn: "" };
+
+/**
+ * Add exam: a dropdown of the competitive exams not on the year's list (an
+ * exam with sessions once per missing session), Exam Preparing For or None,
+ * and optional Opens and Closes. Closes before Opens is flagged and cannot be
+ * sent. No free-text exam. A read-only admin gets no working control.
+ */
+function AddExam({
+  addableExams,
+  readOnly,
+  onAdd,
+}: {
+  addableExams: NvsExamAddableExam[];
+  readOnly: boolean;
+  onAdd: (request: NvsExamAddRequest) => Promise<{ ok: true } | { ok: false; error: string | null }>;
+}) {
+  const [form, setForm] = useState(EMPTY_ADD_FORM);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const picked = addableExams.find((exam) => addableValue(exam) === form.exam) ?? null;
+  const invalid = !isValidRegistrationWindow({ opensOn: form.opensOn || null, closesOn: form.closesOn || null });
+  const locked = readOnly || saving;
+  const set = (field: keyof typeof EMPTY_ADD_FORM) => (event: { target: { value: string } }) =>
+    setForm((current) => ({ ...current, [field]: event.target.value }));
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!picked || invalid || locked) return;
+    const request: NvsExamAddRequest = {
+      examId: picked.examId,
+      examSession: picked.examSession,
+      examPreparingFor: form.examPreparingFor || null,
+    };
+    if (form.opensOn) request.opensOn = form.opensOn;
+    if (form.closesOn) request.closesOn = form.closesOn;
+    setSaving(true);
+    setError(null);
+    const result = await onAdd(request);
+    setSaving(false);
+    if (result.ok) setForm(EMPTY_ADD_FORM);
+    else setError(`Couldn't add ${picked.name}${result.error ? `: ${result.error}` : ". Please try again."}`);
+  }
+
+  return (
+    <section aria-label="Add exam">
+      <Card elevation="sm" className="space-y-3 p-4">
+        <h2 className="text-sm font-bold uppercase tracking-wide text-text-primary">Add exam</h2>
+        {addableExams.length === 0 ? (
+          <p className="text-sm text-text-muted">Every competitive exam is already on this year&apos;s list.</p>
+        ) : (
+          <form onSubmit={submit} className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <div>
+              <FormLabel htmlFor="add-exam-exam">Exam</FormLabel>
+              <Select id="add-exam-exam" value={form.exam} onChange={set("exam")} disabled={locked}>
+                <option value="">Pick an exam</option>
+                {addableExams.map((exam) => (
+                  <option key={addableValue(exam)} value={addableValue(exam)}>
+                    {exam.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <FormLabel htmlFor="add-exam-preparing-for">Exam Preparing For</FormLabel>
+              <Select
+                id="add-exam-preparing-for"
+                value={form.examPreparingFor}
+                onChange={set("examPreparingFor")}
+                disabled={locked}
+              >
+                <option value="">None</option>
+                {NVS_EXAM_PREPARING_FOR.map((stream) => (
+                  <option key={stream} value={stream}>
+                    {stream}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <FormLabel htmlFor="add-exam-opens">Opens</FormLabel>
+              <Input id="add-exam-opens" type="date" value={form.opensOn} onChange={set("opensOn")} disabled={locked} />
+            </div>
+            <div>
+              <FormLabel htmlFor="add-exam-closes">Closes</FormLabel>
+              <Input
+                id="add-exam-closes"
+                type="date"
+                value={form.closesOn}
+                onChange={set("closesOn")}
+                disabled={locked}
+                aria-invalid={invalid || undefined}
+                className={invalid ? "border-danger" : ""}
+              />
+            </div>
+            <Button type="submit" disabled={locked || !picked || invalid}>
+              Add exam
+            </Button>
+          </form>
+        )}
+        {invalid && (
+          <p role="alert" className="text-xs text-danger">
+            Closes is before Opens.
+          </p>
+        )}
+        {!invalid && error && (
+          <p role="alert" className="text-xs text-danger">
+            {error}
+          </p>
+        )}
+      </Card>
+    </section>
+  );
+}
+
 /**
  * `readOnly`: the viewer is a read-only admin, who sees every value and can
  * change nothing (the API refuses their writes too).
  */
 export default function NvsExamsAdmin({ readOnly }: { readOnly: boolean }) {
-  const { state, retry, save } = useNvsExams();
+  const { state, retry, save, add } = useNvsExams();
 
   if (state.status === "loading") {
     return <p className="py-8 text-center text-sm text-text-muted">Loading NVS Exams…</p>;
@@ -280,7 +426,7 @@ export default function NvsExamsAdmin({ readOnly }: { readOnly: boolean }) {
     );
   }
 
-  const { exams } = state.data;
+  const { exams, addableExams } = state.data;
   return (
     <div className="space-y-6">
       {readOnly && (
@@ -327,6 +473,7 @@ export default function NvsExamsAdmin({ readOnly }: { readOnly: boolean }) {
           </table>
         </Card>
       )}
+      <AddExam addableExams={addableExams} readOnly={readOnly} onAdd={add} />
     </div>
   );
 }

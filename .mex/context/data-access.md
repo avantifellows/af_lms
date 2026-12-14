@@ -125,7 +125,18 @@ the shared `exam_occurrence` and go through the DB Service first, via
 ${DB_SERVICE_URL}/exam_occurrence/:id` with both `registration_start_date` and
 `registration_end_date`, `YYYY-MM-DD` or null; note the underscore path, unlike
 `/student-exam-record`). The config row is written only after that succeeds; a refusal or failure
-answers 502 and changes nothing. Closes before Opens is refused (400) before any DB Service call. db-service owns its migration `20261210101453_create_lms_nvs_exam_config.exs`, folded
+answers 502 and changes nothing. Closes before Opens is refused (400) before any DB Service call.
+Since #642 `POST /api/admin/nvs-exams` (Add exam) **inserts** config rows: `findExamOccurrence`
+(one parameterised read of `exam_occurrence` LEFT JOIN `lms_nvs_exam_config` by exam, year and
+`COALESCE(exam_session, 0)`, saying whether it is already on the list) decides between reusing the
+occurrence (dates sent only, through `updateExamOccurrenceRegistrationWindow`, which now sends only
+the date keys given) and creating one through the DB Service (`createExamOccurrence`: `POST
+${DB_SERVICE_URL}/exam_occurrence` with `exam_id`, `year`, `exam_session` and both dates, answers the
+new id); then `insertNvsExamConfig` writes the row with `ON CONFLICT (exam_occurrence_id) DO
+NOTHING`, so a retry after a half-finished attempt completes it. The `exam` row is read by id
+(`getExam`) and must be on `COMPETITIVE_EXAM_NAMES`. The admin read also lists the exams that can
+still be added (`listExamOptions` from `src/lib/student-exam-records.ts`, minus what is on the list).
+af_lms never writes the `exam` table. db-service owns its migration `20261210101453_create_lms_nvs_exam_config.exs`, folded
 into db-service#915. One row per NVS Exam: `exam_occurrence_id` (not null, FK → `exam_occurrence`,
 unique index `lms_nvs_exam_config_exam_occurrence_id_index`), `exam_preparing_for` (nullable,
 CHECK `Engineering` | `Medical` | `CA` | `CLAT` | `NDA`), `visible` (default true), `to_record_off`

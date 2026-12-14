@@ -115,3 +115,69 @@ export async function saveNvsExamSwitches(
     [id, switches.visible, switches.toRecordOff, updatedBy],
   );
 }
+
+/** One `exam` row by id, or null when there is none. */
+export async function getExam(examId: number): Promise<{ id: number; name: string } | null> {
+  const [row] = await query<{ id: string | number; name: string }>(`SELECT id, name FROM exam WHERE id = $1`, [
+    examId,
+  ]);
+  return row ? { id: Number(row.id), name: row.name } : null;
+}
+
+/** An `exam_occurrence` row, and whether it is already on the NVS list (has a config row). */
+export interface ExamOccurrenceOnList {
+  id: number;
+  /** IST calendar dates (YYYY-MM-DD); null = not set. */
+  opensOn: string | null;
+  closesOn: string | null;
+  onList: boolean;
+}
+
+/**
+ * The occurrence of an exam for a year and session, or null when there is
+ * none. A missing session counts as session 0, as in the table's unique index.
+ */
+export async function findExamOccurrence(
+  examId: number,
+  year: number,
+  session: number | null,
+): Promise<ExamOccurrenceOnList | null> {
+  const [row] = await query<{
+    id: string | number;
+    opens_on: string | null;
+    closes_on: string | null;
+    config_id: string | number | null;
+  }>(
+    `SELECT eo.id,
+            eo.registration_start_date::text AS opens_on,
+            eo.registration_end_date::text AS closes_on,
+            c.id AS config_id
+       FROM exam_occurrence eo
+       LEFT JOIN lms_nvs_exam_config c ON c.exam_occurrence_id = eo.id
+      WHERE eo.exam_id = $1
+        AND eo.year = $2
+        AND COALESCE(eo.exam_session, 0) = COALESCE($3::int, 0)`,
+    [examId, year, session],
+  );
+  return row
+    ? { id: Number(row.id), opensOn: row.opens_on, closesOn: row.closes_on, onList: row.config_id != null }
+    : null;
+}
+
+/**
+ * Puts an occurrence on the NVS list: one config row, visible, override off,
+ * with the Admin who added it. LMS-owned, so this writes Postgres directly. A
+ * row that is already there is left as it is.
+ */
+export async function insertNvsExamConfig(
+  occurrenceId: number,
+  examPreparingFor: string | null,
+  updatedBy: string,
+): Promise<void> {
+  await query(
+    `INSERT INTO lms_nvs_exam_config (exam_occurrence_id, exam_preparing_for, updated_by, visible, to_record_off)
+     VALUES ($1, $2, $3, true, false)
+     ON CONFLICT (exam_occurrence_id) DO NOTHING`,
+    [occurrenceId, examPreparingFor, updatedBy],
+  );
+}

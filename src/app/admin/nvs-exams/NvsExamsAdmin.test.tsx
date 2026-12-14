@@ -22,11 +22,15 @@ const exam = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-const response = (exams: ReturnType<typeof exam>[], today = "2026-12-10") => ({
+/** An exam the list offers to add, as `GET /api/admin/nvs-exams` sends it. */
+type Addable = { examId: number; examSession: number | null; name: string };
+
+const response = (exams: ReturnType<typeof exam>[], today = "2026-12-10", addableExams: Addable[] = []) => ({
   examYear: 2027,
   academicYear: "2026-2027",
   today,
   exams,
+  addableExams,
 });
 
 const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
@@ -534,3 +538,164 @@ describe("NvsExamsAdmin — changes", () => {
   });
 });
 
+
+describe("NvsExamsAdmin — Add exam", () => {
+  // today = 10 Dec 2026 (IST).
+  const ipmat: Addable = { examId: 120, examSession: null, name: "IPMAT" };
+  const keam: Addable = { examId: 121, examSession: null, name: "KEAM" };
+  const jeeMains2: Addable = { examId: 101, examSession: 2, name: "JEE Mains Session 2" };
+  const jeeMains1 = () => exam({ id: 1, name: "JEE Mains Session 1", examPreparingFor: "Engineering" });
+  const neet = () => exam({ id: 8, name: "NEET" });
+
+  const addSection = async () => within(await screen.findByRole("region", { name: "Add exam" }));
+
+  /** The `POST` requests the screen sent. */
+  const addRequests = () =>
+    mockFetch.mock.calls
+      .filter(([url, init]) => url === "/api/admin/nvs-exams" && init?.method === "POST")
+      .map(([url, init]) => ({ url, method: init.method, body: JSON.parse(init.body) }));
+
+  it("offers in its dropdown exactly the exams the list says can still be added", async () => {
+    mockFetch.mockResolvedValue(ok(response([jeeMains1(), neet()], "2026-12-10", [jeeMains2, ipmat, keam])));
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    const add = await addSection();
+
+    const options = within(add.getByLabelText("Exam")).getAllByRole("option");
+    expect(options.map((option) => option.textContent)).toEqual([
+      "Pick an exam",
+      "JEE Mains Session 2",
+      "IPMAT",
+      "KEAM",
+    ]);
+    expect(
+      within(add.getByLabelText("Exam Preparing For")).getAllByRole("option").map((option) => option.textContent),
+    ).toEqual(["None", "Engineering", "Medical", "CA", "CLAT", "NDA"]);
+    expect(add.getByRole("button", { name: "Add exam" })).toBeDisabled();
+  });
+
+  it("adds an exam with its dates: the request sent, then the new row in list order and the summary from the answer", async () => {
+    const user = userEvent.setup();
+    mockFetch.mockResolvedValueOnce(ok(response([jeeMains1(), neet()], "2026-12-10", [ipmat, keam])));
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 201,
+      json: async () =>
+        response(
+          [
+            jeeMains1(),
+            exam({
+              id: 16,
+              name: "IPMAT",
+              examPreparingFor: "Engineering",
+              opensOn: "2026-12-01",
+              closesOn: "2026-12-20",
+              windowState: "open",
+              inToRecord: true,
+            }),
+            neet(),
+          ],
+          "2026-12-10",
+          [keam],
+        ),
+    });
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    const add = await addSection();
+    await user.selectOptions(add.getByLabelText("Exam"), "IPMAT");
+    await user.selectOptions(add.getByLabelText("Exam Preparing For"), "Engineering");
+    fireEvent.change(add.getByLabelText("Opens"), { target: { value: "2026-12-01" } });
+    fireEvent.change(add.getByLabelText("Closes"), { target: { value: "2026-12-20" } });
+    await user.click(add.getByRole("button", { name: "Add exam" }));
+
+    expect(await rowNames()).toEqual(["JEE Mains Session 1", "IPMAT", "NEET"]);
+    await screen.findByRole("rowheader", { name: "IPMAT" });
+    expect(addRequests()).toEqual([
+      {
+        url: "/api/admin/nvs-exams",
+        method: "POST",
+        body: { examId: 120, examSession: null, examPreparingFor: "Engineering", opensOn: "2026-12-01", closesOn: "2026-12-20" },
+      },
+    ]);
+    expect(within(await rowOf("IPMAT")).getByText("Open now · closes 20 Dec")).toBeInTheDocument();
+    expect(await summaryCount("Open now")).toBe("1");
+    expect(await summaryCount("Dates not set")).toBe("2");
+    expect(await summaryCount("In To record")).toBe("1");
+    // IPMAT is no longer offered, and the form is empty again.
+    const options = within((await addSection()).getByLabelText("Exam")).getAllByRole("option");
+    expect(options.map((option) => option.textContent)).toEqual(["Pick an exam", "KEAM"]);
+    expect((await addSection()).getByLabelText("Opens")).toHaveValue("");
+  });
+
+  it("adds a session of an exam with no dates and no Exam Preparing For: no date keys are sent", async () => {
+    const user = userEvent.setup();
+    mockFetch.mockResolvedValueOnce(ok(response([jeeMains1()], "2026-12-10", [jeeMains2])));
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 201,
+      json: async () =>
+        response([jeeMains1(), exam({ id: 16, name: "JEE Mains Session 2", examPreparingFor: null })], "2026-12-10", []),
+    });
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    const add = await addSection();
+    await user.selectOptions(add.getByLabelText("Exam"), "JEE Mains Session 2");
+    await user.click(add.getByRole("button", { name: "Add exam" }));
+
+    await rowOf("JEE Mains Session 2");
+    expect(addRequests()).toEqual([
+      { url: "/api/admin/nvs-exams", method: "POST", body: { examId: 101, examSession: 2, examPreparingFor: null } },
+    ]);
+    expect(await screen.findByText("Every competitive exam is already on this year's list.")).toBeInTheDocument();
+  });
+
+  it("flags Closes before Opens and does not let the exam be added", async () => {
+    const user = userEvent.setup();
+    mockFetch.mockResolvedValueOnce(ok(response([neet()], "2026-12-10", [ipmat])));
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    const add = await addSection();
+    await user.selectOptions(add.getByLabelText("Exam"), "IPMAT");
+    fireEvent.change(add.getByLabelText("Opens"), { target: { value: "2026-12-20" } });
+    fireEvent.change(add.getByLabelText("Closes"), { target: { value: "2026-12-19" } });
+
+    expect(add.getByRole("alert")).toHaveTextContent("Closes is before Opens.");
+    expect(add.getByLabelText("Closes")).toHaveAttribute("aria-invalid", "true");
+    expect(add.getByRole("button", { name: "Add exam" })).toBeDisabled();
+    expect(addRequests()).toEqual([]);
+  });
+
+  it("shows the refusal and keeps the list and the form as they were when adding fails", async () => {
+    const user = userEvent.setup();
+    mockFetch.mockResolvedValueOnce(ok(response([neet()], "2026-12-10", [ipmat])));
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 409,
+      json: async () => ({ error: "This exam is already on this year's list" }),
+    });
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    const add = await addSection();
+    await user.selectOptions(add.getByLabelText("Exam"), "IPMAT");
+    await user.click(add.getByRole("button", { name: "Add exam" }));
+
+    expect(await add.findByRole("alert")).toHaveTextContent(
+      "Couldn't add IPMAT: This exam is already on this year's list",
+    );
+    expect(await rowNames()).toEqual(["NEET"]);
+    expect(add.getByLabelText("Exam")).toHaveValue("120:");
+  });
+
+  it("gives a read-only admin no working Add exam", async () => {
+    mockFetch.mockResolvedValue(ok(response([neet()], "2026-12-10", [ipmat])));
+
+    render(<NvsExamsAdmin readOnly={true} />);
+    const add = await addSection();
+
+    expect(add.getByLabelText("Exam")).toBeDisabled();
+    expect(add.getByLabelText("Exam Preparing For")).toBeDisabled();
+    expect(add.getByLabelText("Opens")).toBeDisabled();
+    expect(add.getByLabelText("Closes")).toBeDisabled();
+    expect(add.getByRole("button", { name: "Add exam" })).toBeDisabled();
+  });
+});
