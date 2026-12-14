@@ -9,8 +9,8 @@
 // tile opens its chapter's questions and scrolls to them. A Paper with no
 // chapter level has no Chapters to focus on, and its subjects open straight
 // to questions. "Download for teachers" (PF-D7) saves the table as one sheet
-// per depth (`teacherSheets`), in the order shown (the chosen sort), and says
-// so beside the button when it fails.
+// per depth (`teacherSheets`), in the order shown (the chosen sort, and each
+// question table's own sort), and says so beside the button when it fails.
 import { useEffect, useId, useRef, useState } from "react";
 
 import { Toggle, toggled } from "@/components/nvs-performance/ListControls";
@@ -87,9 +87,10 @@ function useQuestionSorts(): QuestionSortHandle {
   return { sortFor: (sectionKey: string) => sorts[sectionKey] ?? null, onSortFor };
 }
 
+/** A question table; `questions` come already in its sort's order (see `shown`), so screen and download agree. */
 function QuestionsBlock({
   label,
-  questions,
+  questions: rows,
   sort,
   onSort,
   layout,
@@ -100,8 +101,7 @@ function QuestionsBlock({
   onSort: (key: string, defaultDirection?: SortDirection) => void;
   layout: "table" | "mobile";
 }) {
-  if (questions.length === 0) return <p className="py-2 text-xs text-text-muted">No questions recorded.</p>;
-  const rows = sortedBy(questions, QUESTION_COLUMNS, sort);
+  if (rows.length === 0) return <p className="py-2 text-xs text-text-muted">No questions recorded.</p>;
   if (layout === "mobile") {
     return (
       <div className="space-y-2 border-t border-border pt-2">
@@ -480,12 +480,19 @@ export default function PaperBreakdown({
     ? ["Subjects", "Subjects + chapters", "Subjects + chapters + questions"]
     : ["Subjects", "Subjects + questions"];
 
-  // The table's order (subjects, and each subject's chapters, by the chosen sort): shown and downloaded.
+  // The table's order, shown and downloaded: subjects and each subject's chapters by the
+  // chosen sort, and each question table (a chapter's, or a chapterless subject's) by its own.
+  const questionsOf = (key: string, questions: NvsBreakdownQuestion[]) =>
+    sortedBy(questions, QUESTION_COLUMNS, questionSorts.sortFor(key));
   const shown: NvsPaperBreakdown = {
     ...breakdown,
     subjects: (sortedBy<Row>(breakdown.subjects, columns, sort) as NvsBreakdownSubject[]).map((subject) => ({
       ...subject,
-      chapters: sortedBy<Row>(subject.chapters, columns, sort) as NvsBreakdownChapter[],
+      questions: questionsOf(subject.subject, subject.questions),
+      chapters: (sortedBy<Row>(subject.chapters, columns, sort) as NvsBreakdownChapter[]).map((chapter) => ({
+        ...chapter,
+        questions: questionsOf(chapterKey(chapter), chapter.questions),
+      })),
     })),
   };
 

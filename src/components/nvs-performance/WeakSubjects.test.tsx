@@ -135,6 +135,45 @@ describe("WeakSubjects", () => {
     expect(within(table).getAllByRole("row")).toHaveLength(3);
   });
 
+  it("says the filtered list is empty, not that no subject is weak, when filters match nothing (#610 review #3)", async () => {
+    // Grade 12 JEE: Physics 19% (weak); Grade 12 NEET: Biology 50% (not weak).
+    const NEET = MONTHS.map((month) => paper(month, "NEET", 12));
+    const data = {
+      ...ROUNDING,
+      papers: [...JEE, ...NEET],
+      results: [
+        ...JEE.map((p) => result(p.key, [["Physics", 194, 1000]])),
+        ...NEET.map((p) => result(p.key, [["Biology", 500, 1000]])),
+      ],
+    };
+    render(<WeakSubjects data={data} grade="all" onDownload={noDownload} />);
+
+    // Weak view, Biology: Biology is not weak, so the filtered Weak list is empty.
+    await userEvent.selectOptions(screen.getByLabelText("Subject"), "Biology");
+    expect(screen.queryByRole("table", { name: "Subjects weak again and again" })).toBeNull();
+    expect(screen.getByText("No subjects in this list.")).toBeVisible();
+    expect(screen.queryByText("No subject is weak again and again.")).toBeNull();
+    expect(screen.getByText("Showing 0 of 1")).toBeVisible();
+
+    // All view, Biology on the JEE paper: no such row.
+    await userEvent.click(screen.getByRole("button", { name: "All subjects (2)" }));
+    await userEvent.selectOptions(screen.getByLabelText("Paper"), "G12 JEE");
+    expect(screen.queryByRole("table", { name: "Subjects weak again and again" })).toBeNull();
+    expect(screen.getByText("No subjects in this list.")).toBeVisible();
+    expect(screen.getByText("Showing 0 of 2")).toBeVisible();
+
+    // Clearing the filters brings the rows back.
+    await userEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.getByRole("table", { name: "Subjects weak again and again" })).toBeVisible();
+  });
+
+  it("keeps \"No subject is weak again and again.\" when no filter is on", () => {
+    const strong = { ...ROUNDING, results: JEE.map((p) => result(p.key, [["Physics", 500, 1000]])) };
+    render(<WeakSubjects data={strong} grade="all" onDownload={noDownload} />);
+
+    expect(screen.getByText("No subject is weak again and again.")).toBeVisible();
+  });
+
   describe("Compare (PF-G4)", () => {
     const compare = () => screen.getByRole("group", { name: "Compare subjects" });
 

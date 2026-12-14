@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -62,6 +62,33 @@ describe("StudentsList", () => {
     const bala = within(screen.getByRole("table", { name: "Students" })).getByRole("row", { name: /Bala Nair/ });
     expect(within(bala).getByText("—", { selector: "span" })).toBeInTheDocument();
     expect(within(bala).getByText("Grade 11 · Not set")).toBeInTheDocument();
+  });
+
+  it("says why Download students is off while the month's chapter detail loads", () => {
+    render(<StudentsList rows={ROWS} placement="school" {...NO_DETAIL} />);
+
+    expect(screen.getByRole("button", { name: "Download students" })).toBeDisabled();
+    expect(screen.getByText("Loading chapter details…")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  });
+
+  it("says when the chapter detail failed, and asks for it again on Retry", async () => {
+    const onRetryDetail = vi.fn();
+    render(<StudentsList rows={ROWS} placement="paper" {...NO_DETAIL} detailStatus="failed" onRetryDetail={onRetryDetail} />);
+
+    expect(screen.getByRole("button", { name: "Download students" })).toBeDisabled();
+    expect(screen.getByText("Couldn't load chapter details.")).toBeInTheDocument();
+    expect(screen.queryByText("Loading chapter details…")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetryDetail).toHaveBeenCalledTimes(1);
+  });
+
+  it("has no note once the chapter detail is loaded", () => {
+    render(<StudentsList rows={ROWS} placement="school" {...NO_DETAIL} detail={{ month: "2026-11", chapters: [], questions: [] }} />);
+
+    expect(screen.getByRole("button", { name: "Download students" })).toBeEnabled();
+    expect(screen.queryByText("Loading chapter details…")).not.toBeInTheDocument();
+    expect(screen.queryByText("Couldn't load chapter details.")).not.toBeInTheDocument();
   });
 
   it("says so when a tab has no students", async () => {

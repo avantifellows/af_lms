@@ -1,7 +1,9 @@
 "use client";
 
 // The Compare control of the NVS Performance tab (#553): checkboxes, all off
-// by default, in this order: Previous, All JNVs, JNVs in our region. On the
+// by default, in this order: Previous, All JNVs, JNVs in our region. Previous
+// reads "Previous Month" on the whole-school month and "Previous sitting" on a
+// Paper's page (its Paper Series' previous sitting). On the
 // tiles (PF-B3) each ticked one adds a line under every tile; the All year
 // charts (PF-F3) and Subjects weak again and again (PF-G4) each keep their
 // own Compare, with All JNVs and JNVs in our region only (#598). Comparing
@@ -21,6 +23,7 @@ export default function CompareControl({
   onChange,
   options = COMPARE_OPTIONS.map((option) => option.key),
   label,
+  previousLabel,
 }: {
   /** The ticked comparisons. */
   value: ReadonlySet<CompareKey>;
@@ -29,6 +32,8 @@ export default function CompareControl({
   options?: CompareKey[];
   /** The control's accessible name when a page has more than one ("Compare charts"); shown as "Compare". */
   label?: string;
+  /** The Previous checkbox's text where it isn't the previous month ("Previous sitting" on a Paper's page). */
+  previousLabel?: string;
 }) {
   function toggle(key: CompareKey, on: boolean) {
     const next = new Set(value);
@@ -48,7 +53,7 @@ export default function CompareControl({
             onChange={(event) => toggle(option.key, event.target.checked)}
             className="h-4 w-4 accent-accent"
           />
-          {option.label}
+          {option.key === "previous" && previousLabel ? previousLabel : option.label}
         </label>
       ))}
     </fieldset>

@@ -85,6 +85,14 @@ describe("PaperPage", () => {
     expect(onBack).toHaveBeenCalled();
   });
 
+  it("offers Compare → Previous sitting, not Previous Month", () => {
+    renderPage();
+
+    const compare = screen.getByRole("group", { name: "Compare" });
+    expect(within(compare).getByRole("checkbox", { name: "Previous sitting" })).not.toBeChecked();
+    expect(within(compare).queryByRole("checkbox", { name: "Previous Month" })).not.toBeInTheDocument();
+  });
+
   it("has one combined-reports card per session with a session key, for JNV NVS", () => {
     renderPage();
 

@@ -4,7 +4,9 @@
 // `session.platform_id`); the School reads are also bound to the School. The
 // two all-JNV reads (which quiz ids have results; each Paper's chapter names)
 // return no student data, nor do the comparison reads of the nightly summary
-// tables (bound to the year's quiz ids or months and the School's region).
+// tables (bound to the year's quiz ids or months and the School's region), nor
+// the merged-Paper comparison read (it pools every JNV's results on a Paper
+// set up as several sessions in BigQuery and returns only sums and counts).
 // Never: a submitted-only filter
 // (opened-not-submitted attempts count), the `percentage` column (it floors
 // negative scores to 0), or the `academic_year` column (the year's Papers
@@ -407,15 +409,46 @@ export function readSchoolQuestionResults(
   });
 }
 
+/** Summary rows (overall and subject sections) as the comparison figures. */
+function comparisonRowsFrom(rows: SummaryPaperRow[]): { papers: NvsComparisonPaper[]; subjects: NvsComparisonSubject[] } {
+  const isOverallSection = (row: SummaryPaperRow) => String(row.section ?? "").trim().toLowerCase() === "overall";
+  const subjects = rows
+    .filter((row) => !isOverallSection(row))
+    .map((row) => ({
+      quizId: String(row.quiz_id),
+      scope: scopeOf(row.scope_type),
+      subject: String(row.section ?? "").trim(),
+      scoreStudentCount: toNumber(row.score_student_count) ?? 0,
+      sumScore: toNumber(row.sum_score) ?? 0,
+    }));
+  const papers = rows.filter(isOverallSection).map((row) => ({
+    quizId: String(row.quiz_id),
+    scope: scopeOf(row.scope_type),
+    scoreStudentCount: toNumber(row.score_student_count) ?? 0,
+    sumScore: toNumber(row.sum_score) ?? 0,
+    accuracyStudentCount: toNumber(row.accuracy_student_count) ?? 0,
+    sumAccuracy: toNumber(row.sum_accuracy) ?? 0,
+    attemptRateStudentCount: toNumber(row.attempt_rate_student_count) ?? 0,
+    sumAttemptRate: toNumber(row.sum_attempt_rate) ?? 0,
+    timeStudentCount: toNumber(row.time_student_count) ?? 0,
+    sumTimeSpentSeconds: toNumber(row.sum_time_spent_seconds) ?? 0,
+  }));
+  return { papers, subjects };
+}
+
 /**
  * Each quiz id's pooled sums for every JNV and for the School's region (none
  * when the region is null): the overall section's (tiles and charts) and
  * each subject section's score (Subjects weak again and again, #598).
+ * Only for quiz ids that are a Paper on their own: the summary is one row per
+ * quiz id, so it would count a student who opened two sessions of a merged
+ * Paper twice (see `readMergedPapers`).
  */
 async function readSummaryPapers(
   quizIds: string[],
   region: string | null,
 ): Promise<{ papers: NvsComparisonPaper[]; subjects: NvsComparisonSubject[] }> {
+  if (quizIds.length === 0) return { papers: [], subjects: [] };
   const [rows] = await getBigQueryClient().query({
     query: `
       SELECT CAST(test_id AS STRING) AS quiz_id,
@@ -437,29 +470,116 @@ async function readSummaryPapers(
     params: { quizIds, region },
     types: { quizIds: ["STRING"], region: "STRING" },
   });
-  const isOverallSection = (row: SummaryPaperRow) => String(row.section ?? "").trim().toLowerCase() === "overall";
-  const subjects = (rows as SummaryPaperRow[])
-    .filter((row) => !isOverallSection(row))
-    .map((row) => ({
-      quizId: String(row.quiz_id),
-      scope: scopeOf(row.scope_type),
-      subject: String(row.section ?? "").trim(),
-      scoreStudentCount: toNumber(row.score_student_count) ?? 0,
-      sumScore: toNumber(row.sum_score) ?? 0,
-    }));
-  const papers = (rows as SummaryPaperRow[]).filter(isOverallSection).map((row) => ({
-    quizId: String(row.quiz_id),
-    scope: scopeOf(row.scope_type),
-    scoreStudentCount: toNumber(row.score_student_count) ?? 0,
-    sumScore: toNumber(row.sum_score) ?? 0,
-    accuracyStudentCount: toNumber(row.accuracy_student_count) ?? 0,
-    sumAccuracy: toNumber(row.sum_accuracy) ?? 0,
-    attemptRateStudentCount: toNumber(row.attempt_rate_student_count) ?? 0,
-    sumAttemptRate: toNumber(row.sum_attempt_rate) ?? 0,
-    timeStudentCount: toNumber(row.time_student_count) ?? 0,
-    sumTimeSpentSeconds: toNumber(row.sum_time_spent_seconds) ?? 0,
-  }));
-  return { papers, subjects };
+  return comparisonRowsFrom(rows as SummaryPaperRow[]);
+}
+
+/**
+ * The pooled sums of Papers set up as several sessions (a "merged" Paper: one
+ * group of quiz ids each, in session order, earliest first), for every JNV and
+ * for the School's region, each student counted once per Paper as on the
+ * School's own tiles (`countedOnceAttempt`): the submitted session, else the
+ * later one. One row per Paper × section × scope, keyed under the Paper's
+ * first quiz id. Same students, tests and formulas as the nightly summary
+ * (etl-next `fact_nvs_test_results_summary_overall`), read from the fact
+ * table because the summary can't dedupe across quiz ids.
+ */
+async function readMergedPapers(
+  groups: string[][],
+  region: string | null,
+): Promise<{ papers: NvsComparisonPaper[]; subjects: NvsComparisonSubject[] }> {
+  if (groups.length === 0) return { papers: [], subjects: [] };
+  // Parallel arrays: each merged session's quiz id, its Paper (the group's first quiz id) and its place in the Paper.
+  const quizIds = groups.flat();
+  const paperIds = groups.flatMap((group) => group.map(() => group[0]));
+  const sessionOrder = groups.flatMap((group) => group.map((_, index) => index));
+  const [rows] = await getBigQueryClient().query({
+    query: `
+      WITH merged_sessions AS (
+        SELECT quiz_id, @paperIds[OFFSET(i)] AS paper_id, @sessionOrder[OFFSET(i)] AS session_order
+          FROM UNNEST(@quizIds) AS quiz_id WITH OFFSET i
+      ),
+      results AS (
+        SELECT m.paper_id,
+               m.quiz_id,
+               m.session_order,
+               r.enrollment_user_id,
+               TRIM(r.section) AS section,
+               r.student_school_region,
+               r.session_id,
+               r.start_quiz_time,
+               r.has_quiz_ended,
+               r.marks_scored,
+               r.max_marks_possible,
+               r.num_correct,
+               r.num_wrong,
+               r.num_partially_correct,
+               r.total_questions,
+               r.total_time_spent
+          FROM ${RESULTS_TABLE} r
+          JOIN merged_sessions m ON m.quiz_id = CAST(r.test_id AS STRING)
+         WHERE r.student_program = @program
+           AND CAST(r.test_id AS STRING) IN UNNEST(@quizIds)
+           AND r.test_purpose = 'system_wide_mandated'
+           AND r.test_auth_group = 'EnableStudents'
+           AND r.test_grade IN (11, 12)
+           AND r.enrollment_user_id IS NOT NULL
+           AND r.section IS NOT NULL
+      ),
+      -- Each student's counted-once session of each Paper: the submitted one, else the later session.
+      session_attempts AS (
+        SELECT paper_id, enrollment_user_id, quiz_id, session_order, LOGICAL_OR(has_quiz_ended IS TRUE) AS submitted
+          FROM results
+         GROUP BY paper_id, enrollment_user_id, quiz_id, session_order
+      ),
+      counted AS (
+        SELECT paper_id, enrollment_user_id, quiz_id
+          FROM session_attempts
+         WHERE TRUE
+        QUALIFY ROW_NUMBER() OVER (
+          PARTITION BY paper_id, enrollment_user_id
+          ORDER BY submitted DESC, session_order DESC
+        ) = 1
+      ),
+      -- One row per student × Paper × section, with the summary's own formulas.
+      student_values AS (
+        SELECT r.paper_id,
+               r.section,
+               r.student_school_region,
+               IF(r.max_marks_possible > 0, r.marks_scored / r.max_marks_possible, NULL) AS score,
+               SAFE_DIVIDE(r.num_correct, NULLIF(r.num_correct + r.num_wrong + r.num_partially_correct, 0)) AS accuracy,
+               SAFE_DIVIDE(r.num_correct + r.num_wrong + r.num_partially_correct, NULLIF(r.total_questions, 0)) AS attempt_rate,
+               r.total_time_spent
+          FROM results r
+          JOIN counted c
+            ON c.paper_id = r.paper_id
+           AND c.enrollment_user_id = r.enrollment_user_id
+           AND c.quiz_id = r.quiz_id
+         WHERE TRUE
+        QUALIFY ROW_NUMBER() OVER (
+          PARTITION BY r.paper_id, r.enrollment_user_id, r.section
+          ORDER BY r.has_quiz_ended DESC NULLS LAST, r.start_quiz_time DESC NULLS LAST, r.session_id DESC
+        ) = 1
+      )
+      SELECT v.paper_id AS quiz_id,
+             v.section,
+             scope_type,
+             COUNT(v.score) AS score_student_count,
+             COALESCE(SUM(v.score), 0) AS sum_score,
+             COUNT(v.accuracy) AS accuracy_student_count,
+             COALESCE(SUM(v.accuracy), 0) AS sum_accuracy,
+             COUNT(v.attempt_rate) AS attempt_rate_student_count,
+             COALESCE(SUM(v.attempt_rate), 0) AS sum_attempt_rate,
+             COUNT(v.total_time_spent) AS time_student_count,
+             COALESCE(SUM(v.total_time_spent), 0) AS sum_time_spent_seconds
+        FROM student_values v
+       CROSS JOIN UNNEST(['all', 'region']) AS scope_type
+       WHERE scope_type = 'all' OR v.student_school_region = @region
+       GROUP BY v.paper_id, v.section, scope_type
+    `,
+    params: { program: NVS_PROGRAM_LABEL, quizIds, paperIds, sessionOrder, region },
+    types: { program: "STRING", quizIds: ["STRING"], paperIds: ["STRING"], sessionOrder: ["INT64"], region: "STRING" },
+  });
+  return comparisonRowsFrom(rows as SummaryPaperRow[]);
 }
 
 /**
@@ -492,19 +612,55 @@ async function readSummaryMonths(months: string[], region: string | null): Promi
 }
 
 /**
- * The all-JNV and School-region comparison figures (#597, ADR 0016) for the
- * year's quiz ids and months, cached for 60 seconds per region and set of ids.
- * Throws when a summary table can't be read (the caller decides what the tab shows).
+ * Each merged Paper's quiz ids (unique, in session order), keeping only
+ * groups with two or more distinct quiz ids, ordered for a stable cache key.
+ * A quiz id already claimed by an earlier group is dropped from later ones.
  */
-export function readComparisons(quizIds: string[], months: string[], region: string | null): Promise<NvsComparisons> {
+function mergedGroupsOf(groups: string[][]): string[][] {
+  const claimed = new Set<string>();
+  const result: string[][] = [];
+  for (const group of groups) {
+    const ids = [...new Set(group)].filter((id) => !claimed.has(id));
+    if (ids.length < 2) continue;
+    ids.forEach((id) => claimed.add(id));
+    result.push(ids);
+  }
+  return result.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+}
+
+/**
+ * The all-JNV and School-region comparison figures (#597, ADR 0016) for the
+ * year's quiz ids and months, cached for 60 seconds per region, set of ids and
+ * merged Papers. `mergedPapers` lists each Paper set up as several sessions
+ * (its quiz ids in session order): those are pooled from the fact table with
+ * each student counted once per Paper, keyed under the Paper's first quiz id,
+ * and left out of the per-quiz-id summary read. Every other quiz id reads the
+ * nightly summary as is. Throws when a table can't be read (the caller
+ * decides what the tab shows).
+ */
+export function readComparisons(
+  quizIds: string[],
+  months: string[],
+  region: string | null,
+  mergedPapers: string[][] = [],
+): Promise<NvsComparisons> {
   const quizzes = sortedUnique(quizIds);
   const monthList = sortedUnique(months);
   if (quizzes.length === 0) return Promise.resolve({ papers: [], months: [], subjects: [] });
-  return cachedComparisons(JSON.stringify([region, quizzes, monthList]), async () => {
-    const [{ papers, subjects }, monthRows] = await Promise.all([
-      readSummaryPapers(quizzes, region),
+  const year = new Set(quizzes);
+  const merged = mergedGroupsOf(mergedPapers.map((group) => group.filter((id) => year.has(id))));
+  const inMerged = new Set(merged.flat());
+  const single = quizzes.filter((id) => !inMerged.has(id));
+  return cachedComparisons(JSON.stringify([region, single, merged, monthList]), async () => {
+    const [summary, mergedRows, monthRows] = await Promise.all([
+      readSummaryPapers(single, region),
+      readMergedPapers(merged, region),
       readSummaryMonths(monthList, region),
     ]);
-    return { papers, months: monthRows, subjects };
+    return {
+      papers: [...summary.papers, ...mergedRows.papers],
+      months: monthRows,
+      subjects: [...summary.subjects, ...mergedRows.subjects],
+    };
   });
 }

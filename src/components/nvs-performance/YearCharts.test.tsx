@@ -50,6 +50,38 @@ describe("YearCharts", () => {
     }
   });
 
+  it("keeps 12 months apart on a phone: each column at least 4.5rem, the drawing and its text scrolling sideways together (#610 review #5)", () => {
+    const year: NvsYearChartMonth[] = Array.from({ length: 12 }, (_, index) => ({
+      month: `2026-${String(index + 1).padStart(2, "0")}`,
+      point: { score: 0.3, accuracy: 0.5, attemptRate: 0.5, timeSpent: 3720 },
+      papersHeld: 1,
+    }));
+    // With both groups ticked, each column carries "All JNVs 1h 2m" and "Region 1h 2m".
+    const groupMonths = year.map(({ month, point }) => ({ month, point }));
+    render(
+      <YearCharts
+        months={year}
+        comparisons={[
+          { key: "allJnvs", scope: "all", months: groupMonths },
+          { key: "region", scope: "region", months: groupMonths },
+        ]}
+      />,
+    );
+
+    for (const name of ["Average score", "Accuracy", "Attempt rate", "Time spent"]) {
+      const chart = screen.getByRole("region", { name });
+      const strip = within(chart).getByRole("list");
+      expect(within(strip).getAllByRole("listitem")).toHaveLength(12);
+      expect(strip.style.gridTemplateColumns).toBe("repeat(12, minmax(4.5rem, 1fr))");
+      // 12 columns of 4.5rem and 11 gaps of 0.25rem = 56.75rem (908px): wider than a 390px phone, so it scrolls rather than overlapping.
+      const content = strip.parentElement!;
+      expect(content.style.minWidth).toBe("56.75rem");
+      expect(content.parentElement).toHaveClass("overflow-x-auto");
+      // The drawing scrolls with its text, so each dot stays over its month.
+      expect(content.querySelector("[data-chart-drawing]")).not.toBeNull();
+    }
+  });
+
   it("hides the drawing itself from screen readers", () => {
     render(<YearCharts months={MONTHS} />);
 

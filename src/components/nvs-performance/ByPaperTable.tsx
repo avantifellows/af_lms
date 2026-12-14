@@ -4,7 +4,7 @@
 // held for the grade that month. Every figure comes from the rules module;
 // this component only formats. Chapter counts need the month's detail, which
 // loads separately: "…" while it loads, "Couldn't load" when it failed. A Paper with results here has an Open
-// button to its Paper's page (PF-C2).
+// button to its Paper's page (PF-C2), named "Open <Paper>" for screen readers.
 import { Button, Card } from "@/components/ui";
 import SortableTable, { AccuracyHelp, SortHelp, type SortableColumn } from "@/components/nvs-performance/SortableTable";
 import { durationText, percentText, type NvsByPaperRow } from "@/lib/nvs-performance-rules";
@@ -40,6 +40,8 @@ function OpenButton({ row, onOpen }: { row: NvsByPaperRow; onOpen: (paperKey: st
   return (
     <button
       type="button"
+      // Like Open report on Students over the year: the name says which Paper.
+      aria-label={`Open ${row.label}`}
       onClick={() => onOpen(row.paperKey)}
       className="inline-flex min-h-[44px] items-center font-sans text-sm font-medium text-accent underline hover:opacity-80"
     >

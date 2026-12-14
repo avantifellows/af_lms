@@ -47,7 +47,10 @@ describe("ByPaperTable", () => {
     expect(within(table).getByText("1 of 3")).toBeInTheDocument();
     expect(within(table).getByText("Results arrive after the test closes")).toBeInTheDocument();
 
-    await user.click(within(table).getByRole("button", { name: "Open" }));
+    // Visible "Open"; screen readers hear which Paper it opens.
+    const open = within(table).getByRole("button", { name: "Open Grade 11 · JEE" });
+    expect(open).toHaveTextContent(/^Open/);
+    await user.click(open);
     expect(onOpen).toHaveBeenCalledWith("2026-11/G11 JEE");
   });
 

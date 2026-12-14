@@ -68,6 +68,7 @@ let yearRows: Record<string, unknown>[];
 let availableRows: Record<string, unknown>[];
 let summaryPaperRows: Record<string, unknown>[];
 let summaryMonthRows: Record<string, unknown>[];
+let mergedPaperRows: Record<string, unknown>[];
 
 function row(role: string, overrides: Record<string, unknown> = {}) {
   return {
@@ -89,12 +90,16 @@ const isJoiningRead = (sql: string) => sql.includes("enrollment_record er");
 const isYearRead = (sql: string) => sql.includes("@udise");
 const isSummaryPaperRead = (sql: string) => sql.includes("fact_nvs_test_results_summary_overall");
 const isSummaryMonthRead = (sql: string) => sql.includes("fact_nvs_test_results_summary_monthly");
-const isAvailableRead = (sql: string) => !isYearRead(sql) && !isSummaryPaperRead(sql) && !isSummaryMonthRead(sql);
+// The merged-Paper comparison read: pools a Paper set up as several sessions from the fact table.
+const isMergedPaperRead = (sql: string) => sql.includes("merged_sessions");
+const isAvailableRead = (sql: string) =>
+  !isYearRead(sql) && !isSummaryPaperRead(sql) && !isSummaryMonthRead(sql) && !isMergedPaperRead(sql);
 
 function answerBigQuery({ query }: { query: string }) {
   if (isYearRead(query)) return [yearRows];
   if (isSummaryPaperRead(query)) return [summaryPaperRows];
   if (isSummaryMonthRead(query)) return [summaryMonthRows];
+  if (isMergedPaperRead(query)) return [mergedPaperRows];
   return [availableRows];
 }
 
@@ -119,6 +124,7 @@ beforeEach(async () => {
   availableRows = [];
   summaryPaperRows = [];
   summaryMonthRows = [];
+  mergedPaperRows = [];
   permissionRow = row("pmu_govt_school_user");
   mockGetServerSession.mockResolvedValue({ user: { email } });
   mockBigQuery.mockImplementation(async (options: { query: string }) => answerBigQuery(options));
@@ -469,8 +475,9 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
     await get();
     await get();
 
-    // The year, which quiz ids have results, and the two comparison reads.
-    expect(mockBigQuery).toHaveBeenCalledTimes(4);
+    // The year, which quiz ids have results, and the three comparison reads
+    // (single-session summary, merged November Grade 11 JEE, months).
+    expect(mockBigQuery).toHaveBeenCalledTimes(5);
   });
 
   it("answers 500 and logs only the error message when a warehouse read fails", async () => {
@@ -500,6 +507,10 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
       { month: "2026-10", grade_type: "all", test_grade: null, scope_type: "all", attempted_student_count: 890, enrolled_or_attempted_student_count: 1000 },
       { month: "2026-10", grade_type: "grade", test_grade: 11, scope_type: "region", attempted_student_count: 40, enrolled_or_attempted_student_count: null },
     ];
+    // November Grade 11 JEE (two sessions): one deduplicated row, keyed under its first quiz id.
+    mergedPaperRows = [
+      { quiz_id: "nov-g11-jee-a", section: "overall", scope_type: "all", score_student_count: 3, sum_score: "0.9", accuracy_student_count: 3, sum_accuracy: 1.5, attempt_rate_student_count: 3, sum_attempt_rate: 2.4, time_student_count: 3, sum_time_spent_seconds: 21600 },
+    ];
 
     const body = await (await get()).json();
 
@@ -507,6 +518,7 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
       papers: [
         { quizId: "oct-g11-jee", scope: "all", scoreStudentCount: 9, sumScore: 4.6, accuracyStudentCount: 8, sumAccuracy: 4, attemptRateStudentCount: 9, sumAttemptRate: 7.2, timeStudentCount: 9, sumTimeSpentSeconds: 54000 },
         { quizId: "oct-g11-jee", scope: "region", scoreStudentCount: 1, sumScore: -0.05, accuracyStudentCount: 0, sumAccuracy: 0, attemptRateStudentCount: 1, sumAttemptRate: 0.1, timeStudentCount: 1, sumTimeSpentSeconds: 600 },
+        { quizId: "nov-g11-jee-a", scope: "all", scoreStudentCount: 3, sumScore: 0.9, accuracyStudentCount: 3, sumAccuracy: 1.5, attemptRateStudentCount: 3, sumAttemptRate: 2.4, timeStudentCount: 3, sumTimeSpentSeconds: 21600 },
       ],
       months: [
         { month: "2026-10", grade: null, scope: "all", attemptedStudentCount: 890, enrolledOrAttemptedStudentCount: 1000 },
@@ -525,7 +537,19 @@ describe("GET /api/school/[udise]/nvs-performance — the year", () => {
     const calls = mockBigQuery.mock.calls.map(([options]) => options);
     const papers = calls.find((options) => isSummaryPaperRead(options.query));
     const months = calls.find((options) => isSummaryMonthRead(options.query));
-    expect(papers.params).toEqual({ quizIds: ["nov-g11-jee-a", "nov-g11-jee-b", "nov-g12-neet", "oct-g11-jee", "oct-g12-neet"], region: "South" });
+    // November Grade 11 JEE is set up twice (one Paper): read from the fact table instead, each student counted once.
+    expect(papers.params).toEqual({ quizIds: ["nov-g12-neet", "oct-g11-jee", "oct-g12-neet"], region: "South" });
+    const merged = calls.find((options) => isMergedPaperRead(options.query));
+    expect(merged.params).toEqual({
+      program: "JNV NVS",
+      quizIds: ["nov-g11-jee-a", "nov-g11-jee-b"],
+      paperIds: ["nov-g11-jee-a", "nov-g11-jee-a"],
+      sessionOrder: [0, 1],
+      region: "South",
+    });
+    expect(merged.query).not.toContain("nov-g11-jee");
+    expect(merged.query).not.toContain("South");
+    expect(merged.query).not.toContain("JNV001");
     expect(papers.query).toMatch(/IN UNNEST\(@quizIds\)/);
     expect(papers.query).toMatch(/region = @region/);
     expect(months.params).toEqual({ months: ["2026-10", "2026-11"], region: "South" });

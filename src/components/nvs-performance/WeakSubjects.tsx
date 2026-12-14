@@ -301,7 +301,7 @@ export default function WeakSubjects({
 
       {shown.length === 0 ? (
         <p className="py-4 text-center text-sm text-text-muted">
-          {view === "weak" ? "No subject is weak again and again." : "No subjects in this list."}
+          {view === "weak" && !filtered ? "No subject is weak again and again." : "No subjects in this list."}
         </p>
       ) : (
         <WeakSubjectsTable

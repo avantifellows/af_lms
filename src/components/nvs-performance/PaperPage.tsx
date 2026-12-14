@@ -4,7 +4,7 @@
 // PF-B2, PF-B3, PF-D0, PF-D3–PF-D6): reached from By paper's Open. Its header
 // (name, questions, marks, months held), a strip of only its Paper Series'
 // sittings (no All year, no Grade filter), the Paper's tiles (Compare →
-// Previous adds its previous sitting, or "First sitting"), the existing combined
+// Previous sitting adds its previous sitting, or "First sitting"), the existing combined
 // student reports card (one per underlying session), then where marks were
 // lost: Chapters to focus on and the subjects → chapters → questions table,
 // from its month's detail, with "Download for teachers" (built in the
@@ -100,7 +100,7 @@ export default function PaperPage({
           value={paperKey}
           onChange={onPick}
         />
-        <CompareControl value={compare} onChange={onCompareChange} />
+        <CompareControl value={compare} onChange={onCompareChange} previousLabel="Previous sitting" />
       </div>
       <PaperTiles
         tiles={paperTiles(data, paperKey)}
@@ -141,6 +141,8 @@ export default function PaperPage({
         placement="paper"
         data={data}
         detail={detail}
+        detailStatus={detailStatus}
+        onRetryDetail={onRetryDetail}
         onDownload={(sheets, listName) => downloadNvsWorkbook(sheets, schoolCode, `${paperKey}-students-${listName}`)}
       />
     </div>

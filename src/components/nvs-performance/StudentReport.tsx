@@ -12,7 +12,9 @@
 // by sitting. Only sittings since the student joined count. Every figure and
 // tag comes from the rules module (`studentReport`); this component only
 // formats. "Download PDF" (PF-I7) saves the report as a PDF built in the
-// browser (`nvs-performance-pdf`; the PDF library loads on the click).
+// browser (`nvs-performance-pdf`; the PDF library loads on the click); while
+// it is being made the button is busy ("Downloading…") and a second click is
+// ignored.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Line } from "recharts";
 
@@ -106,6 +108,20 @@ const CLASS_LINE = "var(--color-text-muted)";
 
 const finite = (value: number | null) => (value != null && Number.isFinite(value) ? value : null);
 
+/**
+ * Each month's column of text is at least 4.5rem wide, so 8–12 months on a
+ * phone never run together: the drawing and its text scroll sideways as one,
+ * each dot still over its month. The width counts the gap-1 (0.25rem) between columns.
+ */
+const MONTH_COLUMN_REM = 4.5;
+const MONTH_GAP_REM = 0.25;
+function monthStrip(count: number) {
+  return {
+    width: { minWidth: `${count * MONTH_COLUMN_REM + Math.max(count - 1, 0) * MONTH_GAP_REM}rem` },
+    columns: { gridTemplateColumns: `repeat(${count}, minmax(${MONTH_COLUMN_REM}rem, 1fr))` },
+  };
+}
+
 /** One chart: the student's line (a dot per sitting attempted; breaks at a sitting not attempted) and the class average, dashed. */
 function ReportChart({ spec, sittings }: { spec: NvsReportFigureSpec; sittings: NvsStudentReportSitting[] }) {
   const data = sittings.map((sitting) => {
@@ -117,25 +133,29 @@ function ReportChart({ spec, sittings }: { spec: NvsReportFigureSpec; sittings: 
       class: classValue == null ? null : spec.plotted(classValue),
     };
   });
-  const columns = { gridTemplateColumns: `repeat(${sittings.length}, minmax(0, 1fr))` };
+  const strip = monthStrip(sittings.length);
   return (
     <section aria-label={`${spec.name} by sitting`}>
       <Card elevation="sm" className="space-y-3 p-4">
         <h4 className="text-sm font-bold text-text-primary">{spec.name}</h4>
-        <ChartDrawing data={data}>
-          <Line dataKey="class" stroke={CLASS_LINE} strokeWidth={2} strokeDasharray="5 4" dot={false} isAnimationActive={false} />
-          {/* No connectNulls: a sitting not attempted breaks the student's line. */}
-          <Line dataKey="student" stroke={STUDENT_LINE} strokeWidth={2} dot={{ r: 4, fill: STUDENT_LINE, stroke: STUDENT_LINE }} isAnimationActive={false} />
-        </ChartDrawing>
-        <ol className="grid gap-1 text-center" style={columns}>
-          {sittings.map((sitting) => (
-            <li key={sitting.month} className="space-y-0.5">
-              <p className="text-xs font-bold text-text-primary">{shortMonthName(sitting.month)}</p>
-              <p className="font-mono text-sm text-text-primary">{sitting.attempted ? spec.text(spec.value(sitting.student)) : "—"}</p>
-              <p className="font-mono text-xs text-text-muted">Class {spec.text(spec.value(sitting.class))}</p>
-            </li>
-          ))}
-        </ol>
+        <div className="overflow-x-auto">
+          <div className="space-y-3" style={strip.width}>
+            <ChartDrawing data={data}>
+              <Line dataKey="class" stroke={CLASS_LINE} strokeWidth={2} strokeDasharray="5 4" dot={false} isAnimationActive={false} />
+              {/* No connectNulls: a sitting not attempted breaks the student's line. */}
+              <Line dataKey="student" stroke={STUDENT_LINE} strokeWidth={2} dot={{ r: 4, fill: STUDENT_LINE, stroke: STUDENT_LINE }} isAnimationActive={false} />
+            </ChartDrawing>
+            <ol className="grid gap-1 text-center" style={strip.columns}>
+              {sittings.map((sitting) => (
+                <li key={sitting.month} className="space-y-0.5">
+                  <p className="text-xs font-bold text-text-primary">{shortMonthName(sitting.month)}</p>
+                  <p className="font-mono text-sm text-text-primary">{sitting.attempted ? spec.text(spec.value(sitting.student)) : "—"}</p>
+                  <p className="font-mono text-xs text-text-muted">Class {spec.text(spec.value(sitting.class))}</p>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </div>
       </Card>
     </section>
   );
@@ -349,15 +369,24 @@ function SubjectsTable({ months, subjects }: { months: string[]; subjects: NvsSt
 
 // --- Download PDF ----------------------------------------------------------
 
-/** "Download PDF", and a line beside it when the PDF could not be made. */
+/** "Download PDF" (busy while the PDF is made), and a line beside it when the PDF could not be made. */
 function PdfDownload({ report, schoolName }: { report: NvsStudentReport; schoolName: string }) {
   const [failed, setFailed] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  // State lands on the next render; the ref stops a second click in the same tick.
+  const inFlight = useRef(false);
   const download = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setDownloading(true);
     setFailed(false);
     try {
       await downloadStudentReportPdf(report, { schoolName });
     } catch {
       setFailed(true);
+    } finally {
+      inFlight.current = false;
+      setDownloading(false);
     }
   };
   return (
@@ -367,8 +396,8 @@ function PdfDownload({ report, schoolName }: { report: NvsStudentReport; schoolN
           Couldn&apos;t download this report. Please try again.
         </p>
       )}
-      <Button variant="secondary" onClick={() => void download()}>
-        Download PDF
+      <Button variant="secondary" disabled={downloading} aria-busy={downloading || undefined} onClick={() => void download()}>
+        {downloading ? "Downloading…" : "Download PDF"}
       </Button>
     </div>
   );

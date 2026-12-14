@@ -748,9 +748,11 @@ const pooledMean = (sum: number, count: number) => (count > 0 ? sum / count : nu
 
 /**
  * A group's pooled figures over these quiz ids: the sums and the counts are
- * added first, then divided — the mean over every student × quiz row, the
+ * added first, then divided — the mean over every student × Paper row, the
  * same definition as the School's own figures (not an average of School or
- * Paper averages).
+ * Paper averages). A Paper set up as several sessions comes as one row, keyed
+ * under its first quiz id, with each student counted once (the warehouse
+ * read dedupes them), so adding rows never counts a student twice.
  */
 function pooledFigures(comparisons: NvsComparisons, quizIds: ReadonlySet<string>, scope: NvsComparisonScope): NvsReportFigures {
   const total = { score: [0, 0], accuracy: [0, 0], attemptRate: [0, 0], timeSpent: [0, 0] };
@@ -813,7 +815,7 @@ export function comparisonMonthTiles(
 
 /**
  * Compare → All JNVs or JNVs in our region on a Paper's tiles (PF-B3): that
- * Paper, every session's sums added. No Attempted figure: a Paper's Attempted
+ * Paper, each student counted once over its sessions. No Attempted figure: a Paper's Attempted
  * tile has no group line (PF-B2). Null when unavailable, as above.
  */
 export function comparisonPaperTiles(
@@ -1113,9 +1115,14 @@ export interface NvsStudentRow {
 /** 90 minutes, in seconds: the same for every Paper. */
 const NINETY_MINUTES = 90 * 60;
 
-/** Under 90 Min: under 90 minutes on the Paper; no tag when time is unknown. */
+/**
+ * Under 90 Min: under 90 minutes on the Paper, decided on the shown, rounded
+ * minutes as `durationText` rounds them (5,369 s is "1h 29m" and tagged;
+ * 5,370 s is "1h 30m" and not), so the tag never sits beside "1h 30m". No tag
+ * when time is unknown.
+ */
 function isUnder90(seconds: number | null): boolean {
-  return seconds != null && seconds < NINETY_MINUTES;
+  return seconds != null && Number.isFinite(seconds) && Math.round(seconds / 60) < NINETY_MINUTES / 60;
 }
 
 /** The three lists of the Students section. */
@@ -1622,7 +1629,7 @@ export function marksText(marks: number | null, maxMarks: number | null): string
 
 /**
  * Seconds as "1h 30m" or "45m", rounded to the nearest minute (1,788 s is
- * "30m"); none is "—". Display only: the Under 90 min tag reads raw seconds.
+ * "30m"); none is "—". The Under 90 min tag judges these same rounded minutes.
  */
 export function durationText(seconds: number | null): string {
   if (seconds == null || !Number.isFinite(seconds)) return "—";
@@ -1752,8 +1759,8 @@ const subjectName = (subject: string) => subject.trim().toLowerCase();
 /**
  * Compare → All JNVs (`all`) or JNVs in our region (`region`) on Subjects
  * weak again and again (PF-G4): for each row (by key), a figure per cell —
- * the group's pooled score in that subject on the same sitting (its sessions'
- * sums and counts added first) — only under cells where the School has a
+ * the group's pooled score in that subject on the same sitting (each student
+ * counted once over its sessions; sums and counts added first) — only under cells where the School has a
  * figure; null otherwise, or when the group has no students. Null when the
  * figures couldn't be read, or for the region when the School has none. Only
  * adds figures: weakness and the Last 3 sittings verdict never change.

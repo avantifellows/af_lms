@@ -201,6 +201,46 @@ describe("PaperBreakdown", () => {
     ]);
   });
 
+  it("downloads a chapter's questions in the order its question table is sorted (#610 review #8)", async () => {
+    const onDownload = vi.fn<(sheets: NvsSheet[]) => Promise<void>>(async () => {});
+    renderJee(onDownload);
+    const opticsQuestions = async () => {
+      await userEvent.click(screen.getByRole("button", { name: "Download for teachers" }));
+      const sheets = onDownload.mock.calls.at(-1)![0];
+      return sheets[2].rows.filter((row) => row[1] === "Optics" && row[2] !== "").map((row) => row[2]);
+    };
+
+    // Default: most incorrect first (Q8 has 2, Q7 has 1).
+    expect(await opticsQuestions()).toEqual(["Q8", "Q7"]);
+
+    // Question, high → low, then low → high: the download follows the table on screen.
+    await userEvent.click(within(table()).getByRole("button", { name: /Optics/ }));
+    const questions = screen.getByRole("table", { name: "Questions · Optics" });
+    await userEvent.click(within(questions).getByRole("button", { name: /Question/ }));
+    await userEvent.click(within(questions).getByRole("button", { name: /Question/ }));
+    expect(within(questions).getAllByRole("rowheader").map((cell) => cell.textContent)).toEqual(["Q7", "Q8"]);
+    expect(await opticsQuestions()).toEqual(["Q7", "Q8"]);
+  });
+
+  it("downloads a chapterless subject's questions in the order its question table is sorted", async () => {
+    const detail: NvsMonthResponse = {
+      month: "2026-11",
+      chapters: [],
+      questions: [question(CLAT.key, "English", null, 1, 2), question(CLAT.key, "English", null, 2, 1)],
+    };
+    const onDownload = vi.fn<(sheets: NvsSheet[]) => Promise<void>>(async () => {});
+    render(<PaperBreakdown breakdown={paperBreakdown({ papers: [CLAT], results: [] }, detail, CLAT.key)} onDownload={onDownload} />);
+    const questions = screen.getByRole("table", { name: "Questions · English" });
+
+    // Question, high → low: Q2 then Q1.
+    await userEvent.click(within(questions).getByRole("button", { name: /Question/ }));
+    expect(within(questions).getAllByRole("rowheader").map((cell) => cell.textContent)).toEqual(["Q2", "Q1"]);
+    await userEvent.click(screen.getByRole("button", { name: "Download for teachers" }));
+
+    const [, withQuestions] = onDownload.mock.calls[0][0];
+    expect(withQuestions.rows.filter((row) => row[1] !== "").map((row) => row[1])).toEqual(["Q2", "Q1"]);
+  });
+
   it("says so beside the button when the file cannot be built", async () => {
     renderJee(async () => {
       throw new Error("chunk failed");

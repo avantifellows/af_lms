@@ -11,8 +11,10 @@
 // columns; none on a Paper with no chapter level); opening never reorders the
 // list. A score below its class average is red. "Download students" saves the
 // rows on screen (tab, filters, search and sort; every row) as Students,
-// Students + subjects and Students + chapters. Every number and tag comes
-// from the rules module; this component only formats.
+// Students + subjects and Students + chapters; it waits for the month's
+// chapter detail, and says so under the button (with Retry when the detail
+// failed). Every number and tag comes from the rules module; this component
+// only formats.
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 
 import {
@@ -22,10 +24,11 @@ import {
   toggled,
   ViewButtons,
 } from "@/components/nvs-performance/ListControls";
+import type { MonthDetailStatus } from "@/components/nvs-performance/ByPaperTable";
 import SheetsDownload from "@/components/nvs-performance/SheetsDownload";
 import SortableTable, { AccuracyHelp, SortHelp, sortedBy, useTableSort, type SortableColumn } from "@/components/nvs-performance/SortableTable";
 import StudentFilterBar, { clampStudentFilters } from "@/components/nvs-performance/StudentFilterBar";
-import { Badge, Card } from "@/components/ui";
+import { Badge, Button, Card } from "@/components/ui";
 import {
   durationText,
   filterStudentRows,
@@ -75,6 +78,22 @@ function Notes({ row }: { row: NvsStudentRow }) {
         </Badge>
       ))}
     </span>
+  );
+}
+
+/** Why "Download students" is off while the month's chapter detail isn't loaded; Retry when it failed. */
+function DetailNote({ status, onRetry }: { status: MonthDetailStatus; onRetry?: () => void }) {
+  if (status === "loaded") return null;
+  if (status === "loading") return <p className="text-xs text-text-muted">Loading chapter details…</p>;
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-text-secondary">
+      <span>Couldn&apos;t load chapter details.</span>
+      {onRetry && (
+        <Button variant="secondary" onClick={onRetry}>
+          Retry
+        </Button>
+      )}
+    </div>
   );
 }
 
@@ -168,6 +187,8 @@ function StudentsTable({
   placement,
   data,
   detail,
+  detailStatus,
+  onRetryDetail,
   listName,
   onDownload,
 }: {
@@ -175,6 +196,8 @@ function StudentsTable({
   placement: StudentsListPlacement;
   data: Pick<NvsPerformanceResponse, "results">;
   detail: NvsMonthResponse | null;
+  detailStatus: MonthDetailStatus;
+  onRetryDetail?: () => void;
   listName: string;
   onDownload: (sheets: NvsSheet[], listName: string) => Promise<void>;
 }) {
@@ -260,6 +283,7 @@ function StudentsTable({
         label="Download students"
         sheetNames={studentSheetNames(rows, detail)}
         disabled={detail == null}
+        note={detail == null && <DetailNote status={detailStatus} onRetry={onRetryDetail} />}
         onDownload={() => onDownload(studentSheets(sortedBy(rows, columns, sort, groupOf), data, detail, placement), listName)}
       />
       <SortableTable
@@ -298,6 +322,8 @@ export default function StudentsList({
   placement,
   data,
   detail,
+  detailStatus = detail == null ? "loading" : "loaded",
+  onRetryDetail,
   onDownload,
 }: {
   rows: NvsStudentRow[];
@@ -306,6 +332,10 @@ export default function StudentsList({
   data: Pick<NvsPerformanceResponse, "results">;
   /** The month's chapter detail, once loaded: a subject's chapters and the chapter sheet. */
   detail: NvsMonthResponse | null;
+  /** How that detail is doing (default: loading until it arrives). */
+  detailStatus?: MonthDetailStatus;
+  /** Asks for the detail again after it failed. */
+  onRetryDetail?: () => void;
   /** Saves the sheets of the list named (the tab); rejects when the file cannot be made. */
   onDownload: (sheets: NvsSheet[], listName: string) => Promise<void>;
 }) {
@@ -357,6 +387,8 @@ export default function StudentsList({
           placement={placement}
           data={data}
           detail={detail}
+          detailStatus={detailStatus}
+          onRetryDetail={onRetryDetail}
           listName={TABS.find((option) => option.value === tab)!.label}
           onDownload={onDownload}
         />

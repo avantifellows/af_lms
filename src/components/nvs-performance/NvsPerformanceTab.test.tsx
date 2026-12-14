@@ -115,12 +115,18 @@ describe("NvsPerformanceTab — month detail", () => {
     expect(alert).toHaveTextContent("Couldn't load chapter results. Please try again.");
     // Distinct from "—", which means the Paper has no chapter level (#553 browser check 7).
     expect(within(jeeRow()).getByText("Couldn't load", { selector: "td:nth-of-type(6)" })).toBeInTheDocument();
+    // The Students list's download says why it's off (Asha didn't struggle: she is on All students).
+    await user.click(screen.getByRole("button", { name: /^All students/ }));
+    expect(screen.getByRole("button", { name: "Download students" })).toBeDisabled();
+    expect(screen.getByText("Couldn't load chapter details.")).toBeInTheDocument();
 
     failNovember = false;
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
 
     expect(await within(jeeRow()).findByText("1 of 1")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Download students" })).toBeEnabled();
+    expect(screen.queryByText("Couldn't load chapter details.")).not.toBeInTheDocument();
   });
 });
 
@@ -148,14 +154,18 @@ describe("NvsPerformanceTab — views", () => {
     render(<NvsPerformanceTab schoolUdise="S1" schoolCode="14042" schoolName="JNV Test School" />);
     await within(await screen.findByRole("table", { name: "By paper" })).findByText("1 of 1");
 
-    await user.click(within(jeeRow()).getByRole("button", { name: "Open" }));
+    await user.click(within(jeeRow()).getByRole("button", { name: "Open Grade 11 · JEE" }));
 
     expect(screen.getByRole("heading", { name: "Grade 11 · JEE" })).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "Download for teachers" })).toBeInTheDocument();
+    // Compare's Previous is the Paper's previous sitting here, the previous month on the whole school.
+    expect(screen.getByRole("checkbox", { name: "Previous sitting" })).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "Previous Month" })).not.toBeInTheDocument();
     expect(monthCalls("2026-11")).toBe(1);
 
     await user.click(screen.getByRole("button", { name: "← Back to whole school" }));
     expect(screen.getByRole("table", { name: "By paper" })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Previous Month" })).toBeInTheDocument();
   });
 
   it("scrolls the Paper view into view when opened, and restores scroll position on Back", async () => {
@@ -175,7 +185,7 @@ describe("NvsPerformanceTab — views", () => {
       render(<NvsPerformanceTab schoolUdise="S1" schoolCode="14042" schoolName="JNV Test School" />);
       await within(await screen.findByRole("table", { name: "By paper" })).findByText("1 of 1");
 
-      await user.click(within(jeeRow()).getByRole("button", { name: "Open" }));
+      await user.click(within(jeeRow()).getByRole("button", { name: "Open Grade 11 · JEE" }));
       expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" });
 
       await user.click(screen.getByRole("button", { name: "← Back to whole school" }));
@@ -202,7 +212,7 @@ describe("NvsPerformanceTab — views", () => {
     await user.type(searchInput, "Asha");
     expect(searchInput).toHaveValue("Asha");
 
-    await user.click(within(jeeRow()).getByRole("button", { name: "Open" }));
+    await user.click(within(jeeRow()).getByRole("button", { name: "Open Grade 11 · JEE" }));
     expect(screen.getByRole("heading", { name: "Grade 11 · JEE" })).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Period" })).not.toBeInTheDocument();
 

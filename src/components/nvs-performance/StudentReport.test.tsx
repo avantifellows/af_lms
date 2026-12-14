@@ -3,11 +3,18 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import StudentReport from "./StudentReport";
+import { downloadStudentReportPdf } from "@/lib/nvs-performance-pdf";
 import { studentReport } from "@/lib/nvs-performance-rules";
 import type { NvsPaperResult, NvsPerformancePaper, NvsPerformanceResponse } from "@/types/nvs-performance";
 
 // The Student report (#553, PF-I2–PF-I6): render details only. Results are
 // made up; every figure is worked out by hand beside it.
+
+// The real PDF builder, wrapped so a test can hold a download in flight.
+vi.mock("@/lib/nvs-performance-pdf", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/nvs-performance-pdf")>();
+  return { ...actual, downloadStudentReportPdf: vi.fn(actual.downloadStudentReportPdf) };
+});
 
 const paper = (month: string): NvsPerformancePaper => ({
   key: `${month}/G12 JEE`,
@@ -94,6 +101,31 @@ describe("StudentReport", () => {
     ]);
   });
 
+  it("keeps 12 sittings apart on a phone: each column at least 4.5rem, the drawing and its text scrolling sideways together (#610 review #5)", () => {
+    // Twelve monthly sittings (Jan–Dec), Asha and Bala in each.
+    const year = Array.from({ length: 12 }, (_, index) => paper(`2026-${String(index + 1).padStart(2, "0")}`));
+    const data: typeof DATA = {
+      ...DATA,
+      papers: year,
+      enrolled: year.map((p) => ({ month: p.month, grade: 12, userIds: ["A", "B"] })),
+      results: year.flatMap((p) => [result("A", p, 40, 20), result("B", p, 60, 30)]),
+    };
+    render(<StudentReport report={studentReport(data, "A", "G12 JEE")!} schoolName="JNV Test School" onSwitch={vi.fn()} onBack={vi.fn()} />);
+
+    for (const name of ["Average score", "Accuracy", "Attempt rate", "Time spent"]) {
+      const chart = screen.getByRole("region", { name: `${name} by sitting` });
+      const strip = within(chart).getByRole("list");
+      expect(within(strip).getAllByRole("listitem")).toHaveLength(12);
+      expect(strip.style.gridTemplateColumns).toBe("repeat(12, minmax(4.5rem, 1fr))");
+      // 12 columns of 4.5rem and 11 gaps of 0.25rem = 56.75rem (908px): wider than a 390px phone, so it scrolls rather than overlapping.
+      const content = strip.parentElement!;
+      expect(content.style.minWidth).toBe("56.75rem");
+      expect(content.parentElement).toHaveClass("overflow-x-auto");
+      // The drawing scrolls with its text, so each dot stays over its sitting.
+      expect(content.querySelector("[data-chart-drawing]")).not.toBeNull();
+    }
+  });
+
   it("scrolls wide sitting and subject tables horizontally inside their desktop wrappers", () => {
     renderReport();
 
@@ -110,6 +142,7 @@ describe("StudentReport", () => {
   describe("Download PDF", () => {
     afterEach(() => {
       vi.restoreAllMocks();
+      vi.mocked(downloadStudentReportPdf).mockClear();
     });
 
     /** Captures the file the browser is handed to save: its name and bytes. */
@@ -138,6 +171,34 @@ describe("StudentReport", () => {
       expect(text).toContain("JNV Test School");
       expect(text).toMatch(/Generated \d{1,2} [A-Z][a-z]+ \d{4}/);
       expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("is busy while the PDF is made and ignores more clicks until it is done (#610 review #1b)", async () => {
+      let finish!: () => void;
+      vi.mocked(downloadStudentReportPdf).mockImplementationOnce(() => new Promise<void>((resolve) => (finish = resolve)));
+      renderReport();
+
+      await userEvent.dblClick(screen.getByRole("button", { name: "Download PDF" }));
+      const busy = screen.getByRole("button", { name: "Downloading…" });
+      expect(busy).toBeDisabled();
+      expect(busy).toHaveAttribute("aria-busy", "true");
+      await userEvent.click(busy);
+      expect(downloadStudentReportPdf).toHaveBeenCalledTimes(1);
+
+      finish();
+      const ready = await screen.findByRole("button", { name: "Download PDF" });
+      expect(ready).toBeEnabled();
+      expect(ready).not.toHaveAttribute("aria-busy");
+    });
+
+    it("is ready again after a failed download, saying so", async () => {
+      vi.mocked(downloadStudentReportPdf).mockRejectedValueOnce(new Error("pdf failed"));
+      renderReport();
+
+      await userEvent.click(screen.getByRole("button", { name: "Download PDF" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't download this report. Please try again.");
+      expect(screen.getByRole("button", { name: "Download PDF" })).toBeEnabled();
     });
   });
 });

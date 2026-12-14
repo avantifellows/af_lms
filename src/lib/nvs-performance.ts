@@ -18,16 +18,28 @@ import { getSchoolRoster } from "@/lib/school-students";
 import { readNvsJoiningDates } from "@/lib/test-attendance";
 import { examPreparingFor, isTestAttendanceStudent } from "@/lib/test-attendance-rules";
 import { readNvsPapers } from "@/lib/test-set-list";
-import type { NvsComparisons, NvsMonthResponse, NvsPerformanceResponse, NvsPerformanceStudent } from "@/types/nvs-performance";
+import type {
+  NvsComparisons,
+  NvsMonthResponse,
+  NvsPerformanceResponse,
+  NvsPerformanceStudent,
+  Paper,
+} from "@/types/nvs-performance";
 
 /**
  * The all-JNV and School-region figures (#597), or null when a summary table
  * is missing or can't be read: the tab still loads and says "Comparison not
- * available yet". Logs the error message only.
+ * available yet". Logs the error message only. Papers set up as several
+ * sessions are passed as merged groups, so a student who opened two of their
+ * sessions counts once in the group figures, as on the School's own tiles.
  */
-async function loadComparisons(quizIds: string[], months: string[], region: string | null): Promise<NvsComparisons | null> {
+async function loadComparisons(papers: Paper[], months: string[], region: string | null): Promise<NvsComparisons | null> {
+  const quizIds = papers.flatMap((paper) => paper.sessions.map((session) => session.quizId));
+  const merged = papers
+    .filter((paper) => paper.sessions.length > 1)
+    .map((paper) => paper.sessions.map((session) => session.quizId));
   try {
-    return await readComparisons(quizIds, months, region);
+    return await readComparisons(quizIds, months, region, merged);
   } catch (error) {
     console.error("NVS Performance comparisons unavailable:", error instanceof Error ? error.message : "unknown error");
     return null;
@@ -64,7 +76,7 @@ export async function loadNvsPerformance(
   const [rows, available, comparisons] = await Promise.all([
     readSchoolYearResults(school.udise, quizIds),
     readResultsAvailable(quizIds),
-    loadComparisons(quizIds, months, school.region),
+    loadComparisons(papers, months, school.region),
   ]);
   const results = paperResultsFrom(papers, rows);
 

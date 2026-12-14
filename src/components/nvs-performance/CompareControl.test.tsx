@@ -23,6 +23,16 @@ describe("CompareControl", () => {
     expect(onChange).toHaveBeenCalledWith(new Set());
   });
 
+  it("names Previous by the page: Previous sitting on a Paper's page", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<CompareControl value={new Set()} onChange={onChange} previousLabel="Previous sitting" />);
+
+    expect(screen.queryByRole("checkbox", { name: "Previous Month" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("checkbox", { name: "Previous sitting" }));
+    expect(onChange).toHaveBeenCalledWith(new Set(["previous"]));
+  });
+
   it("restricts offered options and applies custom group label when provided", () => {
     render(
       <CompareControl

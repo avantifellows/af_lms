@@ -579,28 +579,52 @@ describe("Compare → All JNVs and JNVs in our region (PF-B3)", () => {
     });
   });
 
-  describe("a Paper's page: that Paper, every session's sums added", () => {
-    it("pools a Paper of two sessions from both quiz ids", () => {
+  describe("a Paper's page: that Paper, each student counted once over its sessions", () => {
+    it("pools a Paper of two sessions from its one deduplicated row, keyed under its first quiz id (PR #610 review #9)", () => {
       const merged = paper("2026-11", "G11 JEE", 11, "results", ["jee-a", "jee-b"]);
       const data = response({
         papers: [merged],
         comparisons: {
-          // Session A: 3 students, 0.9 (30%); session B: 1 student, 0.1 (10%).
+          // Sessions A and B pooled by the warehouse with each student counted
+          // once: 3 students (the one who opened both counts once), 0.9 (30%).
+          // Summed per session it would have been 4 students, 1.0 (25%).
+          papers: [pooled("jee-a", "all", [3, 0.9], [3, 1.5], [3, 2.4], [3, 21600])],
+          months: [],
+          subjects: [],
+        },
+      });
+      // 0.9 / 3 = 30%; 1.5 / 3 = 50%; 2.4 / 3 = 80%; 21600 / 3 = 7200 s.
+      expect(comparisonPaperTiles(data, merged.key, "all")).toEqual({
+        score: expect.closeTo(0.3, 10),
+        accuracy: expect.closeTo(0.5, 10),
+        attemptRate: expect.closeTo(0.8, 10),
+        timeSpent: 7200,
+      });
+    });
+
+    it("pools a merged Paper's one row with single-session Papers on the month tiles and the year chart, never twice", () => {
+      const merged = paper("2026-11", "G11 JEE", 11, "results", ["jee-a", "jee-b"]);
+      const neet = paper("2026-11", "G12 NEET", 12, "results");
+      const data = response({
+        papers: [merged, neet],
+        results: [
+          result("A", merged.key, { marks: 30, maxMarks: 300, correct: 5, attempted: 10, questions: 75, timeSpent: 3600 }),
+          result("C", neet.key, { marks: 72, maxMarks: 720, correct: 5, attempted: 10, questions: 180, timeSpent: 3600 }),
+        ],
+        comparisons: {
           papers: [
+            // The merged Paper: 3 students counted once; NEET (single session): 1 student.
             pooled("jee-a", "all", [3, 0.9], [3, 1.5], [3, 2.4], [3, 21600]),
-            pooled("jee-b", "all", [1, 0.1], [1, 0.1], [1, 0.4], [1, 3600]),
+            pooled(neet.sessions[0].quizId, "all", [1, 0.1], [1, 0.5], [1, 0.2], [1, 3600]),
           ],
           months: [],
           subjects: [],
         },
       });
-      // (0.9 + 0.1) / 4 = 25% (not the sessions' 20% average); 1.6 / 4 = 40%; 2.8 / 4 = 70%; 25200 / 4 = 6300 s.
-      expect(comparisonPaperTiles(data, merged.key, "all")).toEqual({
-        score: expect.closeTo(0.25, 10),
-        accuracy: expect.closeTo(0.4, 10),
-        attemptRate: expect.closeTo(0.7, 10),
-        timeSpent: 6300,
-      });
+      // Score (0.9 + 0.1) / 4 = 25%; accuracy 2.0 / 4 = 50%; attempt rate 2.6 / 4 = 65%; time 25200 / 4 = 6300 s.
+      const expected = { score: expect.closeTo(0.25, 10), accuracy: expect.closeTo(0.5, 10), attemptRate: expect.closeTo(0.65, 10), timeSpent: 6300 };
+      expect(comparisonMonthTiles(data, "2026-11", "all", "all")).toEqual({ attempted: null, ...expected });
+      expect(yearChartComparison(data, "all", "all", "all")).toEqual([{ month: "2026-11", point: expected }]);
     });
 
     it("gives the region's figures, and none when unavailable", () => {
@@ -1183,7 +1207,7 @@ describe("paperBreakdown (a Paper's subjects → chapters → questions)", () =>
 
 describe("Students in a month (PF-E1, PF-E2, PF-E4–PF-E6)", () => {
   // November, Grade 11 JEE (maximum 300) and Grade 12 NEET (maximum 200), by hand:
-  //   Asha   JEE  0 marks → 0%, submitted, 89:59 (5399 s)          → Struggled, Under 90 min
+  //   Asha   JEE  0 marks → 0%, submitted, 89:29 (5369 s, "1h 29m") → Struggled, Under 90 min
   //   Bala   JEE  −3 → −1%, submitted, exactly 90:00 (5400 s)     → Struggled only
   //   Chitra JEE  30 → 10%, not submitted, time unknown            → no tag, Not submitted
   //   Dev    JEE  −6 → −2%, not submitted, 100 min (6000 s)        → Struggled, Not submitted
@@ -1222,7 +1246,7 @@ describe("Students in a month (PF-E1, PF-E2, PF-E4–PF-E6)", () => {
       student("ira", "Ira Sen", 11, "Engineering"),
     ],
     results: [
-      jee("asha", 0, 5399),
+      jee("asha", 0, 5369),
       jee("bala", -3, 5400),
       jee("chitra", 30, null, false),
       jee("dev", -6, 6000, false),
@@ -1238,19 +1262,27 @@ describe("Students in a month (PF-E1, PF-E2, PF-E4–PF-E6)", () => {
     expect(ids(studentsInTab(rows, "struggled"))).toEqual(["dev", "bala", "asha"]);
   });
 
-  it("tags Under 90 min below 90:00 only (89:59 yes, 90:00 no, unknown time never), shortest time first", () => {
+  it("tags Under 90 min below a shown 1h 30m only (89:29 yes, 90:00 no, unknown time never), shortest time first", () => {
     const rows = monthStudentRows(MONTH, "2026-11", "all");
 
     expect(ids(studentsInTab(rows, "under90"))).toEqual(["esha", "asha"]);
     expect(rows.filter((row) => row.under90).map((row) => row.userId).sort()).toEqual(["asha", "esha"]);
   });
 
-  it("keeps the Under 90 min tag on raw seconds when the shown time rounds up to 1h 30m (#553 browser check 4)", () => {
+  it("decides Under 90 min on the shown, rounded minutes, so the tag never sits beside \"1h 30m\" (PR #610 review #6)", () => {
     const asha = monthStudentRows(MONTH, "2026-11", "all").find((row) => row.userId === "asha")!;
-
-    expect(asha.timeSpent).toBe(5399);
-    expect(durationText(asha.timeSpent)).toBe("1h 30m");
+    expect(asha.timeSpent).toBe(5369);
+    expect(durationText(asha.timeSpent)).toBe("1h 29m");
     expect(asha.under90).toBe(true);
+
+    // 89 min 30 s (5,370 s) and 89 min 59 s round up to "1h 30m": not Under 90 min.
+    for (const seconds of [5370, 5399]) {
+      const rounded = response({ ...MONTH, results: [jee("asha", 0, seconds)] });
+      const row = monthStudentRows(rounded, "2026-11", "all").find((candidate) => candidate.userId === "asha")!;
+      expect(durationText(row.timeSpent)).toBe("1h 30m");
+      expect(row.under90).toBe(false);
+      expect(studentsInTab(monthStudentRows(rounded, "2026-11", "all"), "under90")).toEqual([]);
+    }
   });
 
   it("lists All students lowest score first, with students enrolled and absent this month at the bottom, marked Absent", () => {
@@ -2139,6 +2171,24 @@ describe("Subjects weak again and again (PF-G1–PF-G3, PF-G5)", () => {
       expect(figures("all")?.["G12 NEET|Physics"]).toEqual(["10%", "—", "—", "—", "—"]);
       expect(figures("region")?.["G12 JEE|Physics"]).toEqual(["—", "—", "—", "10%", "—"]);
       expect(Object.keys(figures("all")!)).not.toContain("G11 JEE|Chemistry");
+    });
+
+    it("reads a merged sitting's one deduplicated subject row, keyed under the Paper's first quiz id (PR #610 review #9)", () => {
+      const twoSessions = response({
+        ...WEAK,
+        papers: WEAK.papers.map((p) =>
+          p.key === "2026-10/G12 JEE" ? { ...p, sessions: [...p.sessions, { ...p.sessions[0], quizId: "2026-10-G12 JEE-b", sessionId: "b" }] } : p,
+        ),
+        comparisons: {
+          papers: [],
+          months: [],
+          // October G12 JEE was set up as two sessions: one row, each student counted once (80 students, 20 → 25%).
+          subjects: [subjectSums("2026-10-G12 JEE", "all", "Physics", 80, 20)],
+        },
+      });
+      const { rows } = weakSubjects(twoSessions, "all");
+      const compared = weakSubjectComparison(twoSessions, rows, "all")!;
+      expect(compared.get("G12 JEE|Physics")!.map(percentText)).toEqual(["—", "—", "—", "25%", "—"]);
     });
 
     it("never changes what counts as weak: rows, verdicts and counts are the same with comparisons", () => {

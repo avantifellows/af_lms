@@ -294,6 +294,8 @@ function MonthView({
         placement="school"
         data={data}
         detail={loadedDetail(detail)}
+        detailStatus={detail?.status ?? "loading"}
+        onRetryDetail={onRetryDetail}
         onDownload={(sheets, listName) => downloadNvsWorkbook(sheets, schoolCode, studentsScope(month, grade, listName))}
       />
     </div>
