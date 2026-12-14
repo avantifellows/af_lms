@@ -21,7 +21,7 @@ edges:
     condition: when adding a write that must proxy to the DB Service
   - target: patterns/add-api-route.md
     condition: when adding a route that reads or writes
-last_updated: 2026-12-11
+last_updated: 2026-12-14
 ---
 
 # Data Access
@@ -114,7 +114,9 @@ specs assert them in the request bodies.
 
 **`lms_nvs_exam_config` (NVS Exam switches; af_lms#613/#629; ADR 0015) is LMS-owned and written
 directly** (no DB Service API; Admin edits on `/admin/nvs-exams` will write it, and the Exam Data
-Tab reads it). db-service owns its migration `20261210101453_create_lms_nvs_exam_config.exs`, folded
+Tab reads it). Since #640 `/admin/nvs-exams` reads it too, through the same `listNvsExams`
+(`loadNvsExamAdminList` in `src/lib/exam-data.ts`, every exam including hidden ones, behind
+`requireAdmin`); nothing writes it yet. db-service owns its migration `20261210101453_create_lms_nvs_exam_config.exs`, folded
 into db-service#915. One row per NVS Exam: `exam_occurrence_id` (not null, FK → `exam_occurrence`,
 unique index `lms_nvs_exam_config_exam_occurrence_id_index`), `exam_preparing_for` (nullable,
 CHECK `Engineering` | `Medical` | `CA` | `CLAT` | `NDA`), `visible` (default true), `to_record_off`

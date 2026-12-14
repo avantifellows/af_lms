@@ -114,6 +114,14 @@ describe("AdminPage (server component)", () => {
     );
   });
 
+  it("links to the NVS Exams screen", async () => {
+    mockGetServerSession.mockResolvedValue(adminSession);
+
+    render(await AdminPage());
+
+    expect(screen.getByText("NVS Exams").closest("a")).toHaveAttribute("href", "/admin/nvs-exams");
+  });
+
   it("does not let program_admin users enter through /admin", async () => {
     mockGetServerSession.mockResolvedValue({ user: { email: "program_admin@avantifellows.org" } });
     mockRequireAdmin.mockResolvedValue({ ok: false, status: 403, error: "Forbidden" });

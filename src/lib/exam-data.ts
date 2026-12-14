@@ -8,11 +8,12 @@ import {
   isExamDataStudent,
   isInToRecord,
   nvsExamName,
+  nvsExamWindowState,
   type ExamRecordRow,
 } from "@/lib/nvs-exam-rules";
 import { getSchoolRoster } from "@/lib/school-students";
 import { formatExamPreparingFor } from "@/lib/stream-rules";
-import type { ExamDataResponse, ExamDataStudent } from "@/types/exam-data";
+import type { ExamDataResponse, ExamDataStudent, NvsExamAdminResponse } from "@/types/exam-data";
 
 // Exam Data loader (#613): the Exam Data Tab's read model. Server-only. It
 // never selects a password column: the roster is read without its
@@ -155,4 +156,24 @@ export async function loadExamData({
   }));
   const students = await loadStudents(schoolId, visibleExams);
   return { examYear: LATEST_EXAM_YEAR, academicYear: CURRENT_ACADEMIC_YEAR, today, canEdit, exams, students };
+}
+
+/**
+ * The `/admin/nvs-exams` screen's read model for `today` (IST date): every
+ * NVS Exam of the year, hidden ones included, in list order, with its window
+ * state and effective *In To record*. The caller must already have run the
+ * admin guard.
+ */
+export async function loadNvsExamAdminList(today: string): Promise<NvsExamAdminResponse> {
+  const exams = (await listNvsExams(LATEST_EXAM_YEAR)).sort(compareNvsExams).map((exam) => ({
+    id: exam.id,
+    name: nvsExamName(exam.examName, exam.session),
+    examPreparingFor: exam.examPreparingFor,
+    opensOn: exam.opensOn,
+    closesOn: exam.closesOn,
+    windowState: nvsExamWindowState(exam, today),
+    inToRecord: isInToRecord(exam, today),
+    visible: exam.visible,
+  }));
+  return { examYear: LATEST_EXAM_YEAR, academicYear: CURRENT_ACADEMIC_YEAR, today, exams };
 }

@@ -1,5 +1,8 @@
-// The Exam Data Tab's read shape (#613, PRD §4). Client-safe: the route
-// returns it and the tab renders it.
+// The Exam Data Tab's read shape (#613, PRD §4) and the `/admin/nvs-exams`
+// screen's (PRD §7). Client-safe: the routes return them and the client
+// components render them.
+
+import type { NvsExamWindowState } from "@/lib/nvs-exam-rules";
 
 /** One visible NVS Exam of the year, in list order. */
 export interface ExamDataExam {
@@ -67,4 +70,32 @@ export interface ExamApplicationSaveRequest {
 /** Its 200 answer: the Student's entries for every visible NVS Exam, read fresh. */
 export interface ExamApplicationSaveResponse {
   student: Pick<ExamDataStudent, "id" | "applications" | "sharedNumbers">;
+}
+
+/** One NVS Exam on the year's list, as the `/admin/nvs-exams` screen shows it. Hidden ones included. */
+export interface NvsExamAdminExam {
+  /** `lms_nvs_exam_config.id`: the NVS Exam id. */
+  id: number;
+  /** `exam.name`, plus " Session N" when its occurrence has a session. */
+  name: string;
+  examPreparingFor: string | null;
+  /** Registration window as IST calendar dates (YYYY-MM-DD); null = not set. */
+  opensOn: string | null;
+  closesOn: string | null;
+  /** Where the registration window stands for `today`. */
+  windowState: NvsExamWindowState;
+  /** Effective *In To record* for `today`; never true for a hidden exam. */
+  inToRecord: boolean;
+  /** Visible to Schools on their Exam Data Tab. */
+  visible: boolean;
+}
+
+/** `GET /api/admin/nvs-exams`. */
+export interface NvsExamAdminResponse {
+  examYear: number;
+  academicYear: string;
+  /** The server's IST date (YYYY-MM-DD) every window rule was applied for. */
+  today: string;
+  /** Every NVS Exam of the year, hidden ones included, in list order. */
+  exams: NvsExamAdminExam[];
 }
