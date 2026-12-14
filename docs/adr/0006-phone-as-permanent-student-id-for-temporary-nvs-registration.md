@@ -12,3 +12,7 @@ Until HQ approves collection of PEN, Grade 10 Roll Number, and Annual Family Inc
 - Portal login already sends the selected auth-group id and verifies membership before accepting Student ID plus Date of Birth, so Phone Registration Mode does not require a Portal code change.
 - New Students registered after the approval change may use the normal Grade 10 Roll Number-based Student ID rule, while earlier Phone Registration Mode Students keep their original identity.
 - DB Service checks phone-based Student ID uniqueness inside `EnableStudents` before creation, but no database-level constraint spans the Student and auth-group membership tables. The accepted consequence is a small concurrent-request race that may require manual cleanup; database-backed enforcement remains outside this change.
+
+## Update, December 2026 (issue #645)
+
+HQ has approved Annual Family Income on its own. It is now collected for every JNV NVS Student, including Phone Registration Mode Students, and is one of the 13 Required Details. PEN and Grade 10 Roll Number are still not approved, so Phone Registration Mode stays the active Registration Mode and everything above about the phone-based Student ID stands.
