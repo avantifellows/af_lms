@@ -149,4 +149,21 @@ describe("Holistic Follow-up Notes API", () => {
     expect(response.status).toBe(status);
     await expect(response.json()).resolves.toEqual({ error });
   });
+
+  it.each([88, null])("carries currentPhaseId=%s in a replaced-Phase 422 response", async (currentPhaseId) => {
+    mockAdd.mockResolvedValue({
+      ok: false,
+      status: 422,
+      error: "This Phase was replaced. Notes can be added or changed only in the current Phase.",
+      currentPhaseId,
+    });
+
+    const response = await post({ answers: { challenges: "Exam stress" } });
+
+    expect(response.status).toBe(422);
+    await expect(response.json()).resolves.toEqual({
+      error: "This Phase was replaced. Notes can be added or changed only in the current Phase.",
+      currentPhaseId,
+    });
+  });
 });

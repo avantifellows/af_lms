@@ -51,6 +51,10 @@ function followNavigationAnchor(anchor: HTMLAnchorElement, router: NotesRouter) 
   window.location.assign(target.href);
 }
 
+// Shared across concurrent guards (Notes + Follow-up pop-up) so one approved
+// browser Back replay does not trigger the other guard's prompt (#614).
+let replayingBrowserHistory = false;
+
 /**
  * Guards leaving the page while `guardNeeded`. `onLeave`, when given, runs
  * just before an allowed in-app navigation or history step goes on.
@@ -62,7 +66,6 @@ export function useNotesNavigationGuard({ beforeNavigation, guardNeeded, onLeave
   router: NotesRouter;
 }) {
   const historyGuardInFlight = useRef(false);
-  const replayingHistory = useRef(false);
   const guardNeededRef = useRef(guardNeeded);
   const beforeNavigationRef = useRef(beforeNavigation);
   const onLeaveRef = useRef(onLeave);
@@ -78,7 +81,7 @@ export function useNotesNavigationGuard({ beforeNavigation, guardNeeded, onLeave
     if (!navigation) return;
     const handleHistoryNavigation = (rawEvent: Event) => {
       const event = rawEvent as BrowserNavigateEvent;
-      const cannotGuard = [replayingHistory.current, !guardNeededRef.current,
+      const cannotGuard = [replayingBrowserHistory, event.defaultPrevented, !guardNeededRef.current,
         !event.cancelable, !event.destination.key].some(Boolean);
       if (event.navigationType !== "traverse" || cannotGuard) return;
       event.preventDefault();
@@ -90,17 +93,17 @@ export function useNotesNavigationGuard({ beforeNavigation, guardNeeded, onLeave
           return;
         }
         onLeaveRef.current?.();
-        replayingHistory.current = true;
+        replayingBrowserHistory = true;
         window.setTimeout(() => {
           try {
             void navigation.traverseTo(event.destination.key).committed.then(() => {
               router.refresh();
             }).catch(() => undefined).finally(() => {
-              replayingHistory.current = false;
+              replayingBrowserHistory = false;
               historyGuardInFlight.current = false;
             });
           } catch {
-            replayingHistory.current = false;
+            replayingBrowserHistory = false;
             historyGuardInFlight.current = false;
           }
         }, 0);

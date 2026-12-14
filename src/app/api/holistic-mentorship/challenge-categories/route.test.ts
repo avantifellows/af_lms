@@ -288,6 +288,28 @@ describe("Challenge Category Heatmap API", () => {
     it.each([
       ["one Program and a Phase", "program_id=1&academic_year=2026-2027&grade=11&phase_id=42",
         { ...categorized }, "challenge-categories-2026-2027-grade-11-program-1-phase-2.csv"],
+      ["an Archived Phase", "program_id=1&academic_year=2026-2027&grade=12&phase_id=50",
+        {
+          ...categorized,
+          grade: 12 as const,
+          phaseId: 50,
+          phases: [
+            { id: 51, number: 5, title: "New Phase 5", state: "open" as const },
+            { id: 50, number: 5, title: "Old Phase 5", state: "archived" as const },
+          ],
+        },
+        "challenge-categories-2026-2027-grade-12-program-1-phase-5-archived.csv"],
+      ["the live replacement of the same Phase number", "program_id=1&academic_year=2026-2027&grade=12&phase_id=51",
+        {
+          ...categorized,
+          grade: 12 as const,
+          phaseId: 51,
+          phases: [
+            { id: 51, number: 5, title: "New Phase 5", state: "open" as const },
+            { id: 50, number: 5, title: "Old Phase 5", state: "archived" as const },
+          ],
+        },
+        "challenge-categories-2026-2027-grade-12-program-1-phase-5.csv"],
       ["one Program and All Phases", "program_id=78&academic_year=2025-2026&grade=12",
         { ...categorized, programIds: [78], academicYear: "2025-2026", grade: 12 as const, phaseId: null },
         "challenge-categories-2025-2026-grade-12-program-78-all-phases.csv"],

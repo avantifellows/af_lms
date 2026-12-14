@@ -4,7 +4,10 @@ vi.mock("./db", () => ({ query: vi.fn(), withTransaction: vi.fn() }));
 
 import { withTransaction } from "./db";
 import { addHolisticFollowUpNote } from "./holistic-follow-up-notes";
-import { HOLISTIC_PHASE_CLOSED_ERROR } from "./holistic-phase-messages";
+import {
+  HOLISTIC_PHASE_CLOSED_ERROR,
+  HOLISTIC_PHASE_REPLACED_ERROR,
+} from "./holistic-phase-messages";
 
 const mockWithTransaction = vi.mocked(withTransaction);
 
@@ -120,5 +123,17 @@ describe("addHolisticFollowUpNote", () => {
       ok: false, status: 422, error: HOLISTIC_PHASE_CLOSED_ERROR,
     });
     expect(client.query).toHaveBeenCalledTimes(3);
+  });
+
+  it("carries currentPhaseId when refusing a Follow-up Note on an Archived Phase", async () => {
+    const client = transactionClient(
+      { rows: [{ ...openScope, phase_state: "archived" }] },
+      { rows: [{ id: "88" }] },
+    );
+
+    await expect(addHolisticFollowUpNote(input)).resolves.toEqual({
+      ok: false, status: 422, error: HOLISTIC_PHASE_REPLACED_ERROR, currentPhaseId: 88,
+    });
+    expect(client.query).toHaveBeenCalledTimes(4);
   });
 });

@@ -7,6 +7,7 @@ vi.mock("./db", () => ({ query: mockQuery }));
 import {
   buildHolisticApplicablePhases,
   deriveHolisticPhaseProgress,
+  getHolisticStudentActivePhaseId,
   getHolisticStudentPhase,
   resolveHolisticStudentContext,
 } from "./holistic-student-phase";
@@ -1279,6 +1280,476 @@ describe("Holistic Student Phase derivation", () => {
           items: [{ label: "What helped?", content: "A weekly plan" }],
           lastUpdatedAt: "2026-07-06T00:00:00Z",
         },
+      });
+    });
+  });
+
+  describe("Replaced and Archived Phases (#614)", () => {
+    describe("progress replay across the four replacement timelines", () => {
+      const replacedPlan = [
+        { id: 4, position: 1, state: "open" as const, transitions: [{ toState: "open" as const, occurredAt: "2026-06-01T00:00:00Z" }] },
+        {
+          id: 50, position: 2, state: "archived" as const,
+          transitions: [
+            { toState: "open" as const, occurredAt: "2026-06-10T00:00:00Z" },
+            { toState: "archived" as const, occurredAt: "2026-06-20T00:00:00Z" },
+          ],
+        },
+        {
+          id: 51, position: 3, state: "open" as const, replacesPhaseId: 50,
+          transitions: [{ toState: "open" as const, occurredAt: "2026-06-20T00:00:00Z" }],
+        },
+        { id: 6, position: 4, state: "locked" as const, transitions: [] },
+      ];
+
+      it("(a) leaves everything Pending when first mapped before the old Phase opened", () => {
+        expect(deriveHolisticPhaseProgress(replacedPlan, "2026-06-05T00:00:00Z", [])).toEqual(
+          new Map([[4, "pending"], [50, "pending"], [51, "pending"], [6, "pending"]])
+        );
+      });
+
+      it("(b) marks earlier Phases Skipped and both old and replacement Pending when first mapped while the old Phase was Active", () => {
+        expect(deriveHolisticPhaseProgress(replacedPlan, "2026-06-15T00:00:00Z", [])).toEqual(
+          new Map([[4, "skipped"], [50, "pending"], [51, "pending"], [6, "pending"]])
+        );
+      });
+
+      it("(c) marks earlier and Archived Phases Skipped and the replacement Pending when first mapped after replacement", () => {
+        expect(deriveHolisticPhaseProgress(replacedPlan, "2026-06-25T00:00:00Z", [])).toEqual(
+          new Map([[4, "skipped"], [50, "skipped"], [51, "pending"], [6, "pending"]])
+        );
+      });
+
+      it("(d) keeps earlier Phases Skipped and the restored Phase Pending after Undo erases replacement history", () => {
+        // After Undo erases the replacement's transitions, Phase 50 reads as
+        // continuously Open since June 10 and draft 51 has no transitions.
+        const undonePlan = [
+          { id: 4, position: 1, state: "open" as const, transitions: [{ toState: "open" as const, occurredAt: "2026-06-01T00:00:00Z" }] },
+          {
+            id: 50, position: 2, state: "open" as const,
+            transitions: [{ toState: "open" as const, occurredAt: "2026-06-10T00:00:00Z" }],
+          },
+          { id: 51, position: 3, state: "replacement_draft" as const, transitions: [] },
+          { id: 6, position: 4, state: "locked" as const, transitions: [] },
+        ];
+
+        // Mapped at June 25 while 51 had been live before Undo: 50 reads as Open
+        // at position 2, so 4 (pos 1) is Skipped and 50 (pos 2) stays Pending.
+        expect(deriveHolisticPhaseProgress(undonePlan, "2026-06-25T00:00:00Z", [])).toEqual(
+          new Map([[4, "skipped"], [50, "pending"], [51, "pending"], [6, "pending"]])
+        );
+      });
+
+      it("treats a never-live Replacement Draft as not open and a transition to archived as not open", () => {
+        const planWithNeverLiveDraft = [
+          { id: 4, position: 1, state: "open" as const, transitions: [{ toState: "open" as const, occurredAt: "2026-06-01T00:00:00Z" }] },
+          { id: 41, position: 2, state: "replacement_draft" as const, replacesPhaseId: 4, transitions: [] },
+        ];
+        expect(deriveHolisticPhaseProgress(planWithNeverLiveDraft, "2026-06-05T00:00:00Z", [])).toEqual(
+          new Map([[4, "pending"], [41, "pending"]])
+        );
+      });
+
+      it("replays a chained replacement (A archived by B, B archived by C) and an undo inside a chain", () => {
+        const chainedPlan = [
+          { id: 4, position: 1, state: "open" as const, transitions: [{ toState: "open" as const, occurredAt: "2026-06-01T00:00:00Z" }] },
+          {
+            id: 50, position: 2, state: "archived" as const,
+            transitions: [
+              { toState: "open" as const, occurredAt: "2026-06-10T00:00:00Z" },
+              { toState: "archived" as const, occurredAt: "2026-06-20T00:00:00Z" },
+            ],
+          },
+          {
+            id: 51, position: 3, state: "archived" as const, replacesPhaseId: 50,
+            transitions: [
+              { toState: "open" as const, occurredAt: "2026-06-20T00:00:00Z" },
+              { toState: "archived" as const, occurredAt: "2026-06-30T00:00:00Z" },
+            ],
+          },
+          {
+            id: 52, position: 4, state: "open" as const, replacesPhaseId: 51,
+            transitions: [{ toState: "open" as const, occurredAt: "2026-06-30T00:00:00Z" }],
+          },
+        ];
+
+        // Mapped while A (50) was Active -> P4 skipped; A, B, C pending.
+        expect(deriveHolisticPhaseProgress(chainedPlan, "2026-06-15T00:00:00Z", [])).toEqual(
+          new Map([[4, "skipped"], [50, "pending"], [51, "pending"], [52, "pending"]])
+        );
+        // Mapped while B (51) was Active -> P4 and A skipped; B and C pending.
+        expect(deriveHolisticPhaseProgress(chainedPlan, "2026-06-25T00:00:00Z", [])).toEqual(
+          new Map([[4, "skipped"], [50, "skipped"], [51, "pending"], [52, "pending"]])
+        );
+        // Mapped after C (52) replaced B -> P4, A and B skipped; C pending.
+        expect(deriveHolisticPhaseProgress(chainedPlan, "2026-07-05T00:00:00Z", [])).toEqual(
+          new Map([[4, "skipped"], [50, "skipped"], [51, "skipped"], [52, "pending"]])
+        );
+
+        // Undo C back to replacement_draft restoring B (51): B's archived row and
+        // C's open row are deleted, so a Student mapped on July 5 has P4 and A
+        // skipped while restored B stays pending.
+        const undoneChain = [
+          chainedPlan[0],
+          chainedPlan[1],
+          {
+            id: 51, position: 3, state: "open" as const,
+            transitions: [{ toState: "open" as const, occurredAt: "2026-06-20T00:00:00Z" }],
+          },
+          { id: 52, position: 4, state: "replacement_draft" as const, transitions: [] },
+        ];
+        expect(deriveHolisticPhaseProgress(undoneChain, "2026-07-05T00:00:00Z", [])).toEqual(
+          new Map([[4, "skipped"], [50, "skipped"], [51, "pending"], [52, "pending"]])
+        );
+      });
+
+      it("breaks same-timestamp transition ties in input (row-id) order", () => {
+        // Two transitions at the exact same second (timestamp(0)):
+        // phase 50 opened then archived at 10:00:00 -> archived wins (not open at 10:00:00).
+        // phase 51 opened at 10:00:00 -> open at 10:00:00, so 4 and 50 are skipped.
+        const sameSecondReplace = [
+          { id: 4, position: 1, state: "open" as const, transitions: [{ toState: "open" as const, occurredAt: "2026-06-01T00:00:00Z" }] },
+          {
+            id: 50, position: 2, state: "archived" as const,
+            transitions: [
+              { toState: "open" as const, occurredAt: "2026-06-10T10:00:00Z" },
+              { toState: "archived" as const, occurredAt: "2026-06-10T10:00:00Z" },
+            ],
+          },
+          {
+            id: 51, position: 3, state: "open" as const,
+            transitions: [{ toState: "open" as const, occurredAt: "2026-06-10T10:00:00Z" }],
+          },
+        ];
+        expect(deriveHolisticPhaseProgress(sameSecondReplace, "2026-06-10T10:00:00Z", [])).toEqual(
+          new Map([[4, "skipped"], [50, "skipped"], [51, "pending"]])
+        );
+      });
+    });
+
+    describe("Student Context with Archived Phases", () => {
+      const profile = [{ title: "Strengths", summary: "Focused learner" }];
+      const notesFor = (phaseId: number, answer: string) => ({
+        phaseId,
+        lastEditedAt: "2026-07-06T00:00:00Z",
+        answers: [{ question: "What helped?", answer }],
+        challengeCategories: [] as [],
+      });
+
+      it("skips an Archived Phase's submitted Notes and uses the latest earlier in-sequence Phase", () => {
+        const phases = [
+          { id: 4, number: 4, title: "Goal setting", grade: 12 as const, state: "open" as const },
+          { id: 50, number: 5, title: "Old Phase 5", grade: 12 as const, state: "archived" as const },
+          { id: 51, number: 5, title: "Wellbeing", grade: 12 as const, state: "open" as const },
+        ];
+        const context = resolveHolisticStudentContext({
+          targetPhaseId: 51,
+          phases,
+          submittedNotes: [notesFor(4, "Phase 4 note"), notesFor(50, "Archived note")],
+          profile,
+          historicalAnswers: null,
+          launchGrade12: false,
+          entryGradeFirstPhaseId: 4,
+        });
+
+        expect(context).toEqual({
+          label: "From Phase 4 - Goal setting",
+          items: [{ label: "What helped?", content: "Phase 4 note" }],
+          lastUpdatedAt: "2026-07-06T00:00:00Z",
+          challengeCategories: [],
+        });
+      });
+
+      it("gives an Archived Phase the latest earlier in-sequence Phase's Notes, or missing when none exist after the first Phase", () => {
+        const phases = [
+          { id: 4, number: 4, title: "Goal setting", grade: 12 as const, state: "open" as const },
+          { id: 50, number: 5, title: "Old Phase 5", grade: 12 as const, state: "archived" as const },
+          { id: 51, number: 5, title: "Wellbeing", grade: 12 as const, state: "open" as const },
+        ];
+
+        expect(resolveHolisticStudentContext({
+          targetPhaseId: 50,
+          phases,
+          submittedNotes: [notesFor(4, "Phase 4 note")],
+          profile,
+          historicalAnswers: null,
+          launchGrade12: false,
+          entryGradeFirstPhaseId: 4,
+        })).toMatchObject({ label: "From Phase 4 - Goal setting" });
+
+        expect(resolveHolisticStudentContext({
+          targetPhaseId: 50,
+          phases,
+          submittedNotes: [],
+          profile,
+          historicalAnswers: null,
+          launchGrade12: false,
+          entryGradeFirstPhaseId: 4,
+        })).toEqual({ label: null, items: [], missing: "No previous session notes available" });
+      });
+
+      it("attaches Student Profile to the first in-sequence Phase and to a replaced Archived first Phase with canRegenerateProfile: false", () => {
+        const phases = [
+          { id: 10, number: 1, title: "Old Phase 1", grade: 11 as const, state: "archived" as const },
+          { id: 11, number: 1, title: "New Phase 1", grade: 11 as const, state: "open" as const },
+        ];
+
+        // Live first Phase gets Profile normally (Regenerate allowed).
+        expect(resolveHolisticStudentContext({
+          targetPhaseId: 11,
+          phases,
+          submittedNotes: [notesFor(10, "Old archived note")],
+          profile,
+          historicalAnswers: null,
+          launchGrade12: false,
+          entryGradeFirstPhaseId: 11,
+        })).toEqual({
+          label: "Student Profile",
+          items: [{ label: "Strengths", content: "Focused learner" }],
+        });
+
+        // Archived first Phase gets Profile with canRegenerateProfile: false.
+        expect(resolveHolisticStudentContext({
+          targetPhaseId: 10,
+          phases,
+          submittedNotes: [],
+          profile,
+          historicalAnswers: null,
+          launchGrade12: false,
+          entryGradeFirstPhaseId: 11,
+        })).toEqual({
+          label: "Student Profile",
+          items: [{ label: "Strengths", content: "Focused learner" }],
+          canRegenerateProfile: false,
+        });
+
+        // Missing Profile on Archived first Phase also carries canRegenerateProfile: false.
+        expect(resolveHolisticStudentContext({
+          targetPhaseId: 10,
+          phases,
+          submittedNotes: [],
+          profile: null,
+          historicalAnswers: null,
+          launchGrade12: false,
+          entryGradeFirstPhaseId: 11,
+        })).toEqual({
+          label: null,
+          items: [],
+          missing: "Profile unavailable",
+          canRegenerateProfile: false,
+        });
+      });
+
+      it("never moves a Grade 11 Profile onto an Archived Grade 12 Phase when prior-year Phases are unavailable", () => {
+        const phases = [
+          { id: 40, number: 4, title: "Old Grade 12", grade: 12 as const, state: "archived" as const },
+          { id: 41, number: 4, title: "New Grade 12", grade: 12 as const, state: "open" as const },
+        ];
+
+        expect(resolveHolisticStudentContext({
+          targetPhaseId: 40,
+          phases,
+          submittedNotes: [],
+          profile,
+          historicalAnswers: null,
+          launchGrade12: false,
+          entryGradeFirstPhaseId: null,
+        })).toEqual({ label: null, items: [], missing: "No previous session notes available" });
+      });
+    });
+
+    describe("getHolisticStudentPhase visibility and content isolation", () => {
+      const studentRow = {
+        student_id: 41, mapping_id: 301, name: "Asha", external_student_id: "S41",
+        grade: 12, entry_grade: 12,
+      };
+      const planPhases = [
+        { id: 40, academic_year: "2026-2027", grade: 12, title: "Phase 4", position: 1, revision: 1, state: "open", replaces_phase_id: null, guidance_markdown: "G4" },
+        { id: 50, academic_year: "2026-2027", grade: 12, title: "Old Phase 5", position: 2, revision: 2, state: "archived", replaces_phase_id: null, guidance_markdown: "Archived guidance" },
+        { id: 51, academic_year: "2026-2027", grade: 12, title: "New Phase 5", position: 3, revision: 2, state: "open", replaces_phase_id: 50, guidance_markdown: "New guidance" },
+        { id: 52, academic_year: "2026-2027", grade: 12, title: "Waiting Draft", position: 4, revision: 1, state: "replacement_draft", replaces_phase_id: 51, guidance_markdown: "" },
+      ];
+      const transitions = [
+        { phase_id: 40, to_state: "open", occurred_at: "2026-06-01T00:00:00Z" },
+        { phase_id: 50, to_state: "open", occurred_at: "2026-06-10T00:00:00Z" },
+        { phase_id: 50, to_state: "archived", occurred_at: "2026-06-20T00:00:00Z" },
+        { phase_id: 51, to_state: "open", occurred_at: "2026-06-20T00:00:00Z" },
+      ];
+
+      function routeQueries(notes: unknown[] = [], followUp: unknown[] = []) {
+        const routes: Array<[string, unknown[]]> = [
+          ["FROM holistic_mentorship_follow_up_notes", followUp],
+          ["FROM holistic_mentorship_phase_questions", [
+            { id: 90, phase_id: 40, text: "Q4", position: 1 },
+            { id: 91, phase_id: 50, text: "Q5 old", position: 1 },
+            { id: 92, phase_id: 51, text: "Q5 new", position: 1 },
+          ]],
+          ["FROM holistic_mentorship_phase_state_transitions", transitions],
+          ["GROUP BY academic_year", [{ academic_year: "2026-2027", started_at: "2026-06-15T00:00:00Z" }]],
+          ["FROM holistic_mentorship_post_session_notes notes", notes],
+          ["FROM holistic_mentorship_prompt_configurations", []],
+          ["FROM holistic_mentorship_phases phase", planPhases],
+        ];
+        mockQuery.mockImplementation(async (sql: string) =>
+          routes.find(([fragment]) => sql.includes(fragment))?.[1] ?? [studentRow]
+        );
+      }
+
+      it("returns null immediately for a Teacher requesting an Archived or draft Phase, and for an Admin requesting a draft", async () => {
+        for (const [role, phaseId] of [
+          ["teacher", 50],
+          ["teacher", 52],
+          ["holistic_mentorship_admin", 52],
+          ["admin", 52],
+        ] as const) {
+          mockQuery.mockReset();
+          routeQueries();
+
+          const detail = await getHolisticStudentPhase({
+            programId: PROGRAM_IDS.MAHARASHTRA_COACHING_TESTPREP,
+            studentId: 41, phaseId, schoolId: 4, academicYear: "2026-2027",
+            actorUserId: role === "teacher" ? 10 : undefined, role, canEdit: true,
+          });
+
+          expect(detail).toBeNull();
+          // Only Student + Phases were queried; no Questions, Notes, Transitions or Follow-up Notes.
+          expect(mockQuery).toHaveBeenCalledTimes(2);
+        }
+      });
+
+      it("never loads Archived content for a Teacher while still replaying Archived transitions for Skipped/Pending", async () => {
+        routeQueries();
+
+        const detail = await getHolisticStudentPhase({
+          programId: PROGRAM_IDS.MAHARASHTRA_COACHING_TESTPREP,
+          studentId: 41, phaseId: 51, schoolId: 4, academicYear: "2026-2027",
+          actorUserId: 10, role: "teacher", canEdit: true,
+        });
+
+        expect(detail?.phases).toEqual([
+          // Mapped June 15 while Archived Phase 50 was Active -> Phase 40 is Skipped!
+          {
+            phaseId: 40, number: 4, title: "Phase 4", grade: 12, academicYear: "2026-2027",
+            locked: false, archived: false, active: false, closed: true, progress: "skipped", draftSaved: false,
+          },
+          {
+            phaseId: 51, number: 5, title: "New Phase 5", grade: 12, academicYear: "2026-2027",
+            locked: false, archived: false, active: true, closed: false, progress: "pending", draftSaved: false,
+          },
+        ]);
+
+        // Content queries (Questions, Notes) only pass in-sequence Phase ids [40, 51], never 50 or 52.
+        const questionsCall = mockQuery.mock.calls.find(([sql]) => String(sql).includes("FROM holistic_mentorship_phase_questions"));
+        const notesCall = mockQuery.mock.calls.find(([sql]) => String(sql).includes("FROM holistic_mentorship_post_session_notes notes"));
+        const transitionsCall = mockQuery.mock.calls.find(([sql]) => String(sql).includes("FROM holistic_mentorship_phase_state_transitions"));
+        expect(questionsCall?.[1]).toEqual([[40, 51]]);
+        expect(notesCall?.[1]?.[1]).toEqual([40, 51]);
+        // Transitions query passes ALL Phases including Archived and draft [40, 50, 51, 52].
+        expect(transitionsCall?.[1]).toEqual([[40, 50, 51, 52]]);
+      });
+
+      it("returns an explicit read-only Archived Phase tab and detail for non-Teacher viewers without drafts", async () => {
+        routeQueries(
+          [
+            {
+              notes_id: 201, phase_id: 50, author_user_id: 10, author_name: "Nila Sen",
+              state: "submitted", revision: 2, first_submitted_at: "2026-06-16T00:00:00Z",
+              last_edited_at: "2026-06-16T00:00:00Z", question_id: 91,
+              question: "Q5 old", question_position: 1, answer: "Submitted in old Phase 5",
+              challenge_categories: ["academic.exam_related"],
+            },
+          ],
+          [
+            {
+              id: 701, submitted_at: "2026-06-17T00:00:00Z", author_first_name: "Nila",
+              author_last_name: "Sen", author_email: "nila@example.com",
+              challenges_answer: "Archived follow-up", solutions_answer: null, action_plan_answer: null,
+            },
+          ],
+        );
+
+        const detail = await getHolisticStudentPhase({
+          programId: PROGRAM_IDS.MAHARASHTRA_COACHING_TESTPREP,
+          studentId: 41, phaseId: 50, schoolId: 4, academicYear: "2026-2027",
+          role: "holistic_mentorship_admin", canEdit: true,
+        });
+
+        expect(detail).toMatchObject({
+          readOnly: true,
+          phases: [
+            { phaseId: 40, number: 4, archived: false, active: false, closed: true, progress: "skipped" },
+            { phaseId: 50, number: 5, archived: true, active: false, closed: false, progress: "completed", draftSaved: false },
+            { phaseId: 51, number: 5, archived: false, active: true, closed: false, progress: "pending" },
+          ],
+          selectedPhase: {
+            phaseId: 50,
+            number: 5,
+            locked: false,
+            archived: true,
+            active: false,
+            closed: false,
+            canEditNotes: false,
+            draftSaved: false,
+            guidanceMarkdown: "Archived guidance",
+            questions: [{ questionId: 91, text: "Q5 old", position: 1 }],
+            notes: {
+              state: "submitted",
+              answers: [{ questionId: 91, question: "Q5 old", answer: "Submitted in old Phase 5" }],
+              challengeCategories: ["academic.exam_related"],
+            },
+            followUpNotes: [{ id: 701, answers: [{ key: "challenges", answer: "Archived follow-up" }] }],
+          },
+        });
+        // Non-Teacher queries Notes with canReadOwnDraft = false, excluding drafts.
+        const notesCall = mockQuery.mock.calls.find(([sql]) => String(sql).includes("FROM holistic_mentorship_post_session_notes notes"));
+        expect(notesCall?.[1]).toEqual([41, [40, 50, 51], false, null]);
+      });
+
+      it("never exposes an unsubmitted draft on an Archived Phase even if returned in notesRows", async () => {
+        routeQueries([
+          {
+            notes_id: 202, phase_id: 50, author_user_id: 10, author_name: "Nila Sen",
+            state: "draft", revision: 1, first_submitted_at: null,
+            last_edited_at: "2026-06-16T00:00:00Z", question_id: 91,
+            question: "Q5 old", question_position: 1, answer: "Hidden draft",
+            challenge_categories: [],
+          },
+        ]);
+
+        const detail = await getHolisticStudentPhase({
+          programId: PROGRAM_IDS.MAHARASHTRA_COACHING_TESTPREP,
+          studentId: 41, phaseId: 50, schoolId: 4, academicYear: "2026-2027",
+          role: "program_manager", canEdit: false,
+        });
+
+        expect(detail?.selectedPhase).toMatchObject({
+          phaseId: 50,
+          archived: true,
+          canEditNotes: false,
+          draftSaved: false,
+          notesRevision: 0,
+          notes: null,
+        });
+      });
+    });
+
+    describe("getHolisticStudentActivePhaseId", () => {
+      it("returns the Active Phase id for the Student's current Grade in the current Academic Year", async () => {
+        mockQuery.mockResolvedValueOnce([{ id: "51" }]);
+
+        await expect(getHolisticStudentActivePhaseId({
+          studentId: 41, schoolId: 4, programId: 1,
+        })).resolves.toBe(51);
+
+        expect(mockQuery.mock.calls[0][1]).toEqual([41, 4, 1, "2026-2027"]);
+      });
+
+      it("returns null when no Active Phase exists", async () => {
+        mockQuery.mockResolvedValueOnce([]);
+
+        await expect(getHolisticStudentActivePhaseId({
+          studentId: 41, schoolId: 4, programId: 1,
+        })).resolves.toBeNull();
       });
     });
   });
