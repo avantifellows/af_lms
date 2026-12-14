@@ -12,9 +12,10 @@ vi.mock("next-auth", () => ({ getServerSession: mockGetServerSession }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/db", () => ({ query: mockQuery }));
 
+import { ADMIN_PERMISSION } from "@/app/api/__test-utils__/api-test-helpers";
 import { GET } from "./route";
 
-const email = "someone@avantifellows.org";
+const email = ADMIN_PERMISSION.email;
 
 // One row of the year's NVS exam list as Postgres returns it (bigint ids as text).
 const configRow = (
@@ -38,20 +39,6 @@ const configRow = (
 let permissionRow: Record<string, unknown> | null;
 let examRows: Record<string, unknown>[];
 
-function permission(role: string, overrides: Record<string, unknown> = {}) {
-  return {
-    email,
-    level: 3,
-    role,
-    school_codes: null,
-    regions: null,
-    program_ids: [1, 2, 64],
-    read_only: false,
-    user_id: 777,
-    ...overrides,
-  };
-}
-
 const isExamListRead = (sql: string) => sql.includes("lms_nvs_exam_config");
 
 /** The stub database: answers each read the way Postgres would for the rows above. */
@@ -71,7 +58,7 @@ beforeEach(() => {
   // 10 Dec 2026, 12:00 noon IST.
   vi.setSystemTime(new Date("2026-12-10T06:30:00.000Z"));
   mockGetServerSession.mockResolvedValue({ user: { email } });
-  permissionRow = permission("admin");
+  permissionRow = ADMIN_PERMISSION;
   examRows = [];
   mockQuery.mockImplementation(database);
 });
@@ -93,7 +80,7 @@ describe("GET /api/admin/nvs-exams — guard", () => {
     ["program manager", "program_manager"],
     ["program admin", "program_admin"],
   ])("answers 403 to a %s, before any data read", async (_label, role) => {
-    permissionRow = permission(role);
+    permissionRow = { ...ADMIN_PERMISSION, role };
 
     const res = await GET();
 
@@ -111,7 +98,7 @@ describe("GET /api/admin/nvs-exams — guard", () => {
   });
 
   it("lets a read-only admin read the list", async () => {
-    permissionRow = permission("admin", { read_only: true });
+    permissionRow = { ...ADMIN_PERMISSION, read_only: true };
     examRows = [configRow(1, "NEET", "Medical")];
 
     const res = await GET();

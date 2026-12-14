@@ -16,9 +16,10 @@ vi.mock("next-auth", () => ({ getServerSession: mockGetServerSession }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/db", () => ({ query: mockQuery }));
 
+import { ADMIN_PERMISSION } from "@/app/api/__test-utils__/api-test-helpers";
 import { GET, POST } from "./route";
 
-const email = "admin@avantifellows.org";
+const email = ADMIN_PERMISSION.email;
 
 interface ExamRow {
   id: number;
@@ -86,20 +87,6 @@ const SEED: Array<[number, number | null, string | null]> = [
 let permissionRow: Record<string, unknown> | null;
 let occurrences: OccurrenceRow[];
 let configs: ConfigRow[];
-
-function permission(role: string, overrides: Record<string, unknown> = {}) {
-  return {
-    email,
-    level: 3,
-    role,
-    school_codes: null,
-    regions: null,
-    program_ids: [1, 2, 64],
-    read_only: false,
-    user_id: 777,
-    ...overrides,
-  };
-}
 
 /** Seeds an occurrence (and, unless `withConfig` is false, its config row) for exam year 2027. */
 function seedExam(
@@ -270,7 +257,7 @@ beforeEach(() => {
   vi.stubEnv("DB_SERVICE_URL", "http://db-service.test/api");
   vi.stubEnv("DB_SERVICE_TOKEN", "test-token");
   mockGetServerSession.mockResolvedValue({ user: { email } });
-  permissionRow = permission("admin");
+  permissionRow = ADMIN_PERMISSION;
   occurrences = [];
   configs = [];
   mockQuery.mockImplementation(database);
@@ -583,7 +570,7 @@ describe("POST /api/admin/nvs-exams — guard", () => {
   });
 
   it("answers 403 to a read-only admin, before any data read or write", async () => {
-    permissionRow = permission("admin", { read_only: true });
+    permissionRow = { ...ADMIN_PERMISSION, read_only: true };
 
     const res = await post(body);
 
@@ -598,7 +585,7 @@ describe("POST /api/admin/nvs-exams — guard", () => {
     ["teacher", "teacher"],
     ["program admin", "program_admin"],
   ])("answers 403 to a %s, before any data read or write", async (_label, role) => {
-    permissionRow = permission(role);
+    permissionRow = { ...ADMIN_PERMISSION, role };
 
     const res = await post(body);
 

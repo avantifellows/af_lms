@@ -9,6 +9,7 @@ import { createExamOccurrence, updateExamOccurrenceRegistrationWindow } from "@/
 import { loadNvsExamAdminList } from "@/lib/exam-data";
 import { findExamOccurrence, getExam, insertNvsExamConfig, type ExamOccurrenceOnList } from "@/lib/nvs-exam-list";
 import { isRegistrationDate, isValidRegistrationWindow, NVS_EXAM_PREPARING_FOR } from "@/lib/nvs-exam-rules";
+import type { NvsExamAddRequest } from "@/types/exam-data";
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
@@ -33,10 +34,8 @@ export async function GET() {
 }
 
 /** A valid `POST` body: the exam and session picked from the offered list, its stream, and the dates sent. */
-interface AddExam {
-  examId: number;
+interface AddExam extends NvsExamAddRequest {
   examSession: number | null;
-  examPreparingFor: string | null;
   /** Undefined = not sent. */
   opensOn?: string;
   closesOn?: string;

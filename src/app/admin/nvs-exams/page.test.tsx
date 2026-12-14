@@ -25,24 +25,11 @@ vi.mock("./NvsExamsAdmin", () => ({
   default: (props: Record<string, unknown>) => <div data-testid="nvs-exams-admin" data-props={JSON.stringify(props)} />,
 }));
 
+import { ADMIN_PERMISSION } from "@/app/api/__test-utils__/api-test-helpers";
 import NvsExamsAdminPage from "./page";
 
-const email = "admin@avantifellows.org";
+const email = ADMIN_PERMISSION.email;
 let permissionRow: Record<string, unknown> | null;
-
-function permission(role: string, overrides: Record<string, unknown> = {}) {
-  return {
-    email,
-    level: 3,
-    role,
-    school_codes: null,
-    regions: null,
-    program_ids: [1, 2, 64],
-    read_only: false,
-    user_id: 777,
-    ...overrides,
-  };
-}
 
 function clientProps() {
   return JSON.parse(screen.getByTestId("nvs-exams-admin").getAttribute("data-props")!);
@@ -51,7 +38,7 @@ function clientProps() {
 beforeEach(() => {
   vi.clearAllMocks();
   mockGetServerSession.mockResolvedValue({ user: { email } });
-  permissionRow = permission("admin");
+  permissionRow = ADMIN_PERMISSION;
   mockQuery.mockImplementation(async (sql: string) =>
     sql.includes("FROM user_permission") && permissionRow ? [permissionRow] : [],
   );
@@ -70,7 +57,7 @@ describe("NvsExamsAdminPage", () => {
     ["teacher", "teacher"],
     ["program admin", "program_admin"],
   ])("sends a %s to /dashboard", async (_label, role) => {
-    permissionRow = permission(role);
+    permissionRow = { ...ADMIN_PERMISSION, role };
 
     await expect(NvsExamsAdminPage()).rejects.toThrow("REDIRECT:/dashboard");
     expect(mockRedirect).toHaveBeenCalledWith("/dashboard");
@@ -85,7 +72,7 @@ describe("NvsExamsAdminPage", () => {
   });
 
   it("lets a read-only admin open the screen, read-only", async () => {
-    permissionRow = permission("admin", { read_only: true });
+    permissionRow = { ...ADMIN_PERMISSION, read_only: true };
 
     render(await NvsExamsAdminPage());
 

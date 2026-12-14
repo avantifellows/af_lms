@@ -4,7 +4,7 @@
 
 import type { NvsExamWindowState } from "@/lib/nvs-exam-rules";
 
-/** One visible NVS Exam of the year, in list order. */
+/** One NVS Exam of the year, in list order (visible exams on the School tab; extended below for admin). */
 export interface ExamDataExam {
   /** `lms_nvs_exam_config.id`: the NVS Exam id the tab's APIs use. */
   id: number;
@@ -72,20 +72,10 @@ export interface ExamApplicationSaveResponse {
   student: Pick<ExamDataStudent, "id" | "applications" | "sharedNumbers">;
 }
 
-/** One NVS Exam on the year's list, as the `/admin/nvs-exams` screen shows it. Hidden ones included. */
-export interface NvsExamAdminExam {
-  /** `lms_nvs_exam_config.id`: the NVS Exam id. */
-  id: number;
-  /** `exam.name`, plus " Session N" when its occurrence has a session. */
-  name: string;
-  examPreparingFor: string | null;
-  /** Registration window as IST calendar dates (YYYY-MM-DD); null = not set. */
-  opensOn: string | null;
-  closesOn: string | null;
+/** One NVS Exam on the year's list, as the `/admin/nvs-exams` screen shows it. Hidden ones included (`inToRecord` is never true when hidden). */
+export interface NvsExamAdminExam extends ExamDataExam {
   /** Where the registration window stands for `today`. */
   windowState: NvsExamWindowState;
-  /** Effective *In To record* for `today`; never true for a hidden exam. */
-  inToRecord: boolean;
   /** Visible to Schools on their Exam Data Tab. */
   visible: boolean;
 }

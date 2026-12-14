@@ -12,7 +12,13 @@ import {
   type HistoryContext,
   type SessionNotApplied,
 } from "@/lib/db-service-exam-records";
-import { loadStudentApplications, loadVisibleNvsExams, type ListedStudent } from "@/lib/exam-data";
+import {
+  loadStudentApplications,
+  loadVisibleNvsExams,
+  normalizeExamRecordRow,
+  type ExamRecordDbFields,
+  type ListedStudent,
+} from "@/lib/exam-data";
 import type { NvsExam } from "@/lib/nvs-exam-list";
 import {
   examRecordTargetRow,
@@ -24,6 +30,7 @@ import {
   sessionsOf,
   sharedApplicationNumber,
   storedText,
+  type ExamRecordRow,
 } from "@/lib/nvs-exam-rules";
 import type { ExamApplicationSaveResponse } from "@/types/exam-data";
 
@@ -78,30 +85,14 @@ function parseRequest(body: unknown): SaveRequest | null {
 }
 
 /** One `student_exam_record` row of the Student, any exam and any year. Never a password column. */
-interface StudentRecord {
-  id: number;
-  examId: number;
+interface StudentRecord extends ExamRecordRow {
   examName: string;
   examYear: number | null;
-  /** `application_status`: `applied`, else not applied. */
-  status: string;
-  applicationNumber: string | null;
-  notAppliedReason: string | null;
-  sessionsApplied: number[];
-  /** `session_not_applied`: session number (as text) → its optional reason. */
-  sessionNotApplied: SessionNotApplied;
 }
 
-interface StudentRecordDbRow {
-  id: string | number;
-  exam_id: string | number;
+interface StudentRecordDbRow extends ExamRecordDbFields {
   exam_name: string;
   exam_year: number | null;
-  application_status: string;
-  application_number: string | null;
-  not_applied_reason: string | null;
-  sessions_applied: Array<string | number> | null;
-  session_not_applied: SessionNotApplied | null;
 }
 
 /** Every row of the Student, oldest first, read inside the save's transaction. */
@@ -123,15 +114,9 @@ async function readStudentRecords(client: PoolClient, studentId: number): Promis
     [studentId],
   );
   return rows.map((row) => ({
-    id: Number(row.id),
-    examId: Number(row.exam_id),
+    ...normalizeExamRecordRow(row),
     examName: row.exam_name,
     examYear: row.exam_year == null ? null : Number(row.exam_year),
-    status: row.application_status,
-    applicationNumber: row.application_number,
-    notAppliedReason: row.not_applied_reason,
-    sessionsApplied: (row.sessions_applied ?? []).map(Number),
-    sessionNotApplied: row.session_not_applied ?? {},
   }));
 }
 

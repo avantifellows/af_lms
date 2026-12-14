@@ -9,6 +9,7 @@ import {
   isInToRecord,
   nvsExamName,
   nvsExamWindowState,
+  storedText,
   type ExamRecordRow,
 } from "@/lib/nvs-exam-rules";
 import { getSchoolRoster } from "@/lib/school-students";
@@ -26,8 +27,6 @@ import type {
 // never selects a password column: the roster is read without its
 // exam-registration summaries, and the one `student_exam_record` read below
 // names its columns.
-
-const textOrNull = (value: string | null | undefined) => value?.trim() || null;
 
 export type ListedStudent = Omit<ExamDataStudent, "applications" | "sharedNumbers">;
 
@@ -47,25 +46,42 @@ export async function loadListedStudents(schoolId: string | number): Promise<Lis
     .map(({ student, id }) => ({
       id,
       name: [student.first_name, student.last_name].filter(Boolean).join(" "),
-      studentId: textOrNull(student.student_id),
-      apaarId: textOrNull(student.apaar_id),
-      category: textOrNull(student.category),
-      gender: textOrNull(student.gender),
+      studentId: storedText(student.student_id),
+      apaarId: storedText(student.apaar_id),
+      category: storedText(student.category),
+      gender: storedText(student.gender),
       // One of the five streams, matched without regard to case; a blank or
       // unrecognised value is none ("Not set"), as on Test Attendance.
       examPreparingFor: examPreparingFor(student.stream),
     }));
 }
 
-interface ExamRecordDbRow {
+/** The seven non-secret `student_exam_record` columns shared by Exam Data reads and saves. Never a password column. */
+export interface ExamRecordDbFields {
   id: string | number;
-  student_id: string | number;
   exam_id: string | number;
   application_status: string;
   application_number: string | null;
   not_applied_reason: string | null;
   sessions_applied: Array<string | number> | null;
   session_not_applied: Record<string, { reason: string | null }> | null;
+}
+
+/** Normalizes the seven shared `student_exam_record` columns from Postgres into an `ExamRecordRow`. */
+export function normalizeExamRecordRow(row: ExamRecordDbFields): ExamRecordRow {
+  return {
+    id: Number(row.id),
+    examId: Number(row.exam_id),
+    status: row.application_status,
+    applicationNumber: row.application_number,
+    notAppliedReason: row.not_applied_reason,
+    sessionsApplied: (row.sessions_applied ?? []).map(Number),
+    sessionNotApplied: row.session_not_applied ?? {},
+  };
+}
+
+interface ExamRecordDbRow extends ExamRecordDbFields {
+  student_id: string | number;
 }
 
 /**
@@ -94,15 +110,7 @@ async function readExamRecords(studentIds: number[], examIds: number[]): Promise
   );
   for (const row of rows) {
     const studentId = Number(row.student_id);
-    const record: ExamRecordRow = {
-      id: Number(row.id),
-      examId: Number(row.exam_id),
-      status: row.application_status,
-      applicationNumber: row.application_number,
-      notAppliedReason: row.not_applied_reason,
-      sessionsApplied: (row.sessions_applied ?? []).map(Number),
-      sessionNotApplied: row.session_not_applied ?? {},
-    };
+    const record = normalizeExamRecordRow(row);
     const existing = byStudent.get(studentId);
     if (existing) existing.push(record);
     else byStudent.set(studentId, [record]);

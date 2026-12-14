@@ -608,18 +608,11 @@ const OCCURRENCE_COLUMNS =
   "id, exam_id, year, exam_session, registration_start_date::text AS registration_start_date, registration_end_date::text AS registration_end_date, session_date";
 const OCCURRENCE_TAKEN = "already has an occurrence for this year and session";
 
-const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-
-const isLeapYear = (year) => year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-
-const daysInMonth = (year, month) => (month === 2 && isLeapYear(year) ? 29 : DAYS_IN_MONTH[month - 1]);
-
-const dayExists = (year, month, day) => month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth(year, month);
-
 // As Ecto casts a :date from `YYYY-MM-DD`: a real calendar day, leap years included.
 function isCalendarDate(value) {
-  const match = typeof value === "string" ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(value) : null;
-  return match != null && dayExists(...match.slice(1).map(Number));
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === value;
 }
 
 function castOccurrenceInteger(value) {

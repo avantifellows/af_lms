@@ -239,15 +239,11 @@ function formatOneFieldChange(
   // On created/deleted, showing the recorded value (and old → new on update)
   // keeps every tracked detail visible and unambiguous — except a status that
   // is just "applied", which every registration has.
-  if (action === "created") {
-    return newVal == null || isJustApplied(key, newVal)
+  if (action === "created" || action === "deleted") {
+    const value = action === "created" ? newVal : oldVal;
+    return value == null || isJustApplied(key, value)
       ? null
-      : `${label}: ${formatFieldValue(key, newVal, examNamesById)}`;
-  }
-  if (action === "deleted") {
-    return oldVal == null || isJustApplied(key, oldVal)
-      ? null
-      : `${label}: ${formatFieldValue(key, oldVal, examNamesById)}`;
+      : `${label}: ${formatFieldValue(key, value, examNamesById)}`;
   }
   return `${label}: ${formatFieldValue(key, oldVal, examNamesById)} → ${formatFieldValue(key, newVal, examNamesById)}`;
 }

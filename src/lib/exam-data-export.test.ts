@@ -1,6 +1,6 @@
-import ExcelJS from "exceljs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { EXAM_DATA_EXPORT_HEADER, readExamDataWorkbook } from "@/lib/__test-utils__/exam-data-workbook";
 import { downloadExamData } from "./exam-data-export";
 import { ALL_EXAM_STUDENTS } from "./nvs-exam-rules";
 import type { ExamApplication, ExamDataStudent } from "@/types/exam-data";
@@ -53,39 +53,11 @@ const students = [
   student(5, "Esha Rao", { examPreparingFor: "CA", applications: { 8: notApplied("Fee not paid") } }),
 ];
 
-const HEADER = [
-  "Student Name",
-  "Student ID",
-  "APAAR ID",
-  "Category",
-  "Gender",
-  "Exam Preparing For",
-  "Status",
-  "Application number",
-  "Reason not applied",
-];
-
-/** The bytes of a file the browser would save (jsdom's Blob is read through a FileReader). */
-const blobBytes = (blob: Blob) =>
-  new Promise<ArrayBuffer>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as ArrayBuffer);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsArrayBuffer(blob);
-  });
-
 /** The one saved file, read back: its name, its sheet names and every row as the text of its nine cells. */
 async function savedFile() {
   expect(saveBlob).toHaveBeenCalledTimes(1);
   const [blob, filename] = saveBlob.mock.calls[0] as [Blob, string];
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.load(await blobBytes(blob));
-  const worksheet = workbook.worksheets[0];
-  const rows: string[][] = [];
-  worksheet.eachRow({ includeEmpty: true }, (row) => {
-    rows.push(Array.from({ length: worksheet.columnCount }, (_, index) => row.getCell(index + 1).text));
-  });
-  return { blob, filename, worksheet, sheets: workbook.worksheets.map((sheet) => sheet.name), rows };
+  return { blob, filename, ...(await readExamDataWorkbook(blob)) };
 }
 
 beforeEach(() => {
@@ -101,7 +73,7 @@ describe("downloadExamData", () => {
     expect(blob.type).toBe("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     expect(sheets).toEqual(["NEET"]);
     expect(rows).toEqual([
-      HEADER,
+      EXAM_DATA_EXPORT_HEADER,
       ["Asha Patel", "2401001", "111122223333", "OBC", "Female", "Engineering", "Applied", "0012345", ""],
       ["Bhavin Shah", "", "999988887777", "Gen", "Male", "Medical", "Not applied", "", "Chose engineering"],
       ["Chirag Dave", "", "", "", "Male", "Not set", "Not recorded", "", ""],
@@ -143,14 +115,14 @@ describe("downloadExamData", () => {
       "24120100101",
     );
 
-    expect((await savedFile()).rows).toEqual([HEADER, ["Diya Mehta", "2401004", "", "", "", "Medical", "Not recorded", "", ""]]);
+    expect((await savedFile()).rows).toEqual([EXAM_DATA_EXPORT_HEADER, ["Diya Mehta", "2401004", "", "", "", "Medical", "Not recorded", "", ""]]);
   });
 
   it("applies the search to the file as well", async () => {
     await downloadExamData({ exam: NEET, students, filters: { ...ALL_EXAM_STUDENTS, search: "9999" } }, "24120100101");
 
     expect((await savedFile()).rows).toEqual([
-      HEADER,
+      EXAM_DATA_EXPORT_HEADER,
       ["Bhavin Shah", "", "999988887777", "Gen", "Male", "Medical", "Not applied", "", "Chose engineering"],
     ]);
   });
@@ -158,7 +130,7 @@ describe("downloadExamData", () => {
   it("saves a file with only the header row when no Student matches", async () => {
     await downloadExamData({ exam: NEET, students, filters: { ...ALL_EXAM_STUDENTS, search: "nobody" } }, "24120100101");
 
-    expect((await savedFile()).rows).toEqual([HEADER]);
+    expect((await savedFile()).rows).toEqual([EXAM_DATA_EXPORT_HEADER]);
   });
 
   it.each([

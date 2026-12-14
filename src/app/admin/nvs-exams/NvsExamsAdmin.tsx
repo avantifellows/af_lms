@@ -485,6 +485,16 @@ function AddExam({
   );
 }
 
+const TABLE_HEADERS = [
+  "Exam",
+  "Exam Preparing For",
+  "Opens",
+  "Closes",
+  "Registration",
+  "In To record",
+  "Visible to schools",
+] as const;
+
 /**
  * `readOnly`: the viewer is a read-only admin, who sees every value and can
  * change nothing (the API refuses their writes too).
@@ -512,27 +522,11 @@ export default function NvsExamsAdmin({ readOnly }: { readOnly: boolean }) {
           <table className="w-full min-w-4xl text-sm">
             <thead className="bg-bg text-left text-xs uppercase tracking-wide text-text-muted">
               <tr>
-                <th scope="col" className="px-3 py-2">
-                  Exam
-                </th>
-                <th scope="col" className="px-3 py-2">
-                  Exam Preparing For
-                </th>
-                <th scope="col" className="px-3 py-2">
-                  Opens
-                </th>
-                <th scope="col" className="px-3 py-2">
-                  Closes
-                </th>
-                <th scope="col" className="px-3 py-2">
-                  Registration
-                </th>
-                <th scope="col" className="px-3 py-2">
-                  In To record
-                </th>
-                <th scope="col" className="px-3 py-2">
-                  Visible to schools
-                </th>
+                {TABLE_HEADERS.map((label) => (
+                  <th key={label} scope="col" className="px-3 py-2">
+                    {label}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>

@@ -63,13 +63,11 @@ export async function updateExamOccurrenceRegistrationWindow(
   occurrenceId: number,
   window: Partial<ExamOccurrenceRegistrationWindow>,
 ): Promise<void> {
-  const body: Partial<ExamOccurrenceRegistrationWindow> = {};
-  if (window.registration_start_date !== undefined) body.registration_start_date = window.registration_start_date;
-  if (window.registration_end_date !== undefined) body.registration_end_date = window.registration_end_date;
+  const { registration_start_date, registration_end_date } = window;
   const res = await fetch(`${requireDbServiceUrl()}/exam_occurrence/${occurrenceId}`, {
     method: "PATCH",
     headers: dbServiceJsonHeaders(),
-    body: JSON.stringify(body),
+    body: JSON.stringify({ registration_start_date, registration_end_date }),
   });
   await res.body?.cancel();
   if (!res.ok) throw new DbServiceExamOccurrenceError("updateExamOccurrenceRegistrationWindow", res.status);

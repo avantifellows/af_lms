@@ -1,18 +1,5 @@
 "use client";
 
-// The Exam Data Tab with an NVS Exam picked (#613): the `Recording for` bar
-// with the registration banner and Change exam, four tiles, and the Students
-// table. Every count comes from the client-safe NVS exam rules, from the
-// response the tab already loaded and the drafts in this browser. An account
-// that can edit gets the Applied / Not applied toggle, `×`, and the number
-// and reason inputs; a view-only account sees status, number and reason as
-// text. A JEE Mains session is recorded like any other exam.
-//
-// Every account can narrow the table (status with counts, Exam Preparing For,
-// search), page it 25 at a time, and download the narrowed list as an .xlsx
-// built in the browser. While any row is a draft an amber note says how many
-// and can list just them. The filters live in this component's state, so
-// Change exam, which unmounts it, clears them.
 import { useId, useState } from "react";
 
 import { formatExamDate } from "@/components/exam-data/exam-dates";
@@ -354,11 +341,13 @@ function EditableStudentRow({
   exam,
   otherExams,
   recording,
+  keepWhileDraft,
 }: {
   student: ExamDataStudent;
   exam: ExamDataExam;
   otherExams: ExamDataExam[];
   recording: RowRecording;
+  keepWhileDraft: (studentId: number) => void;
 }) {
   const entry = rowEntry(student, exam.id);
   const { draft } = recording.state;
@@ -384,6 +373,7 @@ function EditableStudentRow({
             ...recording,
             chooseApplied: () => {
               setFocusNumber(true);
+              keepWhileDraft(student.id);
               recording.chooseApplied();
             },
           }}
@@ -601,18 +591,6 @@ function StudentsTable({
   };
   const otherExams = exams.filter((other) => other.id !== exam.id);
   const shown = showAll ? rows : rows.slice(0, PAGE_SIZE);
-  // Choosing Applied with no number makes a draft, which is Not recorded: it
-  // stays listed under the filter it was chosen in, so its number can be typed.
-  const rowRecording = (current: ExamRecordingState, student: ExamDataStudent): RowRecording => {
-    const row = current.forRow(exam.id, student);
-    return {
-      ...row,
-      chooseApplied: () => {
-        keepWhileDraft(student.id);
-        row.chooseApplied();
-      },
-    };
-  };
   const [downloadFailed, setDownloadFailed] = useState(false);
   // The file holds every Student the filters leave, not only the rows on
   // screen, built from what is loaded here: no request.
@@ -673,7 +651,8 @@ function StudentsTable({
                         student={student}
                         exam={exam}
                         otherExams={otherExams}
-                        recording={rowRecording(recording, student)}
+                        recording={recording.forRow(exam.id, student)}
+                        keepWhileDraft={keepWhileDraft}
                       />
                     ) : (
                       <StudentRow key={student.id} student={student} exam={exam} otherExams={otherExams} />

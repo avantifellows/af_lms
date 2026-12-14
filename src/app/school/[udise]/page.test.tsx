@@ -1273,46 +1273,57 @@ describe("SchoolPage (server component)", () => {
     },
   );
 
+  // The outer tab ids in display order (content wrappers excluded).
+  const tabOrder = () =>
+    screen
+      .getAllByTestId(/^tab-/)
+      .map((element) => element.dataset.testid!)
+      .filter((id) => !id.startsWith("tab-content-"))
+      .map((id) => id.slice("tab-".length));
+
+  async function setupNvsTabViewer(
+    role: string,
+    {
+      schoolOverrides = {},
+      permissionOverrides = {},
+      students,
+    }: {
+      schoolOverrides?: Record<string, unknown>;
+      permissionOverrides?: Record<string, unknown>;
+      students: ReturnType<typeof makeStudent>[];
+    },
+  ) {
+    setupAdminDefaults(schoolOverrides);
+    const actual = await vi.importActual<typeof import("@/lib/permissions")>(
+      "@/lib/permissions",
+    );
+    const pmu = role === "pmu_manager" || role === "pmu_govt_school_user";
+    mockGetUserPermission.mockResolvedValue(
+      makePermission({
+        role,
+        ...(pmu
+          ? { level: 1, school_codes: ["70705"], program_ids: [64] }
+          : { level: 3, school_codes: null, program_ids: [1, 64] }),
+        ...permissionOverrides,
+      }),
+    );
+    mockGetFeatureAccess.mockImplementation(actual.getFeatureAccess);
+    if (pmu) mockGetProgramContextSync.mockImplementation(actual.getProgramContextSync);
+    mockProcessStudents.mockResolvedValue({ students, issues: [] });
+  }
+
   // Test Attendance tab (#517): NVS Schools only. Real matrix, so the
   // `test_attendance` row decides the role part of the rule.
   describe("Test Attendance tab", () => {
     const listedStudent = () =>
       makeStudent({ group_user_id: "gu-nvs", user_id: "u-nvs", grade: 11, student_program_ids: [64] });
 
-    // The outer tab ids in display order (content wrappers excluded).
-    const tabOrder = () =>
-      screen
-        .getAllByTestId(/^tab-/)
-        .map((element) => element.dataset.testid!)
-        .filter((id) => !id.startsWith("tab-content-"))
-        .map((id) => id.slice("tab-".length));
-
-    async function setupViewer(
+    const setupViewer = (
       role: string,
-      { schoolOverrides = {}, permissionOverrides = {}, students = [listedStudent()] }: {
-        schoolOverrides?: Record<string, unknown>;
-        permissionOverrides?: Record<string, unknown>;
+      opts: Omit<Parameters<typeof setupNvsTabViewer>[1], "students"> & {
         students?: ReturnType<typeof makeStudent>[];
       } = {},
-    ) {
-      setupAdminDefaults(schoolOverrides);
-      const actual = await vi.importActual<typeof import("@/lib/permissions")>(
-        "@/lib/permissions",
-      );
-      const pmu = role === "pmu_manager" || role === "pmu_govt_school_user";
-      mockGetUserPermission.mockResolvedValue(
-        makePermission({
-          role,
-          ...(pmu
-            ? { level: 1, school_codes: ["70705"], program_ids: [64] }
-            : { level: 3, school_codes: null, program_ids: [1, 64] }),
-          ...permissionOverrides,
-        }),
-      );
-      mockGetFeatureAccess.mockImplementation(actual.getFeatureAccess);
-      if (pmu) mockGetProgramContextSync.mockImplementation(actual.getProgramContextSync);
-      mockProcessStudents.mockResolvedValue({ students, issues: [] });
-    }
+    ) => setupNvsTabViewer(role, { students: [listedStudent()], ...opts });
 
     describe.each([
       ["admin", {}],
@@ -1384,40 +1395,12 @@ describe("SchoolPage (server component)", () => {
     const listedStudent = () =>
       makeStudent({ group_user_id: "gu-nvs-12", user_id: "u-nvs-12", grade: 12, student_program_ids: [64] });
 
-    // The outer tab ids in display order (content wrappers excluded).
-    const tabOrder = () =>
-      screen
-        .getAllByTestId(/^tab-/)
-        .map((element) => element.dataset.testid!)
-        .filter((id) => !id.startsWith("tab-content-"))
-        .map((id) => id.slice("tab-".length));
-
-    async function setupViewer(
+    const setupViewer = (
       role: string,
-      { schoolOverrides = {}, permissionOverrides = {}, students = [listedStudent()] }: {
-        schoolOverrides?: Record<string, unknown>;
-        permissionOverrides?: Record<string, unknown>;
+      opts: Omit<Parameters<typeof setupNvsTabViewer>[1], "students"> & {
         students?: ReturnType<typeof makeStudent>[];
       } = {},
-    ) {
-      setupAdminDefaults(schoolOverrides);
-      const actual = await vi.importActual<typeof import("@/lib/permissions")>(
-        "@/lib/permissions",
-      );
-      const pmu = role === "pmu_manager" || role === "pmu_govt_school_user";
-      mockGetUserPermission.mockResolvedValue(
-        makePermission({
-          role,
-          ...(pmu
-            ? { level: 1, school_codes: ["70705"], program_ids: [64] }
-            : { level: 3, school_codes: null, program_ids: [1, 64] }),
-          ...permissionOverrides,
-        }),
-      );
-      mockGetFeatureAccess.mockImplementation(actual.getFeatureAccess);
-      if (pmu) mockGetProgramContextSync.mockImplementation(actual.getProgramContextSync);
-      mockProcessStudents.mockResolvedValue({ students, issues: [] });
-    }
+    ) => setupNvsTabViewer(role, { students: [listedStudent()], ...opts });
 
     describe.each([
       ["admin", {}],

@@ -139,6 +139,16 @@ test.describe("NVS Exams admin: changes reach the School's Exam Data tab", () =>
     return rows[0];
   };
 
+  const occurrenceId = async (exam: string) =>
+    Number(
+      (
+        await pool.query<{ id: string }>(
+          `SELECT eo.id FROM exam_occurrence eo JOIN exam e ON e.id = eo.exam_id WHERE e.name = $1 AND eo.year = 2027`,
+          [exam],
+        )
+      ).rows[0].id,
+    );
+
   const stubCalls = async () =>
     ((await (await fetch(`${STUB}/__requests`)).json()) as Array<{ method: string; path: string; body: unknown }>).filter(
       (call) => call.path.startsWith("/api/exam_occurrence"),
@@ -218,15 +228,6 @@ test.describe("NVS Exams admin: changes reach the School's Exam Data tab", () =>
       to_record_off: false,
       updated_by: ADMIN,
     });
-    const occurrenceId = async (exam: string) =>
-      Number(
-        (
-          await pool.query<{ id: string }>(
-            `SELECT eo.id FROM exam_occurrence eo JOIN exam e ON e.id = eo.exam_id WHERE e.name = $1 AND eo.year = 2027`,
-            [exam],
-          )
-        ).rows[0].id,
-      );
     const ndaOccurrence = await occurrenceId("NDA");
     expect(await stubCalls()).toEqual([
       { method: "PATCH", path: `/api/exam_occurrence/${ndaOccurrence}`, body: { registration_start_date: ndaOpens, registration_end_date: null } },
@@ -484,13 +485,7 @@ test.describe("NVS Exams admin: changes reach the School's Exam Data tab", () =>
     const nestOpens = await istDay(30);
     const nestCloses = await istDay(60);
     const nest = adminRow(adminPage, "NEST");
-    const nestOccurrence = Number(
-      (
-        await pool.query<{ id: string }>(
-          `SELECT eo.id FROM exam_occurrence eo JOIN exam e ON e.id = eo.exam_id WHERE e.name = 'NEST' AND eo.year = 2027`,
-        )
-      ).rows[0].id,
-    );
+    const nestOccurrence = await occurrenceId("NEST");
     expect((await storedExam("NEST")).opens).toBeNull();
     await fetch(`${STUB}/__requests`, { method: "DELETE" });
     let save = nextAdminSave(adminPage, "PATCH");
@@ -518,13 +513,7 @@ test.describe("NVS Exams admin: changes reach the School's Exam Data tab", () =>
     await typeDate(clat.getByLabel("Closes for CLAT"), clatCloses);
     expect(await save).toBe(200);
     await expect(clat.getByRole("alert")).toHaveCount(0);
-    const clatOccurrence = Number(
-      (
-        await pool.query<{ id: string }>(
-          `SELECT eo.id FROM exam_occurrence eo JOIN exam e ON e.id = eo.exam_id WHERE e.name = 'CLAT' AND eo.year = 2027`,
-        )
-      ).rows[0].id,
-    );
+    const clatOccurrence = await occurrenceId("CLAT");
     // Never a cleared (null) Closes or a partial year on the way.
     expect(await datePatches()).toEqual([
       {

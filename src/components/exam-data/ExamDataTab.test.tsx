@@ -1,8 +1,8 @@
-import ExcelJS from "exceljs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { EXAM_DATA_EXPORT_HEADER, readExamDataWorkbook } from "@/lib/__test-utils__/exam-data-workbook";
 import ExamDataTab from "./ExamDataTab";
 
 // The download hands its file to the save helper; the tests read that file back.
@@ -1335,32 +1335,9 @@ describe("ExamDataTab", () => {
   const downloadedFile = async () => {
     await waitFor(() => expect(saveBlob).toHaveBeenCalledTimes(1));
     const [blob, filename] = saveBlob.mock.calls[0] as [Blob, string];
-    const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as ArrayBuffer);
-      reader.onerror = () => reject(reader.error);
-      reader.readAsArrayBuffer(blob);
-    });
-    const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(bytes);
-    const worksheet = workbook.worksheets[0];
-    const rows: string[][] = [];
-    worksheet.eachRow({ includeEmpty: true }, (row) => {
-      rows.push(Array.from({ length: worksheet.columnCount }, (_, index) => row.getCell(index + 1).text));
-    });
-    return { filename, sheet: worksheet.name, rows };
+    const { sheet, rows } = await readExamDataWorkbook(blob);
+    return { filename, sheet, rows };
   };
-  const FILE_HEADER = [
-    "Student Name",
-    "Student ID",
-    "APAAR ID",
-    "Category",
-    "Gender",
-    "Exam Preparing For",
-    "Status",
-    "Application number",
-    "Reason not applied",
-  ];
 
   it("Download this list saves every Student matching the filters, not only the 25 shown, with a draft as Not recorded", async () => {
     // 45 Students: 15 applied (03, 06, … 45), 30 have nothing saved.
@@ -1377,7 +1354,7 @@ describe("ExamDataTab", () => {
     expect(filename).toBe("exam-data-24120100101-neet.xlsx");
     expect(sheet).toBe("NEET");
     expect(rows).toHaveLength(32);
-    expect(rows[0]).toEqual(FILE_HEADER);
+    expect(rows[0]).toEqual(EXAM_DATA_EXPORT_HEADER);
     expect(rows.slice(1, 4)).toEqual([
       ["Student 01", "2401001", "", "", "", "Not set", "Not recorded", "", ""],
       ["Student 02", "2401002", "", "", "", "Not set", "Not recorded", "", ""],
@@ -1402,7 +1379,7 @@ describe("ExamDataTab", () => {
     expect(filename).toBe("exam-data-24120100101-kcet.xlsx");
     expect(sheet).toBe("KCET");
     expect(rows).toEqual([
-      FILE_HEADER,
+      EXAM_DATA_EXPORT_HEADER,
       ["Asha Patel", "2401001", "111122223333", "", "", "Engineering", "Applied", "KCET-1", ""],
       ["Bhavin Shah", "2401002", "", "", "", "Engineering", "Not recorded", "", ""],
     ]);
@@ -1432,7 +1409,7 @@ describe("ExamDataTab", () => {
     await user.click(screen.getByRole("button", { name: "Download this list" }));
 
     expect((await downloadedFile()).rows).toEqual([
-      FILE_HEADER,
+      EXAM_DATA_EXPORT_HEADER,
       ["Bhavin Shah", "", "999988887777", "Gen", "Male", "Medical", "Not applied", "", "Chose engineering"],
     ]);
     // Still nothing that records.

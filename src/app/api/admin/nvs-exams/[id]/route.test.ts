@@ -17,9 +17,10 @@ vi.mock("next-auth", () => ({ getServerSession: mockGetServerSession }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/db", () => ({ query: mockQuery, withTransaction: mockWithTransaction }));
 
+import { ADMIN_PERMISSION } from "@/app/api/__test-utils__/api-test-helpers";
 import { PATCH } from "./route";
 
-const email = "admin@avantifellows.org";
+const email = ADMIN_PERMISSION.email;
 
 /** One NVS Exam as the stub database holds it: its config row joined to its occurrence and exam. */
 interface StoredExam {
@@ -55,20 +56,6 @@ const stored = (overrides: Partial<StoredExam> = {}): StoredExam => ({
 
 let permissionRow: Record<string, unknown> | null;
 let exams: StoredExam[];
-
-function permission(role: string, overrides: Record<string, unknown> = {}) {
-  return {
-    email,
-    level: 3,
-    role,
-    school_codes: null,
-    regions: null,
-    program_ids: [1, 2, 64],
-    read_only: false,
-    user_id: 777,
-    ...overrides,
-  };
-}
 
 const asRow = (exam: StoredExam) => ({
   ...exam,
@@ -150,7 +137,7 @@ beforeEach(() => {
   vi.stubEnv("DB_SERVICE_URL", "http://db-service.test/api");
   vi.stubEnv("DB_SERVICE_TOKEN", "test-token");
   mockGetServerSession.mockResolvedValue({ user: { email } });
-  permissionRow = permission("admin");
+  permissionRow = ADMIN_PERMISSION;
   exams = [stored()];
   mockQuery.mockImplementation(database);
   // As withTransaction does, one transaction at a time on the exam's row (its
@@ -431,10 +418,10 @@ describe("PATCH /api/admin/nvs-exams/[id] — guard and request", () => {
   });
 
   it.each([
-    ["a read-only admin", permission("admin", { read_only: true })],
-    ["a PMU Manager", permission("pmu_manager")],
-    ["a PMU Govt School User", permission("pmu_govt_school_user")],
-    ["a teacher", permission("teacher")],
+    ["a read-only admin", { ...ADMIN_PERMISSION, read_only: true }],
+    ["a PMU Manager", { ...ADMIN_PERMISSION, role: "pmu_manager" }],
+    ["a PMU Govt School User", { ...ADMIN_PERMISSION, role: "pmu_govt_school_user" }],
+    ["a teacher", { ...ADMIN_PERMISSION, role: "teacher" }],
     ["an account with no permission row", null],
   ])("answers 403 to %s and changes nothing", async (_label, row) => {
     permissionRow = row;

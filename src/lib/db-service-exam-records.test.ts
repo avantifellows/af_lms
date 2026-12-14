@@ -148,38 +148,15 @@ describe("db-service exam record writes", () => {
     });
     await updateExamRecord(10, { ...base, exam_year: 2027 });
 
+    const expected = (fields: Record<string, unknown>) => [
+      "http://db/student-exam-record/10",
+      "PATCH",
+      { ...base, exam_year: 2027, ...fields },
+    ];
     expect(mockFetch.mock.calls.map(([url, init]) => [url, init.method, JSON.parse(init.body)])).toEqual([
-      [
-        "http://db/student-exam-record/10",
-        "PATCH",
-        {
-          student_id: 7,
-          exam_id: 1,
-          application_number: "JEE123",
-          sessions_applied: [1, 2],
-          exam_year: 2027,
-          application_status: "applied",
-          session_not_applied: null,
-        },
-      ],
-      [
-        "http://db/student-exam-record/10",
-        "PATCH",
-        {
-          student_id: 7,
-          exam_id: 1,
-          application_number: "JEE123",
-          sessions_applied: [1],
-          exam_year: 2027,
-          application_status: "applied",
-          session_not_applied: { "2": { reason: null } },
-        },
-      ],
-      [
-        "http://db/student-exam-record/10",
-        "PATCH",
-        { student_id: 7, exam_id: 1, application_number: "JEE123", sessions_applied: null, exam_year: 2027 },
-      ],
+      expected({ sessions_applied: [1, 2], application_status: "applied", session_not_applied: null }),
+      expected({ sessions_applied: [1], application_status: "applied", session_not_applied: { "2": { reason: null } } }),
+      expected({}),
     ]);
   });
 
