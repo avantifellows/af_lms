@@ -18,6 +18,7 @@ import { getTestDeepDiveFromDynamo } from "@/lib/dynamodb";
 import { getStudentTimeSpentData, isSessionOnlyForProgram } from "@/lib/bigquery";
 import { GET } from "./route";
 import {
+  ADMIN_PERMISSION,
   PMU_GOVT_PERMISSION,
   PMU_MANAGER_PERMISSION,
   routeParams,
@@ -31,6 +32,8 @@ const mockSessionPin = vi.mocked(isSessionOnlyForProgram);
 
 beforeEach(() => {
   vi.resetAllMocks();
+  // Every program looks up time; no times unless a test says otherwise.
+  mockGetTimeSpent.mockResolvedValue(new Map());
 });
 
 const SCHOOL = { id: "42", code: "70705", name: "Test School", region: "North" };
@@ -258,7 +261,7 @@ describe("GET /api/quiz-analytics/[udise]/test-deep-dive", () => {
     }
 
     it("merges overall and per-subject time onto matching students, null otherwise", async () => {
-      mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL });
+      mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL, readOnly: false, permission: ADMIN_PERMISSION });
       mockGetDeepDive.mockResolvedValue(nvsDeepDive());
       mockGetTimeSpent.mockResolvedValue(
         new Map([
@@ -290,7 +293,7 @@ describe("GET /api/quiz-analytics/[udise]/test-deep-dive", () => {
 
     it("returns the scores with null times when the BigQuery lookup hangs", async () => {
       vi.useFakeTimers();
-      mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL });
+      mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL, readOnly: false, permission: ADMIN_PERMISSION });
       mockGetDeepDive.mockResolvedValue(nvsDeepDive());
       mockGetTimeSpent.mockReturnValue(new Promise(() => {}));
       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -309,7 +312,7 @@ describe("GET /api/quiz-analytics/[udise]/test-deep-dive", () => {
     });
 
     it("still returns 200 with null times when the BigQuery lookup rejects", async () => {
-      mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL });
+      mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL, readOnly: false, permission: ADMIN_PERMISSION });
       mockGetDeepDive.mockResolvedValue(nvsDeepDive());
       mockGetTimeSpent.mockRejectedValue(new Error("BQ down"));
       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -331,7 +334,7 @@ describe("GET /api/quiz-analytics/[udise]/test-deep-dive", () => {
     });
 
     it("still returns 500 when DynamoDB fails", async () => {
-      mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL });
+      mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL, readOnly: false, permission: ADMIN_PERMISSION });
       mockGetDeepDive.mockRejectedValue(new Error("DynamoDB timeout"));
       mockGetTimeSpent.mockResolvedValue(new Map());
       vi.spyOn(console, "error").mockImplementation(() => {});
@@ -345,7 +348,7 @@ describe("GET /api/quiz-analytics/[udise]/test-deep-dive", () => {
     });
 
     it("still returns 404 when DynamoDB has no results", async () => {
-      mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL });
+      mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL, readOnly: false, permission: ADMIN_PERMISSION });
       mockGetDeepDive.mockResolvedValue(null);
       mockGetTimeSpent.mockResolvedValue(new Map());
 
@@ -356,19 +359,18 @@ describe("GET /api/quiz-analytics/[udise]/test-deep-dive", () => {
       expect(res.status).toBe(404);
     });
 
-    it("never calls the time lookup for a non-NVS program and adds no time values", async () => {
+    it("looks up time for a physical centre too", async () => {
       mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL });
       mockGetDeepDive.mockResolvedValue(nvsDeepDive());
+      mockGetTimeSpent.mockResolvedValue(new Map());
 
       const res = await GET(
         makeRequest({ grade: "11", sessionId: "s1", program: "JNV CoE" }),
         routeParams({ udise: "1234" })
       );
       expect(res.status).toBe(200);
-      const json = await res.json();
-      expect(mockGetTimeSpent).not.toHaveBeenCalled();
-      expect(json.students[0]).not.toHaveProperty("time_spent_seconds");
-      expect(json.students[0].subject_scores[0]).not.toHaveProperty("time_spent_seconds");
+      expect(mockGetTimeSpent).toHaveBeenCalledWith("1234", 11, "s1", "JNV CoE", undefined);
+      expect((await res.json()).students[0].time_spent_seconds).toBeNull();
     });
   });
 });

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { authorizeSchoolAccess } from "@/lib/api-auth";
-import { refuseOutsidePmuSession } from "@/lib/performance-session-pin";
+import { hasPerformanceProgramAccess } from "@/lib/performance-program";
+import { refuseCombinedReportSession } from "@/lib/performance-session-pin";
 import {
   getCombinedReportJob,
   retryCombinedReportJob,
@@ -17,6 +18,9 @@ export async function POST(
   // Same rule as generation: a retry re-enqueues work, so read-only callers 403.
   const auth = await authorizeSchoolAccess(udise, { requireEdit: true, feature: "performance" });
   if (!auth.authorized) return auth.response;
+  if (!hasPerformanceProgramAccess(auth.permission)) {
+    return NextResponse.json({ error: "Access denied" }, { status: 403 });
+  }
 
   try {
     // Confirm the job belongs to this school before retrying.
@@ -24,14 +28,8 @@ export async function POST(
     if (existing.school_code !== auth.school.code) {
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
-    // A PMU caller may only retry jobs for JNV NVS tests.
-    const outside = await refuseOutsidePmuSession(
-      auth.permission,
-      udise,
-      existing.session_id,
-      404,
-    );
-    if (outside) return outside;
+    const refused = await refuseCombinedReportSession(auth, existing.session_id, 404);
+    if (refused) return refused;
     const job = await retryCombinedReportJob(jobId);
     return NextResponse.json(job);
   } catch (error) {

@@ -2,11 +2,18 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { authorizeSchoolAccess } from "@/lib/api-auth";
-import { resolvePerformanceProgram } from "@/lib/performance-program";
-import { refuseOutsidePmuSession } from "@/lib/performance-session-pin";
+import {
+  canonicalSchoolUdise,
+  hidesNvs,
+  programFilterFor,
+  resolvePerformanceProgram,
+  withPerformanceRead,
+} from "@/lib/performance-program";
+import { refuseCombinedReportSession } from "@/lib/performance-session-pin";
 import {
   getSchoolRoster,
   filterActiveRosterStudents,
+  type RosterFilters,
 } from "@/lib/school-students";
 import {
   submitCombinedReport,
@@ -21,20 +28,7 @@ import {
 
 // GET /api/quiz-analytics/[udise]/combined-reports?session_id=...
 // List the combined-report jobs for this school + test (the Performance-tab view).
-export async function GET(
-  request: Request,
-  { params }: { params: Promise<{ udise: string }> },
-) {
-  const { udise } = await params;
-  const auth = await authorizeSchoolAccess(udise, { feature: "performance" });
-  if (!auth.authorized) return auth.response;
-
-  const url = new URL(request.url);
-  const pinned = resolvePerformanceProgram(
-    auth.permission,
-    url.searchParams.get("program") || undefined,
-  );
-  if (!pinned.ok) return pinned.response;
+export const GET = withPerformanceRead(async ({ auth, url }) => {
 
   const sessionId = url.searchParams.get("session_id");
   if (!sessionId) {
@@ -42,9 +36,8 @@ export async function GET(
   }
 
   try {
-    // A PMU caller may only list a JNV NVS test's jobs (and their links).
-    const outside = await refuseOutsidePmuSession(auth.permission, udise, sessionId);
-    if (outside) return outside;
+    const refused = await refuseCombinedReportSession(auth, sessionId);
+    if (refused) return refused;
     const jobs = await listCombinedReportJobs(sessionId, auth.school.code);
     // The panel renders its button from this, so it needs the same verdict the
     // POST route will apply — otherwise the button invites a click that 409s.
@@ -74,6 +67,43 @@ export async function GET(
       { status: 502 },
     );
   }
+});
+
+const idText = (value: unknown) => (value != null ? String(value) : null);
+
+/**
+ * The School's roster narrowed to the cohort the test belongs to (and without
+ * dropouts), so the combined report matches what the teacher sees for this
+ * test, as the reporting engine's student ids.
+ */
+async function cohortStudents(schoolId: string, filters: RosterFilters) {
+  const { students: roster } = await getSchoolRoster(schoolId);
+  return filterActiveRosterStudents(roster, filters).map((s) => ({
+    user_id: idText(s.user_id),
+    student_id: idText(s.student_id),
+    apaar_id: idText(s.apaar_id),
+  }));
+}
+
+interface GenerateBody {
+  session_id?: string;
+  test_name?: string;
+  grade?: number;
+  /** Checked to be a string (else 400) by resolvePerformanceProgram. */
+  program?: unknown;
+  stream?: string;
+  regenerate?: boolean;
+}
+
+/** The POST's JSON body, or a 400 when it isn't JSON or isn't an object. */
+async function readGenerateBody(request: Request): Promise<GenerateBody | NextResponse> {
+  const invalid = () => NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  try {
+    const body: unknown = await request.json();
+    return typeof body === "object" && body !== null && !Array.isArray(body) ? (body as GenerateBody) : invalid();
+  } catch {
+    return invalid();
+  }
 }
 
 // POST /api/quiz-analytics/[udise]/combined-reports
@@ -90,36 +120,18 @@ export async function POST(
   const auth = await authorizeSchoolAccess(udise, { requireEdit: true, feature: "performance" });
   if (!auth.authorized) return auth.response;
 
-  let body: {
-    session_id?: string;
-    test_name?: string;
-    grade?: number;
-    program?: string;
-    stream?: string;
-    regenerate?: boolean;
-  };
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
-  const pinned = resolvePerformanceProgram(
-    auth.permission,
-    body.program || undefined,
-  );
+  const body = await readGenerateBody(request);
+  if (body instanceof NextResponse) return body;
+  const pinned = resolvePerformanceProgram(auth.permission, body.program);
   if (!pinned.ok) return pinned.response;
   if (!body.session_id) {
     return NextResponse.json({ error: "session_id is required" }, { status: 400 });
   }
 
   try {
-    // A PMU caller may only generate a report for a JNV NVS test.
-    const outside = await refuseOutsidePmuSession(
-      auth.permission,
-      udise,
-      body.session_id,
-    );
-    if (outside) return outside;
+    const hideNvs = hidesNvs(auth.permission, auth.school);
+    const refused = await refuseCombinedReportSession(auth, body.session_id);
+    if (refused) return refused;
     // Gate before doing any work: the session must have closed, and this test
     // must not already have an in-flight report. An existing finished report
     // only blocks unless the caller explicitly asked to regenerate.
@@ -141,18 +153,11 @@ export async function POST(
       );
     }
 
-    const { students: roster } = await getSchoolRoster(auth.school.id);
-    // Narrow to the cohort the test belongs to (and drop dropouts), so the
-    // combined report matches what the teacher sees for this test.
-    const students = filterActiveRosterStudents(roster, {
+    const students = await cohortStudents(auth.school.id, {
       grade: body.grade,
-      program: pinned.program,
+      program: programFilterFor(pinned.program, hideNvs),
       stream: body.stream,
-    }).map((s) => ({
-      user_id: s.user_id != null ? String(s.user_id) : null,
-      student_id: s.student_id != null ? String(s.student_id) : null,
-      apaar_id: s.apaar_id != null ? String(s.apaar_id) : null,
-    }));
+    });
 
     if (students.length === 0) {
       return NextResponse.json(
@@ -166,7 +171,7 @@ export async function POST(
       sessionId: body.session_id,
       testName: body.test_name ?? null,
       school: {
-        udise,
+        udise: canonicalSchoolUdise(auth.school, udise),
         code: auth.school.code,
         name: auth.school.name,
       },

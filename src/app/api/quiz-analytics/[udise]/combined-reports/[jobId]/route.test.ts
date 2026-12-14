@@ -15,11 +15,16 @@ vi.mock("@/lib/reporting-service", () => ({
     }
   },
 }));
-vi.mock("@/lib/bigquery", () => ({ isSessionOnlyForProgram: vi.fn() }));
+vi.mock("@/lib/bigquery", () => ({
+  isSessionOnlyForProgram: vi.fn(),
+  hasNvsStudentsInSession: vi.fn(),
+}));
+vi.mock("@/lib/test-set-list", () => ({ nvsMonthlyTestSessionKeys: vi.fn() }));
 
 import { authorizeSchoolAccess } from "@/lib/api-auth";
 import { getCombinedReportJob } from "@/lib/reporting-service";
-import { isSessionOnlyForProgram } from "@/lib/bigquery";
+import { hasNvsStudentsInSession, isSessionOnlyForProgram } from "@/lib/bigquery";
+import { nvsMonthlyTestSessionKeys } from "@/lib/test-set-list";
 import { GET } from "./route";
 import {
   PMU_GOVT_PERMISSION,
@@ -31,7 +36,7 @@ const mockAuth = vi.mocked(authorizeSchoolAccess);
 const mockGet = vi.mocked(getCombinedReportJob);
 const mockSessionPin = vi.mocked(isSessionOnlyForProgram);
 
-const SCHOOL = { id: "1", code: "34054", name: "JNV Palghar", region: "West" };
+const SCHOOL = { id: "1", code: "34054", udise_code: "27361106702", name: "JNV Palghar", region: "West" };
 const URL = "http://localhost/api/quiz-analytics/27361106702/combined-reports/job-1";
 const PARAMS = routeParams({ udise: "27361106702", jobId: "job-1" });
 
@@ -135,5 +140,37 @@ describe.each([
     expect(res.status).toBe(502);
     const body = await res.json();
     expect(body).not.toHaveProperty("download_url");
+  });
+});
+
+// Edge cases of refuseCombinedReportSession are unit-tested in
+// src/lib/performance-session-pin.test.ts; verify 404 wiring here.
+describe("GET combined-reports/[jobId] hides non-monthly NVS jobs at a JNV School", () => {
+  const JNV = { ...SCHOOL, af_school_category: "JNV" };
+
+  beforeEach(() => {
+    mockAuth.mockResolvedValue({ authorized: true, school: JNV, readOnly: false, permission: PM_PERMISSION });
+    vi.mocked(nvsMonthlyTestSessionKeys).mockResolvedValue(new Set());
+  });
+
+  it("404s without download_url when the job's non-monthly session has JNV NVS students", async () => {
+    mockGet.mockResolvedValue(job("EnableStudents_summer_opt"));
+    vi.mocked(hasNvsStudentsInSession).mockResolvedValue(true);
+
+    const res = await GET(new Request(URL), PARAMS);
+
+    expect(res.status).toBe(404);
+    expect(hasNvsStudentsInSession).toHaveBeenCalledWith("27361106702", "EnableStudents_summer_opt");
+    expect(await res.json()).not.toHaveProperty("download_url");
+  });
+
+  it("returns the job when the non-monthly session has no JNV NVS students", async () => {
+    mockGet.mockResolvedValue(job("coe-session"));
+    vi.mocked(hasNvsStudentsInSession).mockResolvedValue(false);
+
+    const res = await GET(new Request(URL), PARAMS);
+
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toMatchObject({ job_id: "job-1" });
   });
 });

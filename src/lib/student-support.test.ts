@@ -225,6 +225,51 @@ describe("getScoreJourney", () => {
     expect(Object.keys(data.students.find((s) => s.uid === "103")!.results)).toEqual(["neet"]);
   });
 
+  it("keeps a NEET test in the scores of a student with no stream or PCMB, as the card counts them", async () => {
+    warehouse({
+      students: [
+        { ...ASHA, uid: "106", stream: null },
+        { ...ASHA, uid: "107", stream: "PCMB" },
+        { ...ASHA, uid: "108", stream: "PCM" },
+      ],
+      cutoffs: CUTOFFS,
+    });
+    cumulative.mockResolvedValue({
+      tests: [{ session_id: "neet", test_name: "NEET FT", start_date: "2026-07-02", stream: "medical", course: "NEET" }],
+      students: ["106", "107", "108"].map((id) => ({
+        student_id: id,
+        stream: null,
+        progression: [{ session_id: "neet", academic_level: "B2", marks_scored: 400, max_marks_possible: 720 }],
+      })),
+    });
+    const data = await mod.getScoreJourney("70705", 12, "EMRS CoE");
+    const byUid = Object.fromEntries(data.students.map((s) => [s.uid, s]));
+    expect(data.tests.map((t) => t.sessionId)).toEqual(["neet"]);
+    expect(Object.keys(byUid["106"].results)).toEqual(["neet"]);
+    expect(Object.keys(byUid["107"].results)).toEqual(["neet"]);
+    // A JEE student on a NEET test is still left out at a physical centre.
+    expect(byUid["108"].results).toEqual({});
+  });
+
+  it("keeps CA Foundation and CLAT tests in the scores at JNV NVS", async () => {
+    warehouse({ students: [{ ...ASHA, uid: "109", stream: "ca" }, { ...ASHA, uid: "110", stream: "clat" }], cutoffs: CUTOFFS });
+    cumulative.mockResolvedValue({
+      tests: [
+        { session_id: "ca", test_name: "CA FT", start_date: "2026-07-01", stream: "ca", course: "CA Foundation" },
+        { session_id: "clat", test_name: "CLAT FT", start_date: "2026-07-02", stream: "clat", course: "CLAT" },
+      ],
+      students: [
+        { student_id: "109", stream: null, progression: [{ session_id: "ca", academic_level: "Cf1", marks_scored: 300, max_marks_possible: 400 }] },
+        { student_id: "110", stream: null, progression: [{ session_id: "clat", academic_level: "L1", marks_scored: 90, max_marks_possible: 120 }] },
+      ],
+    });
+    const data = await mod.getScoreJourney("70705", 12, "JNV NVS");
+    expect(data.tests.map((t) => t.sessionId)).toEqual(["ca", "clat"]);
+    const byUid = Object.fromEntries(data.students.map((s) => [s.uid, s]));
+    expect(Object.keys(byUid["109"].results)).toEqual(["ca"]);
+    expect(Object.keys(byUid["110"].results)).toEqual(["clat"]);
+  });
+
   it("adds each student's subject marks to their results, for the subject filter", async () => {
     warehouse({
       students: [ASHA, { ...ASHA, uid: "102" }],

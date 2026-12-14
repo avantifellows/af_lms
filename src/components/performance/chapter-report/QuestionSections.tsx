@@ -172,10 +172,12 @@ interface TableProps {
   questions: QuestionStat[];
   schoolUdise: string;
   sessionQuery: string | null;
+  /** Columns shown right after the question (a full test's chapter and priority). */
+  leadColumns?: QuestionColumn[];
 }
 
 /** Per-question results, one tab per difficulty, in test order. */
-export function QuestionBreakdownSection({ questions, schoolUdise, sessionQuery }: TableProps) {
+export function QuestionBreakdownSection({ questions, schoolUdise, sessionQuery, leadColumns = [] }: TableProps) {
   const present = DIFFICULTY_ORDER.filter((d) => questions.some((q) => q.difficulty === d));
   const untagged = questions.some((q) => !q.difficulty);
   const tabs: string[] = [...present, ...(untagged ? ["untagged"] : [])];
@@ -183,6 +185,7 @@ export function QuestionBreakdownSection({ questions, schoolUdise, sessionQuery 
   const shown = questions.filter((q) => (tab === "untagged" ? !q.difficulty : q.difficulty === tab));
 
   const columns: QuestionColumn[] = [
+    ...leadColumns,
     { header: "Skipped", cell: (q) => countWithPct(q.skipped, q.responses) },
     { header: "Incorrect", cell: (q) => countWithPct(q.incorrect, q.responses) },
     { header: "Correct", cell: (q) => countWithPct(q.correct, q.responses) },
@@ -211,7 +214,7 @@ export function QuestionBreakdownSection({ questions, schoolUdise, sessionQuery 
 const RANKING_LIMIT = 5;
 
 /** The questions most skipped, most often wrong and most often right. */
-export function QuestionRankingsSection({ questions, schoolUdise, sessionQuery }: TableProps) {
+export function QuestionRankingsSection({ questions, schoolUdise, sessionQuery, leadColumns = [] }: TableProps) {
   const [kind, setKind] = useState<InsightKind>("skipped");
   const [showAll, setShowAll] = useState(false);
   const ranked = rankQuestions(questions, kind);
@@ -219,7 +222,7 @@ export function QuestionRankingsSection({ questions, schoolUdise, sessionQuery }
 
   const difficulty: QuestionColumn = { header: "Difficulty", cell: (q) => <DifficultyLabel difficulty={q.difficulty} /> };
   const time: QuestionColumn = { header: "Avg Time", cell: (q) => formatMinutes(q.avg_time_seconds) };
-  const columns: QuestionColumn[] =
+  const byKind: QuestionColumn[] =
     kind === "skipped"
       ? [
           difficulty,
@@ -242,6 +245,7 @@ export function QuestionRankingsSection({ questions, schoolUdise, sessionQuery }
           },
           time,
         ];
+  const columns: QuestionColumn[] = [...leadColumns, ...byKind];
 
   return (
     <SectionCard title="Question Rankings">

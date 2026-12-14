@@ -8,6 +8,7 @@ import { isPmuRole } from "@/lib/constants";
 interface SchoolInfo {
   id: string;
   code: string;
+  udise_code?: string | null;
   name: string;
   region: string | null;
   af_school_category?: string | null;
@@ -51,7 +52,7 @@ export async function authorizeSchoolAccess(
   }
 
   const schools = await query<SchoolInfo>(
-    `SELECT id, code, name, region, af_school_category FROM school WHERE udise_code = $1 OR code = $1`,
+    `SELECT id, code, udise_code, name, region, af_school_category FROM school WHERE udise_code = $1 OR code = $1`,
     [udise]
   );
   const school = schools[0];

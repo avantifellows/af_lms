@@ -5,25 +5,27 @@ import { isNvsProgram } from "@/lib/constants";
 
 // The chapter-test report's routes (report, question content, PDFs) share one
 // gate: Performance access to the School and the PMU pin, via authorizeSessionRead,
-// and JNV NVS refused, since the report is for physical centres only. Not quiz
+// and JNV NVS refused unless the route opts in (the report itself, which NVS full
+// tests use; question content and PDFs stay physical-centre only). Not quiz
 // session access: teachers who read reports may not create sessions.
 
 type Refused = { ok: false; response: NextResponse };
 
 export async function authorizeChapterReportRead(
   request: Request,
-  udise: string
+  udise: string,
+  { allowNvs = false }: { allowNvs?: boolean } = {}
 ): Promise<{ ok: true; scope: SessionScope } | Refused> {
   const read = await authorizeSessionRead(request, udise);
   if (!read.ok) return read;
-  const { program, grade, sessionId, stream } = read;
-  if (isNvsProgram(program)) {
+  const { schoolUdise, program, programFilter, grade, sessionId, stream } = read;
+  if (!allowNvs && isNvsProgram(program)) {
     return {
       ok: false,
       response: NextResponse.json({ error: "Not available for JNV NVS" }, { status: 403 }),
     };
   }
-  return { ok: true, scope: { udise, grade, sessionId, program, stream } };
+  return { ok: true, scope: { udise: schoolUdise, grade, sessionId, program: programFilter, stream } };
 }
 
 /**

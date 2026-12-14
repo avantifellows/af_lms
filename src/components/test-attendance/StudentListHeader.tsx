@@ -7,6 +7,7 @@
 import { useState } from "react";
 
 import { Button } from "@/components/ui";
+import { PillButtons } from "@/components/ui/PillButtons";
 
 interface StudentListHeaderProps<Value extends string> {
   title: string;
@@ -39,23 +40,7 @@ export default function StudentListHeader<Value extends string>({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="text-sm font-bold text-text-primary">{title}</h3>
         <div className="flex flex-wrap items-center gap-3">
-          <div role="group" aria-label="Show Students" className="inline-flex flex-wrap gap-1">
-            {options.map((option) => (
-              <button
-                key={option.value}
-                type="button"
-                aria-pressed={value === option.value}
-                onClick={() => onChange(option.value)}
-                className={`min-h-[44px] rounded-md border px-3 text-xs font-bold transition-colors ${
-                  value === option.value
-                    ? "border-accent bg-accent text-text-on-accent"
-                    : "border-border text-text-secondary hover:bg-hover-bg hover:text-text-primary"
-                }`}
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
+          <PillButtons label="Show Students" options={options} value={value} onChange={onChange} />
           <Button variant="secondary" onClick={() => void download()}>
             Download
           </Button>

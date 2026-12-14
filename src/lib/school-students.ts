@@ -6,6 +6,7 @@ import {
 } from "@/lib/school-student-list-data-issues";
 import type { Student } from "@/components/StudentTable";
 import { listExamSummariesForStudents } from "@/lib/student-exam-records";
+import { matchesProgram, type ProgramFilter } from "@/lib/program-filter";
 
 export interface SchoolRoster {
   students: Student[];
@@ -343,8 +344,11 @@ export async function getCentreStudents(
 
 export interface RosterFilters {
   grade?: number;
-  /** Program name, matched against the roster's single attributed program. */
-  program?: string;
+  /**
+   * Program name, matched against the roster's single attributed program, or
+   * a program to leave out (#607); see ProgramFilter.
+   */
+  program?: ProgramFilter;
   /** Stream, compared case-insensitively after trimming. */
   stream?: string;
 }
@@ -367,7 +371,7 @@ export function filterActiveRosterStudents(
   return students.filter((s) => {
     if (s.status === "dropout") return false;
     if (filters.grade != null && s.grade !== filters.grade) return false;
-    if (filters.program && s.program_name !== filters.program) return false;
+    if (!matchesProgram(s.program_name, filters.program)) return false;
     if (stream && normalizeStream(s.stream) !== stream) return false;
     return true;
   });

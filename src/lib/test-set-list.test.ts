@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const { mockQuery } = vi.hoisted(() => ({ mockQuery: vi.fn() }));
 vi.mock("@/lib/db", () => ({ query: mockQuery }));
 
-import { academicYearBounds, getNvsTestSets, testSetsFrom } from "./test-set-list";
+import { academicYearBounds, getNvsTestSets, nvsMonthlyTestSessionKeys, testSetsFrom } from "./test-set-list";
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -94,5 +94,26 @@ describe("academicYearBounds", () => {
 
   it.each(["2026", "2026-2028", "26-27", ""])("rejects %j", (year) => {
     expect(() => academicYearBounds(year)).toThrow("Unexpected academic year");
+  });
+});
+
+describe("nvsMonthlyTestSessionKeys (#607)", () => {
+  it("asks which keys are Grade 11/12 mandated NVS sessions, switched on or off, any year", async () => {
+    mockQuery.mockResolvedValue([{ session_id: "nvs-1" }]);
+
+    expect(await nvsMonthlyTestSessionKeys(["nvs-1", "coe-1", "nvs-1", ""])).toEqual(new Set(["nvs-1"]));
+    const [sql, params] = mockQuery.mock.calls[0];
+    expect(sql).toContain("meta_data->>'test_purpose' = $1");
+    expect(sql).toContain("meta_data->>'group' = $2");
+    expect(sql).toContain("meta_data->>'grade' = ANY($3::text[])");
+    expect(sql).toContain("session_id = ANY($4::text[])");
+    expect(sql).not.toContain("is_active");
+    expect(sql).not.toContain("start_time");
+    expect(params).toEqual(["system_wide_mandated", "EnableStudents", ["11", "12"], ["nvs-1", "coe-1"]]);
+  });
+
+  it("reads nothing for no keys", async () => {
+    expect(await nvsMonthlyTestSessionKeys([])).toEqual(new Set());
+    expect(mockQuery).not.toHaveBeenCalled();
   });
 });

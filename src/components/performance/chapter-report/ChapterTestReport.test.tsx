@@ -13,6 +13,7 @@ vi.mock("./QuestionContentView", () => ({
 function q(overrides: Partial<QuestionStat>): QuestionStat {
   return {
     question_id: "q", cms_question_id: null, position: 0, difficulty: "easy", subject: "Physics",
+    chapter_id: null, chapter_name: null, priority: null, question_type: null,
     topics: [], responses: 48, attempted: 0, correct: 0, incorrect: 0, skipped: 48,
     avg_time_seconds: 120, ...overrides,
   };
@@ -36,9 +37,10 @@ const REPORT: ChapterTestReportData = {
     q({ question_id: "c", cms_question_id: 9253, position: 19, difficulty: "easy", topics: ["Wavefronts"], attempted: 12, correct: 6, incorrect: 6, skipped: 36 }),
   ],
   comparison: [
-    { school: "JNV Kohima", udise: "1307", program: "JNV CoE", students: 9, avg_attempt_rate: 49.3, avg_accuracy: 61.5, avg_score: 26, is_this_school: false },
-    { school: "EMRS Bhopal", udise: "2332", program: "EMRS CoE", students: 48, avg_attempt_rate: 45.8, avg_accuracy: 63.1, avg_score: 25.2, is_this_school: true },
+    { school: "JNV Kohima", udise: "1307", program: "JNV CoE", students: 9, avg_attempt_rate: 49.3, avg_accuracy: 61.5, avg_score: 26, avg_marks: 25, is_this_school: false },
+    { school: "EMRS Bhopal", udise: "2332", program: "EMRS CoE", students: 48, avg_attempt_rate: 45.8, avg_accuracy: 63.1, avg_score: 25.2, avg_marks: 25, is_this_school: true },
   ],
+  subject_comparison: [],
 };
 
 function mockFetch(response: { ok: boolean; body: unknown }) {

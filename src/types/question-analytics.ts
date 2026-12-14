@@ -13,6 +13,15 @@ export interface QuestionStat {
   /** easy | medium | hard (the question's own difficulty); null when untagged. */
   difficulty: string | null;
   subject: string | null;
+  /** The question's chapter (chapter tagging, else the raw chapter); null when untagged.
+   *  One chapter for every question of a chapter test; many on a full test. */
+  chapter_id: string | null;
+  chapter_name: string | null;
+  /** The chapter's High | Medium | Low priority for the test's stream (medical → NEET
+   *  priority, else JEE); null when the chapter is untagged. */
+  priority: string | null;
+  /** The quiz's question type, e.g. single-choice, numerical-integer; null when not recorded. */
+  question_type: string | null;
   /** Topic names, primary topic first. Empty for old-CMS or untagged questions. */
   topics: string[];
   responses: number;
@@ -48,6 +57,8 @@ export interface CohortStat {
    *  no accuracy, not 0%. */
   avg_accuracy: number;
   avg_score: number;
+  /** Mean overall marks, where the query reads them. */
+  avg_marks?: number;
   /** Students with an accuracy (who attempted something); defaults to `students`.
    *  Weights avg_accuracy when slices are combined. */
   accuracy_students?: number;
@@ -62,7 +73,15 @@ export interface SchoolComparisonRow extends CohortStat {
   school: string;
   udise: string;
   program: string | null;
+  /** Mean marks per student on the test (or the subject), 1 dp. */
+  avg_marks: number;
   is_this_school: boolean;
+}
+
+/** Every School's row on one subject of a full test. */
+export interface SubjectComparison {
+  subject: string;
+  schools: SchoolComparisonRow[];
 }
 
 export interface ChapterTestMeta {
@@ -87,10 +106,10 @@ export interface ChapterTestMeta {
 }
 
 export interface ChapterTestOverview extends CohortStat {
-  /** Students who submitted: like every number in the report, only those in the
-   *  test's stream when it has one (the overview card's rule). Equals `students`. */
+  /** Students who submitted: like every number in the report, the test's cohort
+   *  (the overview card's rule, bigquery.ts testCohort). Equals `students`. */
   appeared: number;
-  /** Students enrolled in the test's stream at this School and grade; null when unknown. */
+  /** Students enrolled at this School and grade that the test counts; null when unknown. */
   enrolled: number | null;
   avg_time_minutes: number | null;
 }
@@ -101,6 +120,8 @@ export interface ChapterTestReportData {
   gender: GenderStat[];
   questions: QuestionStat[];
   comparison: SchoolComparisonRow[];
+  /** Per subject, for a full test (several subjects); empty for a chapter test. */
+  subject_comparison: SubjectComparison[];
 }
 
 /** One question's content from the CMS, for display. HTML may contain LaTeX

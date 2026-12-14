@@ -33,6 +33,7 @@ import {
   scoreTrend,
   sittingChanges,
   studentRetests,
+  inTestCohort,
   studentExamStream,
   testInStream,
   topicFlag,
@@ -423,14 +424,17 @@ async function loadScoreJourney(
     getProgressions(udise, grade, program, stream, testGrade),
     getCutoffs(),
   ]);
-  // A student's scores are only from tests of their own exam stream, as their
-  // levels are; a test nobody sat in their stream (a PCM paper a medical
-  // student took) gets no column.
+  // A student's per-test scores follow the test cohort (inTestCohort, as the
+  // card and Academic Levels count): every test they sat, except at a physical
+  // centre a NEET test for a JEE student or the other way round. So a student
+  // with no stream keeps a NEET test, and JNV NVS keeps CA and CLAT tests. A
+  // test nobody in its cohort sat gets no column. The journey line and levels
+  // (journeySittings) stay with the student's own exam stream.
   const rows = students.map((s) => {
     const p = progressions.byStudent.get(s.uid);
     const stream = studentExamStream(s.stream);
     const own = new Set(
-      (p?.sittings ?? []).filter((t) => testInStream(t.testStream, stream)).map((t) => t.sessionId)
+      (p?.sittings ?? []).filter((t) => inTestCohort(s.stream, t.testStream, program)).map((t) => t.sessionId)
     );
     const results = Object.fromEntries(Object.entries(p?.results ?? {}).filter(([id]) => own.has(id)));
     return { ...journeyRow(s, journeySittings(p?.sittings ?? [], stream), cutoffs), results };

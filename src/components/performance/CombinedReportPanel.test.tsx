@@ -136,3 +136,54 @@ describe("CombinedReportPanel for a read-only caller", () => {
     expect(await screen.findByRole("button", { name: /retry/i })).toBeInTheDocument();
   });
 });
+
+describe("CombinedReportPanel on a shared JNV NVS session (403 nvs_shared_session)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const props = {
+    schoolUdise: "27361106702",
+    sessionId: "EnableStudents_shared",
+    testName: "Shared Test",
+    grade: 12,
+  };
+
+  it("shows a calm neutral notice instead of a red error alert or action buttons", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 403,
+        json: async () => ({ error: "Access denied", code: "nvs_shared_session" }),
+      }),
+    );
+
+    const { container } = render(<CombinedReportPanel {...props} />);
+
+    const note = await screen.findByText(
+      "Combined reports aren't available for tests shared with JNV NVS students.",
+    );
+    expect(note).toBeInTheDocument();
+    expect(screen.queryByText("Failed to load reports")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /generate combined report/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /retry/i })).not.toBeInTheDocument();
+    expect(container.querySelector(".bg-danger-bg")).toBeNull();
+  });
+
+  it("still shows the red error banner for other 403 responses", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 403,
+        json: async () => ({ error: "Access denied" }),
+      }),
+    );
+
+    const { container } = render(<CombinedReportPanel {...props} />);
+
+    expect(await screen.findByText("Failed to load reports")).toBeInTheDocument();
+    expect(container.querySelector(".bg-danger-bg")).not.toBeNull();
+  });
+});

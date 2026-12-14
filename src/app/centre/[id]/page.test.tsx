@@ -122,9 +122,16 @@ vi.mock("@/components/curriculum/CurriculumTab", () => ({
 }));
 vi.mock("@/components/PerformanceTab", () => ({
   __esModule: true,
-  default: ({ lockedProgram }: { lockedProgram?: string }) => (
-    <div data-testid="performance-tab" data-locked-program={lockedProgram || ""}>PerformanceTab</div>
+  default: ({ lockedProgram, nvsView }: { lockedProgram?: string; nvsView?: React.ReactNode }) => (
+    <div data-testid="performance-tab" data-locked-program={lockedProgram || ""}>
+      PerformanceTab
+      {nvsView}
+    </div>
   ),
+}));
+vi.mock("@/components/nvs-performance/NvsPerformanceTab", () => ({
+  __esModule: true,
+  default: () => <div data-testid="nvs-performance-tab">NvsPerformanceTab</div>,
 }));
 vi.mock("@/components/quiz-sessions/QuizSessionsTab", () => ({
   __esModule: true,
@@ -523,6 +530,8 @@ describe("CentrePage → RosterPage (centre scope)", () => {
 
     expect(screen.getByTestId("tab-performance")).toBeInTheDocument();
     expect(screen.queryByTestId("tab-test_attendance")).not.toBeInTheDocument();
+    // NVS Performance (#553) is School-page only too.
+    expect(screen.queryByTestId("nvs-performance-tab")).not.toBeInTheDocument();
   });
 
   // AI Test Insights tab (#550): every Centre page with a physical-centre
