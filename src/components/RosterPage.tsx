@@ -1115,7 +1115,7 @@ function visibleRosterTabs({
     // School pages only — a centre page passes no alumni content.
     { id: "alumni", label: "Alumni", content: content.alumni, show: access.alumni.canView && Boolean(content.alumni) },
     // Centre photos (lms-photos): School pages only — a centre page passes none.
-    { id: "photos", label: "Photos", content: content.photos, show: access.commsPhotos.canView && Boolean(content.photos) },
+    { id: "photos", label: "Comms Photos", content: content.photos, show: access.commsPhotos.canView && Boolean(content.photos) },
   ];
   return candidates
     .filter((tab) => tab.show)

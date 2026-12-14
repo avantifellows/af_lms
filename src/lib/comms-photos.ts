@@ -58,7 +58,17 @@ export interface CommsPhotoEvent {
   held_on: string | null;
   description: string | null;
   photo_count: number;
+  // The newest photo's preview (or original), for the event's card.
+  cover: Cover;
 }
+
+// A card's thumbnail: the preview (always JPEG) when there is one, else the
+// original with its own type. Selected as one JSON value.
+const COVER = `json_build_object('key', COALESCE(p.preview_key, p.s3_key),
+  'mime', CASE WHEN p.preview_key IS NOT NULL THEN 'image/jpeg' ELSE p.mime_type END)`;
+export type Cover = { key: string; mime: string } | null;
+
+const VARIANT_ORDER = `CASE p.variant WHEN 'colour' THEN 0 WHEN 'bnw' THEN 1 ELSE 2 END`;
 
 // Every photo query selects FROM comms_photos p LEFT JOIN centres pc.
 const PHOTO_FROM = `comms_photos p LEFT JOIN centres pc ON pc.id = p.centre_id`;
@@ -69,7 +79,9 @@ const PHOTO_COLUMNS = `p.id::int AS id, p.kind, p.school_id::int AS school_id, p
 
 const EVENT_COLUMNS = `e.id::int AS id, e.school_id::int AS school_id, e.centre_id::int AS centre_id,
   ec.school_id::int AS centre_school_id, e.name, to_char(e.held_on, 'YYYY-MM-DD') AS held_on, e.description,
-  (SELECT COUNT(*)::int FROM comms_photos p WHERE p.event_id = e.id AND p.deleted_at IS NULL) AS photo_count`;
+  (SELECT COUNT(*)::int FROM comms_photos p WHERE p.event_id = e.id AND p.deleted_at IS NULL) AS photo_count,
+  (SELECT ${COVER} FROM comms_photos p WHERE p.event_id = e.id AND p.deleted_at IS NULL
+    ORDER BY p.inserted_at DESC, p.id DESC LIMIT 1) AS cover`;
 const EVENT_FROM = `comms_photo_events e LEFT JOIN centres ec ON ec.id = e.centre_id`;
 
 // Rows belonging to a page: on a School page, everything at the School and at
@@ -103,6 +115,10 @@ export interface PhotoStudent {
   student_id: string | null;
   name: string;
   portrait_count: number;
+  // Variants on file here, and the S3 key of the one to show on the card
+  // (colour, else B&W, else cutout; its preview when there is one).
+  variants: string[];
+  cover: Cover;
 }
 
 // Portraits shown on a page. Unlike events, a centre page never shows a
@@ -132,7 +148,15 @@ export async function listPlaceStudents(place: Place): Promise<PhotoStudent[]> {
        TRIM(CONCAT(u.first_name, ' ', u.last_name)) AS name,
        (SELECT COUNT(*)::int FROM ${PHOTO_FROM}
          WHERE p.student_id = s.id AND ${portraitFilter(place)}
-           AND p.kind = 'student_portrait' AND p.deleted_at IS NULL) AS portrait_count
+           AND p.kind = 'student_portrait' AND p.deleted_at IS NULL) AS portrait_count,
+       ARRAY(SELECT p.variant FROM ${PHOTO_FROM}
+         WHERE p.student_id = s.id AND ${portraitFilter(place)}
+           AND p.kind = 'student_portrait' AND p.deleted_at IS NULL
+         ORDER BY ${VARIANT_ORDER}) AS variants,
+       (SELECT ${COVER} FROM ${PHOTO_FROM}
+         WHERE p.student_id = s.id AND ${portraitFilter(place)}
+           AND p.kind = 'student_portrait' AND p.deleted_at IS NULL
+         ORDER BY ${VARIANT_ORDER} LIMIT 1) AS cover
      FROM student s JOIN "user" u ON u.id = s.user_id
      WHERE s.id IN (SELECT id FROM members UNION SELECT id FROM filed_here)
      ORDER BY name, s.id`,

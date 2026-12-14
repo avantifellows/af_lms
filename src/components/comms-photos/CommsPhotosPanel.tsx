@@ -1,8 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { Badge, Button, Input } from "@/components/ui";
+import { Badge, Button, Card, FormLabel, Input, Modal } from "@/components/ui";
+import type { ButtonVariant } from "@/components/ui";
+import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { PHOTO_ACCEPT, canShareFiles, sharePhotos, uploadPhoto } from "./upload";
 
 // Centre photos for one School or centre (lms-photos v1): student portraits and
@@ -10,8 +12,23 @@ import { PHOTO_ACCEPT, canShareFiles, sharePhotos, uploadPhoto } from "./upload"
 // Every photo of a student with no Media Consent Form recorded is flagged; no
 // photo is hidden for it.
 
-type Student = { id: number; student_id: string | null; name: string; portrait_count: number; media_consent: boolean };
-type PhotoEvent = { id: number; name: string; held_on: string | null; description: string | null; photo_count: number };
+type Student = {
+  id: number;
+  student_id: string | null;
+  name: string;
+  portrait_count: number;
+  media_consent: boolean;
+  variants?: string[];
+  cover_url?: string | null;
+};
+type PhotoEvent = {
+  id: number;
+  name: string;
+  held_on: string | null;
+  description: string | null;
+  photo_count: number;
+  cover_url?: string | null;
+};
 export type PhotoPlace = { kind: "school" | "centre"; id: number };
 type Overview = { place: { id: number; name: string }; canEdit: boolean; students: Student[]; events: PhotoEvent[] };
 const placeUrl = (place: PhotoPlace) => `/api/comms-photos/places/${place.kind}/${place.id}`;
@@ -82,7 +99,9 @@ export default function CommsPhotosPanel({ place }: { place: PhotoPlace }) {
       <div className="flex gap-2" role="tablist">
         {(["portraits", "events"] as const).map((t) => (
           <Button key={t} variant={tab === t ? "primary" : "secondary"} size="sm" role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>
-            {t === "portraits" ? "Student portraits" : "Centre events"}
+            {t === "portraits"
+              ? `Student portraits (${overview.students.filter((s) => s.portrait_count > 0).length})`
+              : `Centre events (${overview.events.length})`}
           </Button>
         ))}
       </div>
@@ -97,6 +116,46 @@ export default function CommsPhotosPanel({ place }: { place: PhotoPlace }) {
 
 function ConsentBadge({ missing }: { missing: boolean }) {
   return missing ? <Badge variant="warning">No media consent recorded</Badge> : null;
+}
+
+// A file picker that looks like the LMS's other buttons.
+function FileButton({
+  label,
+  ariaLabel,
+  multiple = false,
+  disabled = false,
+  variant = "secondary",
+  onFiles,
+}: {
+  label: string;
+  ariaLabel?: string;
+  multiple?: boolean;
+  disabled?: boolean;
+  variant?: ButtonVariant;
+  onFiles: (files: File[]) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      <Button type="button" size="sm" variant={variant} disabled={disabled} onClick={() => input.current?.click()}>
+        {label}
+      </Button>
+      <input
+        ref={input}
+        type="file"
+        multiple={multiple}
+        accept={PHOTO_ACCEPT}
+        className="hidden"
+        aria-label={ariaLabel ?? label}
+        disabled={disabled}
+        onChange={(e) => {
+          const files = [...(e.target.files ?? [])];
+          e.target.value = "";
+          if (files.length) onFiles(files);
+        }}
+      />
+    </>
+  );
 }
 
 function DeleteButton({ onConfirm, label = "Delete" }: { onConfirm: () => Promise<void>; label?: string }) {
@@ -139,44 +198,221 @@ function DeleteButton({ onConfirm, label = "Delete" }: { onConfirm: () => Promis
 
 // --- Portraits -----------------------------------------------------------------
 
-function Portraits({ place, overview, onChanged }: { place: PhotoPlace; overview: Overview; onChanged: () => Promise<void> }) {
-  const [search, setSearch] = useState("");
-  const [selected, setSelected] = useState<Student | null>(null);
+// The cards shown: students with a portrait, narrowed by the search and the
+// "no media consent" filter (which turns itself off once nobody is missing it).
+function usePortraitCards(students: Student[], search: string, noConsentOnly: boolean) {
+  const withPortraits = useMemo(() => students.filter((s) => s.portrait_count > 0), [students]);
+  const missingConsent = withPortraits.filter((s) => !s.media_consent).length;
   const shown = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return overview.students.filter(
-      (s) => !q || s.name.toLowerCase().includes(q) || (s.student_id ?? "").toLowerCase().includes(q),
+    const consentFilter = noConsentOnly && missingConsent > 0;
+    return withPortraits.filter(
+      (s) => (!consentFilter || !s.media_consent) && (!q || s.name.toLowerCase().includes(q) || (s.student_id ?? "").toLowerCase().includes(q)),
     );
-  }, [overview.students, search]);
+  }, [withPortraits, search, noConsentOnly, missingConsent]);
+  return { withPortraits, missingConsent, shown };
+}
+
+function Portraits({ place, overview, onChanged }: { place: PhotoPlace; overview: Overview; onChanged: () => Promise<void> }) {
+  const [search, setSearch] = useState("");
+  const [noConsentOnly, setNoConsentOnly] = useState(false);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [picking, setPicking] = useState(false);
+  const { withPortraits, missingConsent, shown } = usePortraitCards(overview.students, search, noConsentOnly);
+  const searching = search.trim() !== "";
+  const selected = overview.students.find((s) => s.id === selectedId) ?? null;
 
   return (
-    <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
-      <div className="space-y-2">
-        <Input placeholder="Search by name or Student ID" value={search} onChange={(e) => setSearch(e.target.value)} />
-        <ul className="max-h-[60vh] divide-y divide-border overflow-y-auto rounded-lg border border-border">
+    <div className="space-y-4">
+      <PortraitsToolbar
+        search={search}
+        onSearch={setSearch}
+        canEdit={overview.canEdit}
+        onAdd={() => setPicking(true)}
+        missingConsent={missingConsent}
+        noConsentOnly={noConsentOnly}
+        onNoConsentOnly={setNoConsentOnly}
+        total={withPortraits.length}
+      />
+      {shown.length === 0 ? (
+        <EmptyState
+          title={searching ? "No matching students" : "No portraits yet"}
+          hint={!searching && overview.canEdit ? "Use Add portrait to pick a student." : undefined}
+        />
+      ) : (
+        <ul className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 2xl:grid-cols-8">
           {shown.map((s) => (
             <li key={s.id}>
-              <button
-                type="button"
-                onClick={() => setSelected(s)}
-                className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-hover-bg ${selected?.id === s.id ? "bg-hover-bg" : ""}`}
-              >
-                <span>
-                  {s.name || "Unnamed"} <span className="text-text-muted">{s.student_id}</span>
-                </span>
-                <span className="text-xs text-text-muted">{s.portrait_count}/3</span>
-              </button>
+              <StudentCard student={s} onOpen={() => setSelectedId(s.id)} />
             </li>
           ))}
-          {shown.length === 0 && <li className="px-3 py-2 text-sm text-text-muted">No students</li>}
         </ul>
-      </div>
-      {selected ? (
-        <StudentPortraits key={selected.id} place={place} student={selected} canEdit={overview.canEdit} onChanged={onChanged} />
-      ) : (
-        <p className="text-sm text-text-muted">Pick a student to see or upload their portraits.</p>
       )}
+      <Modal open={picking} onClose={() => setPicking(false)} className="max-w-xl p-6">
+        {picking && (
+          <StudentPicker
+            students={overview.students}
+            onCancel={() => setPicking(false)}
+            onPick={(id) => {
+              setPicking(false);
+              setSelectedId(id);
+            }}
+          />
+        )}
+      </Modal>
+      <Modal open={selected !== null} onClose={() => setSelectedId(null)} className="max-w-4xl p-6">
+        {selected && (
+          <>
+            <StudentPortraits key={selected.id} place={place} student={selected} canEdit={overview.canEdit} onChanged={onChanged} />
+            <div className="mt-6 flex justify-end">
+              <Button variant="secondary" onClick={() => setSelectedId(null)}>Close</Button>
+            </div>
+          </>
+        )}
+      </Modal>
     </div>
+  );
+}
+
+function PortraitsToolbar({
+  search,
+  onSearch,
+  canEdit,
+  onAdd,
+  missingConsent,
+  noConsentOnly,
+  onNoConsentOnly,
+  total,
+}: {
+  search: string;
+  onSearch: (value: string) => void;
+  canEdit: boolean;
+  onAdd: () => void;
+  missingConsent: number;
+  noConsentOnly: boolean;
+  onNoConsentOnly: (value: boolean) => void;
+  total: number;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      <div className="w-full sm:w-96">
+        <Input placeholder="Search by name or Student ID" value={search} onChange={(e) => onSearch(e.target.value)} />
+      </div>
+      {canEdit && <Button size="sm" onClick={onAdd}>Add portrait</Button>}
+      {missingConsent > 0 && (
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={noConsentOnly} onChange={(e) => onNoConsentOnly(e.target.checked)} />
+          Only students with no media consent ({missingConsent})
+        </label>
+      )}
+      <span className="text-sm text-text-muted sm:ml-auto">
+        {total} {total === 1 ? "student has" : "students have"} portraits
+      </span>
+    </div>
+  );
+}
+
+// Pick the student to add a portrait for: by default those with none yet.
+function StudentPicker({
+  students,
+  onPick,
+  onCancel,
+}: {
+  students: Student[];
+  onPick: (id: number) => void;
+  onCancel: () => void;
+}) {
+  const without = students.filter((s) => s.portrait_count === 0);
+  const [which, setWhich] = useState<"without" | "with">(without.length > 0 ? "without" : "with");
+  const [search, setSearch] = useState("");
+  const q = search.trim().toLowerCase();
+  const pool = which === "without" ? without : students.filter((s) => s.portrait_count > 0);
+  const matches = pool.filter((s) => !q || s.name.toLowerCase().includes(q) || (s.student_id ?? "").toLowerCase().includes(q));
+  return (
+    <div className="space-y-3">
+      <h2 className="text-lg font-bold uppercase tracking-wide text-text-primary">Add a portrait</h2>
+      <SegmentedControl
+        label="Students"
+        hideLabel
+        value={which}
+        onChange={setWhich}
+        options={[
+          { value: "without", label: `No portrait yet (${without.length})` },
+          { value: "with", label: `Has portraits (${students.length - without.length})` },
+        ]}
+      />
+      <Input autoFocus placeholder="Search by name or Student ID" value={search} onChange={(e) => setSearch(e.target.value)} />
+      <ul className="max-h-[50vh] divide-y divide-border overflow-y-auto rounded-lg border border-border">
+        {matches.slice(0, 100).map((s) => (
+          <li key={s.id}>
+            <button
+              type="button"
+              onClick={() => onPick(s.id)}
+              className="flex min-h-[44px] w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-hover-bg"
+            >
+              <span>
+                {s.name || "Unnamed"} <span className="font-mono text-xs text-text-muted">{s.student_id}</span>
+              </span>
+              {!s.media_consent && <Badge variant="warning">No consent</Badge>}
+            </button>
+          </li>
+        ))}
+        {matches.length === 0 && <li className="px-3 py-2 text-sm text-text-muted">No matching students</li>}
+        {matches.length > 100 && <li className="px-3 py-2 text-xs text-text-muted">Showing 100 of {matches.length}. Search to narrow down.</li>}
+      </ul>
+      <div className="mt-6 flex justify-end">
+        <Button variant="secondary" onClick={onCancel}>Cancel</Button>
+      </div>
+    </div>
+  );
+}
+
+function initials(name: string): string {
+  return (
+    name
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => w[0]?.toUpperCase())
+      .join("") || "?"
+  );
+}
+
+function StudentCard({ student, onOpen }: { student: Student; onOpen: () => void }) {
+  const have = new Set(student.variants ?? []);
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="group block w-full overflow-hidden rounded-lg border border-border bg-bg-card text-left shadow-sm transition hover:border-accent hover:shadow-md"
+    >
+      <div className="relative aspect-[3/4] bg-bg-card-alt">
+        {student.cover_url ? (
+          // eslint-disable-next-line @next/next/no-img-element -- short-lived S3 link
+          <img src={student.cover_url} alt="" loading="lazy" className="h-full w-full object-cover" />
+        ) : (
+          <div className="flex h-full items-center justify-center text-2xl font-semibold text-text-muted">{initials(student.name)}</div>
+        )}
+        {!student.media_consent && (
+          <span className="absolute left-2 top-2 rounded-lg bg-bg-card/95 shadow-sm">
+            <Badge variant="warning">No consent</Badge>
+          </span>
+        )}
+      </div>
+      <div className="space-y-1 p-3">
+        <div className="truncate text-sm font-bold text-text-primary">{student.name || "Unnamed"}</div>
+        <div className="flex items-center justify-between gap-1">
+          <span className="truncate font-mono text-xs text-text-muted">{student.student_id}</span>
+          <span className="flex gap-1" aria-label={`${have.size} of 3 portraits`}>
+            {VARIANTS.filter((v) => have.has(v.id)).map((v) => (
+              <span key={v.id} title={v.label} className="rounded bg-bg-card-alt px-1 text-[10px] font-bold uppercase tracking-wide text-text-secondary">
+                {v.id === "colour" ? "Colour" : v.id === "bnw" ? "B&W" : "Cutout"}
+              </span>
+            ))}
+          </span>
+        </div>
+      </div>
+    </button>
   );
 }
 
@@ -232,53 +468,49 @@ function StudentPortraits({
   }
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="font-semibold">{student.name || "Unnamed"}</h3>
-        <span className="text-sm text-text-muted">{student.student_id}</span>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-3 border-b border-border pb-4 pr-16">
+        <h2 className="text-lg font-bold uppercase tracking-wide text-text-primary">{student.name || "Unnamed"}</h2>
+        <span className="font-mono text-xs text-text-muted">{student.student_id}</span>
         <ConsentBadge missing={!student.media_consent} />
       </div>
       {error && <p className="text-sm text-danger">{error}</p>}
       {!portraits ? (
         !error && <p className="text-sm text-text-muted">Loading…</p>
       ) : (
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-4 sm:grid-cols-3">
           {VARIANTS.map((v) => {
             const photo = portraits.find((p) => p.variant === v.id);
+            if (!photo && !canEdit) return null;
             return (
-              <div key={v.id} className="space-y-2 rounded-lg border border-border p-2">
-                <div className="text-sm font-medium">{v.label}</div>
+              <Card key={v.id} elevation="sm" className="space-y-3 p-3">
+                <div className="text-xs font-bold uppercase tracking-wide text-text-muted">{v.label}</div>
                 {photo ? (
-                  <a href={photo.url} target="_blank" rel="noreferrer">
+                  <a href={photo.url} target="_blank" rel="noreferrer" className="block">
                     {/* eslint-disable-next-line @next/next/no-img-element -- short-lived S3 link */}
-                    <img src={photo.preview_url ?? photo.url} alt={`${v.label} portrait`} className="aspect-[3/4] w-full rounded object-cover" />
+                    <img src={photo.preview_url ?? photo.url} alt={`${v.label} portrait`} className="aspect-[3/4] w-full rounded-lg object-cover" />
                   </a>
                 ) : (
-                  <div className="flex aspect-[3/4] items-center justify-center rounded bg-bg-card-alt text-xs text-text-muted">No photo</div>
+                  <div className="flex aspect-[3/4] items-center justify-center rounded-lg border border-dashed border-border bg-bg-card-alt text-xs font-bold uppercase tracking-wide text-text-muted">
+                    No photo
+                  </div>
                 )}
                 {canEdit && !photo && elsewhere.includes(v.id) && (
                   <p className="text-xs text-text-muted">Uploading replaces this student&apos;s portrait on file elsewhere.</p>
                 )}
                 {canEdit && (
-                  <div className="flex flex-wrap gap-1">
-                    <label className="cursor-pointer text-sm text-accent">
-                      {busy === v.id ? "Uploading…" : photo ? "Replace" : "Upload"}
-                      <input
-                        type="file"
-                        accept={PHOTO_ACCEPT}
-                        className="hidden"
-                        disabled={busy !== null}
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          e.target.value = "";
-                          if (file) void upload(v.id, file);
-                        }}
-                      />
-                    </label>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <FileButton
+                      label={busy === v.id ? "Uploading…" : photo ? "Replace" : "Upload"}
+                      ariaLabel={`${photo ? "Replace" : "Upload"} ${v.label} portrait`}
+                      variant={photo ? "secondary" : "primary"}
+                      disabled={busy !== null}
+                      onFiles={([file]) => void upload(v.id, file)}
+                    />
                     {photo && <DeleteButton onConfirm={() => remove(photo.id)} />}
                   </div>
                 )}
-              </div>
+              </Card>
             );
           })}
         </div>
@@ -312,10 +544,52 @@ function Events({ place, overview, onChanged }: { place: PhotoPlace; overview: O
   }
 
   return (
-    <div className="space-y-3">
-      {overview.canEdit &&
-        (creating ? (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm text-text-secondary">Photos from events held at this {place.kind === "centre" ? "centre" : "School"}.</p>
+        {overview.canEdit && <Button size="sm" onClick={() => setCreating(true)}>New event</Button>}
+      </div>
+      {overview.events.length === 0 ? (
+        <EmptyState
+          title="No events yet"
+          hint={overview.canEdit ? "Create an event, then add its photos." : undefined}
+          action={overview.canEdit ? <Button size="sm" onClick={() => setCreating(true)}>New event</Button> : undefined}
+        />
+      ) : (
+        <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5">
+          {overview.events.map((e) => (
+            <li key={e.id}>
+              <button
+                type="button"
+                onClick={() => setOpenId(e.id)}
+                className="block w-full overflow-hidden rounded-lg border border-border bg-bg-card text-left shadow-sm transition hover:border-accent hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <div className="aspect-[4/3] bg-bg-card-alt">
+                  {e.cover_url ? (
+                    // eslint-disable-next-line @next/next/no-img-element -- short-lived S3 link
+                    <img src={e.cover_url} alt="" loading="lazy" className="h-full w-full object-cover" />
+                  ) : (
+                    <div className="flex h-full items-center justify-center text-xs font-bold uppercase tracking-wide text-text-muted">No photos yet</div>
+                  )}
+                </div>
+                <div className="space-y-1 p-3">
+                  <div className="truncate text-sm font-bold text-text-primary">{e.name}</div>
+                  <div className="flex justify-between font-mono text-xs text-text-muted">
+                    <span>{formatDate(e.held_on) ?? "No date"}</span>
+                    <span>
+                      {e.photo_count} {e.photo_count === 1 ? "photo" : "photos"}
+                    </span>
+                  </div>
+                </div>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <Modal open={creating} onClose={() => setCreating(false)} className="max-w-md">
+        {creating && (
           <EventForm
+            title="New event"
             onCancel={() => setCreating(false)}
             onSave={async (fields) => {
               const { id } = await api<{ id: number }>("/api/comms-photos/events", jsonInit("POST", { placeKind: place.kind, placeId: place.id, ...fields }));
@@ -324,22 +598,24 @@ function Events({ place, overview, onChanged }: { place: PhotoPlace; overview: O
               setOpenId(id);
             }}
           />
-        ) : (
-          <Button size="sm" onClick={() => setCreating(true)}>New event</Button>
-        ))}
-      <ul className="divide-y divide-border rounded-lg border border-border">
-        {overview.events.map((e) => (
-          <li key={e.id}>
-            <button type="button" onClick={() => setOpenId(e.id)} className="flex w-full justify-between px-3 py-2 text-left text-sm hover:bg-hover-bg">
-              <span>
-                {e.name} <span className="text-text-muted">{e.held_on ?? ""}</span>
-              </span>
-              <span className="text-xs text-text-muted">{e.photo_count} photos</span>
-            </button>
-          </li>
-        ))}
-        {overview.events.length === 0 && <li className="px-3 py-2 text-sm text-text-muted">No events yet</li>}
-      </ul>
+        )}
+      </Modal>
+    </div>
+  );
+}
+
+function formatDate(iso: string | null): string | null {
+  if (!iso) return null;
+  const d = new Date(`${iso}T00:00:00`);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+}
+
+function EmptyState({ title, hint, action }: { title: string; hint?: string; action?: ReactNode }) {
+  return (
+    <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border px-4 py-10 text-center">
+      <div className="text-xs font-bold uppercase tracking-wide text-text-muted">{title}</div>
+      {hint && <p className="text-sm text-text-secondary">{hint}</p>}
+      {action}
     </div>
   );
 }
@@ -347,10 +623,12 @@ function Events({ place, overview, onChanged }: { place: PhotoPlace; overview: O
 type EventFields = { name: string; heldOn: string | null; description: string | null };
 
 function EventForm({
+  title,
   initial,
   onSave,
   onCancel,
 }: {
+  title: string;
   initial?: PhotoEvent;
   onSave: (fields: EventFields) => Promise<void>;
   onCancel: () => void;
@@ -362,7 +640,7 @@ function EventForm({
   const [busy, setBusy] = useState(false);
   return (
     <form
-      className="space-y-2 rounded-lg border border-border p-3"
+      className="p-6"
       onSubmit={async (e) => {
         e.preventDefault();
         setBusy(true);
@@ -376,16 +654,53 @@ function EventForm({
         }
       }}
     >
-      <Input placeholder="Event name, e.g. Diwali celebration" value={name} onChange={(e) => setName(e.target.value)} required />
-      <Input type="date" value={heldOn} onChange={(e) => setHeldOn(e.target.value)} aria-label="Event date" />
-      <Input placeholder="Description (optional)" value={description} onChange={(e) => setDescription(e.target.value)} />
-      {error && <p className="text-sm text-danger">{error}</p>}
-      <div className="flex gap-2">
-        <Button type="submit" size="sm" disabled={busy}>Save</Button>
-        <Button type="button" variant="ghost" size="sm" onClick={onCancel}>Cancel</Button>
+      <h2 className="text-lg font-bold uppercase tracking-wide text-text-primary">{title}</h2>
+      <div className="mt-4 space-y-4">
+        <div>
+          <FormLabel htmlFor="event-name">Name</FormLabel>
+          <Input id="event-name" placeholder="e.g. Diwali celebration" value={name} onChange={(e) => setName(e.target.value)} required />
+        </div>
+        <div>
+          <FormLabel htmlFor="event-date">Date</FormLabel>
+          <Input id="event-date" type="date" value={heldOn} onChange={(e) => setHeldOn(e.target.value)} aria-label="Event date" />
+        </div>
+        <div>
+          <FormLabel htmlFor="event-description">Description (optional)</FormLabel>
+          <Input id="event-description" placeholder="Description (optional)" value={description} onChange={(e) => setDescription(e.target.value)} />
+        </div>
+        {error && <p className="text-sm text-danger">{error}</p>}
+      </div>
+      <div className="mt-6 flex justify-end gap-3">
+        <Button type="button" variant="secondary" onClick={onCancel}>Cancel</Button>
+        <Button type="submit" disabled={busy}>Save</Button>
       </div>
     </form>
   );
+}
+
+// The event's photos, loaded on open; reload() after an upload, tag or delete.
+function useEventPhotos(eventId: number) {
+  const [photos, setPhotos] = useState<Photo[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const reload = useCallback(async () => {
+    const body = await api<{ photos: Photo[] }>(`/api/comms-photos/events/${eventId}`);
+    setPhotos(body.photos);
+  }, [eventId]);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const body = await api<{ photos: Photo[] }>(`/api/comms-photos/events/${eventId}`);
+        if (!cancelled) setPhotos(body.photos);
+      } catch (err) {
+        if (!cancelled) setError((err as Error).message);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [eventId]);
+  return { photos, error, reload };
 }
 
 function EventDetail({
@@ -403,109 +718,110 @@ function EventDetail({
   onChanged: () => Promise<void>;
   onDeleted: () => Promise<void>;
 }) {
-  const [photos, setPhotos] = useState<Photo[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { photos, error, reload } = useEventPhotos(event.id);
   const [tagging, setTagging] = useState<Photo | null>(null);
+  const [editing, setEditing] = useState(false);
   const names = useMemo(() => new Map(overview.students.map((s) => [s.id, s.name || s.student_id || `#${s.id}`])), [overview.students]);
-
-  const load = useCallback(async () => {
-    const body = await api<{ photos: Photo[] }>(`/api/comms-photos/events/${event.id}`);
-    setPhotos(body.photos);
-  }, [event.id]);
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const body = await api<{ photos: Photo[] }>(`/api/comms-photos/events/${event.id}`);
-        if (!cancelled) setPhotos(body.photos);
-      } catch (err) {
-        if (!cancelled) setError((err as Error).message);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [event.id]);
-
-  const refresh = () => Promise.all([load(), onChanged()]).then(() => undefined);
+  const refresh = () => Promise.all([reload(), onChanged()]).then(() => undefined);
 
   return (
-    <div className="space-y-3">
-      <Button variant="ghost" size="sm" onClick={onBack}>← All events</Button>
-      <EventHeader event={event} canEdit={overview.canEdit} onChanged={onChanged} onDeleted={onDeleted} />
-      {overview.canEdit && <AddEventPhotos event={event} place={place} placeName={overview.place.name} onUploaded={refresh} />}
-      {error && <p className="text-sm text-danger">{error}</p>}
-      {!photos ? (
-        <p className="text-sm text-text-muted">Loading…</p>
-      ) : (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          {photos.map((p) => (
-            <EventPhotoTile key={p.id} photo={p} names={names} canEdit={overview.canEdit} onTag={() => setTagging(p)} onDeleted={refresh} />
-          ))}
-          {photos.length === 0 && <p className="text-sm text-text-muted">No photos yet</p>}
+    <div className="space-y-4">
+      <Button variant="secondary" size="sm" onClick={onBack}>← All events</Button>
+      <Card className="p-6">
+        <EventSummary event={event}>
+          {overview.canEdit && (
+            <div className="flex flex-wrap items-center gap-2">
+              <AddEventPhotos event={event} place={place} placeName={overview.place.name} onUploaded={refresh} />
+              <Button variant="secondary" size="sm" onClick={() => setEditing(true)}>Edit</Button>
+              <DeleteButton
+                label="Delete event"
+                onConfirm={async () => {
+                  await api(`/api/comms-photos/events/${event.id}`, { method: "DELETE" });
+                  await onDeleted();
+                }}
+              />
+            </div>
+          )}
+        </EventSummary>
+        <div className="pt-4">
+          {error && <p className="text-sm text-danger">{error}</p>}
+          <EventPhotoGrid photos={photos} loading={!photos && !error} names={names} canEdit={overview.canEdit} onTag={setTagging} onDeleted={refresh} />
         </div>
-      )}
-      {tagging && (
-        <TagStudents
-          photo={tagging}
-          students={overview.students}
-          onClose={() => setTagging(null)}
-          onSaved={async () => {
-            setTagging(null);
-            await load();
-          }}
-        />
-      )}
+      </Card>
+      <Modal open={editing} onClose={() => setEditing(false)} className="max-w-md">
+        {editing && (
+          <EventForm
+            title="Edit event"
+            initial={event}
+            onCancel={() => setEditing(false)}
+            onSave={async (fields) => {
+              await api(`/api/comms-photos/events/${event.id}`, jsonInit("PATCH", fields));
+              setEditing(false);
+              await onChanged();
+            }}
+          />
+        )}
+      </Modal>
+      <Modal open={tagging !== null} onClose={() => setTagging(null)} className="max-w-md">
+        {tagging && (
+          <TagStudents
+            photo={tagging}
+            students={overview.students}
+            onClose={() => setTagging(null)}
+            onSaved={async () => {
+              setTagging(null);
+              await reload();
+            }}
+          />
+        )}
+      </Modal>
     </div>
   );
 }
 
-function EventHeader({
-  event,
+function EventSummary({ event, children }: { event: PhotoEvent; children: ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4">
+      <div className="space-y-1">
+        <h2 className="text-lg font-bold uppercase tracking-wide text-text-primary">{event.name}</h2>
+        <div className="font-mono text-xs text-text-muted">
+          {formatDate(event.held_on) ?? "No date"} · {event.photo_count} {event.photo_count === 1 ? "photo" : "photos"}
+        </div>
+        {event.description && <p className="text-sm text-text-secondary">{event.description}</p>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function EventPhotoGrid({
+  photos,
+  loading,
+  names,
   canEdit,
-  onChanged,
+  onTag,
   onDeleted,
 }: {
-  event: PhotoEvent;
+  photos: Photo[] | null;
+  loading: boolean;
+  names: Map<number, string>;
   canEdit: boolean;
-  onChanged: () => Promise<void>;
+  onTag: (photo: Photo) => void;
   onDeleted: () => Promise<void>;
 }) {
-  const [editing, setEditing] = useState(false);
-  if (editing) {
-    return (
-      <EventForm
-        initial={event}
-        onCancel={() => setEditing(false)}
-        onSave={async (fields) => {
-          await api(`/api/comms-photos/events/${event.id}`, jsonInit("PATCH", fields));
-          setEditing(false);
-          await onChanged();
-        }}
-      />
-    );
+  if (loading) return <p className="text-sm text-text-muted">Loading…</p>;
+  if (!photos) return null;
+  if (photos.length === 0) {
+    return <EmptyState title="No photos yet" hint={canEdit ? "Use Add photos to upload this event's photos." : undefined} />;
   }
   return (
-    <>
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="font-semibold">{event.name}</h3>
-        <span className="text-sm text-text-muted">{event.held_on}</span>
-        {canEdit && (
-          <>
-            <Button variant="ghost" size="sm" onClick={() => setEditing(true)}>Edit</Button>
-            <DeleteButton
-              label="Delete event"
-              onConfirm={async () => {
-                await api(`/api/comms-photos/events/${event.id}`, { method: "DELETE" });
-                await onDeleted();
-              }}
-            />
-          </>
-        )}
-      </div>
-      {event.description && <p className="text-sm">{event.description}</p>}
-    </>
+    <ul className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 2xl:grid-cols-6">
+      {photos.map((p) => (
+        <li key={p.id}>
+          <EventPhotoTile photo={p} names={names} canEdit={canEdit} onTag={() => onTag(p)} onDeleted={onDeleted} />
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -546,33 +862,25 @@ function AddEventPhotos({
   const shareText = [event.name, event.held_on && `(${event.held_on})`, placeName].filter(Boolean).join(" ");
 
   return (
-    <div className="space-y-2">
-      <label className="inline-block cursor-pointer rounded-lg border border-border px-3 py-2 text-sm text-accent">
-        {progress ?? "Add photos"}
-        <input
-          type="file"
-          multiple
-          accept={PHOTO_ACCEPT}
-          className="hidden"
-          aria-label="Add photos"
-          disabled={progress !== null}
-          onChange={(e) => {
-            const files = [...(e.target.files ?? [])];
-            e.target.value = "";
-            if (files.length) void uploadAll(files);
-          }}
-        />
-      </label>
+    <>
+      <FileButton
+        label={progress ?? "Add photos"}
+        ariaLabel="Add photos"
+        multiple
+        variant="primary"
+        disabled={progress !== null}
+        onFiles={(files) => void uploadAll(files)}
+      />
       {canShareFiles(justUploaded) && (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg bg-info-bg p-2 text-sm">
+        <div className="flex w-full flex-wrap items-center gap-2 rounded-lg border border-border bg-bg-card-alt p-3 text-sm">
           <span>{justUploaded.length} photos saved. Post them to #field-photos as yourself:</span>
           <Button size="sm" onClick={() => sharePhotos(justUploaded, shareText).catch((err) => setError((err as Error).message))}>
             Share to Discord
           </Button>
         </div>
       )}
-      {error && <p className="text-sm text-danger">{error}</p>}
-    </div>
+      {error && <p className="w-full text-sm text-danger">{error}</p>}
+    </>
   );
 }
 
@@ -590,26 +898,35 @@ function EventPhotoTile({
   onDeleted: () => Promise<void>;
 }) {
   const tagged = photo.tagged_student_ids ?? [];
+  const missing = (photo.missing_consent_student_ids ?? []).length > 0;
   return (
-    <div className="space-y-1 rounded-lg border border-border p-2">
-      <a href={photo.url} target="_blank" rel="noreferrer">
+    <Card elevation="sm" className="overflow-hidden">
+      <a href={photo.url} target="_blank" rel="noreferrer" className="relative block">
         {/* eslint-disable-next-line @next/next/no-img-element -- short-lived S3 link */}
-        <img src={photo.preview_url ?? photo.url} alt="Event photo" className="aspect-square w-full rounded object-cover" />
+        <img src={photo.preview_url ?? photo.url} alt="Event photo" className="aspect-square w-full object-cover" />
+        {missing && (
+          <span className="absolute left-2 top-2">
+            <ConsentBadge missing />
+          </span>
+        )}
       </a>
-      {tagged.length > 0 && <p className="text-xs text-text-muted">{tagged.map((id) => names.get(id) ?? `#${id}`).join(", ")}</p>}
-      <ConsentBadge missing={(photo.missing_consent_student_ids ?? []).length > 0} />
-      {canEdit && (
-        <div className="flex flex-wrap gap-1">
-          <Button variant="ghost" size="sm" onClick={onTag}>Tag students</Button>
-          <DeleteButton
-            onConfirm={async () => {
-              await api(`/api/comms-photos/${photo.id}`, { method: "DELETE" });
-              await onDeleted();
-            }}
-          />
-        </div>
-      )}
-    </div>
+      <div className="space-y-2 p-3">
+        <p className="min-h-[1rem] truncate text-xs text-text-muted">
+          {tagged.length > 0 ? tagged.map((id) => names.get(id) ?? `#${id}`).join(", ") : "No students tagged"}
+        </p>
+        {canEdit && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="secondary" size="sm" onClick={onTag}>Tag students</Button>
+            <DeleteButton
+              onConfirm={async () => {
+                await api(`/api/comms-photos/${photo.id}`, { method: "DELETE" });
+                await onDeleted();
+              }}
+            />
+          </div>
+        )}
+      </div>
+    </Card>
   );
 }
 
@@ -630,33 +947,37 @@ function TagStudents({
   const q = search.trim().toLowerCase();
   const shown = students.filter((s) => !q || s.name.toLowerCase().includes(q) || (s.student_id ?? "").toLowerCase().includes(q));
   return (
-    <div className="space-y-2 rounded-lg border border-border p-3">
-      <div className="text-sm font-medium">Who is in this photo?</div>
-      <Input placeholder="Search students" value={search} onChange={(e) => setSearch(e.target.value)} />
-      <ul className="max-h-64 overflow-y-auto text-sm">
-        {shown.map((s) => (
-          <li key={s.id}>
-            <label className="flex items-center gap-2 py-1">
-              <input
-                type="checkbox"
-                checked={chosen.has(s.id)}
-                onChange={(e) => {
-                  const next = new Set(chosen);
-                  if (e.target.checked) next.add(s.id);
-                  else next.delete(s.id);
-                  setChosen(next);
-                }}
-              />
-              {s.name || "Unnamed"} <span className="text-text-muted">{s.student_id}</span>
-              {!s.media_consent && <span className="text-xs text-warning-text">no media consent</span>}
-            </label>
-          </li>
-        ))}
-      </ul>
-      {error && <p className="text-sm text-danger">{error}</p>}
-      <div className="flex gap-2">
+    <div className="p-6">
+      <h2 className="text-lg font-bold uppercase tracking-wide text-text-primary">Who is in this photo?</h2>
+      <div className="mt-4 space-y-3">
+        <Input placeholder="Search students" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <ul className="max-h-72 divide-y divide-border overflow-y-auto rounded-lg border border-border text-sm">
+          {shown.map((s) => (
+            <li key={s.id}>
+              <label className="flex min-h-[44px] cursor-pointer items-center gap-3 px-3 py-2 hover:bg-hover-bg">
+                <input
+                  type="checkbox"
+                  checked={chosen.has(s.id)}
+                  onChange={(e) => {
+                    const next = new Set(chosen);
+                    if (e.target.checked) next.add(s.id);
+                    else next.delete(s.id);
+                    setChosen(next);
+                  }}
+                />
+                <span className="flex-1">
+                  {s.name || "Unnamed"} <span className="font-mono text-xs text-text-muted">{s.student_id}</span>
+                </span>
+                {!s.media_consent && <Badge variant="warning">No consent</Badge>}
+              </label>
+            </li>
+          ))}
+        </ul>
+        {error && <p className="text-sm text-danger">{error}</p>}
+      </div>
+      <div className="mt-6 flex justify-end gap-3">
+        <Button variant="secondary" onClick={onClose}>Cancel</Button>
         <Button
-          size="sm"
           onClick={async () => {
             try {
               await api(`/api/comms-photos/${photo.id}/students`, jsonInit("PUT", { studentIds: [...chosen] }));
@@ -668,7 +989,6 @@ function TagStudents({
         >
           Save
         </Button>
-        <Button variant="ghost" size="sm" onClick={onClose}>Cancel</Button>
       </div>
     </div>
   );

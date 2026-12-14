@@ -19,6 +19,7 @@ import {
   listEventPhotos,
   listEvents,
   listPlaceStudents,
+  type Cover,
   listStudentPortraits,
   recordPhoto,
   setTaggedStudents,
@@ -157,17 +158,26 @@ export async function photoPlaces(session: Session): Promise<Result> {
   return ok({ places: await reachablePlaces(user.reach), canEdit: user.canEdit });
 }
 
+// A card's thumbnail: a short-lived link, never the S3 key itself.
+function coverUrl(cover: Cover): Promise<string | null> {
+  if (!cover) return Promise.resolve(null);
+  return presignDocumentPage({ s3Key: cover.key, ttlSeconds: VIEW_URL_TTL_SECONDS, responseContentType: cover.mime });
+}
+
 export async function placeOverview(session: Session, kind: unknown, id: unknown): Promise<Result> {
   const found = await placeAccess(session, kind, id);
   if (!found.ok) return found.result;
   const place = found.access.place;
-  const [students, events] = await Promise.all([listPlaceStudents(place), listEvents(place)]);
+  const [students, allEvents] = await Promise.all([listPlaceStudents(place), listEvents(place)]);
+  const events = allEvents.filter((e) => reachesFiled(found.access.reach, e));
   const consent = await studentsWithMediaConsent(students.map((s) => s.id));
   return ok({
     place,
     canEdit: found.access.canEdit,
-    students: students.map((s) => ({ ...s, media_consent: consent.has(s.id) })),
-    events: events.filter((e) => reachesFiled(found.access.reach, e)),
+    students: await Promise.all(
+      students.map(async ({ cover, ...s }) => ({ ...s, media_consent: consent.has(s.id), cover_url: await coverUrl(cover) })),
+    ),
+    events: await Promise.all(events.map(async ({ cover, ...e }) => ({ ...e, cover_url: await coverUrl(cover) }))),
   });
 }
 
@@ -394,7 +404,7 @@ export async function eventDetail(session: Session, idRaw: unknown): Promise<Res
   const consent = await studentsWithMediaConsent(tagged);
   const urls = await withUrls(photos);
   return ok({
-    event: found.item,
+    event: { ...found.item, cover: undefined },
     canEdit: found.user.canEdit,
     photos: urls.map((p, i) => ({
       ...p,

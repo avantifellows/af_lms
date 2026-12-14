@@ -44,6 +44,10 @@
 }
 
 @theme inline {
+  /* Page width: every page caps its content at max-w-7xl. Widened from
+     Tailwind's 80rem so the school/centre tab row fits on one line (Dec 2026,
+     until the left sidebar). */
+  --container-7xl: 96rem;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --font-sans: var(--font-geist-sans);

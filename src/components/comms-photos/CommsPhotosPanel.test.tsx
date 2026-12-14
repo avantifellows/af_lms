@@ -55,12 +55,26 @@ describe("CommsPhotosPanel — portraits", () => {
   it("lists students, filters them, and flags missing consent", async () => {
     render(<CommsPhotosPanel place={PLACE} />);
     expect(await screen.findByText("Asha")).toBeInTheDocument();
-    fireEvent.change(screen.getByPlaceholderText("Search by name or Student ID"), { target: { value: "S502" } });
+    // Only students with a portrait get a card; the search filters the cards.
+    expect(screen.queryByText("Bilal")).not.toBeInTheDocument();
+    const search = screen.getByPlaceholderText("Search by name or Student ID");
+    fireEvent.change(search, { target: { value: "nobody" } });
     expect(screen.queryByText("Asha")).not.toBeInTheDocument();
-    fireEvent.change(screen.getByPlaceholderText("Search by name or Student ID"), { target: { value: "" } });
+    expect(screen.getByText("No matching students")).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "" } });
     fireEvent.click(screen.getByText("Asha"));
     expect(await screen.findByAltText("Colour portrait")).toHaveAttribute("src", "https://s/p.jpg");
     expect(screen.getByText("No media consent recorded")).toBeInTheDocument();
+  });
+
+  it("adds a portrait for a student who has none, from Add portrait", async () => {
+    routes[`GET ${BASE}/students/502`] = { portraits: [], replaces_elsewhere: [] };
+    render(<CommsPhotosPanel place={PLACE} />);
+    fireEvent.click(await screen.findByText("Add portrait"));
+    expect(screen.getByText("No portrait yet (1)")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Bilal"));
+    expect(await screen.findByRole("heading", { name: "Bilal" })).toBeInTheDocument();
+    expect((await screen.findAllByText("Upload")).length).toBe(3);
   });
 
   it("uploads a portrait on this page and warns when it replaces one filed elsewhere", async () => {
@@ -100,6 +114,11 @@ describe("CommsPhotosPanel — portraits", () => {
     fireEvent.click(await screen.findByText("Asha"));
     await screen.findByAltText("Colour portrait");
     expect(screen.queryByText("Replace")).not.toBeInTheDocument();
+    // Variants with no photo aren't shown to viewers.
+    expect(screen.queryByText("No photo")).not.toBeInTheDocument();
+    // Viewers can't search up students who have no portrait.
+    fireEvent.change(screen.getByPlaceholderText("Search by name or Student ID"), { target: { value: "S502" } });
+    expect(screen.getByText("No matching students")).toBeInTheDocument();
   });
 
   it("shows the error when the School can't be loaded", async () => {
@@ -112,13 +131,13 @@ describe("CommsPhotosPanel — portraits", () => {
 describe("CommsPhotosPanel — events", () => {
   async function openEvents() {
     render(<CommsPhotosPanel place={PLACE} />);
-    fireEvent.click(await screen.findByText("Centre events"));
+    fireEvent.click(await screen.findByText(/^Centre events/));
   }
 
   it("creates an event", async () => {
     await openEvents();
     fireEvent.click(screen.getByText("New event"));
-    fireEvent.change(screen.getByPlaceholderText("Event name, e.g. Diwali celebration"), { target: { value: "Sports day" } });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Sports day" } });
     fireEvent.click(screen.getByText("Save"));
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
