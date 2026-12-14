@@ -109,8 +109,11 @@ only `reason`). A PATCH that keeps the sessions (a number or password change) se
 before, and an unchanged save sends nothing. The number clash checks are unchanged (applied rows
 only; a not-applied row holds no number), the Exams tab can still remove only the rows it shows,
 and no screen sends `not_applied`. A flipped row keeps any password it held (as the DB Service's own
-claim does). The DB Service stub ignores the new keys; `exams-tab` and `blended-learning-jee-form`
-specs assert them in the request bodies.
+claim does). `exams-tab` and `blended-learning-jee-form` specs assert the new keys in the request
+bodies. Since #643 the DB Service stub (`e2e/helpers/db-service-stub.mjs`) also follows db-service#915
+for `/student-exam-record` (status rules, the POST's row matching and claim, flips clearing number
+and sessions, the `session_not_applied` overlap 422, the new fields in its history), checked against
+db-service's controller tests, not af_lms code.
 
 **`lms_nvs_exam_config` (NVS Exam switches; af_lms#613/#629; ADR 0015) is LMS-owned and written
 directly** (no DB Service API; the Exam Data Tab reads it). Since #640 `/admin/nvs-exams` reads it
