@@ -215,18 +215,25 @@ function clashingApplicationNumber(
  * Exam Data Tab's not-applied rows, and each row's sessions not applied.
  */
 interface WriteStates {
-  /** Per exam, the oldest not-applied row: an added exam turns it applied. */
-  notAppliedByExam: Map<number, ExamRecordWriteState>;
+  /**
+   * Per exam and year (`examYearKey`), the oldest not-applied row: an added
+   * exam turns the one of its own year applied, as db-service#915's claim
+   * does, and never another year's.
+   */
+  notAppliedByExamYear: Map<string, ExamRecordWriteState>;
   byId: Map<number, ExamRecordWriteState>;
 }
 
+const examYearKey = (examId: number, examYear: number | null) => `${examId}:${examYear ?? ""}`;
+
 function toWriteStates(states: ExamRecordWriteState[]): WriteStates {
-  const notAppliedByExam = new Map<number, ExamRecordWriteState>();
+  const notAppliedByExamYear = new Map<string, ExamRecordWriteState>();
   for (const state of states) {
-    if (state.application_status !== "not_applied" || notAppliedByExam.has(state.exam_id)) continue;
-    notAppliedByExam.set(state.exam_id, state);
+    const key = examYearKey(state.exam_id, state.exam_year);
+    if (state.application_status !== "not_applied" || notAppliedByExamYear.has(key)) continue;
+    notAppliedByExamYear.set(key, state);
   }
-  return { notAppliedByExam, byId: new Map(states.map((state) => [state.id, state])) };
+  return { notAppliedByExamYear, byId: new Map(states.map((state) => [state.id, state])) };
 }
 
 /**
@@ -234,8 +241,8 @@ function toWriteStates(states: ExamRecordWriteState[]): WriteStates {
  * patched; when its sessions change it also sends `application_status:
  * "applied"` and its sessions not applied without the ones now applied for,
  * which the DB Service needs to be disjoint. An added exam the Student has a
- * not-applied row for patches that row to applied with the number, rather
- * than creating a second row; otherwise it is created.
+ * not-applied row for, of the same year, patches that row to applied with the
+ * number, rather than creating a second row; otherwise it is created.
  */
 async function writeExam(
   write: ExamRecordWrite,
@@ -251,7 +258,7 @@ async function writeExam(
     await updateExamRecord(current.id, { ...write, ...keys }, history);
     return;
   }
-  const notApplied = states.notAppliedByExam.get(exam.exam_id);
+  const notApplied = states.notAppliedByExamYear.get(examYearKey(exam.exam_id, exam.exam_year));
   if (notApplied) {
     const keys = appliedSessionKeys(notApplied.session_not_applied, exam.sessions_applied);
     await updateExamRecord(notApplied.id, { ...write, ...keys }, history);

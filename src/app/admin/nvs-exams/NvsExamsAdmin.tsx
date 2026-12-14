@@ -5,17 +5,22 @@
 // *In To record* switch and visibility, and the summary counts above them.
 // Window state and effective *In To record* come from the server for its IST
 // `today` (`GET /api/admin/nvs-exams`); the screen only counts and words them.
-// An Admin's changes go to `PATCH /api/admin/nvs-exams/[id]`, and Add exam to
-// `POST /api/admin/nvs-exams`; both answer the whole list read fresh, so the
-// rows, the summary and the exams still offered are current at once.
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+// An Admin's changes go to `PATCH /api/admin/nvs-exams/[id]`, which answers
+// the changed exam: only its row is replaced, so two rows saving at once both
+// keep their answers, and the summary is counted again from the rows. Add exam
+// goes to `POST /api/admin/nvs-exams`, which answers the whole list read
+// fresh, so the rows, the summary and the exams still offered are current.
+import { useCallback, useState, type FormEvent } from "react";
 
 import { formatShortExamDate } from "@/components/exam-data/exam-dates";
+import NotLoaded from "@/components/NotLoaded";
 import { Badge, Button, Card, FormLabel, Input, Select } from "@/components/ui";
+import { useJsonLoad } from "@/hooks/use-json-load";
 import { isValidRegistrationWindow, NVS_EXAM_PREPARING_FOR, type NvsExamWindow } from "@/lib/nvs-exam-rules";
 import type {
   NvsExamAddableExam,
   NvsExamAddRequest,
+  NvsExamAdminChangeResponse,
   NvsExamAdminExam,
   NvsExamAdminResponse,
 } from "@/types/exam-data";
@@ -26,78 +31,75 @@ const isOn = (exam: NvsExamAdminExam) => exam.visible && exam.inToRecord;
 /** One change an Admin sends: both dates, visibility, or the *In To record* switch. */
 type NvsExamChange = NvsExamWindow | { visible: boolean } | { inToRecord: boolean };
 
-type LoadState = { status: "loading" } | { status: "failed" } | { status: "loaded"; data: NvsExamAdminResponse };
+/** What a save tells its row: done, or not, with the server's words when the change was half saved. */
+type SaveResult = { ok: true } | { ok: false; message: string | null };
+
+/** The list with one exam put in place of the row it was. */
+const withExam = (data: NvsExamAdminResponse, exam: NvsExamAdminExam): NvsExamAdminResponse => ({
+  ...data,
+  exams: data.exams.map((current) => (current.id === exam.id ? exam : current)),
+});
+
+/** The message of a change the server half saved (`datesSaved`), else null. */
+async function halfSavedMessage(response: Response): Promise<string | null> {
+  const body = await response.json().catch(() => null);
+  return body?.datesSaved === true && typeof body.error === "string" ? body.error : null;
+}
 
 function useNvsExams() {
-  const [state, setState] = useState<LoadState>({ status: "loading" });
-  // Only the latest request may set state, and none after unmount.
-  const latestRequest = useRef(0);
+  const { state, retry, refresh, update } = useJsonLoad<NvsExamAdminResponse>("/api/admin/nvs-exams", { noStore: true });
 
-  const load = useCallback(async () => {
-    const request = ++latestRequest.current;
-    try {
-      const response = await fetch("/api/admin/nvs-exams", {
-        cache: "no-store",
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = (await response.json()) as NvsExamAdminResponse;
-      if (request === latestRequest.current) setState({ status: "loaded", data });
-    } catch {
-      if (request === latestRequest.current) setState({ status: "failed" });
-    }
-  }, []);
-
-  useEffect(() => {
-    const requests = latestRequest;
-    void load();
-    return () => {
-      requests.current++;
-    };
-  }, [load]);
-
-  const retry = useCallback(() => {
-    setState({ status: "loading" });
-    void load();
-  }, [load]);
-
-  /** Sends one change; on success the answer (the whole list) replaces what is shown. False on any failure. */
-  const save = useCallback(async (id: number, change: NvsExamChange): Promise<boolean> => {
-    const request = ++latestRequest.current;
-    try {
-      const response = await fetch(`/api/admin/nvs-exams/${id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(change),
-      });
-      if (!response.ok) return false;
-      const data = (await response.json()) as NvsExamAdminResponse;
-      if (request === latestRequest.current) setState({ status: "loaded", data });
-      return true;
-    } catch {
-      return false;
-    }
-  }, []);
+  /**
+   * Sends one change. The answer is that exam as stored, and only its row is
+   * replaced, so saves of different rows that overlap never undo each other.
+   * A change the server half saved reloads the list, so the screen shows
+   * what is stored.
+   */
+  const save = useCallback(
+    async (id: number, change: NvsExamChange): Promise<SaveResult> => {
+      try {
+        const response = await fetch(`/api/admin/nvs-exams/${id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(change),
+        });
+        if (!response.ok) {
+          const message = await halfSavedMessage(response);
+          if (message) refresh();
+          return { ok: false, message };
+        }
+        const { exam } = (await response.json()) as NvsExamAdminChangeResponse;
+        update((data) => withExam(data, exam));
+        return { ok: true };
+      } catch {
+        return { ok: false, message: null };
+      }
+    },
+    [refresh, update],
+  );
 
   /** Adds one exam; on success the answer (the whole list) replaces what is shown. Else the refusal to show. */
-  const add = useCallback(async (request: NvsExamAddRequest): Promise<{ ok: true } | { ok: false; error: string | null }> => {
-    const requestNumber = ++latestRequest.current;
-    try {
-      const response = await fetch("/api/admin/nvs-exams", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(request),
-      });
-      const data = await response.json().catch(() => null);
-      if (!response.ok) {
-        const error = data && typeof data.error === "string" ? data.error : null;
-        return { ok: false, error };
+  const add = useCallback(
+    async (request: NvsExamAddRequest): Promise<{ ok: true } | { ok: false; error: string | null }> => {
+      try {
+        const response = await fetch("/api/admin/nvs-exams", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(request),
+        });
+        const data = await response.json().catch(() => null);
+        if (!response.ok) {
+          const error = data && typeof data.error === "string" ? data.error : null;
+          return { ok: false, error };
+        }
+        update(() => data as NvsExamAdminResponse);
+        return { ok: true };
+      } catch {
+        return { ok: false, error: null };
       }
-      if (requestNumber === latestRequest.current) setState({ status: "loaded", data: data as NvsExamAdminResponse });
-      return { ok: true };
-    } catch {
-      return { ok: false, error: null };
-    }
-  }, []);
+    },
+    [update],
+  );
 
   return { state, retry, save, add };
 }
@@ -159,39 +161,24 @@ const canToggle = (exam: NvsExamAdminExam) =>
   exam.visible && (exam.windowState === "open" || exam.windowState === "closed");
 
 /**
- * One NVS Exam's row. Dates save on change (both are sent; a cleared one as
- * null); Closes before Opens is flagged and not saved. The switch works only
- * for a visible exam that has opened. A hidden exam's row is greyed out, all
- * but its Visible to schools cell. A read-only admin gets no working control.
+ * One row's dates and saves. Dates save on change (both are sent; a cleared
+ * one as null); Closes before Opens is flagged and not saved. Each change is
+ * built from what the row shows, which a save's answer has already updated.
  */
-function ExamRow({
-  exam,
-  readOnly,
-  onSave,
-}: {
-  exam: NvsExamAdminExam;
-  readOnly: boolean;
-  onSave: (change: NvsExamChange) => Promise<boolean>;
-}) {
+function useExamRowSave(exam: NvsExamAdminExam, onSave: (change: NvsExamChange) => Promise<SaveResult>) {
   // Dates being saved, or refused as Closes before Opens; null shows the saved ones.
   const [draft, setDraft] = useState<NvsExamWindow | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const note = switchNote(exam);
-  const on = isOn(exam);
-  const cell = exam.visible ? CELL : `${CELL} opacity-50`;
   const dates = draft ?? { opensOn: exam.opensOn, closesOn: exam.closesOn };
-  const invalid = !isValidRegistrationWindow(dates);
-  const locked = readOnly || saving;
 
   async function save(change: NvsExamChange) {
     setSaving(true);
     setError(null);
-    const saved = await onSave(change);
+    const result = await onSave(change);
     setSaving(false);
     setDraft(null);
-    if (!saved) setError(`Couldn't save ${exam.name}. Please try again.`);
+    if (!result.ok) setError(result.message ?? `Couldn't save ${exam.name}. Please try again.`);
   }
 
   function changeDate(which: keyof NvsExamWindow, value: string) {
@@ -203,6 +190,56 @@ function ExamRow({
     }
     void save(next);
   }
+
+  return { dates, invalid: !isValidRegistrationWindow(dates), saving, error, save, changeDate };
+}
+
+/** The *In To record* switch and what it says beside it. */
+function InToRecordSwitch({ exam, locked, onToggle }: { exam: NvsExamAdminExam; locked: boolean; onToggle: () => void }) {
+  const on = isOn(exam);
+  const note = switchNote(exam);
+  return (
+    <div className="flex items-center gap-2">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        aria-label={`In To record for ${exam.name}`}
+        disabled={locked || !canToggle(exam)}
+        onClick={onToggle}
+        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full disabled:cursor-not-allowed ${
+          on ? "bg-success" : "bg-border"
+        }`}
+      >
+        <span
+          aria-hidden="true"
+          className={`inline-block h-4 w-4 rounded-full bg-bg-card shadow transition-transform ${
+            on ? "translate-x-4" : "translate-x-0.5"
+          }`}
+        />
+      </button>
+      {note && <span className="text-xs text-text-muted">{note}</span>}
+    </div>
+  );
+}
+
+/**
+ * One NVS Exam's row. The switch works only for a visible exam that has
+ * opened. A hidden exam's row is greyed out, all but its Visible to schools
+ * cell. A read-only admin gets no working control.
+ */
+function ExamRow({
+  exam,
+  readOnly,
+  onSave,
+}: {
+  exam: NvsExamAdminExam;
+  readOnly: boolean;
+  onSave: (change: NvsExamChange) => Promise<SaveResult>;
+}) {
+  const { dates, invalid, saving, error, save, changeDate } = useExamRowSave(exam, onSave);
+  const cell = exam.visible ? CELL : `${CELL} opacity-50`;
+  const locked = readOnly || saving;
 
   return (
     <tr className="border-t border-border">
@@ -246,37 +283,12 @@ function ExamRow({
         )}
       </td>
       <td className={cell}>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={on}
-            aria-label={`In To record for ${exam.name}`}
-            disabled={locked || !canToggle(exam)}
-            onClick={() => void save({ inToRecord: !on })}
-            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full disabled:cursor-not-allowed ${
-              on ? "bg-success" : "bg-border"
-            }`}
-          >
-            <span
-              aria-hidden="true"
-              className={`inline-block h-4 w-4 rounded-full bg-bg-card shadow transition-transform ${
-                on ? "translate-x-4" : "translate-x-0.5"
-              }`}
-            />
-          </button>
-          {note && <span className="text-xs text-text-muted">{note}</span>}
-        </div>
+        <InToRecordSwitch exam={exam} locked={locked} onToggle={() => void save({ inToRecord: !isOn(exam) })} />
       </td>
       <td className={CELL}>
         <div className="flex items-center gap-2">
           <span className="text-text-primary">{exam.visible ? "Visible" : "Hidden"}</span>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={locked}
-            onClick={() => void save({ visible: !exam.visible })}
-          >
+          <Button variant="secondary" size="sm" disabled={locked} onClick={() => void save({ visible: !exam.visible })}>
             {exam.visible ? "Hide" : "Make visible"}
           </Button>
         </div>
@@ -411,19 +423,8 @@ function AddExam({
 export default function NvsExamsAdmin({ readOnly }: { readOnly: boolean }) {
   const { state, retry, save, add } = useNvsExams();
 
-  if (state.status === "loading") {
-    return <p className="py-8 text-center text-sm text-text-muted">Loading NVS Exams…</p>;
-  }
-
-  if (state.status === "failed") {
-    return (
-      <div role="alert" className="flex flex-col items-start gap-3 rounded-lg border border-danger bg-danger-bg p-4">
-        <p className="text-sm text-text-primary">Couldn&apos;t load NVS Exams. Please try again.</p>
-        <Button variant="secondary" onClick={retry}>
-          Retry
-        </Button>
-      </div>
-    );
+  if (state.status !== "loaded") {
+    return <NotLoaded failed={state.status === "failed"} what="NVS Exams" onRetry={retry} />;
   }
 
   const { exams, addableExams } = state.data;
@@ -439,7 +440,7 @@ export default function NvsExamsAdmin({ readOnly }: { readOnly: boolean }) {
         </Card>
       ) : (
         <Card elevation="sm" className="overflow-x-auto">
-          <table className="w-full min-w-[56rem] text-sm">
+          <table className="w-full min-w-4xl text-sm">
             <thead className="bg-bg text-left text-xs uppercase tracking-wide text-text-muted">
               <tr>
                 <th scope="col" className="px-3 py-2">

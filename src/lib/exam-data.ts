@@ -13,11 +13,12 @@ import {
 } from "@/lib/nvs-exam-rules";
 import { getSchoolRoster } from "@/lib/school-students";
 import { listExamOptions } from "@/lib/student-exam-records";
-import { formatExamPreparingFor } from "@/lib/stream-rules";
+import { examPreparingFor } from "@/lib/test-attendance-rules";
 import type {
   ExamDataResponse,
   ExamDataStudent,
   NvsExamAddableExam,
+  NvsExamAdminExam,
   NvsExamAdminResponse,
 } from "@/types/exam-data";
 
@@ -27,12 +28,6 @@ import type {
 // names its columns.
 
 const textOrNull = (value: string | null | undefined) => value?.trim() || null;
-
-/** A Student's Exam Preparing For as the tab names it ("Engineering"); a blank stream is none. */
-function examPreparingFor(stream: string | null | undefined): string | null {
-  const value = textOrNull(stream);
-  return value == null ? null : formatExamPreparingFor(value);
-}
 
 type ListedStudent = Omit<ExamDataStudent, "applications" | "sharedNumbers">;
 
@@ -53,6 +48,8 @@ export async function loadListedStudents(schoolId: string | number): Promise<Lis
       apaarId: textOrNull(student.apaar_id),
       category: textOrNull(student.category),
       gender: textOrNull(student.gender),
+      // One of the five streams, matched without regard to case; a blank or
+      // unrecognised value is none ("Not set"), as on Test Attendance.
       examPreparingFor: examPreparingFor(student.stream),
     }));
 }
@@ -180,6 +177,20 @@ function addableNvsExams(examOptions: readonly ExamOption[], onList: readonly Nv
   });
 }
 
+/** One NVS Exam as the `/admin/nvs-exams` screen shows it for `today` (IST date). */
+export function nvsExamAdminRow(exam: NvsExam, today: string): NvsExamAdminExam {
+  return {
+    id: exam.id,
+    name: nvsExamName(exam.examName, exam.session),
+    examPreparingFor: exam.examPreparingFor,
+    opensOn: exam.opensOn,
+    closesOn: exam.closesOn,
+    windowState: nvsExamWindowState(exam, today),
+    inToRecord: isInToRecord(exam, today),
+    visible: exam.visible,
+  };
+}
+
 /**
  * The `/admin/nvs-exams` screen's read model for `today` (IST date): every
  * NVS Exam of the year, hidden ones included, in list order, with its window
@@ -189,15 +200,6 @@ function addableNvsExams(examOptions: readonly ExamOption[], onList: readonly Nv
 export async function loadNvsExamAdminList(today: string): Promise<NvsExamAdminResponse> {
   const [onList, examOptions] = await Promise.all([listNvsExams(LATEST_EXAM_YEAR), listExamOptions()]);
   const addableExams = addableNvsExams(examOptions, onList);
-  const exams = [...onList].sort(compareNvsExams).map((exam) => ({
-    id: exam.id,
-    name: nvsExamName(exam.examName, exam.session),
-    examPreparingFor: exam.examPreparingFor,
-    opensOn: exam.opensOn,
-    closesOn: exam.closesOn,
-    windowState: nvsExamWindowState(exam, today),
-    inToRecord: isInToRecord(exam, today),
-    visible: exam.visible,
-  }));
+  const exams = [...onList].sort(compareNvsExams).map((exam) => nvsExamAdminRow(exam, today));
   return { examYear: LATEST_EXAM_YEAR, academicYear: CURRENT_ACADEMIC_YEAR, today, exams, addableExams };
 }

@@ -102,3 +102,18 @@ export async function authorizeSchoolAccess(
 
   return { authorized: true, school, readOnly, permission };
 }
+
+/**
+ * `authorizeSchoolAccess` with a feature, for a School tab that exists only
+ * for NVS Schools: in this order, signed in (401), School exists (404), School
+ * access + the feature's view (403), School is JNV (403 for every role, Admin
+ * included). Run before any data read; hiding the tab is not the gate.
+ */
+export async function authorizeJnvSchoolAccess(udise: string, feature: Feature): Promise<AuthResult> {
+  const auth = await authorizeSchoolAccess(udise, { feature });
+  if (!auth.authorized || auth.school.af_school_category === "JNV") return auth;
+  return {
+    authorized: false,
+    response: NextResponse.json({ error: "Access denied" }, { status: 403 }),
+  };
+}

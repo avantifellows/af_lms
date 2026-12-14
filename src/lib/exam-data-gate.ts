@@ -1,6 +1,4 @@
-import { NextResponse } from "next/server";
-
-import { authorizeSchoolAccess } from "@/lib/api-auth";
+import { authorizeJnvSchoolAccess } from "@/lib/api-auth";
 
 /**
  * The one gate for every Exam Data Tab route (#613), run before any data
@@ -9,13 +7,5 @@ import { authorizeSchoolAccess } from "@/lib/api-auth";
  * Hiding the tab is not the gate.
  */
 export async function authorizeExamData(udise: string) {
-  const auth = await authorizeSchoolAccess(udise, { feature: "exam_data" });
-  if (!auth.authorized) return auth;
-  if (auth.school.af_school_category !== "JNV") {
-    return {
-      authorized: false as const,
-      response: NextResponse.json({ error: "Access denied" }, { status: 403 }),
-    };
-  }
-  return auth;
+  return authorizeJnvSchoolAccess(udise, "exam_data");
 }

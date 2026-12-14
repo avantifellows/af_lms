@@ -132,6 +132,43 @@ describe("PUT /api/students/[id]/exam-records with not-applied rows", () => {
     ]);
   });
 
+  it("leaves another year's not-applied row alone: adding CUET 2026 creates a row, the 2027 entry and its reason stay", async () => {
+    // A dual-enrolled Student: CUET 2027 marked Not applied on the Exam Data Tab.
+    rows = [{ ...NOT_APPLIED_CUET, session_not_applied: null }];
+
+    const res = await save({ exams: [{ exam_id: 4, exam_year: 2026, application_number: "CU-2026-7" }] });
+
+    expect(res.status).toBe(200);
+    expect(fetchCalls).toEqual([
+      {
+        method: "POST",
+        url: "http://db/student-exam-record",
+        body: {
+          student_id: 7,
+          exam_id: 4,
+          application_number: "CU-2026-7",
+          sessions_applied: null,
+          exam_year: 2026,
+          ...HISTORY,
+        },
+      },
+    ]);
+  });
+
+  it("turns the not-applied row of the same year applied, not an older year's (db-service#915: same exam and year)", async () => {
+    rows = [{ ...NOT_APPLIED_CUET, id: 29, exam_year: 2026 }, NOT_APPLIED_CUET];
+
+    const res = await save({ exams: [{ exam_id: 4, exam_year: 2027, application_number: "CU-2027-118" }] });
+
+    expect(res.status).toBe(200);
+    expect(fetchCalls).toHaveLength(1);
+    expect(fetchCalls[0]).toMatchObject({
+      method: "PATCH",
+      url: "http://db/student-exam-record/31",
+      body: { exam_year: 2027, application_status: "applied", application_number: "CU-2027-118" },
+    });
+  });
+
   it("turns a not-applied JEE Mains row applied for the added session, keeping the other session's answer", async () => {
     rows = [
       {

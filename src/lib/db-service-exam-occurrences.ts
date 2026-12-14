@@ -2,6 +2,8 @@
 // Reads of the same table go through Postgres (`@/lib/nvs-exam-list`), per the
 // reads-vs-writes split. Shaped like `@/lib/db-service-exam-records`.
 
+import { dbServiceJsonHeaders, requireDbServiceUrl } from "./db-service-config";
+
 /** An occurrence's registration window, as the DB Service takes it: `YYYY-MM-DD`, null clears. */
 export interface ExamOccurrenceRegistrationWindow {
   registration_start_date: string | null;
@@ -9,29 +11,13 @@ export interface ExamOccurrenceRegistrationWindow {
 }
 
 /** Thrown on a non-2xx; carries the status only, never the response body. */
-export class DbServiceExamOccurrenceError extends Error {
+class DbServiceExamOccurrenceError extends Error {
   readonly status: number;
   constructor(what: string, status: number) {
     super(`${what} failed (${status})`);
     this.name = "DbServiceExamOccurrenceError";
     this.status = status;
   }
-}
-
-function dbServiceUrl(): string {
-  const url = process.env.DB_SERVICE_URL;
-  if (!url) throw new Error("DB_SERVICE_URL is not set");
-  return url;
-}
-
-function authHeaders(): HeadersInit {
-  const token = process.env.DB_SERVICE_TOKEN;
-  if (!token) throw new Error("DB_SERVICE_TOKEN is not set");
-  return {
-    Authorization: `Bearer ${token}`,
-    "Content-Type": "application/json",
-    accept: "application/json",
-  };
 }
 
 /** A new occurrence, as the DB Service's `POST /exam_occurrence` takes it. */
@@ -48,9 +34,9 @@ export interface ExamOccurrenceCreate extends ExamOccurrenceRegistrationWindow {
  * (422).
  */
 export async function createExamOccurrence(occurrence: ExamOccurrenceCreate): Promise<number> {
-  const res = await fetch(`${dbServiceUrl()}/exam_occurrence`, {
+  const res = await fetch(`${requireDbServiceUrl()}/exam_occurrence`, {
     method: "POST",
-    headers: authHeaders(),
+    headers: dbServiceJsonHeaders(),
     body: JSON.stringify({
       exam_id: occurrence.exam_id,
       year: occurrence.year,
@@ -80,9 +66,9 @@ export async function updateExamOccurrenceRegistrationWindow(
   const body: Partial<ExamOccurrenceRegistrationWindow> = {};
   if (window.registration_start_date !== undefined) body.registration_start_date = window.registration_start_date;
   if (window.registration_end_date !== undefined) body.registration_end_date = window.registration_end_date;
-  const res = await fetch(`${dbServiceUrl()}/exam_occurrence/${occurrenceId}`, {
+  const res = await fetch(`${requireDbServiceUrl()}/exam_occurrence/${occurrenceId}`, {
     method: "PATCH",
-    headers: authHeaders(),
+    headers: dbServiceJsonHeaders(),
     body: JSON.stringify(body),
   });
   await res.body?.cancel();

@@ -19,11 +19,11 @@ import { formatExamDate } from "@/components/exam-data/exam-dates";
 import type { ExamDraft, ExamRecordingState, RowRecording } from "@/components/exam-data/useExamRecording";
 import { Tile } from "@/components/test-attendance/MonthPage";
 import { Button, Card, Input } from "@/components/ui";
+import { APPLICATION_NUMBER_MAX_LENGTH } from "@/lib/competitive-exams";
 import { downloadExamData } from "@/lib/exam-data-export";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import {
   ALL_EXAM_STUDENTS,
-  APPLICATION_NUMBER_MAX_LENGTH,
   EXAM_DRAFTS_ONLY,
   EXAM_PREPARING_FOR_NOT_SET,
   EXAM_STATUS_FILTERS,
@@ -529,6 +529,39 @@ function MissingNumberNote({ count, onShowThem, onShowAll }: { count: number; on
 }
 
 /**
+ * The Students list's filters and the rows they leave. Kept in the table's
+ * state, so Change exam (which unmounts the picked exam) clears them.
+ *
+ * - Once the last draft is saved or dropped, the drafts-only view (`Show
+ *   them`) goes back to every Student for good: a later draft does not narrow
+ *   the list again by itself.
+ * - A row switched to Applied in this view (`keepWhileDraft`) stays listed
+ *   while it is a draft, whatever the status filter, until the filters change.
+ *   Counts, tiles and the file still read it as Not recorded.
+ */
+function useStudentList(students: ExamDataStudent[], examId: number, isDraft: (student: ExamDataStudent) => boolean) {
+  const [filters, setFilters] = useState<ExamStudentFilters>(ALL_EXAM_STUDENTS);
+  const [kept, setKept] = useState<ReadonlySet<number>>(() => new Set());
+  const draftCount = students.filter(isDraft).length;
+  const draftsViewEmpty = filters.status === EXAM_DRAFTS_ONLY && draftCount === 0;
+  // Adjusted while rendering, as React suggests for state that follows other state.
+  if (draftsViewEmpty) setFilters(ALL_EXAM_STUDENTS);
+  const current = draftsViewEmpty ? ALL_EXAM_STUDENTS : filters;
+  const matched = new Set(filterExamStudents(students, examId, current, isDraft).map((student) => student.id));
+  const rows = students.filter((student) => matched.has(student.id) || (kept.has(student.id) && isDraft(student)));
+  return {
+    filters: current,
+    rows,
+    draftCount,
+    changeFilters: (next: ExamStudentFilters) => {
+      setFilters(next);
+      setKept(new Set());
+    },
+    keepWhileDraft: (studentId: number) => setKept((ids) => new Set(ids).add(studentId)),
+  };
+}
+
+/**
  * The listed Students with what is recorded for the picked exam, narrowed by
  * the filters. A draft counts as Not recorded in them. One table at every
  * width: it scrolls sideways inside its card, never the page.
@@ -550,20 +583,27 @@ function StudentsTable({
   /** Null for a view-only table. */
   recording: ExamRecordingState | null;
 }) {
-  // Kept here, so Change exam (which unmounts the picked exam) clears them.
-  const [chosenFilters, setFilters] = useState<ExamStudentFilters>(ALL_EXAM_STUDENTS);
+  const { filters, changeFilters, rows, draftCount, keepWhileDraft } = useStudentList(students, exam.id, isDraft);
   const [showAll, setShowAll] = useState(false);
-  const draftCount = students.filter(isDraft).length;
-  // Once the last draft is saved or dropped there are none to list: every Student shows again.
-  const filters = chosenFilters.status === EXAM_DRAFTS_ONLY && draftCount === 0 ? ALL_EXAM_STUDENTS : chosenFilters;
   // A changed filter or search starts again on the first page.
-  const changeFilters = (next: ExamStudentFilters) => {
-    setFilters(next);
+  const narrow = (next: ExamStudentFilters) => {
+    changeFilters(next);
     setShowAll(false);
   };
   const otherExams = exams.filter((other) => other.id !== exam.id);
-  const rows = filterExamStudents(students, exam.id, filters, isDraft);
   const shown = showAll ? rows : rows.slice(0, PAGE_SIZE);
+  // Choosing Applied with no number makes a draft, which is Not recorded: it
+  // stays listed under the filter it was chosen in, so its number can be typed.
+  const rowRecording = (current: ExamRecordingState, student: ExamDataStudent): RowRecording => {
+    const row = current.forRow(exam.id, student);
+    return {
+      ...row,
+      chooseApplied: () => {
+        keepWhileDraft(student.id);
+        row.chooseApplied();
+      },
+    };
+  };
   const [downloadFailed, setDownloadFailed] = useState(false);
   // The file holds every Student the filters leave, not only the rows on
   // screen, built from what is loaded here: no request.
@@ -594,19 +634,19 @@ function StudentsTable({
         <p className="py-4 text-center text-sm text-text-muted">No Grade 12 students to show.</p>
       ) : (
         <>
-          <ListFilters filters={filters} counts={examStatusFilterCounts(students, exam.id, filters, isDraft)} onChange={changeFilters} />
+          <ListFilters filters={filters} counts={examStatusFilterCounts(students, exam.id, filters, isDraft)} onChange={narrow} />
           {draftCount > 0 && (
             <MissingNumberNote
               count={draftCount}
-              onShowThem={() => changeFilters({ ...ALL_EXAM_STUDENTS, status: EXAM_DRAFTS_ONLY })}
-              onShowAll={() => changeFilters(ALL_EXAM_STUDENTS)}
+              onShowThem={() => narrow({ ...ALL_EXAM_STUDENTS, status: EXAM_DRAFTS_ONLY })}
+              onShowAll={() => narrow(ALL_EXAM_STUDENTS)}
             />
           )}
           {rows.length === 0 ? (
             <p className="py-4 text-center text-sm text-text-muted">No students match these filters</p>
           ) : (
             <div className="overflow-x-auto">
-              <table aria-label="Students" className="w-full min-w-[52rem] text-sm">
+              <table aria-label="Students" className="w-full min-w-4xl text-sm">
                 <thead>
                   <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-text-muted">
                     {COLUMNS.map((column) => (
@@ -624,7 +664,7 @@ function StudentsTable({
                         student={student}
                         exam={exam}
                         otherExams={otherExams}
-                        recording={recording.forRow(exam.id, student)}
+                        recording={rowRecording(recording, student)}
                       />
                     ) : (
                       <StudentRow key={student.id} student={student} exam={exam} otherExams={otherExams} />

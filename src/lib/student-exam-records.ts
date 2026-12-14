@@ -107,6 +107,7 @@ export async function listStudentExamRecords(
 export interface ExamRecordWriteState {
   id: number;
   exam_id: number;
+  exam_year: number | null;
   application_status: ExamApplicationStatus;
   session_not_applied: SessionNotApplied | null;
 }
@@ -125,10 +126,11 @@ export async function listExamRecordWriteStates(
   const rows = await query<{
     id: string | number;
     exam_id: string | number;
+    exam_year: string | number | null;
     application_status: ExamApplicationStatus;
     session_not_applied: SessionNotApplied | null;
   }>(
-    `SELECT ser.id, ser.exam_id, ser.application_status, ser.session_not_applied
+    `SELECT ser.id, ser.exam_id, ser.exam_year, ser.application_status, ser.session_not_applied
      FROM student_exam_record ser
      WHERE ser.student_id = $1
      ORDER BY ser.id`,
@@ -137,6 +139,7 @@ export async function listExamRecordWriteStates(
   return rows.map((row) => ({
     id: toNumber(row.id),
     exam_id: toNumber(row.exam_id),
+    exam_year: row.exam_year == null ? null : toNumber(row.exam_year),
     application_status: row.application_status,
     session_not_applied: row.session_not_applied,
   }));

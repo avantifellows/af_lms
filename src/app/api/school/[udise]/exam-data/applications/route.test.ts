@@ -1123,6 +1123,27 @@ describe("POST /api/school/[udise]/exam-data/applications — JEE Mains, the one
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
+  it("answers 422 for Applied without a number when only a hidden Session 1 holds one (#636)", async () => {
+    examRows = examList().map((exam) => (exam.id === "1" ? { ...exam, visible: false } : exam));
+    examRecordRows = [jeeRow({ application_number: "JEE-1", sessions_applied: [1] })];
+
+    const response = await post({ studentId: 101, examId: 2, status: "applied" });
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({ error: "Enter the application number" });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("reads back no shared number for Session 2 when only a hidden Session 1 holds it (#636)", async () => {
+    examRows = examList().map((exam) => (exam.id === "1" ? { ...exam, visible: false } : exam));
+    examRecordRows = [jeeRow({ application_number: "JEE-1", sessions_applied: [1] })];
+
+    const response = await post({ studentId: 101, examId: 2, status: "not_recorded" });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ student: { id: 101, applications: {}, sharedNumbers: {} } });
+  });
+
   it("never refuses the sibling session's own number as a duplicate", async () => {
     examRecordRows = [jeeRow({ application_number: "JEE-1", sessions_applied: [1] })];
 

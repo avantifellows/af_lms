@@ -5,7 +5,7 @@
 
 import type { ExamApplication } from "@/types/exam-data";
 
-import { compareExamNames } from "./competitive-exams";
+import { APPLICATION_NUMBER_MAX_LENGTH, compareExamNames } from "./competitive-exams";
 import { PMU_PROGRAM_ID } from "./constants";
 import { studentHasCurrentProgram } from "./enrollment-stats";
 
@@ -308,15 +308,38 @@ function readWholeExam(row: ExamRecordRow): RowReading {
   return { application: row.status === "applied" ? appliedEntry(row) : notAppliedEntry(row.notAppliedReason) };
 }
 
+/**
+ * The number an `applied` row offers its sessions that are not Applied, or
+ * null. `visibleSessions` are the row's exam's sessions on the tab: the
+ * number is offered only when the row names no session, or names at least
+ * one of those, so a number held only for a hidden session never reaches a
+ * visible one (#636).
+ */
+export function sharedApplicationNumber(
+  row: { status: string; applicationNumber: string | null; sessionsApplied: readonly number[] },
+  visibleSessions: ReadonlySet<number>,
+): string | null {
+  if (row.status !== "applied") return null;
+  const numberIsVisible =
+    row.sessionsApplied.length === 0 || row.sessionsApplied.some((applied) => visibleSessions.has(applied));
+  return (numberIsVisible && storedText(row.applicationNumber)) || null;
+}
+
 /** One session of a row that covers several (JEE Mains). */
-function readSession(row: ExamRecordRow, session: number): RowReading {
-  const rowApplied = row.status === "applied";
-  if (rowApplied && row.sessionsApplied.includes(session)) return { application: appliedEntry(row) };
+function readSession(row: ExamRecordRow, session: number, visibleSessions: ReadonlySet<number>): RowReading {
+  if (row.status === "applied" && row.sessionsApplied.includes(session)) return { application: appliedEntry(row) };
   const notApplied = row.sessionNotApplied[String(session)];
   return {
     application: notApplied && notAppliedEntry(notApplied.reason),
-    sharedNumber: (rowApplied && row.applicationNumber) || undefined,
+    sharedNumber: sharedApplicationNumber(row, visibleSessions) ?? undefined,
   };
+}
+
+/** The sessions of one `exam` row among the given NVS Exams. */
+export function sessionsOf(exams: readonly NvsExamRecordKey[], examId: number): Set<number> {
+  return new Set(
+    exams.flatMap((exam) => (exam.examId === examId && exam.session != null ? [exam.session] : [])),
+  );
 }
 
 /**
@@ -329,8 +352,9 @@ function readSession(row: ExamRecordRow, session: number): RowReading {
  * - Exam with session `s` (JEE Mains): `s` in `sessions_applied` of an
  *   `applied` row → Applied; `"s"` a key of `session_not_applied` → Not
  *   applied with that reason; otherwise Not recorded. An `applied` row's one
- *   number is offered to every session that is not Applied, so a row recorded
- *   elsewhere without sessions offers it to both.
+ *   number is offered to every given session that is not Applied, so a row
+ *   recorded elsewhere without sessions offers it to both; a row applied only
+ *   for sessions not given (hidden) offers it to none.
  */
 export function examApplicationsFor(
   rows: readonly ExamRecordRow[],
@@ -340,7 +364,8 @@ export function examApplicationsFor(
   for (const exam of exams) {
     const row = examRecordTargetRow(rows, exam.examId);
     if (!row) continue;
-    const { application, sharedNumber } = exam.session == null ? readWholeExam(row) : readSession(row, exam.session);
+    const { application, sharedNumber } =
+      exam.session == null ? readWholeExam(row) : readSession(row, exam.session, sessionsOf(exams, exam.examId));
     if (application) result.applications[exam.id] = application;
     if (sharedNumber) result.sharedNumbers[exam.id] = sharedNumber;
   }
@@ -503,9 +528,6 @@ export function examStatusFilterCounts<S extends FilteredStudent>(
   );
   return { all: counts.students, not_recorded: counts.notRecorded, applied: counts.applied, not_applied: counts.notApplied };
 }
-
-/** The longest application number the DB Service stores, counted after trimming. */
-export const APPLICATION_NUMBER_MAX_LENGTH = 255;
 
 /** The longest Not applied reason the DB Service stores. */
 export const NOT_APPLIED_REASON_MAX_LENGTH = 1000;

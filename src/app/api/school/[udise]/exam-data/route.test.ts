@@ -14,6 +14,7 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/db", () => ({ query: mockQuery }));
 
 import { GET } from "./route";
+import { ALL_EXAM_STUDENTS, EXAM_PREPARING_FOR_NOT_SET, filterExamStudents } from "@/lib/nvs-exam-rules";
 
 const email = "viewer@avantifellows.org";
 
@@ -353,6 +354,23 @@ describe("GET /api/school/[udise]/exam-data — the School's listed Students", (
       { id: 102, name: "Bhavin Shah", studentId: null, apaarId: "999988887777", category: "Gen", gender: "Male", examPreparingFor: "Medical", applications: {}, sharedNumbers: {} },
       { id: 106, name: "Farhan", studentId: null, apaarId: null, category: null, gender: null, examPreparingFor: null, applications: {}, sharedNumbers: {} },
     ]);
+  });
+
+  it("reads an unrecognised Exam Preparing For (\"PCM\") as none, so the Not set filter lists that Student", async () => {
+    rosterRows = [
+      rosterRow(101, { first_name: "Asha", last_name: "Patel", stream: "PCM" }),
+      rosterRow(102, { first_name: "Bhavin", last_name: "Shah", stream: " nda " }),
+    ];
+
+    const body = await (await get()).json();
+
+    expect(body.students.map((student: { examPreparingFor: string | null }) => student.examPreparingFor)).toEqual([
+      null,
+      "NDA",
+    ]);
+    const notSet = filterExamStudents(body.students, 3, { ...ALL_EXAM_STUDENTS, examPreparingFor: EXAM_PREPARING_FOR_NOT_SET });
+    expect(notSet.map((student: { id: number }) => student.id)).toEqual([101]);
+    expect(JSON.stringify(body)).not.toContain("PCM");
   });
 
   it("carries each Student's saved entries for the visible exams, wherever they were recorded", async () => {

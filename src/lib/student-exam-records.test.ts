@@ -69,7 +69,7 @@ describe("listStudentExamRecords", () => {
 });
 
 describe("listExamRecordWriteStates", () => {
-  it("gives every row's status and sessions not applied, not-applied rows included, for planning a write", async () => {
+  it("gives every row's year, status and sessions not applied, not-applied rows included, for planning a write", async () => {
     storedExamRecords([
       { ...APPLIED_JEE_ROW, session_not_applied: { "2": { reason: "Exam centre too far" } } },
       { ...NOT_APPLIED_NEET_ROW, session_not_applied: null },
@@ -79,10 +79,11 @@ describe("listExamRecordWriteStates", () => {
       {
         id: 10,
         exam_id: 1,
+        exam_year: 2027,
         application_status: "applied",
         session_not_applied: { "2": { reason: "Exam centre too far" } },
       },
-      { id: 11, exam_id: 2, application_status: "not_applied", session_not_applied: null },
+      { id: 11, exam_id: 2, exam_year: 2027, application_status: "not_applied", session_not_applied: null },
     ]);
   });
 

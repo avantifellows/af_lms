@@ -100,7 +100,8 @@ unfiltered read used for nothing else: the Exams tab's `listExamRecordWriteState
 (`student-exam-records.ts`: id, exam, `application_status`, `session_not_applied` of every row; no
 number, no password; nothing it returns is shown) and the JEE form's `examRecordPlan` (now also
 selecting those two columns). An added exam on the Exams tab (no applied row for it) with a
-not-applied row PATCHes that row (the oldest, any year) instead of POSTing; the JEE form already
+not-applied row of the same exam **and year** PATCHes that row (the oldest of that year) instead of
+POSTing, matching db-service#915's claim, so a 2026 add never takes a 2027 not-applied entry; the JEE form already
 targeted the 2027 JEE Mains row whatever its status. A not-applied → applied PATCH, and any PATCH
 that changes a row's `sessions_applied` (null → `[1]` counts), also sends
 `application_status: "applied"` and the row's `session_not_applied` without the sessions now
@@ -125,16 +126,22 @@ the same exam, year and session 422 on `exam_id`; ids rendered as JSON numbers),
 directly** (no DB Service API; the Exam Data Tab reads it). Since #640 `/admin/nvs-exams` reads it
 too, through the same `listNvsExams` (`loadNvsExamAdminList` in `src/lib/exam-data.ts`, every exam
 including hidden ones, behind `requireAdmin`). Since #641 `PATCH /api/admin/nvs-exams/[id]` writes
-it: `getNvsExam(id, 2027)` reads the one row with its `exam_occurrence_id` (404 when not on this
-year's list), `nvsExamSwitchesAfter` in the rules module applies the PRD §7 switch table, and
-`saveNvsExamSwitches` stores `visible`, `to_record_off` and `updated_by` (the Admin's email, on every
-change) with one parameterised `UPDATE`. **Registration dates are not written here:** they belong to
+it, in one transaction (`withTransaction`): `lockNvsExam(client, id, 2027)` reads the one row with
+its `exam_occurrence_id` and locks the config row (`FOR UPDATE OF c`; 404 when not on this year's
+list), so two Admins' changes to one exam run one after the other; `nvsExamSwitchesAfter` in the
+rules module applies the PRD §7 switch table to that locked row, and `saveNvsExamSwitches(client, …)`
+stores `visible`, `to_record_off` and `updated_by` (the Admin's email, on every change) with one
+parameterised `UPDATE`. The answer is `{ exam }`, that one exam as stored (`nvsExamAdminRow`), built
+from the locked read, so no list read can fail after a save; the screen replaces only that row. **Registration dates are not written here:** they belong to
 the shared `exam_occurrence` and go through the DB Service first, via
 `updateExamOccurrenceRegistrationWindow` in `src/lib/db-service-exam-occurrences.ts` (`PATCH
 ${DB_SERVICE_URL}/exam_occurrence/:id` with both `registration_start_date` and
 `registration_end_date`, `YYYY-MM-DD` or null; note the underscore path, unlike
-`/student-exam-record`). The config row is written only after that succeeds; a refusal or failure
-answers 502 and changes nothing. Closes before Opens is refused (400) before any DB Service call.
+`/student-exam-record`). The DB Service call is made inside the transaction, under the lock, and
+the config row is written only after it succeeds; a refusal or failure answers 502 and changes
+nothing. If the config write (or the commit) then fails, the dates are saved and the rest is not:
+the route answers 500 `{ error: "The dates were saved, but In To record was not updated. Please
+save the dates again.", datesSaved: true }`, and the screen shows that message and reloads the list. Closes before Opens is refused (400) before any DB Service call.
 Since #642 `POST /api/admin/nvs-exams` (Add exam) **inserts** config rows: `findExamOccurrence`
 (one parameterised read of `exam_occurrence` LEFT JOIN `lms_nvs_exam_config` by exam, year and
 `COALESCE(exam_session, 0)`, saying whether it is already on the list) decides between reusing the
@@ -186,7 +193,9 @@ Not applied (`not_applied_reason`); a JEE Mains session `s` is Applied when `s` 
 (that key's reason), otherwise Not recorded. `sharedNumbers[examId]` is an `applied` row's number,
 offered to every visible session of it that is not Applied (so a row recorded elsewhere without
 sessions offers it to both sessions, and a session marked Not applied on an applied row still gets
-it). Only the visible exams are mapped: a hidden exam has no key in either map, and a hidden
+it), but only when the row names no session or names at least one *visible* one
+(`sharedApplicationNumber`): a number held only for a hidden session is never offered to a visible
+one (#636), and the save's `withSharedNumber` applies the same rule. Only the visible exams are mapped: a hidden exam has no key in either map, and a hidden
 `exam` row's records are not read at all. An absent `applications` key is Not recorded.
 
 **Exam Application save (#637, JEE Mains sessions #638).** `POST /api/school/[udise]/exam-data/applications`

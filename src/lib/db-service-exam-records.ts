@@ -34,6 +34,7 @@ export interface ExamRecordWrite {
   application_password_ciphertext?: string | null;
 }
 
+import { dbServiceJsonHeaders, requireDbServiceUrl } from "./db-service-config";
 import {
   historyBodyFields,
   withHistoryQuery,
@@ -78,22 +79,6 @@ class DbServiceExamRecordError extends Error {
     this.status = status;
     this.body = body;
   }
-}
-
-function dbServiceUrl(): string {
-  const url = process.env.DB_SERVICE_URL;
-  if (!url) throw new Error("DB_SERVICE_URL is not set");
-  return url;
-}
-
-function authHeaders(): HeadersInit {
-  const token = process.env.DB_SERVICE_TOKEN;
-  if (!token) throw new Error("DB_SERVICE_TOKEN is not set");
-  return {
-    Authorization: `Bearer ${token}`,
-    "Content-Type": "application/json",
-    accept: "application/json",
-  };
 }
 
 async function requireOk(res: Response, what: string): Promise<void> {
@@ -154,9 +139,9 @@ export async function createExamRecord(
   input: ExamRecordWrite,
   history?: HistoryContext,
 ): Promise<void> {
-  const res = await fetch(`${dbServiceUrl()}/student-exam-record`, {
+  const res = await fetch(`${requireDbServiceUrl()}/student-exam-record`, {
     method: "POST",
-    headers: authHeaders(),
+    headers: dbServiceJsonHeaders(),
     body: JSON.stringify({ ...input, ...historyBodyFields(history) }),
   });
   await requireOk(res, "createExamRecord");
@@ -168,9 +153,9 @@ export async function updateExamRecord(
   input: ExamRecordWrite,
   history?: HistoryContext,
 ): Promise<void> {
-  const res = await fetch(`${dbServiceUrl()}/student-exam-record/${id}`, {
+  const res = await fetch(`${requireDbServiceUrl()}/student-exam-record/${id}`, {
     method: "PATCH",
-    headers: authHeaders(),
+    headers: dbServiceJsonHeaders(),
     body: JSON.stringify({ ...input, ...historyBodyFields(history) }),
   });
   await requireOk(res, "updateExamRecord");
@@ -281,9 +266,9 @@ export async function createExamRecordWithoutPlaintext(
   input: ExamRecordCreateWithoutPlaintext,
   history?: HistoryContext,
 ): Promise<void> {
-  const res = await fetch(`${dbServiceUrl()}/student-exam-record`, {
+  const res = await fetch(`${requireDbServiceUrl()}/student-exam-record`, {
     method: "POST",
-    headers: authHeaders(),
+    headers: dbServiceJsonHeaders(),
     body: JSON.stringify({ ...plaintextFreeBody(input, CREATE_KEYS), ...historyBodyFields(history) }),
   });
   await requireOkWithoutReading(res, "createExamRecordWithoutPlaintext");
@@ -294,9 +279,9 @@ export async function patchExamRecordWithoutPlaintext(
   input: ExamRecordPatchWithoutPlaintext,
   history?: HistoryContext,
 ): Promise<void> {
-  const res = await fetch(`${dbServiceUrl()}/student-exam-record/${id}`, {
+  const res = await fetch(`${requireDbServiceUrl()}/student-exam-record/${id}`, {
     method: "PATCH",
-    headers: authHeaders(),
+    headers: dbServiceJsonHeaders(),
     body: JSON.stringify({ ...plaintextFreeBody(input, PATCH_KEYS), ...historyBodyFields(history) }),
   });
   await requireOkWithoutReading(res, "patchExamRecordWithoutPlaintext");
@@ -307,10 +292,10 @@ export async function deleteExamRecord(
   history?: HistoryContext,
 ): Promise<void> {
   const res = await fetch(
-    withHistoryQuery(`${dbServiceUrl()}/student-exam-record/${id}`, history),
+    withHistoryQuery(`${requireDbServiceUrl()}/student-exam-record/${id}`, history),
     {
       method: "DELETE",
-      headers: authHeaders(),
+      headers: dbServiceJsonHeaders(),
     },
   );
   await requireOk(res, "deleteExamRecord");

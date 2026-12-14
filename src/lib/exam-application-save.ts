@@ -21,6 +21,8 @@ import {
   isValidNotAppliedReason,
   nvsExamName,
   sameApplicationNumber,
+  sessionsOf,
+  sharedApplicationNumber,
   storedText,
 } from "@/lib/nvs-exam-rules";
 import type { ExamApplicationSaveResponse } from "@/types/exam-data";
@@ -152,11 +154,17 @@ function invalidIntent(intent: SaveIntent, session: number | null): string | nul
 
 /**
  * The intent with its number filled in: an Applied for a session that came
- * without a number takes the one the `applied` row already holds.
+ * without a number takes the one the `applied` row already holds, unless that
+ * row holds it only for sessions that are hidden (`visibleSessions` are the
+ * exam's sessions on the tab).
  */
-function withSharedNumber(intent: SaveIntent, target: StudentRecord | undefined): SaveIntent {
+function withSharedNumber(
+  intent: SaveIntent,
+  target: StudentRecord | undefined,
+  visibleSessions: ReadonlySet<number>,
+): SaveIntent {
   if (intent.status !== "applied" || intent.applicationNumber != null) return intent;
-  return { ...intent, applicationNumber: target?.status === "applied" ? storedText(target.applicationNumber) : null };
+  return { ...intent, applicationNumber: target ? sharedApplicationNumber(target, visibleSessions) : null };
 }
 
 /** The sessions the row is applied for: `sessions_applied` of an `applied` row. */
@@ -220,27 +228,9 @@ function wholeExamCall(intent: SaveIntent, target: StudentRecord | undefined): E
  * left, and is deleted when nothing is left.
  */
 function sessionCall(intent: SaveIntent, target: StudentRecord | undefined, session: number): ExamRecordCall | null {
-  const key = String(session);
-  if (!target) {
-    if (intent.status === "not_recorded") return null;
-    return {
-      call: "create",
-      fields:
-        intent.status === "applied"
-          ? { application_status: "applied", application_number: intent.applicationNumber ?? undefined, sessions_applied: [session] }
-          : { application_status: "not_applied", session_not_applied: { [key]: { reason: intent.reason } } },
-    };
-  }
-
-  const stored = appliedSessions(target);
-  const sessions = stored.filter((applied) => applied !== session);
-  if (intent.status === "applied") sessions.push(session);
-  sessions.sort((a, b) => a - b);
-  const notApplied: SessionNotApplied = {};
-  for (const [other, entry] of Object.entries(target.sessionNotApplied)) {
-    if (other !== key) notApplied[other] = { reason: entry?.reason ?? null };
-  }
-  if (intent.status === "not_applied") notApplied[key] = { reason: intent.reason };
+  if (!target) return newSessionRowCall(intent, session);
+  const sessions = sessionsAppliedAfter(target, intent, session);
+  const notApplied = sessionNotAppliedAfter(target, intent, session);
   const patch = (fields: ExamRecordPatchWithoutPlaintext): ExamRecordCall => ({ call: "patch", id: target.id, fields });
 
   if (sessions.length > 0) {
@@ -254,9 +244,44 @@ function sessionCall(intent: SaveIntent, target: StudentRecord | undefined, sess
   const anyNotApplied = Object.keys(notApplied).length > 0;
   // An `applied` row recorded elsewhere without sessions is never flipped to
   // `not_applied` or deleted from this tab: only its `session_not_applied` changes.
-  if (target.status === "applied" && stored.length === 0) return patch({ session_not_applied: anyNotApplied ? notApplied : null });
+  if (target.status === "applied" && appliedSessions(target).length === 0) {
+    return patch({ session_not_applied: anyNotApplied ? notApplied : null });
+  }
   if (anyNotApplied) return patch({ application_status: "not_applied", session_not_applied: notApplied });
   return { call: "delete", id: target.id };
+}
+
+/** The call for one session when the Student has no row for the exam yet: a new row, or none for Not recorded. */
+function newSessionRowCall(intent: SaveIntent, session: number): ExamRecordCall | null {
+  if (intent.status === "not_recorded") return null;
+  if (intent.status === "applied") {
+    return {
+      call: "create",
+      fields: { application_status: "applied", application_number: intent.applicationNumber ?? undefined, sessions_applied: [session] },
+    };
+  }
+  return {
+    call: "create",
+    fields: { application_status: "not_applied", session_not_applied: { [String(session)]: { reason: intent.reason } } },
+  };
+}
+
+/** `A ∪ {s}` for Applied, else `A − s`, in session order. */
+function sessionsAppliedAfter(target: StudentRecord, intent: SaveIntent, session: number): number[] {
+  const sessions = appliedSessions(target).filter((applied) => applied !== session);
+  if (intent.status === "applied") sessions.push(session);
+  return sessions.sort((a, b) => a - b);
+}
+
+/** `M + {s: {reason}}` for Not applied, else `M − s`; each entry keeps only its reason. */
+function sessionNotAppliedAfter(target: StudentRecord, intent: SaveIntent, session: number): SessionNotApplied {
+  const key = String(session);
+  const notApplied: SessionNotApplied = {};
+  for (const [other, entry] of Object.entries(target.sessionNotApplied)) {
+    if (other !== key) notApplied[other] = { reason: entry?.reason ?? null };
+  }
+  if (intent.status === "not_applied") notApplied[key] = { reason: intent.reason };
+  return notApplied;
 }
 
 /** Sends the one DB Service call of a save. */
@@ -322,7 +347,7 @@ export async function recordExamApplication({
         records.filter((record) => record.examYear === LATEST_EXAM_YEAR),
         exam.examId,
       );
-      const intent = withSharedNumber(request.intent, target);
+      const intent = withSharedNumber(request.intent, target, sessionsOf(visibleExams, exam.examId));
       if (intent.status === "applied" && intent.applicationNumber == null) return { numberMissing: true as const };
       if (alreadyStored(intent, target, exam.session)) return undefined;
       if (intent.status === "applied") {

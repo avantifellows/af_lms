@@ -112,6 +112,15 @@ export interface NvsExamAdminResponse {
   addableExams: NvsExamAddableExam[];
 }
 
+/**
+ * `PATCH /api/admin/nvs-exams/[id]`'s answer: the changed NVS Exam as stored,
+ * for the server's `today`. The screen puts it in place of that row only, so a
+ * save of another row in flight at the same time is never undone.
+ */
+export interface NvsExamAdminChangeResponse {
+  exam: NvsExamAdminExam;
+}
+
 /** `POST /api/admin/nvs-exams`: add one exam to the year's list. Answers the whole list, as GET does. */
 export interface NvsExamAddRequest {
   examId: number;

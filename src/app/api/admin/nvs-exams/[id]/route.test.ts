@@ -2,18 +2,20 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // `PATCH /api/admin/nvs-exams/[id]` (#613, PRD §7 "Switch state") through the
 // real admin guard, permission layer, NVS exam list, rules and DB Service
-// client. Only the session, the Postgres `query()` boundary and global `fetch`
-// (the DB Service) are stubbed. The stub database keeps the rows, so a test
-// reads what was stored afterwards. Expected values are written by hand from
-// the PRD's switch table, never recomputed.
-const { mockQuery, mockGetServerSession, mockFetch } = vi.hoisted(() => ({
+// client. Only the session, the Postgres boundary (`query()` and the
+// transaction's client) and global `fetch` (the DB Service) are stubbed. The
+// stub database keeps the rows, so a test reads what was stored afterwards,
+// and its transactions run one at a time, as the row lock makes them. Expected
+// values are written by hand from the PRD's switch table, never recomputed.
+const { mockQuery, mockWithTransaction, mockGetServerSession, mockFetch } = vi.hoisted(() => ({
   mockQuery: vi.fn(),
+  mockWithTransaction: vi.fn(),
   mockGetServerSession: vi.fn(),
   mockFetch: vi.fn(),
 }));
 vi.mock("next-auth", () => ({ getServerSession: mockGetServerSession }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
-vi.mock("@/lib/db", () => ({ query: mockQuery }));
+vi.mock("@/lib/db", () => ({ query: mockQuery, withTransaction: mockWithTransaction }));
 
 import { PATCH } from "./route";
 
@@ -99,6 +101,11 @@ async function database(sql: string, params: unknown[] = []) {
   return [];
 }
 
+/** The transaction's client: the same stub database, answering as `pg` does. */
+const transactionClient = {
+  query: async (sql: string, params: unknown[] = []) => ({ rows: await mockQuery(sql, params) }),
+};
+
 const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
 
 /** The stub DB Service: an occurrence PATCH stores the dates sent. */
@@ -126,10 +133,11 @@ function patch(body: unknown, id = "8") {
 
 const examById = (id = 8) => exams.find((exam) => exam.id === id)!;
 
-/** The exam as the answer lists it. */
+/** The exam as the answer gives it: the changed exam only. */
 async function answered(res: Response, id = 8) {
   const body = await res.json();
-  return body.exams.find((exam: { id: number }) => exam.id === id);
+  expect(body.exam.id).toBe(id);
+  return body.exam;
 }
 
 const configWrites = () => mockQuery.mock.calls.filter(([sql]) => isConfigWrite(String(sql)));
@@ -145,6 +153,14 @@ beforeEach(() => {
   permissionRow = permission("admin");
   exams = [stored()];
   mockQuery.mockImplementation(database);
+  // As withTransaction does, one transaction at a time on the exam's row (its
+  // `FOR UPDATE` lock): COMMIT after the callback, ROLLBACK when it throws.
+  let rowLock: Promise<unknown> = Promise.resolve();
+  mockWithTransaction.mockImplementation((fn: (client: typeof transactionClient) => Promise<unknown>) => {
+    const run = rowLock.then(() => fn(transactionClient));
+    rowLock = run.catch(() => undefined);
+    return run;
+  });
   mockFetch.mockImplementation(dbService);
   vi.stubGlobal("fetch", mockFetch);
 });
@@ -462,5 +478,109 @@ describe("PATCH /api/admin/nvs-exams/[id] — guard and request", () => {
 
   it("answers 400 to an id that is not a number", async () => {
     expect((await patch({ visible: false }, "abc")).status).toBe(400);
+  });
+});
+
+describe("PATCH /api/admin/nvs-exams/[id] — two Admins at once, and a half-finished save", () => {
+  it("reads the exam under a row lock in the transaction that writes it", async () => {
+    await patch({ visible: false });
+
+    const read = mockQuery.mock.calls.map(([sql]) => String(sql)).find((sql) => /c\.id\s*=\s*\$1/.test(sql));
+    expect(read).toMatch(/FOR UPDATE OF c/);
+    expect(mockWithTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a hide made while a dates change waits on the DB Service: the dates save never writes visible back", async () => {
+    exams = [stored({ opens_on: "2026-12-01", closes_on: "2026-12-20", to_record_off: true })];
+    let answerDbService!: () => void;
+    mockFetch.mockImplementationOnce(
+      (url: string, init: RequestInit) =>
+        new Promise<Response>((resolve) => {
+          answerDbService = () => void dbService(url, init).then(resolve);
+        }),
+    );
+
+    // Admin A changes Closes; the DB Service is slow. Admin B hides the exam meanwhile.
+    const datesSave = patch({ opensOn: "2026-12-01", closesOn: "2027-01-15" });
+    await vi.waitFor(() => expect(answerDbService).toBeTypeOf("function"));
+    const hide = patch({ visible: false });
+    // Give the hide every chance to read and write before the DB Service answers.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    answerDbService();
+
+    expect((await datesSave).status).toBe(200);
+    expect((await hide).status).toBe(200);
+    expect(examById()).toMatchObject({ closes_on: "2027-01-15", visible: false, to_record_off: true });
+  });
+
+  it("keeps both of two switch changes sent at once: In To record off, then hidden", async () => {
+    exams = [stored({ opens_on: "2026-12-01", closes_on: "2026-12-20" })];
+
+    const [off, hidden] = await Promise.all([patch({ inToRecord: false }), patch({ visible: false })]);
+
+    expect(off.status).toBe(200);
+    expect(hidden.status).toBe(200);
+    expect(examById()).toMatchObject({ visible: false, to_record_off: true });
+  });
+
+  it("answers the changed exam as stored without reading the year's list again", async () => {
+    exams = [
+      stored({ opens_on: "2026-12-01", closes_on: "2026-12-20" }),
+      stored({ id: 9, exam_occurrence_id: 509, exam_name: "CA" }),
+    ];
+
+    const res = await patch({ opensOn: "2026-12-01", closesOn: "2027-01-15" });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      exam: {
+        id: 8,
+        name: "NEET",
+        examPreparingFor: "Medical",
+        opensOn: "2026-12-01",
+        closesOn: "2027-01-15",
+        windowState: "open",
+        inToRecord: true,
+        visible: true,
+      },
+    });
+    const listReads = mockQuery.mock.calls.filter(([sql]) => /eo\.year\s*=\s*\$1/.test(String(sql)));
+    expect(listReads).toEqual([]);
+  });
+
+  it("says the dates were saved when the config write fails after the DB Service stored them", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    exams = [stored({ opens_on: "2026-12-01", closes_on: "2026-12-20", to_record_off: true })];
+    mockQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
+      if (isConfigWrite(sql)) throw new Error("connection terminated");
+      return database(sql, params);
+    });
+
+    const res = await patch({ opensOn: "2026-12-15", closesOn: "2026-12-20" });
+
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({
+      error: "The dates were saved, but In To record was not updated. Please save the dates again.",
+      datesSaved: true,
+    });
+    // The DB Service holds the new dates; the config row is as it was.
+    expect(examById()).toMatchObject({ opens_on: "2026-12-15", to_record_off: true, updated_by: null });
+    expect(errorSpy).toHaveBeenCalledWith("NVS Exam change failed after its dates were saved:", "connection terminated");
+    errorSpy.mockRestore();
+  });
+
+  it("answers 500 with nothing saved when a switch write fails", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
+      if (isConfigWrite(sql)) throw new Error("connection terminated");
+      return database(sql, params);
+    });
+
+    const res = await patch({ visible: false });
+
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "Failed to change the NVS Exam" });
+    expect(examById().visible).toBe(true);
+    errorSpy.mockRestore();
   });
 });

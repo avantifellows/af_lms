@@ -1,3 +1,5 @@
+import type { PoolClient } from "pg";
+
 import { query } from "@/lib/db";
 
 // The year's NVS exam list (#613): `lms_nvs_exam_config` (LMS-owned) joined to
@@ -45,38 +47,8 @@ function toNvsExam(row: NvsExamRow): NvsExam {
   };
 }
 
-/** Every NVS Exam on `examYear`'s list, in no particular order. */
-export async function listNvsExams(examYear: number): Promise<NvsExam[]> {
-  // Dates as text so no time zone ever shifts a calendar date.
-  const rows = await query<NvsExamRow>(
-    `SELECT c.id,
-            e.id AS exam_id,
-            e.name AS exam_name,
-            eo.exam_session,
-            c.exam_preparing_for,
-            eo.registration_start_date::text AS opens_on,
-            eo.registration_end_date::text AS closes_on,
-            c.visible,
-            c.to_record_off
-       FROM lms_nvs_exam_config c
-       JOIN exam_occurrence eo ON eo.id = c.exam_occurrence_id
-       JOIN exam e ON e.id = eo.exam_id
-      WHERE eo.year = $1`,
-    [examYear],
-  );
-  return rows.map(toNvsExam);
-}
-
-/** One NVS Exam with the `exam_occurrence` row its registration dates live on. */
-export interface NvsExamWithOccurrence extends NvsExam {
-  /** `exam_occurrence.id`: dates are written there, through the DB Service. */
-  occurrenceId: number;
-}
-
-/** One NVS Exam on `examYear`'s list by its id, or null when there is none. */
-export async function getNvsExam(id: number, examYear: number): Promise<NvsExamWithOccurrence | null> {
-  const [row] = await query<NvsExamRow & { exam_occurrence_id: string | number }>(
-    `SELECT c.id,
+// Dates as text so no time zone ever shifts a calendar date.
+const NVS_EXAM_FROM = `SELECT c.id,
             c.exam_occurrence_id,
             e.id AS exam_id,
             e.name AS exam_name,
@@ -88,8 +60,35 @@ export async function getNvsExam(id: number, examYear: number): Promise<NvsExamW
             c.to_record_off
        FROM lms_nvs_exam_config c
        JOIN exam_occurrence eo ON eo.id = c.exam_occurrence_id
-       JOIN exam e ON e.id = eo.exam_id
-      WHERE c.id = $1 AND eo.year = $2`,
+       JOIN exam e ON e.id = eo.exam_id`;
+
+/** Every NVS Exam on `examYear`'s list, in no particular order. */
+export async function listNvsExams(examYear: number): Promise<NvsExam[]> {
+  const rows = await query<NvsExamRow>(`${NVS_EXAM_FROM} WHERE eo.year = $1`, [examYear]);
+  return rows.map(toNvsExam);
+}
+
+/** One NVS Exam with the `exam_occurrence` row its registration dates live on. */
+export interface NvsExamWithOccurrence extends NvsExam {
+  /** `exam_occurrence.id`: dates are written there, through the DB Service. */
+  occurrenceId: number;
+}
+
+/**
+ * One NVS Exam on `examYear`'s list by its id, or null when there is none,
+ * with its config row locked (`FOR UPDATE`) until `client`'s transaction ends:
+ * two Admin changes to the same exam run one after the other, each on what the
+ * other stored.
+ */
+export async function lockNvsExam(
+  client: PoolClient,
+  id: number,
+  examYear: number,
+): Promise<NvsExamWithOccurrence | null> {
+  const {
+    rows: [row],
+  } = await client.query<NvsExamRow & { exam_occurrence_id: string | number }>(
+    `${NVS_EXAM_FROM} WHERE c.id = $1 AND eo.year = $2 FOR UPDATE OF c`,
     [id, examYear],
   );
   return row ? { ...toNvsExam(row), occurrenceId: Number(row.exam_occurrence_id) } : null;
@@ -97,15 +96,16 @@ export async function getNvsExam(id: number, examYear: number): Promise<NvsExamW
 
 /**
  * Stores an NVS Exam's visibility and manual-off override, and the Admin who
- * changed it. `lms_nvs_exam_config` is LMS-owned, so this writes Postgres
- * directly.
+ * changed it, in `client`'s transaction. `lms_nvs_exam_config` is LMS-owned,
+ * so this writes Postgres directly.
  */
 export async function saveNvsExamSwitches(
+  client: PoolClient,
   id: number,
   switches: { visible: boolean; toRecordOff: boolean },
   updatedBy: string,
 ): Promise<void> {
-  await query(
+  await client.query(
     `UPDATE lms_nvs_exam_config
         SET visible = $2,
             to_record_off = $3,

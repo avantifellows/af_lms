@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 
 import { CURRENT_ACADEMIC_YEAR, PMU_PROGRAM_ID } from "../../src/lib/constants";
+import { fixtureSql } from "./fixture-sql";
 
 // Exam Data Tab recording journey (#643) fixture. The e2e dump has no JNV
 // School with a listed Student, so this seeds six listed Grade 12 NVS
@@ -47,22 +48,7 @@ const FIXTURE_EMAILS = [EXAM_DATA_PMU.email, EXAM_DATA_VIEWER.email, EXAM_DATA_M
 const OCCURRENCE = `SELECT eo.id FROM exam_occurrence eo JOIN exam e ON e.id = eo.exam_id
                     WHERE e.name = $1 AND eo.year = 2027 AND eo.exam_session IS NOT DISTINCT FROM $2::int`;
 
-async function oneId(pool: Pool, sql: string, params: unknown[], what: string): Promise<number> {
-  const result = await pool.query<{ id: string | number }>(sql, params);
-  if (result.rows.length === 0) throw new Error(`Exam Data fixture: ${what} not found`);
-  return Number(result.rows[0].id);
-}
-
-async function insertUser(pool: Pool, email: string, role: string, first: string | null, last: string | null, gender: string | null = null) {
-  return oneId(
-    pool,
-    `INSERT INTO "user" (first_name, last_name, email, role, gender, inserted_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, (NOW() AT TIME ZONE 'UTC'), (NOW() AT TIME ZONE 'UTC'))
-     RETURNING id`,
-    [first, last, email, role, gender],
-    "inserted user",
-  );
-}
+const { oneId, insertUser } = fixtureSql("Exam Data");
 
 /** What the fixture's windows replaced, to put back on removal. */
 type SavedWindow = { id: number; opens: string | null; closes: string | null; toRecordOff: boolean };

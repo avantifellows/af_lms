@@ -379,6 +379,9 @@ describe("NvsExamsAdmin — changes", () => {
   const ca = (overrides: Record<string, unknown> = {}) =>
     exam({ id: 9, name: "CA", examPreparingFor: "CA", ...overrides });
 
+  /** A change's answer: the changed exam as stored. */
+  const changed = (row: ReturnType<typeof exam>) => ok({ exam: row });
+
   /** First the list, then each change's answer in turn. */
   function answers(first: unknown[], ...after: unknown[]) {
     mockFetch.mockResolvedValueOnce(ok(response(first as ReturnType<typeof exam>[])));
@@ -388,18 +391,8 @@ describe("NvsExamsAdmin — changes", () => {
   it("saves a date on change, sending both dates, and shows the row and summary from the answer", async () => {
     answers(
       [neet(), ca()],
-      ok(
-        response([
-          neet(),
-          ca({ opensOn: "2026-12-05", closesOn: null }),
-        ]),
-      ),
-      ok(
-        response([
-          neet(),
-          ca({ opensOn: "2026-12-05", closesOn: "2026-12-31", windowState: "open", inToRecord: true }),
-        ]),
-      ),
+      changed(ca({ opensOn: "2026-12-05", closesOn: null })),
+      changed(ca({ opensOn: "2026-12-05", closesOn: "2026-12-31", windowState: "open", inToRecord: true })),
     );
 
     render(<NvsExamsAdmin readOnly={false} />);
@@ -428,7 +421,7 @@ describe("NvsExamsAdmin — changes", () => {
   });
 
   it("sends null for a cleared date", async () => {
-    answers([neet()], ok(response([neet({ closesOn: null, windowState: "dates_not_set", inToRecord: false })])));
+    answers([neet()], changed(neet({ closesOn: null, windowState: "dates_not_set", inToRecord: false })));
 
     render(<NvsExamsAdmin readOnly={false} />);
     fireEvent.change(within(await rowOf("NEET")).getByLabelText("Closes for NEET"), { target: { value: "" } });
@@ -467,8 +460,8 @@ describe("NvsExamsAdmin — changes", () => {
   it("switches In To record off, and back on", async () => {
     answers(
       [neet()],
-      ok(response([neet({ inToRecord: false })])),
-      ok(response([neet({ inToRecord: true })])),
+      changed(neet({ inToRecord: false })),
+      changed(neet({ inToRecord: true })),
     );
     const user = userEvent.setup();
 
@@ -491,8 +484,8 @@ describe("NvsExamsAdmin — changes", () => {
   it("hides an exam: the row greys and its switch turns off and disables; Make visible brings it back", async () => {
     answers(
       [neet()],
-      ok(response([neet({ visible: false, inToRecord: false })])),
-      ok(response([neet({ inToRecord: false })])),
+      changed(neet({ visible: false, inToRecord: false })),
+      changed(neet({ inToRecord: false })),
     );
     const user = userEvent.setup();
 
@@ -522,6 +515,68 @@ describe("NvsExamsAdmin — changes", () => {
       { url: "/api/admin/nvs-exams/8", method: "PATCH", body: { visible: false } },
       { url: "/api/admin/nvs-exams/8", method: "PATCH", body: { visible: true } },
     ]);
+  });
+
+  it.each([
+    ["answers first", () => changed(neet({ visible: false, inToRecord: false }))],
+    ["fails first", () => failed(500)],
+  ])("keeps a slow date save on one row when another row's save %s", async (label, otherAnswer) => {
+    let answerCaDates!: (answer: unknown) => void;
+    mockFetch.mockResolvedValueOnce(ok(response([neet(), ca()])));
+    mockFetch.mockImplementationOnce(() => new Promise((resolve) => (answerCaDates = resolve)));
+    mockFetch.mockResolvedValueOnce(otherAnswer());
+    mockFetch.mockResolvedValueOnce(
+      changed(ca({ opensOn: "2026-12-05", closesOn: "2026-12-31", windowState: "open", inToRecord: true })),
+    );
+    const user = userEvent.setup();
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    // CA's Opens is saved, slowly; meanwhile NEET is hidden, and that answer comes back first.
+    fireEvent.change(within(await rowOf("CA")).getByLabelText("Opens for CA"), { target: { value: "2026-12-05" } });
+    await user.click(within(await rowOf("NEET")).getByRole("button", { name: "Hide" }));
+    if (label === "answers first") await within(await rowOf("NEET")).findByRole("button", { name: "Make visible" });
+    else await within(await rowOf("NEET")).findByRole("alert");
+    answerCaDates(changed(ca({ opensOn: "2026-12-05", closesOn: null })));
+
+    // CA shows its saved Opens…
+    await vi.waitFor(async () => expect(within(await rowOf("CA")).getByLabelText("Opens for CA")).toBeEnabled());
+    expect(within(await rowOf("CA")).getByLabelText("Opens for CA")).toHaveValue("2026-12-05");
+    expect(within(await rowOf("NEET")).getByText(label === "answers first" ? "Hidden" : "Visible")).toBeInTheDocument();
+
+    // …so changing its Closes sends that Opens, not the old one.
+    fireEvent.change(within(await rowOf("CA")).getByLabelText("Closes for CA"), { target: { value: "2026-12-31" } });
+    expect(await within(await rowOf("CA")).findByText("Open now · closes 31 Dec")).toBeInTheDocument();
+    expect(changeRequests()).toEqual([
+      { url: "/api/admin/nvs-exams/9", method: "PATCH", body: { opensOn: "2026-12-05", closesOn: null } },
+      { url: "/api/admin/nvs-exams/8", method: "PATCH", body: { visible: false } },
+      { url: "/api/admin/nvs-exams/9", method: "PATCH", body: { opensOn: "2026-12-05", closesOn: "2026-12-31" } },
+    ]);
+  });
+
+  it("says the dates were saved when the server saved them but not the rest, and reloads the list", async () => {
+    answers(
+      [neet()],
+      {
+        ok: false,
+        status: 500,
+        json: async () => ({
+          error: "The dates were saved, but In To record was not updated. Please save the dates again.",
+          datesSaved: true,
+        }),
+      },
+      ok(response([neet({ opensOn: "2026-12-15", windowState: "opening_soon", inToRecord: false })])),
+    );
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    fireEvent.change(within(await rowOf("NEET")).getByLabelText("Opens for NEET"), { target: { value: "2026-12-15" } });
+
+    const row = within(await rowOf("NEET"));
+    expect(await row.findByRole("alert")).toHaveTextContent(
+      "The dates were saved, but In To record was not updated. Please save the dates again.",
+    );
+    expect(await row.findByText("Opening soon · 15 Dec")).toBeInTheDocument();
+    expect(row.getByLabelText("Opens for NEET")).toHaveValue("2026-12-15");
+    expect(mockFetch.mock.calls.filter(([url]) => url === "/api/admin/nvs-exams")).toHaveLength(2);
   });
 
   it("shows an error and keeps the row as it was when a change is refused", async () => {

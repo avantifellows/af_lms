@@ -12,12 +12,14 @@
 // browser, and a draft (Applied without a saved number) counts as Not
 // recorded on the cards too. A failed load shows an error with Retry, never
 // an empty overview.
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useId, useState, type ReactNode } from "react";
 
 import ExamRecording from "@/components/exam-data/ExamRecording";
 import { formatExamDate } from "@/components/exam-data/exam-dates";
 import { useExamRecording } from "@/components/exam-data/useExamRecording";
+import NotLoaded from "@/components/NotLoaded";
 import { Button, Card } from "@/components/ui";
+import { useJsonLoad } from "@/hooks/use-json-load";
 import {
   examApplicationCounts,
   nvsExamOverview,
@@ -26,8 +28,6 @@ import {
   type ToRecordCardState,
 } from "@/lib/nvs-exam-rules";
 import type { ExamApplicationSaveResponse, ExamDataExam, ExamDataResponse, ExamDataStudent } from "@/types/exam-data";
-
-type LoadState = { status: "loading" } | { status: "failed" } | { status: "loaded"; data: ExamDataResponse };
 
 function examDates({ opensOn, closesOn }: ExamDataExam): string {
   return `Opens ${formatExamDate(opensOn)} · Closes ${formatExamDate(closesOn)}`;
@@ -198,53 +198,21 @@ function ExamOverview({ exams, ...context }: OverviewContext & { exams: ExamData
 }
 
 function useExamData(schoolUdise: string) {
-  const [state, setState] = useState<LoadState>({ status: "loading" });
-  // Only the latest request may set state, and none after unmount.
-  const latestRequest = useRef(0);
-
-  const load = useCallback(async () => {
-    const request = ++latestRequest.current;
-    try {
-      const response = await fetch(`/api/school/${encodeURIComponent(schoolUdise)}/exam-data`);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = (await response.json()) as ExamDataResponse;
-      if (request === latestRequest.current) setState({ status: "loaded", data });
-    } catch {
-      if (request === latestRequest.current) setState({ status: "failed" });
-    }
-  }, [schoolUdise]);
-
-  useEffect(() => {
-    const requests = latestRequest;
-    void load();
-    return () => {
-      requests.current++;
-    };
-  }, [load]);
-
-  const retry = useCallback(() => {
-    setState({ status: "loading" });
-    void load();
-  }, [load]);
+  const { state, retry, update } = useJsonLoad<ExamDataResponse>(`/api/school/${encodeURIComponent(schoolUdise)}/exam-data`);
 
   /** Replaces what the tab holds for one Student with their entries as the server holds them. */
-  const updateStudent = useCallback((fresh: ExamApplicationSaveResponse["student"]) => {
-    setState((current) =>
-      current.status !== "loaded"
-        ? current
-        : {
-            status: "loaded",
-            data: {
-              ...current.data,
-              students: current.data.students.map((student) =>
-                student.id === fresh.id
-                  ? { ...student, applications: fresh.applications, sharedNumbers: fresh.sharedNumbers }
-                  : student,
-              ),
-            },
-          },
-    );
-  }, []);
+  const updateStudent = useCallback(
+    (fresh: ExamApplicationSaveResponse["student"]) =>
+      update((data) => ({
+        ...data,
+        students: data.students.map((student) =>
+          student.id === fresh.id
+            ? { ...student, applications: fresh.applications, sharedNumbers: fresh.sharedNumbers }
+            : student,
+        ),
+      })),
+    [update],
+  );
 
   /** After a failed save nothing is assumed saved: reads that Student's entries again. */
   const reloadStudent = useCallback(
@@ -271,19 +239,8 @@ export default function ExamDataTab({ schoolUdise }: { schoolUdise: string }) {
   // The picked NVS Exam lives here, not in the URL: a reload opens the overview again.
   const [pickedExamId, setPickedExamId] = useState<number | null>(null);
 
-  if (state.status === "loading") {
-    return <p className="py-8 text-center text-sm text-text-muted">Loading Exam Data…</p>;
-  }
-
-  if (state.status === "failed") {
-    return (
-      <div role="alert" className="flex flex-col items-start gap-3 rounded-lg border border-danger bg-danger-bg p-4">
-        <p className="text-sm text-text-primary">Couldn&apos;t load Exam Data. Please try again.</p>
-        <Button variant="secondary" onClick={retry}>
-          Retry
-        </Button>
-      </div>
-    );
+  if (state.status !== "loaded") {
+    return <NotLoaded failed={state.status === "failed"} what="Exam Data" onRetry={retry} />;
   }
 
   const { exams, students, today, canEdit } = state.data;

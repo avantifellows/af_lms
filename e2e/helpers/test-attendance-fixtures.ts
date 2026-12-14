@@ -2,6 +2,7 @@ import type { Pool } from "pg";
 
 import { CURRENT_ACADEMIC_YEAR, PMU_PROGRAM_ID } from "../../src/lib/constants";
 import type { TestAttendanceResponse } from "../../src/types/test-attendance";
+import { fixtureSql } from "./fixture-sql";
 
 // Test Attendance tab (#517) fixture. The e2e dump has no JNV School with a
 // listed Student (current-year grade 11/12, a current JNV NVS batch), so the
@@ -22,22 +23,7 @@ const STUDENTS = [
 
 const FIXTURE_EMAILS = [TEST_ATTENDANCE_PMU.email, ...STUDENTS.map((student) => student.email)];
 
-async function oneId(pool: Pool, sql: string, params: unknown[], what: string): Promise<number> {
-  const result = await pool.query<{ id: number }>(sql, params);
-  if (result.rows.length === 0) throw new Error(`Test Attendance fixture: ${what} not found`);
-  return Number(result.rows[0].id);
-}
-
-async function insertUser(pool: Pool, email: string, role: string, first: string | null, last: string | null) {
-  return oneId(
-    pool,
-    `INSERT INTO "user" (first_name, last_name, email, role, inserted_at, updated_at)
-     VALUES ($1, $2, $3, $4, (NOW() AT TIME ZONE 'UTC'), (NOW() AT TIME ZONE 'UTC'))
-     RETURNING id`,
-    [first, last, email, role],
-    "inserted user",
-  );
-}
+const { oneId, insertUser } = fixtureSql("Test Attendance");
 
 /** Seed the School's listed NVS Students and its PMU Govt School User. */
 export async function seedTestAttendanceFixture(pool: Pool): Promise<void> {

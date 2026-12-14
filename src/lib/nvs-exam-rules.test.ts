@@ -443,7 +443,7 @@ describe("examApplicationsFor — a Student's rows mapped onto each NVS Exam's E
     expect(examApplicationsFor(rows, jeeMains)).toEqual({ applications, sharedNumbers });
   });
 
-  it("maps only the NVS Exams it is given: a session whose exam is hidden has no entry and no shared number", () => {
+  it("maps only the NVS Exams it is given: a session whose exam is hidden has no entry, and its number is not shared", () => {
     const rows = [
       record(601, 11, { applicationNumber: "JEE-1", sessionsApplied: [2] }),
       record(501, 12, { applicationNumber: "NEET-1" }),
@@ -452,7 +452,36 @@ describe("examApplicationsFor — a Student's rows mapped onto each NVS Exam's E
     // Session 2 and NEET are hidden: only Session 1 is asked for.
     expect(examApplicationsFor(rows, [{ id: 1, examId: 11, session: 1 }])).toEqual({
       applications: {},
-      sharedNumbers: { 1: "JEE-1" },
+      sharedNumbers: {},
+    });
+  });
+
+  it("never offers a hidden Session 1's number to a visible Session 2 (#636)", () => {
+    // Session 1 (NVS Exam 1) is hidden: only Session 2 (NVS Exam 2) is given.
+    const rows = [record(601, 11, { applicationNumber: "N", sessionsApplied: [1] })];
+
+    expect(examApplicationsFor(rows, [{ id: 2, examId: 11, session: 2 }])).toEqual({
+      applications: {},
+      sharedNumbers: {},
+    });
+  });
+
+  it("still offers the number when a visible session holds it, though another applied session is hidden", () => {
+    // Applied for Sessions 1 and 3; Session 3 is not on the tab, Session 1 is.
+    const rows = [record(601, 11, { applicationNumber: "JEE-1", sessionsApplied: [1, 3] })];
+
+    expect(examApplicationsFor(rows, jeeMains)).toEqual({
+      applications: { 1: { status: "applied", applicationNumber: "JEE-1", reason: null } },
+      sharedNumbers: { 2: "JEE-1" },
+    });
+  });
+
+  it("offers a number recorded elsewhere without sessions to the one visible session", () => {
+    const rows = [record(601, 11, { applicationNumber: "JEE-1" })];
+
+    expect(examApplicationsFor(rows, [{ id: 2, examId: 11, session: 2 }])).toEqual({
+      applications: {},
+      sharedNumbers: { 2: "JEE-1" },
     });
   });
 });

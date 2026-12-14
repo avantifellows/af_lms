@@ -1250,6 +1250,53 @@ describe("ExamDataTab", () => {
     expect(missingNumberNote()).not.toBeInTheDocument();
   });
 
+  it("once the drafts-only list has emptied, a later draft does not narrow the list by itself", async () => {
+    const user = await record([() => saved(3, { 8: applied("NEET-3") })]);
+    await draftApplied(user, "Chirag Dave");
+    await user.click(screen.getByRole("button", { name: "Show them" }));
+    expect(shownNames()).toEqual(["Chirag Dave"]);
+
+    await user.type(within(cells("Chirag Dave")[3]).getByRole("textbox"), "NEET-3{Enter}");
+    await waitFor(() => expect(shownNames()).toEqual(["Asha Patel", "Bhavin Shah", "Chirag Dave", "Diya Mehta"]));
+
+    // A new draft: the note comes back, but the list stays on every Student.
+    await draftApplied(user, "Diya Mehta");
+    expect(missingNumberNote()).toHaveTextContent("1 student marked Applied still needs an application number");
+    expect(shownNames()).toEqual(["Asha Patel", "Bhavin Shah", "Chirag Dave", "Diya Mehta"]);
+    expect(statusPressed()).toEqual(["All 4"]);
+  });
+
+  it("under Not applied, a row switched to Applied stays listed as a draft so its number can be typed", async () => {
+    const user = await record([() => saved(2, { 8: applied("NEET-2") })]);
+    await user.click(within(statusFilter()).getByRole("button", { name: "Not applied 2" }));
+    expect(shownNames()).toEqual(["Bhavin Shah", "Diya Mehta"]);
+
+    await draftApplied(user, "Bhavin Shah");
+
+    // Still listed, as an amber Applied draft; the counts read it as Not recorded.
+    expect(shownNames()).toEqual(["Bhavin Shah", "Diya Mehta"]);
+    expect(studentRow("Bhavin Shah")).toHaveAttribute("data-draft", "true");
+    expect(statusCounts()).toEqual(["All 4", "Not recorded 2", "Applied 1", "Not applied 1"]);
+    expect(saves()).toEqual([]);
+
+    // Its number can be typed there; once saved it is Applied and leaves the Not applied list.
+    await user.type(within(cells("Bhavin Shah")[3]).getByRole("textbox"), "NEET-2{Enter}");
+    await waitFor(() => expect(shownNames()).toEqual(["Diya Mehta"]));
+    expect(saves()).toEqual([{ url: SAVE_URL, body: { studentId: 2, examId: 8, status: "applied", applicationNumber: "NEET-2" } }]);
+  });
+
+  it("drops a kept draft from a status list once the filters change", async () => {
+    const user = await record([]);
+    await user.click(within(statusFilter()).getByRole("button", { name: "Not applied 2" }));
+    await draftApplied(user, "Bhavin Shah");
+    expect(shownNames()).toEqual(["Bhavin Shah", "Diya Mehta"]);
+
+    await user.click(within(statusFilter()).getByRole("button", { name: "All 4" }));
+    await user.click(within(statusFilter()).getByRole("button", { name: "Not applied 1" }));
+
+    expect(shownNames()).toEqual(["Diya Mehta"]);
+  });
+
   // ---- Download this list (#639) ----
 
   /** Waits for the one downloaded file and reads it back: its name and every row as the text of its cells. */

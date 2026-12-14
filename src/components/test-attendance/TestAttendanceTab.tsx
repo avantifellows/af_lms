@@ -8,12 +8,14 @@
 // It opens on the running Monthly Test (else All year), chosen once from the
 // first load. While the selected period is a running Monthly Test it fetches
 // again every 15 minutes and on Refresh; the period and filters stay set.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
+import NotLoaded from "@/components/NotLoaded";
 import { Button, Card } from "@/components/ui";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import AllYearPage from "@/components/test-attendance/AllYearPage";
 import MonthPage, { Tile, TileNumber } from "@/components/test-attendance/MonthPage";
+import { useJsonLoad } from "@/hooks/use-json-load";
 import { downloadTestAttendance } from "@/lib/test-attendance-export";
 import {
   TEST_ATTENDANCE_GRADES,
@@ -30,11 +32,6 @@ import {
   istDayAndTime,
   type TestAttendanceFilters,
 } from "@/lib/test-attendance-rules";
-
-type LoadState =
-  | { status: "loading" }
-  | { status: "failed" }
-  | { status: "loaded"; data: TestAttendanceResponse; refreshing: boolean };
 
 /** How often a running Monthly Test's page fetches again. The warehouse table changes every 15 minutes. */
 const REFRESH_EVERY_MS = 15 * 60 * 1000;
@@ -171,44 +168,12 @@ function MonthBanner({
  * Test is selected.
  */
 function useTestAttendance(schoolUdise: string) {
-  const [state, setState] = useState<LoadState>({ status: "loading" });
   // Null until the first successful load picks the default; a later fetch never changes it.
   const [period, setPeriod] = useState<Period | null>(null);
-  // Only the latest request may set state, and none after unmount.
-  const latestRequest = useRef(0);
-
-  const load = useCallback(async () => {
-    const request = ++latestRequest.current;
-    try {
-      const response = await fetch(`/api/school/${encodeURIComponent(schoolUdise)}/test-attendance`);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = (await response.json()) as TestAttendanceResponse;
-      if (request !== latestRequest.current) return;
-      setPeriod((current) => current ?? defaultPeriod(data.monthlyTests));
-      setState({ status: "loaded", data, refreshing: false });
-    } catch {
-      if (request === latestRequest.current) setState({ status: "failed" });
-    }
-  }, [schoolUdise]);
-
-  useEffect(() => {
-    const requests = latestRequest;
-    void load();
-    return () => {
-      requests.current++;
-    };
-  }, [load]);
-
-  const retry = useCallback(() => {
-    setState({ status: "loading" });
-    void load();
-  }, [load]);
-
-  // Keeps the page on screen while it fetches again.
-  const refresh = useCallback(() => {
-    setState((current) => (current.status === "loaded" ? { ...current, refreshing: true } : current));
-    void load();
-  }, [load]);
+  const { state, retry, refresh } = useJsonLoad<TestAttendanceResponse>(
+    `/api/school/${encodeURIComponent(schoolUdise)}/test-attendance`,
+    { onLoaded: (data) => setPeriod((current) => current ?? defaultPeriod(data.monthlyTests)) },
+  );
 
   const loaded = state.status === "loaded" ? state.data : null;
   const runningSelected = loaded?.monthlyTests.some((test) => test.key === period && test.state === "running") ?? false;
@@ -311,19 +276,8 @@ export default function TestAttendanceTab({
   // Held here, not in LoadedTab, so the filters survive a failed re-fetch and Retry.
   const [filters, setFilters] = useState<TestAttendanceFilters>(ALL_STUDENTS);
 
-  if (state.status === "loading") {
-    return <p className="py-8 text-center text-sm text-text-muted">Loading Test Attendance…</p>;
-  }
-
-  if (state.status === "failed") {
-    return (
-      <div role="alert" className="flex flex-col items-start gap-3 rounded-lg border border-danger bg-danger-bg p-4">
-        <p className="text-sm text-text-primary">Couldn&apos;t load Test Attendance. Please try again.</p>
-        <Button variant="secondary" onClick={retry}>
-          Retry
-        </Button>
-      </div>
-    );
+  if (state.status !== "loaded") {
+    return <NotLoaded failed={state.status === "failed"} what="Test Attendance" onRetry={retry} />;
   }
 
   return (
