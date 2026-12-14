@@ -303,12 +303,27 @@ describe("GET /api/school/[udise]/exam-data — the year's visible NVS Exams", (
 
     expect(body.exams).toEqual([
       { id: 1, name: "JEE Mains Session 1", examPreparingFor: "Engineering", opensOn: "2026-11-01", closesOn: "2026-11-30", inToRecord: true },
-      { id: 2, name: "JEE Mains Session 2", examPreparingFor: "Engineering", opensOn: "2027-01-20", closesOn: "2027-02-20", inToRecord: false },
+      { id: 2, name: "JEE Mains Session 2", examPreparingFor: "Engineering", opensOn: "2027-01-20", closesOn: "2027-02-20", inToRecord: false, session1ExamId: 1 },
       { id: 7, name: "JEE Advanced", examPreparingFor: "Engineering", opensOn: "2026-12-01", closesOn: null, inToRecord: false },
       { id: 3, name: "NEET", examPreparingFor: "Medical", opensOn: "2026-12-10", closesOn: "2027-01-07", inToRecord: true },
       { id: 5, name: "CLAT", examPreparingFor: "CLAT", opensOn: "2026-10-01", closesOn: "2026-10-31", inToRecord: false },
       { id: 4, name: "CUET", examPreparingFor: null, opensOn: null, closesOn: null, inToRecord: false },
     ]);
+  });
+
+  it("omits session1ExamId on Session 2 when Session 1 is hidden", async () => {
+    examRows = mixedList().map((exam) => (exam.id === "1" ? { ...exam, visible: false } : exam));
+
+    const body = await (await get()).json();
+
+    expect(body.exams.find((exam: { id: number }) => exam.id === 2)).toEqual({
+      id: 2,
+      name: "JEE Mains Session 2",
+      examPreparingFor: "Engineering",
+      opensOn: "2027-01-20",
+      closesOn: "2027-02-20",
+      inToRecord: false,
+    });
   });
 
   it.each([

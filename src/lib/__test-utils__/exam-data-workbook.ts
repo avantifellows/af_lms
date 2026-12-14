@@ -1,6 +1,6 @@
 import ExcelJS from "exceljs";
 
-/** Expected 9-column header of an Exam Data download (#613). */
+/** Expected 11-column header of an Exam Data download (#613). */
 export const EXAM_DATA_EXPORT_HEADER = [
   "Student Name",
   "Student ID",
@@ -8,9 +8,11 @@ export const EXAM_DATA_EXPORT_HEADER = [
   "Category",
   "Gender",
   "Exam Preparing For",
+  "Exam",
   "Status",
   "Application number",
   "Reason not applied",
+  "Other exams applied",
 ];
 
 /** The bytes of a file the browser would save (jsdom's Blob is read through a FileReader). */

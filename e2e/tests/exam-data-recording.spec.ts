@@ -130,6 +130,16 @@ test.describe("Exam Data tab: recording", () => {
       { exam: "NEET", exam_year: 2027, application_status: "applied", application_number: "E2E-NEET-0001", not_applied_reason: null, sessions_applied: null, session_not_applied: null },
     ]);
 
+    // NEET: Farhan trying Asha's NEET number (other case, stray spaces) is refused and nothing is sent or stored.
+    await fetch(`${STUB}/__requests`, { method: "DELETE" });
+    await rowOf(page, "Farhan Ali").getByRole("button", { name: "Applied", exact: true }).click();
+    expect(await enter(page, "Application number for Farhan Ali", "  e2e-neet-0001 ")).toBe(409);
+    await expect(rowOf(page, "Farhan Ali")).toContainText("Not saved: already used by Asha Rao");
+    await expect(rowOf(page, "Farhan Ali")).toHaveAttribute("data-draft", "true");
+    expect(await examRecordCalls()).toEqual([]);
+    expect(await storedRows("farhan")).toEqual([]);
+    await rowOf(page, "Farhan Ali").getByRole("button", { name: "Clear entry for Farhan Ali" }).click();
+
     // NEET: Bhavna Not applied (saved on the click), then the reason.
     expect(await choose(page, "Bhavna Patel", "Not applied")).toBe(200);
     expect(await storedRows("bhavna")).toEqual([
@@ -161,10 +171,12 @@ test.describe("Exam Data tab: recording", () => {
       { exam: "JEE Mains", exam_year: 2027, application_status: "applied", application_number: "E2E-JEE-0003", not_applied_reason: null, sessions_applied: [1], session_not_applied: null },
     ]);
 
-    // JEE Mains Session 2: Chetan Applied saves at once with the number Session 1 holds.
+    // JEE Mains Session 2: Chetan Applied saves at once with the number Session 1 holds, displayed read-only.
     await pickExam(page, "Record for JEE Mains Session 2");
     expect(await choose(page, "Chetan Singh", "Applied")).toBe(200);
-    await expect(page.getByRole("textbox", { name: "Application number for Chetan Singh" })).toHaveValue("E2E-JEE-0003");
+    await expect(rowOf(page, "Chetan Singh").getByRole("cell").nth(3)).toContainText("E2E-JEE-0003");
+    await expect(rowOf(page, "Chetan Singh").getByRole("cell").nth(3)).toContainText("From Session 1 — edit in Session 1");
+    await expect(rowOf(page, "Chetan Singh").getByRole("textbox", { name: "Application number for Chetan Singh" })).toHaveCount(0);
     expect(await storedRows("chetan")).toEqual([
       { exam: "JEE Mains", exam_year: 2027, application_status: "applied", application_number: "E2E-JEE-0003", not_applied_reason: null, sessions_applied: [1, 2], session_not_applied: null },
     ]);
@@ -229,15 +241,15 @@ test.describe("Exam Data tab: recording", () => {
     const sheet = workbook.worksheets[0];
     const rows: string[][] = [];
     sheet.eachRow((row) => rows.push((row.values as unknown[]).slice(1).map((value) => (value == null ? "" : String(value)))));
-    const pad = (row: string[]) => [...row, ...Array(9 - row.length).fill("")];
+    const pad = (row: string[]) => [...row, ...Array(11 - row.length).fill("")];
     expect(rows.map(pad)).toEqual([
-      ["Student Name", "Student ID", "APAAR ID", "Category", "Gender", "Exam Preparing For", "Status", "Application number", "Reason not applied"],
-      ["Asha Rao", "E2E-ED-01", "910000000001", "Gen", "Female", "Medical", "Not recorded", "", ""],
-      ["Bhavna Patel", "E2E-ED-02", "", "OBC", "Female", "Medical", "Not recorded", "", ""],
-      ["Chetan Singh", "E2E-ED-03", "910000000003", "SC", "Male", "Engineering", "Applied", "E2E-JEE-0003", ""],
-      ["Divya Nair", "", "910000000004", "ST", "Female", "Engineering", "Not applied", "", "Exam centre too far"],
-      ["Farhan Ali", "E2E-ED-05", "910000000005", "Gen", "Male", "CLAT", "Not recorded", "", ""],
-      ["Gita Verma", "E2E-ED-06", "", "", "Female", "Not set", "Not recorded", "", ""],
+      ["Student Name", "Student ID", "APAAR ID", "Category", "Gender", "Exam Preparing For", "Exam", "Status", "Application number", "Reason not applied", "Other exams applied"],
+      ["Asha Rao", "E2E-ED-01", "910000000001", "Gen", "Female", "Medical", "JEE Mains Session 2", "Not recorded", "", "", "NEET"],
+      ["Bhavna Patel", "E2E-ED-02", "", "OBC", "Female", "Medical", "JEE Mains Session 2", "Not recorded", "", "", ""],
+      ["Chetan Singh", "E2E-ED-03", "910000000003", "SC", "Male", "Engineering", "JEE Mains Session 2", "Applied", "E2E-JEE-0003", "", "JEE Mains Session 1"],
+      ["Divya Nair", "", "910000000004", "ST", "Female", "Engineering", "JEE Mains Session 2", "Not applied", "", "Exam centre too far", "JEE Mains Session 1"],
+      ["Farhan Ali", "E2E-ED-05", "910000000005", "Gen", "Male", "CLAT", "JEE Mains Session 2", "Not recorded", "", "", ""],
+      ["Gita Verma", "E2E-ED-06", "", "", "Female", "Not set", "JEE Mains Session 2", "Not recorded", "", "", ""],
     ]);
   });
 

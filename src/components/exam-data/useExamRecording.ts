@@ -18,11 +18,13 @@ import type {
  * reaches the server: the server keeps the last saved entry until a save
  * succeeds.
  */
+export type DuplicateProblem = { usedFor: string } | { usedBy: string };
+
 export interface ExamDraft {
   /** What the number field holds. */
   number: string;
-  /** Why it is not saved: nothing typed, the save failed, or the number is on another of the Student's exams. */
-  problem: "missing" | "failed" | { usedFor: string };
+  /** Why it is not saved: nothing typed, the save failed, or the number is already used (for another exam or by another student). */
+  problem: "missing" | "failed" | DuplicateProblem;
 }
 
 /** What the browser alone knows about one Student's row for one NVS Exam. */
@@ -57,7 +59,7 @@ export interface ExamRecordingState {
   forRow: (examId: number, student: ExamDataStudent) => RowRecording;
 }
 
-type SaveOutcome = { ok: true } | { ok: false; usedFor?: string };
+type SaveOutcome = { ok: true } | { ok: false; duplicate?: DuplicateProblem };
 
 const rowKey = (examId: number, studentId: number) => `${examId}:${studentId}`;
 
@@ -89,9 +91,16 @@ export function useExamRecording({
           return { ok: true };
         }
         if (response.status === 409) {
-          const refusal = (await response.json().catch(() => null)) as { code?: string; usedFor?: string } | null;
+          const refusal = (await response.json().catch(() => null)) as {
+            code?: string;
+            usedFor?: string;
+            usedBy?: string;
+          } | null;
           if (refusal?.code === "duplicate_application_number") {
-            return { ok: false, usedFor: refusal.usedFor || "another exam" };
+            const duplicate: DuplicateProblem = refusal.usedBy
+              ? { usedBy: refusal.usedBy }
+              : { usedFor: refusal.usedFor || "another exam" };
+            return { ok: false, duplicate };
           }
         }
         return { ok: false };
@@ -111,7 +120,7 @@ export function useExamRecording({
     /** One save. A refusal leaves the row as `onRefused` says; anything but a duplicate also reloads the Student. */
     const save = async (
       request: Omit<ExamApplicationSaveRequest, "studentId" | "examId">,
-      onRefused: (usedFor: string | undefined) => RowState,
+      onRefused: (duplicate: DuplicateProblem | undefined) => RowState,
     ) => {
       set({ ...state, saving: true, failed: false });
       const outcome = await send({ studentId: student.id, examId, ...request });
@@ -119,8 +128,8 @@ export function useExamRecording({
         set({});
         return;
       }
-      set(onRefused(outcome.usedFor));
-      if (outcome.usedFor == null) reloadStudent(student.id);
+      set(onRefused(outcome.duplicate));
+      if (outcome.duplicate == null) reloadStudent(student.id);
     };
 
     return {
@@ -131,8 +140,8 @@ export function useExamRecording({
         // Applied saves at once. No number is sent: the server uses the row's.
         const shared = student.sharedNumbers[examId];
         if (shared) {
-          void save({ status: "applied" }, (usedFor) => ({
-            draft: { number: shared, problem: usedFor == null ? "failed" : { usedFor } },
+          void save({ status: "applied" }, (duplicate) => ({
+            draft: { number: shared, problem: duplicate ?? "failed" },
           }));
           return;
         }
@@ -156,8 +165,8 @@ export function useExamRecording({
         if (!state.draft && entry?.status === "applied" && entry.applicationNumber === number) return;
         // A number already refused as a duplicate is not sent again unchanged.
         if (state.draft && typeof state.draft.problem === "object" && state.draft.number === number) return;
-        void save({ status: "applied", applicationNumber: number }, (usedFor) => ({
-          draft: { number, problem: usedFor == null ? "failed" : { usedFor } },
+        void save({ status: "applied", applicationNumber: number }, (duplicate) => ({
+          draft: { number, problem: duplicate ?? "failed" },
         }));
       },
       saveReason: (text) => {

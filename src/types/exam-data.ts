@@ -16,6 +16,8 @@ export interface ExamDataExam {
   closesOn: string | null;
   /** Effective *In To record* for `today`. */
   inToRecord: boolean;
+  /** For a later session (Session 2+), the visible Session 1 NVS Exam id whose number governs it once applied. */
+  session1ExamId?: number;
 }
 
 /** A saved Exam Application: what is recorded for one Student and one NVS Exam. */

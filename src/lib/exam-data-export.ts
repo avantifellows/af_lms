@@ -15,6 +15,8 @@ import { excelSheetName, testAttendanceWorkbook } from "./test-attendance-export
 /** What `Download this list` asks for: the picked exam's list under its filters. */
 export interface ExamDataExport {
   exam: Pick<ExamDataExam, "id" | "name">;
+  /** Other visible NVS Exams in list order, for the `Other exams applied` column. */
+  otherExams?: Array<Pick<ExamDataExam, "id" | "name">>;
   /** Every listed Student of the School. */
   students: ExamDataStudent[];
   filters: ExamStudentFilters;
@@ -31,9 +33,11 @@ const HEADER = [
   "Category",
   "Gender",
   "Exam Preparing For",
+  "Exam",
   "Status",
   "Application number",
   "Reason not applied",
+  "Other exams applied",
 ];
 
 const STATUS_TEXT: Record<ExamListStatus, string> = {
@@ -42,8 +46,20 @@ const STATUS_TEXT: Record<ExamListStatus, string> = {
   not_recorded: "Not recorded",
 };
 
+/** The Student's other visible Applied exams in list order, comma-separated, or empty string when none. */
+function otherExamsAppliedText(
+  student: ExamDataStudent,
+  examId: number,
+  otherExams: ReadonlyArray<Pick<ExamDataExam, "id" | "name">>,
+): string {
+  return otherExams
+    .filter((other) => other.id !== examId && student.applications[other.id]?.status === "applied")
+    .map((other) => other.name)
+    .join(", ");
+}
+
 /** The file's rows: the number only for Applied, the reason only for Not applied, neither for a draft. */
-function examDataRows({ exam, students, filters, isDraft, needsNumber }: ExamDataExport): string[][] {
+function examDataRows({ exam, otherExams = [], students, filters, isDraft, needsNumber }: ExamDataExport): string[][] {
   return filterExamStudents(students, exam.id, filters, isDraft, needsNumber).map((student) => {
     const status = examListStatus(student, exam.id, isDraft);
     const entry = student.applications[exam.id];
@@ -54,9 +70,11 @@ function examDataRows({ exam, students, filters, isDraft, needsNumber }: ExamDat
       student.category ?? "",
       student.gender ?? "",
       student.examPreparingFor ?? "Not set",
+      exam.name,
       STATUS_TEXT[status],
       status === "applied" ? (entry?.applicationNumber ?? "") : "",
       status === "not_applied" ? (entry?.reason ?? "") : "",
+      otherExamsAppliedText(student, exam.id, otherExams),
     ];
   });
 }

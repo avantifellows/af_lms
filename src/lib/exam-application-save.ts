@@ -41,7 +41,7 @@ import type { ExamApplicationSaveResponse } from "@/types/exam-data";
 /** Every DB Service call from this feature is recorded in the row's history under this source. */
 const HISTORY_SOURCE = "nvs_exam_data";
 
-type Refusal = { error: string; code?: string; usedFor?: string };
+type Refusal = { error: string; code?: string; usedFor?: string; usedBy?: string };
 
 export type RecordExamApplicationResult =
   | { ok: true; body: ExamApplicationSaveResponse }
@@ -291,6 +291,119 @@ async function lockStudentExamData(client: PoolClient, studentId: number): Promi
 }
 
 /**
+ * Serializes concurrent Applied saves claiming the same application number
+ * for the same exam and exam year across different Students. Always acquired
+ * after `lockStudentExamData` so two saves never deadlock.
+ */
+async function lockExamApplicationNumber(
+  client: PoolClient,
+  examId: number,
+  examYear: number,
+  applicationNumber: string,
+): Promise<void> {
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+    `nvs_exam_data:number:${examId}:${examYear}:${applicationNumber.toLowerCase()}`,
+  ]);
+}
+
+/** Any other Student already holding this application number for the same exam and year, or null. */
+async function findOtherStudentWithApplicationNumber(
+  client: PoolClient,
+  examId: number,
+  examYear: number,
+  studentId: number,
+  applicationNumber: string,
+): Promise<number | null> {
+  const { rows } = await client.query<{ student_id: string | number }>(
+    `SELECT student_id
+       FROM student_exam_record
+      WHERE exam_id = $1
+        AND exam_year = $2
+        AND student_id <> $3
+        AND application_status = 'applied'
+        AND lower(btrim(application_number)) = lower($4)
+      LIMIT 1`,
+    [examId, examYear, studentId, applicationNumber],
+  );
+  return rows[0] ? Number(rows[0].student_id) : null;
+}
+
+/**
+ * Whether saving `intent` would overwrite a number governed by Session 1:
+ * session > 1, Session 1 is visible and already Applied on `target`, and the
+ * client sent a different application number than what Session 1 holds.
+ */
+function isLockedBySession1(
+  exam: NvsExam,
+  target: StudentRecord | undefined,
+  intent: SaveIntent,
+  visibleSessions: ReadonlySet<number>,
+): boolean {
+  if (intent.status !== "applied" || exam.session == null || exam.session <= 1) return false;
+  if (!visibleSessions.has(1) || !target || !appliedSessions(target).includes(1)) return false;
+  const existing = storedText(target.applicationNumber);
+  return existing != null && intent.applicationNumber !== existing;
+}
+
+type TransactionRefusal =
+  | { kind: "number_missing" }
+  | { kind: "session1_locked" }
+  | { kind: "used_for"; record: StudentRecord }
+  | { kind: "used_by"; studentId: number };
+
+/** Checks per-Student duplicates (any exam, any year) and cross-Student duplicates (same exam & year). */
+async function findDuplicateApplicationNumber(
+  client: PoolClient,
+  records: readonly StudentRecord[],
+  target: StudentRecord | undefined,
+  examId: number,
+  studentId: number,
+  applicationNumber: string,
+): Promise<Extract<TransactionRefusal, { kind: "used_for" | "used_by" }> | null> {
+  // Any other row of the Student: any exam, any year, hidden NVS Exams
+  // included. It also stops the DB Service's upsert-by-number from
+  // moving another exam's row.
+  const other = records.find(
+    (record) => record.id !== target?.id && sameApplicationNumber(record.applicationNumber, applicationNumber),
+  );
+  if (other) return { kind: "used_for", record: other };
+
+  await lockExamApplicationNumber(client, examId, LATEST_EXAM_YEAR, applicationNumber);
+  const otherStudentId = await findOtherStudentWithApplicationNumber(
+    client,
+    examId,
+    LATEST_EXAM_YEAR,
+    studentId,
+    applicationNumber,
+  );
+  return otherStudentId != null ? { kind: "used_by", studentId: otherStudentId } : null;
+}
+
+/** Turns a refusal discovered inside the transaction into its HTTP response. */
+function refusalResponse(
+  refusal: TransactionRefusal,
+  exam: NvsExam,
+  listed: readonly ListedStudent[],
+): RecordExamApplicationResult {
+  if (refusal.kind === "number_missing") return refused(422, NUMBER_MISSING);
+  if (refusal.kind === "session1_locked") return refused(409, "Application number is set by Session 1 — edit it there");
+  if (refusal.kind === "used_for") {
+    const usedFor = usedForName(refusal.record);
+    return refused(409, `This application number is already used for ${usedFor}`, {
+      code: "duplicate_application_number",
+      usedFor,
+    });
+  }
+  // Never leak another School's Student name: only name a Student listed for this School.
+  const sameSchool = listed.find((student) => student.id === refusal.studentId);
+  const usedBy = sameSchool ? sameSchool.name : "another student";
+  return refused(409, `This application number is already used by ${usedBy} for ${exam.examName}`, {
+    code: "duplicate_application_number",
+    usedBy,
+  });
+}
+
+/**
  * Records one Exam Application: Applied with a number, Not applied with an
  * optional reason, or cleared back to Not recorded. Answers the Student's
  * entries read fresh, or the refusal to send.
@@ -323,7 +436,7 @@ export async function recordExamApplication({
   if (invalid) return refused(422, invalid);
 
   const history: HistoryContext = { source: HISTORY_SOURCE, actorEmail };
-  let refusal: { numberMissing: true } | { duplicate: StudentRecord } | undefined;
+  let refusal: TransactionRefusal | undefined;
   try {
     refusal = await withTransaction(async (client) => {
       await lockStudentExamData(client, studentId);
@@ -332,17 +445,21 @@ export async function recordExamApplication({
         records.filter((record) => record.examYear === LATEST_EXAM_YEAR),
         exam.examId,
       );
-      const intent = withSharedNumber(request.intent, target, sessionsOf(visibleExams, exam.examId));
-      if (intent.status === "applied" && intent.applicationNumber == null) return { numberMissing: true as const };
+      const visibleSessions = sessionsOf(visibleExams, exam.examId);
+      const intent = withSharedNumber(request.intent, target, visibleSessions);
+      if (intent.status === "applied" && intent.applicationNumber == null) return { kind: "number_missing" as const };
       if (alreadyStored(intent, target, exam.session)) return undefined;
-      if (intent.status === "applied") {
-        // Any other row of the Student: any exam, any year, hidden NVS Exams
-        // included. It also stops the DB Service's upsert-by-number from
-        // moving another exam's row.
-        const other = records.find(
-          (record) => record.id !== target?.id && sameApplicationNumber(record.applicationNumber, intent.applicationNumber),
+      if (isLockedBySession1(exam, target, intent, visibleSessions)) return { kind: "session1_locked" as const };
+      if (intent.status === "applied" && intent.applicationNumber != null) {
+        const duplicate = await findDuplicateApplicationNumber(
+          client,
+          records,
+          target,
+          exam.examId,
+          studentId,
+          intent.applicationNumber,
         );
-        if (other) return { duplicate: other };
+        if (duplicate) return duplicate;
       }
       const call = exam.session == null ? wholeExamCall(intent, target) : sessionCall(intent, target, exam.session);
       if (!call) return undefined;
@@ -359,14 +476,7 @@ export async function recordExamApplication({
     console.error("Exam Application save failed:", error.message);
     return refused(502, "The entry could not be saved");
   }
-  if (refusal && "numberMissing" in refusal) return refused(422, NUMBER_MISSING);
-  if (refusal) {
-    const usedFor = usedForName(refusal.duplicate);
-    return refused(409, `This application number is already used for ${usedFor}`, {
-      code: "duplicate_application_number",
-      usedFor,
-    });
-  }
+  if (refusal) return refusalResponse(refusal, exam, listed);
 
   return { ok: true, body: { student: await loadStudentApplications(studentId, visibleExams) } };
 }

@@ -160,14 +160,21 @@ export async function loadExamData({
   today: string;
 }): Promise<ExamDataResponse> {
   const visibleExams = await loadVisibleNvsExams();
-  const exams = visibleExams.map((exam) => ({
-    id: exam.id,
-    name: nvsExamName(exam.examName, exam.session),
-    examPreparingFor: exam.examPreparingFor,
-    opensOn: exam.opensOn,
-    closesOn: exam.closesOn,
-    inToRecord: isInToRecord(exam, today),
-  }));
+  const session1ByExamId = new Map(
+    visibleExams.filter((exam) => exam.session === 1).map((exam) => [exam.examId, exam.id]),
+  );
+  const exams = visibleExams.map((exam) => {
+    const session1ExamId = exam.session != null && exam.session > 1 ? session1ByExamId.get(exam.examId) : undefined;
+    return {
+      id: exam.id,
+      name: nvsExamName(exam.examName, exam.session),
+      examPreparingFor: exam.examPreparingFor,
+      opensOn: exam.opensOn,
+      closesOn: exam.closesOn,
+      inToRecord: isInToRecord(exam, today),
+      ...(session1ExamId != null ? { session1ExamId } : {}),
+    };
+  });
   const students = await loadStudents(listed, visibleExams);
   return { examYear: LATEST_EXAM_YEAR, academicYear: CURRENT_ACADEMIC_YEAR, today, canEdit, exams, students };
 }

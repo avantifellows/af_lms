@@ -377,6 +377,19 @@ describe("ExamDataTab", () => {
     expect(within(screen.getByRole("region", { name: "Recording for" })).getByRole("heading", { name: "KCET" })).toBeInTheDocument();
   });
 
+  it("returns to the overview when Back to exams is clicked", async () => {
+    const user = await pick("Record for KCET", [
+      exam({ id: 5, name: "KCET", opensOn: "2026-12-01", closesOn: "2026-12-31", inToRecord: true }),
+    ]);
+
+    const bar = screen.getByRole("region", { name: "Recording for" });
+    await user.click(within(bar).getByRole("button", { name: "← Back to exams" }));
+
+    expect(screen.queryByRole("region", { name: "Recording for" })).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "To record" })).toBeInTheDocument();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
   /** A tile's lines, top to bottom: its name, its count over all Grade 12, and its stream line when it has one. */
   const tileLines = (name: string) =>
     Array.from(screen.getByRole("region", { name }).querySelectorAll("p")).map((line) => line.textContent);
@@ -754,6 +767,35 @@ describe("ExamDataTab", () => {
     expect(tileCounts()).toEqual(["4", "2", "2", "0"]);
   });
 
+  it.each([
+    ["same-school student", "Asha Patel", "Not saved: already used by Asha Patel"],
+    ["another school's student", "another student", "Not saved: already used by another student"],
+  ])("keeps a number refused as a cross-student duplicate (%s) as a draft counted in the amber note", async (_label, usedBy, note) => {
+    const user = await record([
+      () => refusedSave(409, { error: "Already used", code: "duplicate_application_number", usedBy }),
+      () => saved(3, { 8: applied("NEET-9") }),
+    ]);
+
+    await user.click(within(studentRow("Chirag Dave")).getByRole("button", { name: "Applied" }));
+    await user.keyboard("NEET-1{Enter}");
+
+    await waitFor(() => expect(cells("Chirag Dave")[3]).toHaveTextContent(note));
+    expect(studentRow("Chirag Dave")).toHaveAttribute("data-draft", "true");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "1 student marked Applied still needs an application number (missing, or already used for another exam or student)",
+    );
+    expect(tileCounts()).toEqual(["4", "1", "2", "1"]);
+    expect(loads()).toBe(1);
+
+    // Leaving the refused number unchanged does not re-send; a different number saves.
+    await user.click(within(cells("Chirag Dave")[3]).getByRole("textbox"));
+    await user.tab();
+    expect(saves()).toHaveLength(1);
+    await user.clear(within(cells("Chirag Dave")[3]).getByRole("textbox"));
+    await user.keyboard("NEET-9{Enter}");
+    await waitFor(() => expect(cells("Chirag Dave")[3]).toHaveTextContent("Saved"));
+  });
+
   it("turns a saved Applied row into a draft when its number is blanked, sending nothing", async () => {
     const user = await record([() => saved(1, { 8: applied("NEET-1"), 5: applied("KCET-1") })]);
     expect(tileCounts()).toEqual(["4", "1", "2", "1"]);
@@ -885,7 +927,7 @@ describe("ExamDataTab", () => {
   // Both sessions open on 12 Dec 2026; the tests record Session 2 (NVS Exam 2).
   const jeeExams = () => [
     exam({ id: 1, name: "JEE Mains Session 1", opensOn: "2026-11-01", closesOn: "2026-12-20", inToRecord: true }),
-    exam({ id: 2, name: "JEE Mains Session 2", opensOn: "2026-12-01", closesOn: "2026-12-31", inToRecord: true }),
+    exam({ id: 2, name: "JEE Mains Session 2", opensOn: "2026-12-01", closesOn: "2026-12-31", inToRecord: true, session1ExamId: 1 }),
   ];
   // Asha applied for Session 1, so its number is on offer to Session 2; Bhavin has nothing; Chirag is not applied for Session 2.
   const jeeStudents = () => [
@@ -893,10 +935,10 @@ describe("ExamDataTab", () => {
     student({ id: 2, name: "Bhavin Shah" }),
     student({ id: 3, name: "Chirag Dave", applications: { 1: applied("JEE-3"), 2: notApplied("Fee not paid") }, sharedNumbers: { 2: "JEE-3" } }),
   ];
-  const recordSession2 = (answers: Array<() => unknown>) =>
+  const recordSession2 = (answers: Array<() => unknown>, students = jeeStudents()) =>
     record(answers, {
       button: "Record for JEE Mains Session 2",
-      load: () => ok(response(jeeExams(), "2026-12-12", { students: jeeStudents(), canEdit: true })),
+      load: () => ok(response(jeeExams(), "2026-12-12", { students, canEdit: true })),
     });
 
   it("records a JEE Mains session like any other exam: toggle, × and fields for an account that can edit", async () => {
@@ -912,11 +954,11 @@ describe("ExamDataTab", () => {
     expect(saves()).toEqual([{ url: SAVE_URL, body: { studentId: 2, examId: 2, status: "not_applied" } }]);
   });
 
-  it("JEE Mains: choosing Applied when the other session holds a number saves at once with it, shown in an editable input, with no draft", async () => {
+  it("JEE Mains: choosing Applied on Session 2 when Session 1 holds a number saves at once and shows the number read-only", async () => {
     let answer: (value: unknown) => void = () => {};
     const user = await recordSession2([
       () => new Promise((resolve) => (answer = resolve)),
-      () => saved(1, { 1: applied("JEE-2"), 2: applied("JEE-2") }),
+      () => saved(1, { 1: applied("JEE-1") }, { 2: "JEE-1" }),
     ]);
     expect(tileCounts()).toEqual(["3", "0", "1", "2"]);
 
@@ -932,22 +974,59 @@ describe("ExamDataTab", () => {
     answer(saved(1, { 1: applied("JEE-1"), 2: applied("JEE-1") }));
 
     await waitFor(() => expect(cells("Asha Patel")[3]).toHaveTextContent("Saved"));
-    const number = () => within(cells("Asha Patel")[3]).getByRole("textbox", { name: "Application number for Asha Patel" });
-    expect(number()).toHaveValue("JEE-1");
-    expect(number()).toBeEnabled();
+    // Read-only on Session 2: no editable input, with a note pointing to Session 1.
+    expect(within(cells("Asha Patel")[3]).queryByRole("textbox")).not.toBeInTheDocument();
+    expect(cells("Asha Patel")[3]).toHaveTextContent("JEE-1");
+    expect(cells("Asha Patel")[3]).toHaveTextContent("From Session 1 — edit in Session 1");
     expect(pressed("Asha Patel")).toEqual(["Applied"]);
     expect(studentRow("Asha Patel")).not.toHaveAttribute("data-draft");
     expect(tileCounts()).toEqual(["3", "1", "1", "1"]);
     expect(cells("Asha Patel")[5]).toHaveTextContent("JEE Mains Session 1");
 
-    // The input stays editable: a changed number is a save like any other.
+    // Clearing Session 2 still works normally.
+    await user.click(within(studentRow("Asha Patel")).getByRole("button", { name: "Clear entry for Asha Patel" }));
+    await waitFor(() => expect(studentRow("Asha Patel")).toHaveAttribute("data-status", "not_recorded"));
+    expect(saves()[1]).toEqual({ url: SAVE_URL, body: { studentId: 1, examId: 2, status: "not_recorded" } });
+    expect(loads()).toBe(1);
+  });
+
+  it("JEE Mains: Session 1 keeps the application number editable even when both sessions are applied", async () => {
+    const bothApplied = [student({ id: 1, name: "Asha Patel", applications: { 1: applied("JEE-1"), 2: applied("JEE-1") } })];
+    const user = await record([() => saved(1, { 1: applied("JEE-2"), 2: applied("JEE-2") })], {
+      button: "Record for JEE Mains Session 1",
+      load: () => ok(response(jeeExams(), "2026-12-12", { students: bothApplied, canEdit: true })),
+    });
+
+    const number = () => within(cells("Asha Patel")[3]).getByRole("textbox", { name: "Application number for Asha Patel" });
+    expect(number()).toHaveValue("JEE-1");
+    expect(number()).toBeEnabled();
+
     await user.clear(number());
     await user.type(number(), "JEE-2{Enter}");
 
     await waitFor(() => expect(number()).toHaveValue("JEE-2"));
-    expect(saves()[1]).toEqual({ url: SAVE_URL, body: { studentId: 1, examId: 2, status: "applied", applicationNumber: "JEE-2" } });
+    expect(saves()).toEqual([{ url: SAVE_URL, body: { studentId: 1, examId: 1, status: "applied", applicationNumber: "JEE-2" } }]);
     await waitFor(() => expect(cells("Asha Patel")[3]).toHaveTextContent("Saved"));
-    expect(loads()).toBe(1);
+  });
+
+  it("JEE Mains: Session 2 keeps the application number editable when the Student has not applied for Session 1", async () => {
+    const user = await recordSession2([
+      () => saved(2, { 2: applied("JEE-20") }, { 1: "JEE-20" }),
+      () => saved(2, { 2: applied("JEE-21") }, { 1: "JEE-21" }),
+    ]);
+
+    await user.click(within(studentRow("Bhavin Shah")).getByRole("button", { name: "Applied" }));
+    const number = () => within(cells("Bhavin Shah")[3]).getByRole("textbox", { name: "Application number for Bhavin Shah" });
+    await user.type(number(), "JEE-20{Enter}");
+
+    await waitFor(() => expect(cells("Bhavin Shah")[3]).toHaveTextContent("Saved"));
+    expect(number()).toHaveValue("JEE-20");
+    expect(number()).toBeEnabled();
+
+    await user.clear(number());
+    await user.type(number(), "JEE-21{Enter}");
+    await waitFor(() => expect(number()).toHaveValue("JEE-21"));
+    expect(saves()).toHaveLength(2);
   });
 
   it("JEE Mains: Applied over a Not applied session saves at once too when the other session holds a number", async () => {
@@ -957,7 +1036,9 @@ describe("ExamDataTab", () => {
 
     await waitFor(() => expect(cells("Chirag Dave")[3]).toHaveTextContent("Saved"));
     expect(saves()).toEqual([{ url: SAVE_URL, body: { studentId: 3, examId: 2, status: "applied" } }]);
-    expect(within(cells("Chirag Dave")[3]).getByRole("textbox")).toHaveValue("JEE-3");
+    expect(within(cells("Chirag Dave")[3]).queryByRole("textbox")).not.toBeInTheDocument();
+    expect(cells("Chirag Dave")[3]).toHaveTextContent("JEE-3");
+    expect(cells("Chirag Dave")[3]).toHaveTextContent("From Session 1 — edit in Session 1");
     expect(studentRow("Chirag Dave")).not.toHaveAttribute("data-draft");
   });
 
@@ -1186,7 +1267,7 @@ describe("ExamDataTab", () => {
     // A number that is missing.
     await draftApplied(user, "Chirag Dave");
     expect(missingNumberNote()).toHaveTextContent(
-      "1 student marked Applied still needs an application number (missing, or already used for another exam)",
+      "1 student marked Applied still needs an application number (missing, or already used for another exam or student)",
     );
     expect(missingNumberNote()).toHaveClass("bg-warning-bg");
     expect(
@@ -1201,7 +1282,7 @@ describe("ExamDataTab", () => {
     await user.type(ashaNumber(), "KCET-1{Enter}");
     await waitFor(() => expect(cells("Asha Patel")[3]).toHaveTextContent("Not saved: already used for KCET"));
     expect(missingNumberNote()).toHaveTextContent(
-      "2 students marked Applied still need an application number (missing, or already used for another exam)",
+      "2 students marked Applied still need an application number (missing, or already used for another exam or student)",
     );
 
     // Each saved number takes its Student out of the count; the note goes with the last draft.
@@ -1235,7 +1316,7 @@ describe("ExamDataTab", () => {
     // A missing number next to it: the note counts that row alone, and Show them lists it alone.
     await draftApplied(user, "Chirag Dave");
     expect(missingNumberNote()).toHaveTextContent(
-      "1 student marked Applied still needs an application number (missing, or already used for another exam)",
+      "1 student marked Applied still needs an application number (missing, or already used for another exam or student)",
     );
     await user.click(screen.getByRole("button", { name: "Show them" }));
     expect(shownNames()).toEqual(["Chirag Dave"]);
@@ -1356,14 +1437,14 @@ describe("ExamDataTab", () => {
     expect(rows).toHaveLength(32);
     expect(rows[0]).toEqual(EXAM_DATA_EXPORT_HEADER);
     expect(rows.slice(1, 4)).toEqual([
-      ["Student 01", "2401001", "", "", "", "Not set", "Not recorded", "", ""],
-      ["Student 02", "2401002", "", "", "", "Not set", "Not recorded", "", ""],
+      ["Student 01", "2401001", "", "", "", "Not set", "NEET", "Not recorded", "", "", ""],
+      ["Student 02", "2401002", "", "", "", "Not set", "NEET", "Not recorded", "", "", ""],
       // The draft: saved as Applied with NEET-03, written as Not recorded with no number.
-      ["Student 03", "2401003", "", "", "", "Not set", "Not recorded", "", ""],
+      ["Student 03", "2401003", "", "", "", "Not set", "NEET", "Not recorded", "", "", ""],
     ]);
     // Past the 25 on screen.
-    expect(rows[31]).toEqual(["Student 44", "2401044", "", "", "", "Not set", "Not recorded", "", ""]);
-    expect([...new Set(rows.slice(1).map((row) => row[6]))]).toEqual(["Not recorded"]);
+    expect(rows[31]).toEqual(["Student 44", "2401044", "", "", "", "Not set", "NEET", "Not recorded", "", "", ""]);
+    expect([...new Set(rows.slice(1).map((row) => row[7]))]).toEqual(["Not recorded"]);
     // Built from what is loaded: no request.
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
@@ -1380,8 +1461,8 @@ describe("ExamDataTab", () => {
     expect(sheet).toBe("KCET");
     expect(rows).toEqual([
       EXAM_DATA_EXPORT_HEADER,
-      ["Asha Patel", "2401001", "111122223333", "", "", "Engineering", "Applied", "KCET-1", ""],
-      ["Bhavin Shah", "2401002", "", "", "", "Engineering", "Not recorded", "", ""],
+      ["Asha Patel", "2401001", "111122223333", "", "", "Engineering", "KCET", "Applied", "KCET-1", "", ""],
+      ["Bhavin Shah", "2401002", "", "", "", "Engineering", "KCET", "Not recorded", "", "", ""],
     ]);
   });
 
@@ -1410,11 +1491,25 @@ describe("ExamDataTab", () => {
 
     expect((await downloadedFile()).rows).toEqual([
       EXAM_DATA_EXPORT_HEADER,
-      ["Bhavin Shah", "", "999988887777", "Gen", "Male", "Medical", "Not applied", "", "Chose engineering"],
+      ["Bhavin Shah", "", "999988887777", "Gen", "Male", "Medical", "NEET", "Not applied", "", "Chose engineering", ""],
     ]);
     // Still nothing that records.
     expect(screen.queryByRole("group", { name: /^Status for / })).not.toBeInTheDocument();
     expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("Download this list includes Other exams applied in list order", async () => {
+    const user = await pick("View NEET", threeExams(), { students: fourStudents(), canEdit: false });
+
+    await user.click(screen.getByRole("button", { name: "Download this list" }));
+
+    expect((await downloadedFile()).rows).toEqual([
+      EXAM_DATA_EXPORT_HEADER,
+      ["Asha Patel", "2401001", "111122223333", "OBC", "Female", "Engineering", "NEET", "Applied", "NEET-1", "", "JEE Mains Session 1, KCET"],
+      ["Bhavin Shah", "", "999988887777", "Gen", "Male", "Medical", "NEET", "Not applied", "", "Chose engineering", ""],
+      ["Chirag Dave", "", "", "", "Male", "Not set", "NEET", "Not recorded", "", "", "KCET"],
+      ["Diya Mehta", "2401004", "", "", "", "Medical", "NEET", "Not applied", "", "", ""],
+    ]);
   });
 
   it("Change exam clears the filters and the search", async () => {

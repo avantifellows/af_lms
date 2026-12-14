@@ -57,7 +57,10 @@ function RegistrationBanner({ exam, today }: { exam: ExamDataExam; today: string
 function RecordingForBar({ exam, today, onChangeExam }: { exam: ExamDataExam; today: string; onChangeExam: () => void }) {
   const labelId = useId();
   return (
-    <section aria-labelledby={labelId}>
+    <section aria-labelledby={labelId} className="space-y-3">
+      <Button variant="secondary" size="sm" onClick={onChangeExam}>
+        ← Back to exams
+      </Button>
       <Card elevation="sm" className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="space-y-1">
           <p id={labelId} className="text-xs font-medium uppercase tracking-wide text-text-muted">
@@ -263,9 +266,21 @@ function numberNote({ draft, saving, text, saved }: { draft?: ExamDraft; saving?
   if (draft) {
     if (draft.problem === "missing") return { text: "Not saved yet. Enter the application number", tone: "text-warning-text" };
     if (draft.problem === "failed") return { text: "Not saved. Please try again", tone: "text-danger" };
+    if ("usedBy" in draft.problem) return { text: `Not saved: already used by ${draft.problem.usedBy}`, tone: "text-danger" };
     return { text: `Not saved: already used for ${draft.problem.usedFor}`, tone: "text-danger" };
   }
   return saved != null && text.trim() === saved ? { text: "Saved", tone: "text-success" } : null;
+}
+
+/** Read-only number cell on a later session (e.g. Session 2) when Session 1 already sets the shared number. */
+function LockedSessionNumber({ number, saving }: { number: string | null; saving?: boolean }) {
+  return (
+    <>
+      <p className="py-1.5 font-mono text-sm text-text-primary">{number ?? EMPTY_CELL}</p>
+      <p className={`${NOTE} ${saving ? "text-text-muted" : "text-success"}`}>{saving ? "Saving…" : "Saved"}</p>
+      <p className="text-xs text-text-muted">From Session 1 — edit in Session 1</p>
+    </>
+  );
 }
 
 /** The application number of an Applied row: saved when the field is left (blur) or on Enter. */
@@ -335,6 +350,44 @@ function ReasonField({ student, saved, recording }: { student: ExamDataStudent; 
   );
 }
 
+/** The application number cell for an editable row: empty, locked to Session 1, or editable input. */
+function ApplicationNumberCell({
+  student,
+  exam,
+  status,
+  saved,
+  recording,
+  autoFocus,
+  onLeave,
+}: {
+  student: ExamDataStudent;
+  exam: ExamDataExam;
+  status: RowStatus;
+  saved: string | null;
+  recording: RowRecording;
+  autoFocus: boolean;
+  onLeave: () => void;
+}) {
+  if (status !== "applied") return EMPTY_CELL;
+  const { draft, saving } = recording.state;
+  const lockedBySession1 =
+    !draft &&
+    exam.session1ExamId != null &&
+    applicationFor(student, exam.session1ExamId)?.status === "applied";
+  if (lockedBySession1) return <LockedSessionNumber number={saved} saving={saving} />;
+  return (
+    <NumberField
+      // What is saved or drafted changed: the field starts again from it.
+      key={`${saved ?? ""}|${draft?.number ?? ""}|${draft ? "draft" : "saved"}`}
+      student={student}
+      saved={saved}
+      recording={recording}
+      autoFocus={autoFocus}
+      onLeave={onLeave}
+    />
+  );
+}
+
 /** A row an edit account records on: the toggle, `×`, and the field that applies to the status. */
 function EditableStudentRow({
   student,
@@ -380,19 +433,15 @@ function EditableStudentRow({
         />
       </td>
       <td className="px-3 py-2">
-        {status === "applied" ? (
-          <NumberField
-            // What is saved or drafted changed: the field starts again from it.
-            key={`${entry.number ?? ""}|${draft?.number ?? ""}|${draft ? "draft" : "saved"}`}
-            student={student}
-            saved={entry.number}
-            recording={recording}
-            autoFocus={focusNumber}
-            onLeave={() => setFocusNumber(false)}
-          />
-        ) : (
-          EMPTY_CELL
-        )}
+        <ApplicationNumberCell
+          student={student}
+          exam={exam}
+          status={status}
+          saved={entry.number}
+          recording={recording}
+          autoFocus={focusNumber}
+          onLeave={() => setFocusNumber(false)}
+        />
       </td>
       <td className="min-w-40 max-w-64 px-3 py-2">
         {status === "not_applied" ? <ReasonField key={entry.reason ?? ""} student={student} saved={entry.reason} recording={recording} /> : EMPTY_CELL}
@@ -456,7 +505,7 @@ function ListFilters({
 }) {
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+      <div className="space-y-3">
         <SegmentedControl
           label="Status"
           wrap
@@ -507,7 +556,7 @@ function MissingNumberNote({ count, onShowThem, onShowAll }: { count: number; on
     >
       <p className="text-sm font-medium text-warning-text">
         {count === 1 ? "1 student marked Applied still needs" : `${count} students marked Applied still need`} an application number
-        (missing, or already used for another exam)
+        (missing, or already used for another exam or student)
       </p>
       <div className="flex flex-wrap gap-2">
         <Button variant="secondary" size="sm" onClick={onShowThem}>
@@ -597,7 +646,7 @@ function StudentsTable({
   const download = async () => {
     setDownloadFailed(false);
     try {
-      await downloadExamData({ exam, students, filters, isDraft, needsNumber }, schoolUdise);
+      await downloadExamData({ exam, otherExams, students, filters, isDraft, needsNumber }, schoolUdise);
     } catch {
       setDownloadFailed(true);
     }

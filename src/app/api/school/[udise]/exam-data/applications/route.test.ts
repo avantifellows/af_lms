@@ -140,6 +140,21 @@ async function database(sql: string, params: unknown[] = []) {
   if (isExamListRead(sql)) return examRows;
   if (isRosterRead(sql)) return String(params[0]) === "9" ? rosterRows : [];
   if (isExamRecordRead(sql)) {
+    if (sql.includes("student_id <> $3")) {
+      const [examId, examYear, studentId, applicationNumber] = params as [number, number, number, string];
+      const match = examRecordRows
+        .filter(
+          (record) =>
+            Number(record.exam_id) === Number(examId) &&
+            Number(record.exam_year) === Number(examYear) &&
+            Number(record.student_id) !== Number(studentId) &&
+            record.application_status === "applied" &&
+            record.application_number != null &&
+            record.application_number.trim().toLowerCase() === applicationNumber.trim().toLowerCase(),
+        )
+        .sort(byId)[0];
+      return match ? [{ student_id: match.student_id }] : [];
+    }
     if (Array.isArray(params[0])) {
       // The loader's read: these Students, this exam year, these exams, oldest first.
       const [studentIds, examYear, examIds] = params as [number[], number, number[]];
@@ -165,7 +180,9 @@ const transactionClient = {
       events.push(`lock ${sql} ${JSON.stringify(params)}`);
       return { rows: [] };
     }
-    if (isExamRecordRead(sql)) events.push("read the Student's rows");
+    if (isExamRecordRead(sql)) {
+      events.push(sql.includes("student_id <> $3") ? "check other students for number" : "read the Student's rows");
+    }
     return { rows: await database(sql, params) };
   },
 };
@@ -412,6 +429,19 @@ describe("POST /api/school/[udise]/exam-data/applications — one save, at most 
     await post({ studentId: 101, examId: 3, status: "not_applied" });
 
     expect(dbServiceRequests().map(({ method, url }) => `${method} ${url}`)).toEqual(["POST https://db.test/api/student-exam-record"]);
+  });
+
+  it("locks the Student first, then the application number, before checking other students on Applied", async () => {
+    await post({ studentId: 101, examId: 3, status: "applied", applicationNumber: "  NEET-777 " });
+
+    expect(events).toEqual([
+      'lock SELECT pg_advisory_xact_lock(hashtextextended($1, 0)) ["nvs_exam_data:101"]',
+      "read the Student's rows",
+      'lock SELECT pg_advisory_xact_lock(hashtextextended($1, 0)) ["nvs_exam_data:number:12:2027:neet-777"]',
+      "check other students for number",
+      "DB Service call",
+      "commit",
+    ]);
   });
 
   it("reads the Student's rows and calls the DB Service inside one transaction holding this feature's lock for the Student", async () => {
@@ -681,8 +711,56 @@ describe("POST /api/school/[udise]/exam-data/applications — duplicate applicat
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  it("lets two Students share a number", async () => {
+  it("refuses a number already used by another Student in the same School for the same exam and year, naming that Student", async () => {
+    rosterRows = [rosterRow(101), rosterRow(202, { first_name: "Bhavin", last_name: "Shah" })];
     examRecordRows = [examRecord(401, 202, 12, { application_number: "AB-777" })];
+
+    const response = await post({ studentId: 101, examId: 3, status: "applied", applicationNumber: "AB-777" });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: "This application number is already used by Bhavin Shah for NEET",
+      code: "duplicate_application_number",
+      usedBy: "Bhavin Shah",
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("refuses a number already used by a Student in another School without leaking their name", async () => {
+    examRecordRows = [examRecord(401, 999, 12, { application_number: "AB-777" })];
+
+    const response = await post({ studentId: 101, examId: 3, status: "applied", applicationNumber: "AB-777" });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: "This application number is already used by another student for NEET",
+      code: "duplicate_application_number",
+      usedBy: "another student",
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["different case", "ab-777", "AB-777"],
+    ["spaces around stored number", "  AB-777 ", "ab-777"],
+    ["spaces around submitted number", "AB-777", "  ab-777 "],
+  ])("matches cross-Student duplicates regardless of case and whitespace (%s)", async (_label, stored, sent) => {
+    rosterRows = [rosterRow(101), rosterRow(202, { first_name: "Bhavin", last_name: "Shah" })];
+    examRecordRows = [examRecord(401, 202, 12, { application_number: stored })];
+
+    const response = await post({ studentId: 101, examId: 3, status: "applied", applicationNumber: sent });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "duplicate_application_number", usedBy: "Bhavin Shah" });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a different exam year", examRecord(401, 202, 12, { exam_year: 2026, application_number: "AB-777" })],
+    ["a different exam", examRecord(401, 202, 17, { application_number: "AB-777" })],
+    ["a not_applied row of another Student", examRecord(401, 202, 12, { application_status: "not_applied", application_number: "AB-777" })],
+  ])("allows another Student's number when it is on %s", async (_label, other) => {
+    examRecordRows = [other];
 
     const response = await post({ studentId: 101, examId: 3, status: "applied", applicationNumber: "AB-777" });
 
@@ -1127,11 +1205,11 @@ describe("POST /api/school/[udise]/exam-data/applications — JEE Mains sessions
     expect(dbServiceRequests().map(({ method }) => method)).toEqual(["PATCH", "DELETE"]);
   });
 
-  it("a new number sent for one session is the number both sessions show afterwards", async () => {
+  it("a new number sent for Session 1 is the number both sessions show afterwards", async () => {
     examRecordRows = [jeeRow({ application_number: "JEE-1", sessions_applied: [1, 2] })];
     dbServiceStores();
 
-    const response = await post({ studentId: 101, examId: 2, status: "applied", applicationNumber: "JEE-2" });
+    const response = await post({ studentId: 101, examId: 1, status: "applied", applicationNumber: "JEE-2" });
 
     expect(dbServiceRequests()).toEqual([
       patchJeeRow({ application_status: "applied", application_number: "JEE-2", sessions_applied: [1, 2], session_not_applied: null }),
@@ -1146,6 +1224,29 @@ describe("POST /api/school/[udise]/exam-data/applications — JEE Mains sessions
         sharedNumbers: {},
       },
     });
+  });
+
+  it("refuses with 409 when Session 2 sends a different application number while Session 1 is applied and visible", async () => {
+    examRecordRows = [jeeRow({ application_number: "JEE-1", sessions_applied: [1] })];
+
+    const response = await post({ studentId: 101, examId: 2, status: "applied", applicationNumber: "JEE-2" });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "Application number is set by Session 1 — edit it there" });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("allows Session 2 to change the application number when Session 1 is hidden or not applied", async () => {
+    // Session 1 not applied: Session 2 can edit freely.
+    examRecordRows = [jeeRow({ application_number: "JEE-1", sessions_applied: [2] })];
+    const notAppliedS1 = await post({ studentId: 101, examId: 2, status: "applied", applicationNumber: "JEE-2" });
+    expect(notAppliedS1.status).toBe(200);
+
+    // Session 1 hidden: Session 2 is not locked to a hidden Session 1.
+    examRows = examList().map((exam) => (exam.id === "1" ? { ...exam, visible: false } : exam));
+    examRecordRows = [jeeRow({ application_number: "JEE-1", sessions_applied: [1, 2] })];
+    const hiddenS1 = await post({ studentId: 101, examId: 2, status: "applied", applicationNumber: "JEE-3" });
+    expect(hiddenS1.status).toBe(200);
   });
 });
 
@@ -1198,9 +1299,9 @@ describe("POST /api/school/[udise]/exam-data/applications — JEE Mains, the one
   });
 
   it("never refuses the sibling session's own number as a duplicate", async () => {
-    examRecordRows = [jeeRow({ application_number: "JEE-1", sessions_applied: [1] })];
+    examRecordRows = [jeeRow({ application_number: "JEE-1", sessions_applied: [2] })];
 
-    const response = await post({ studentId: 101, examId: 2, status: "applied", applicationNumber: " jee-1 " });
+    const response = await post({ studentId: 101, examId: 1, status: "applied", applicationNumber: " jee-1 " });
 
     expect(response.status).toBe(200);
     expect(dbServiceRequests()).toEqual([
@@ -1209,15 +1310,16 @@ describe("POST /api/school/[udise]/exam-data/applications — JEE Mains, the one
   });
 
   it.each([
-    ["no JEE Mains row yet", [examRecord(401, 101, 17, { application_number: "KCET-1" })]],
+    ["no JEE Mains row yet", 2, [examRecord(401, 101, 17, { application_number: "KCET-1" })]],
     [
       "the other session applied",
-      [examRecord(401, 101, 17, { application_number: "KCET-1" }), jeeRow({ application_number: "JEE-1", sessions_applied: [1] })],
+      1,
+      [examRecord(401, 101, 17, { application_number: "KCET-1" }), jeeRow({ application_number: "JEE-1", sessions_applied: [2] })],
     ],
-  ])("still refuses a number held by another exam's row, with %s", async (_label, stored) => {
+  ])("still refuses a number held by another exam's row, with %s", async (_label, examId, stored) => {
     examRecordRows = stored;
 
-    const response = await post({ studentId: 101, examId: 2, status: "applied", applicationNumber: "kcet-1" });
+    const response = await post({ studentId: 101, examId, status: "applied", applicationNumber: "kcet-1" });
 
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ code: "duplicate_application_number", usedFor: "KCET" });
