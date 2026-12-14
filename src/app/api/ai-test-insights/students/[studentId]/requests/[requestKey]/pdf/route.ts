@@ -26,7 +26,7 @@ export const GET = withInsightRequestAccess(async (requestKey, student, request)
         headers: { ...NO_STORE, "Content-Disposition": `attachment; filename="${signed.fileName}"` },
       });
     case "no_file":
-      return NextResponse.json({ error: "AI Summary PDF not found" }, { status: 404, headers: NO_STORE });
+      return NextResponse.json({ error: "Summary PDF not found" }, { status: 404, headers: NO_STORE });
     case "not_configured":
       return readingNotConfigured();
     case "unreadable":
@@ -35,6 +35,6 @@ export const GET = withInsightRequestAccess(async (requestKey, student, request)
           signed.reason
         }${signed.errorName ? ` error=${signed.errorName}` : ""}`,
       );
-      return NextResponse.json({ error: "AI Summary PDF could not be read" }, { status: 502, headers: NO_STORE });
+      return NextResponse.json({ error: "Summary PDF could not be read" }, { status: 502, headers: NO_STORE });
   }
 });

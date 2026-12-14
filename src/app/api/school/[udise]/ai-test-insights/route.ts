@@ -24,6 +24,6 @@ export async function GET(
     // Error name only: a database message can quote row values, and logs never
     // carry a Student name.
     console.error("AI Test Insights list failed:", errorName(error, "unknown error"));
-    return NextResponse.json({ error: "Failed to load AI Test Insights" }, { status: 500 });
+    return NextResponse.json({ error: "Failed to load Test Insights" }, { status: 500 });
   }
 }

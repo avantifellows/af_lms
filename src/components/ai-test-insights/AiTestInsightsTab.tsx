@@ -9,6 +9,7 @@ import { useId, useState } from "react";
 
 import { Card, Input, Select } from "@/components/ui";
 import { RetryAlert } from "@/components/ui/RetryAlert";
+import TestInsightsTutorial from "@/components/ai-test-insights/TestInsightsTutorial";
 import { useFetchWithRetry } from "@/hooks/use-fetch-with-retry";
 import {
   aiTestInsightsListUrl,
@@ -28,7 +29,7 @@ async function readList(response: Response): Promise<LoadState> {
 function StudentTable({ students, centreId }: { students: AiTestInsightsStudent[]; centreId?: number }) {
   return (
     <div className="hidden overflow-x-auto rounded-lg border border-border sm:block">
-      <table aria-label="AI Test Insights students" className="min-w-full text-sm">
+      <table aria-label="Test Insights students" className="min-w-full text-sm">
         <thead className="border-b-2 border-border-accent bg-bg-card-alt">
           <tr>
             <th scope="col" className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-text-muted">
@@ -89,7 +90,7 @@ function StudentTable({ students, centreId }: { students: AiTestInsightsStudent[
 /** The same Student rows as compact cards for phone screens. */
 function StudentCards({ students, centreId }: { students: AiTestInsightsStudent[]; centreId?: number }) {
   return (
-    <ul aria-label="AI Test Insights students" className="divide-y divide-border sm:hidden">
+    <ul aria-label="Test Insights students" className="divide-y divide-border sm:hidden">
       {students.map((student) => (
         <li key={student.studentId} className="py-3 first:pt-1 last:pb-1">
           <div className="flex items-start justify-between gap-3">
@@ -213,17 +214,26 @@ export default function AiTestInsightsTab({
   // Reads the list once, and again on each Retry; an unmount or a newer read drops an older answer.
   const { state, retry } = useFetchWithRetry(aiTestInsightsListUrl(schoolCode, centreId), readList);
 
+  let body;
   if (state.status === "loading") {
-    return <p className="py-8 text-center text-sm text-text-muted">Loading AI Test Insights…</p>;
+    body = <p className="py-8 text-center text-sm text-text-muted">Loading Test Insights…</p>;
+  } else if (state.status === "failed") {
+    body = <RetryAlert onRetry={retry}>Couldn&apos;t load Test Insights. Please try again.</RetryAlert>;
+  } else {
+    body = (
+      <Card elevation="sm" className="p-4">
+        <StudentList students={state.students} centreId={centreId} />
+      </Card>
+    );
   }
 
-  if (state.status === "failed") {
-    return <RetryAlert onRetry={retry}>Couldn&apos;t load AI Test Insights. Please try again.</RetryAlert>;
-  }
-
+  // The tutorial stays reachable while the list loads or after it fails.
   return (
-    <Card elevation="sm" className="p-4">
-      <StudentList students={state.students} centreId={centreId} />
-    </Card>
+    <div className="flex flex-col gap-3">
+      <div className="flex justify-end">
+        <TestInsightsTutorial />
+      </div>
+      {body}
+    </div>
   );
 }

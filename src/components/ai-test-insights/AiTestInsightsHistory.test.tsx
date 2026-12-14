@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import AiTestInsightsHistory from "./AiTestInsightsHistory";
 import type { SessionsRead } from "@/hooks/use-ai-test-insights-sessions";
-import type { AiTestInsightsTestsState, InsightRequestView } from "@/lib/ai-test-insights-shared";
+import { AI_GENERATED_NOTE, type AiTestInsightsTestsState, type InsightRequestView } from "@/lib/ai-test-insights-shared";
 import type { TimelineEntry } from "@/lib/ai-test-insights-timeline";
 
 // The History section of the AI Test Insights Student page (#576): the
@@ -133,11 +133,11 @@ describe("AiTestInsightsHistory", () => {
         `Two worksheets ${MARKER}`,
         "Other notes",
         `Parents informed ${MARKER}`,
-        "AI Summary of 14 Nov 2026",
+        "Summary of 14 Nov 2026",
         "Made from: Mock Test 1, an earlier test",
         "Asked for by Asha Teacher on 14 Nov 2026, 10:30",
       ],
-      ["AI Summary of 11 Feb 2026", "Made from: Major Test 2", "Asked for by Bina Teacher on 11 Feb 2026, 00:30"],
+      ["Summary of 11 Feb 2026", "Made from: Major Test 2", "Asked for by Bina Teacher on 11 Feb 2026, 00:30"],
       [
         "10 Feb 2026",
         "Notes by Bina Teacher",
@@ -165,7 +165,7 @@ describe("AiTestInsightsHistory", () => {
   it("says so when the Student has no entry", () => {
     const history = renderHistory(loaded([]));
 
-    expect(within(history).getByText("No Insight Sessions or AI Summaries yet.")).toBeInTheDocument();
+    expect(within(history).getByText("No Insight Sessions or Summaries yet.")).toBeInTheDocument();
     expect(within(history).queryByRole("listitem")).not.toBeInTheDocument();
   });
 
@@ -187,10 +187,10 @@ describe("AiTestInsightsHistory", () => {
   });
 });
 
-// "View AI Summary" (#577): every Test Insight in the timeline opens in place
+// "View Summary" (#577): every Test Insight in the timeline opens in place
 // through part 1's summary and PDF routes, with the page's centre. The text is
 // read only once it is opened.
-describe("AiTestInsightsHistory View AI Summary", () => {
+describe("AiTestInsightsHistory View Summary", () => {
   const MARKDOWN = "## Where Asha stands\n\n- Physics is improving\n\n| Subject | Score |\n| --- | --- |\n| Physics | 62 |\n";
   const summaryUrl = (requestKey: string) => `${REQUESTS_URL}/${requestKey}/summary`;
   const pdfUrl = (requestKey: string) => `${REQUESTS_URL}/${requestKey}/pdf`;
@@ -219,7 +219,7 @@ describe("AiTestInsightsHistory View AI Summary", () => {
   });
 
   it.each([
-    ["a Test Insight by itself", "AI Summary of 11 Feb 2026", "rk-52"],
+    ["a Test Insight by itself", "Summary of 11 Feb 2026", "rk-52"],
     ["the Test Insight a session records", "Notes by Asha Teacher", "rk-51"],
   ] as const)("opens %s in place, formatted, and closes it again", async (_label, text, requestKey) => {
     const user = userEvent.setup();
@@ -230,42 +230,45 @@ describe("AiTestInsightsHistory View AI Summary", () => {
     expect(within(entry).queryByRole("article")).not.toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalled();
 
-    await user.click(within(entry).getByRole("button", { name: "View AI Summary" }));
-    const article = await within(entry).findByRole("article", { name: "AI Summary text" });
+    await user.click(within(entry).getByRole("button", { name: "View Summary" }));
+    const article = await within(entry).findByRole("article", { name: "Summary text" });
     expect(within(article).getByRole("heading", { name: "Where Asha stands" })).toBeInTheDocument();
     expect(within(article).getByRole("table")).toBeInTheDocument();
+    // A quiet line, not a banner, says the text is machine-written.
+    expect(within(entry).getByText(AI_GENERATED_NOTE)).toHaveClass("text-xs", "text-text-muted");
     expect(within(entry).getByRole("link", { name: "Download PDF" })).toHaveAttribute("href", pdfUrl(requestKey));
     expect(askedUrls(fetchMock)).toEqual([summaryUrl(requestKey)]);
 
-    await user.click(within(entry).getByRole("button", { name: "Hide AI Summary" }));
+    await user.click(within(entry).getByRole("button", { name: "Hide Summary" }));
     expect(within(entry).queryByRole("article")).not.toBeInTheDocument();
+    expect(within(entry).queryByText(AI_GENERATED_NOTE)).not.toBeInTheDocument();
     expect(within(entry).queryByRole("link", { name: "Download PDF" })).not.toBeInTheDocument();
-    expect(within(entry).getByRole("button", { name: "View AI Summary" })).toHaveAttribute("aria-expanded", "false");
+    expect(within(entry).getByRole("button", { name: "View Summary" })).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("keeps an open AI Summary open, without reading it again, while the timeline is read again", async () => {
+  it("keeps an open Summary open, without reading it again, while the timeline is read again", async () => {
     const user = userEvent.setup();
     const fetchMock = answerSummary(MARKDOWN);
     const sessions = loaded(TIMELINE);
     const history = renderHistory(sessions);
-    await user.click(within(entryWith(history, "AI Summary of 11 Feb 2026")).getByRole("button", { name: "View AI Summary" }));
-    await within(history).findByRole("article", { name: "AI Summary text" });
+    await user.click(within(entryWith(history, "Summary of 11 Feb 2026")).getByRole("button", { name: "View Summary" }));
+    await within(history).findByRole("article", { name: "Summary text" });
 
     rerenderWith(reading(sessions));
-    expect(within(history).getByRole("article", { name: "AI Summary text" })).toBeInTheDocument();
+    expect(within(history).getByRole("article", { name: "Summary text" })).toBeInTheDocument();
     rerenderWith(loaded(TIMELINE));
 
-    expect(within(entryWith(history, "AI Summary of 11 Feb 2026")).getByRole("article", { name: "AI Summary text" })).toBeInTheDocument();
+    expect(within(entryWith(history, "Summary of 11 Feb 2026")).getByRole("article", { name: "Summary text" })).toBeInTheDocument();
     expect(askedUrls(fetchMock)).toEqual([summaryUrl("rk-52")]);
   });
 
-  it("offers View AI Summary on each Test Insight and on no session without one", () => {
+  it("offers View Summary on each Test Insight and on no session without one", () => {
     vi.stubGlobal("fetch", vi.fn());
     const history = renderHistory(loaded(TIMELINE));
 
-    expect(within(history).getAllByRole("button", { name: "View AI Summary" })).toHaveLength(2);
+    expect(within(history).getAllByRole("button", { name: "View Summary" })).toHaveLength(2);
     expect(
-      within(entryWith(history, "Notes by Bina Teacher")).queryByRole("button", { name: "View AI Summary" }),
+      within(entryWith(history, "Notes by Bina Teacher")).queryByRole("button", { name: "View Summary" }),
     ).not.toBeInTheDocument();
   });
 
@@ -274,8 +277,8 @@ describe("AiTestInsightsHistory View AI Summary", () => {
     const fetchMock = answerSummary(MARKDOWN);
     const history = renderHistory(loaded(TIMELINE));
 
-    await user.click(within(entryWith(history, "AI Summary of 11 Feb 2026")).getByRole("button", { name: "View AI Summary" }));
-    await within(history).findByRole("article", { name: "AI Summary text" });
+    await user.click(within(entryWith(history, "Summary of 11 Feb 2026")).getByRole("button", { name: "View Summary" }));
+    await within(history).findByRole("article", { name: "Summary text" });
 
     expect(within(history).getAllByRole("article")).toHaveLength(1);
     expect(askedUrls(fetchMock)).toEqual([summaryUrl("rk-52")]);
@@ -284,10 +287,10 @@ describe("AiTestInsightsHistory View AI Summary", () => {
   it("carries the page's centre to the summary and PDF routes", async () => {
     const user = userEvent.setup();
     const fetchMock = answerSummary(MARKDOWN);
-    const entry = entryWith(renderHistory(loaded(TIMELINE), TESTS, `${REQUESTS_URL}?centre=302`), "AI Summary of 11 Feb 2026");
+    const entry = entryWith(renderHistory(loaded(TIMELINE), TESTS, `${REQUESTS_URL}?centre=302`), "Summary of 11 Feb 2026");
 
-    await user.click(within(entry).getByRole("button", { name: "View AI Summary" }));
-    await within(entry).findByRole("article", { name: "AI Summary text" });
+    await user.click(within(entry).getByRole("button", { name: "View Summary" }));
+    await within(entry).findByRole("article", { name: "Summary text" });
 
     expect(askedUrls(fetchMock)).toEqual([`${summaryUrl("rk-52")}?centre=302`]);
     expect(within(entry).getByRole("link", { name: "Download PDF" })).toHaveAttribute("href", `${pdfUrl("rk-52")}?centre=302`);
@@ -298,8 +301,8 @@ describe("AiTestInsightsHistory View AI Summary", () => {
     answerSummary(MARKDOWN);
     const entry = entryWith(renderHistory(loaded(TIMELINE)), "Notes by Asha Teacher");
 
-    await user.click(within(entry).getByRole("button", { name: "View AI Summary" }));
-    await within(entry).findByRole("article", { name: "AI Summary text" });
+    await user.click(within(entry).getByRole("button", { name: "View Summary" }));
+    await within(entry).findByRole("article", { name: "Summary text" });
 
     expect(within(entry).getByText("Made from: Mock Test 1, an earlier test")).toBeInTheDocument();
     expect(within(entry).getByText("Asked for by Asha Teacher on 14 Nov 2026, 10:30")).toBeInTheDocument();
@@ -309,15 +312,15 @@ describe("AiTestInsightsHistory View AI Summary", () => {
     const user = userEvent.setup();
     const fetchMock = answerSummary(502, MARKDOWN);
     const history = renderHistory(loaded(TIMELINE));
-    const entry = entryWith(history, "AI Summary of 11 Feb 2026");
+    const entry = entryWith(history, "Summary of 11 Feb 2026");
 
-    await user.click(within(entry).getByRole("button", { name: "View AI Summary" }));
+    await user.click(within(entry).getByRole("button", { name: "View Summary" }));
     const alert = await within(entry).findByRole("alert");
-    expect(alert).toHaveTextContent("The AI Summary could not be loaded");
+    expect(alert).toHaveTextContent("The Summary could not be loaded");
     expect(within(entry).getByRole("link", { name: "Download PDF" })).toBeInTheDocument();
 
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
-    expect(await within(entry).findByRole("article", { name: "AI Summary text" })).toHaveTextContent("Where Asha stands");
+    expect(await within(entry).findByRole("article", { name: "Summary text" })).toHaveTextContent("Where Asha stands");
     expect(within(history).queryByRole("alert")).not.toBeInTheDocument();
     expect(askedUrls(fetchMock)).toEqual([summaryUrl("rk-52"), summaryUrl("rk-52")]);
   });
@@ -325,9 +328,9 @@ describe("AiTestInsightsHistory View AI Summary", () => {
   it("makes no call but the summary read once opened: no status poll, no wake, no enqueue", async () => {
     vi.useFakeTimers({ now: new Date("2026-11-27T05:40:00Z") });
     const fetchMock = answerSummary(MARKDOWN);
-    const entry = entryWith(renderHistory(loaded(TIMELINE)), "AI Summary of 11 Feb 2026");
+    const entry = entryWith(renderHistory(loaded(TIMELINE)), "Summary of 11 Feb 2026");
 
-    act(() => within(entry).getByRole("button", { name: "View AI Summary" }).click());
+    act(() => within(entry).getByRole("button", { name: "View Summary" }).click());
     await act(() => vi.advanceTimersByTimeAsync(60_000));
 
     expect(askedUrls(fetchMock)).toEqual([summaryUrl("rk-52")]);
@@ -364,8 +367,8 @@ describe("AiTestInsightsHistory View AI Summary", () => {
       const user = userEvent.setup();
       const fetchMock = answerPdf({ status: 200, body: { url: SIGNED_URL } });
       const entry = entryWith(renderHistory(loaded(TIMELINE)), "Notes by Asha Teacher");
-      await user.click(within(entry).getByRole("button", { name: "View AI Summary" }));
-      await within(entry).findByRole("article", { name: "AI Summary text" });
+      await user.click(within(entry).getByRole("button", { name: "View Summary" }));
+      await within(entry).findByRole("article", { name: "Summary text" });
 
       await user.click(within(entry).getByRole("link", { name: "Download PDF" }));
 
@@ -377,9 +380,9 @@ describe("AiTestInsightsHistory View AI Summary", () => {
     it("keeps the page after a failed download and says so, and Retry asks again", async () => {
       const user = userEvent.setup();
       const fetchMock = answerPdf({ status: 502, body: {} }, { status: 200, body: { url: SIGNED_URL } });
-      const entry = entryWith(renderHistory(loaded(TIMELINE)), "AI Summary of 11 Feb 2026");
-      await user.click(within(entry).getByRole("button", { name: "View AI Summary" }));
-      await within(entry).findByRole("article", { name: "AI Summary text" });
+      const entry = entryWith(renderHistory(loaded(TIMELINE)), "Summary of 11 Feb 2026");
+      await user.click(within(entry).getByRole("button", { name: "View Summary" }));
+      await within(entry).findByRole("article", { name: "Summary text" });
 
       await user.click(within(entry).getByRole("link", { name: "Download PDF" }));
       const alert = await within(entry).findByRole("alert");

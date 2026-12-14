@@ -1,6 +1,6 @@
 "use client";
 
-// AI Summary card on the AI Test Insights Student page (physical centres only):
+// Summary card on the AI Test Insights Student page (physical centres only):
 // test picker (newest first, at least one ticked, read-only for viewers),
 // request generation with duplicate confirmation, 10 s status polling while
 // `queued`/`running`, and completed summary (`TestInsightSummary`). Reports the
@@ -12,6 +12,7 @@ import TestInsightSummary from "@/components/ai-test-insights/TestInsightSummary
 import { Button, Card, Modal } from "@/components/ui";
 import { RetryAlert } from "@/components/ui/RetryAlert";
 import {
+  AI_GENERATED_NOTE,
   AI_TEST_INSIGHTS_TEST_FORMAT_LABELS,
   aiTestInsightsRequestStatusUrl,
   formatInsightSessionDate,
@@ -31,15 +32,15 @@ const LAST_TICK_HINT_ID = "ai-test-insights-last-tick-hint";
 
 const IN_PROGRESS_MESSAGES = {
   queued: "Waiting to start. This can take about 2 minutes if the server was asleep.",
-  running: "Writing the AI Summary. This usually takes about 4 minutes.",
+  running: "Writing the Summary. This usually takes about 4 minutes.",
 } as const;
 
-const NOT_CONFIGURED_MESSAGE = "AI Summary generation is not set up in this environment.";
-const REQUEST_FAILED_MESSAGE = "The AI Summary could not be requested. Try again.";
-const EXISTING_NOTE = "An AI Summary for these tests already exists";
+const NOT_CONFIGURED_MESSAGE = "Summary generation is not set up in this environment.";
+const REQUEST_FAILED_MESSAGE = "The Summary could not be requested. Try again.";
+const EXISTING_NOTE = "A Summary for these tests already exists";
 const GENERATE_AGAIN_TITLE_ID = "ai-test-insights-generate-again-title";
 const GENERATE_AGAIN_TEXT =
-  "This keeps the earlier AI Summary and writes a new one for these tests. It takes about 4 minutes.";
+  "This keeps the earlier Summary and writes a new one for these tests. It takes about 4 minutes.";
 
 /** How often the card asks for the status of a `queued` or `running` request. */
 const POLL_INTERVAL_MS = 10_000;
@@ -115,7 +116,7 @@ function NoSummary({
       )}
       <div className="flex min-w-0 flex-1 flex-col items-start gap-3">
         <div>
-          {!isFailed && <p className="text-sm font-semibold text-warning-text">No AI Summary could be made</p>}
+          {!isFailed && <p className="text-sm font-semibold text-warning-text">No Summary could be made</p>}
           <p className={`text-sm ${isFailed ? "font-medium text-danger" : "text-text-secondary"}`}>
             {outcomeMessage(request.outcomeCode)}
           </p>
@@ -148,7 +149,7 @@ function TestPicker({
   return (
     <fieldset className="max-w-2xl">
       <legend className="mb-2 text-xs font-bold uppercase tracking-wide text-text-muted">
-        {canEdit ? "Tests this AI Summary covers" : "Tests"}
+        {canEdit ? "Tests this Summary covers" : "Tests"}
       </legend>
       <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border">
         {tests.map((test) => {
@@ -460,11 +461,12 @@ export default function AiTestInsightsSummaryCard({
   }
 
   return (
-    <section aria-label="AI Summary">
+    <section aria-label="Summary">
       <Card elevation="sm" className="p-4 sm:p-6">
-        <h2 className="mb-4 border-b border-border pb-3 text-sm font-bold uppercase tracking-wide text-text-primary">
-          AI Summary
-        </h2>
+        <div className="mb-4 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b border-border pb-3">
+          <h2 className="text-sm font-bold uppercase tracking-wide text-text-primary">Summary</h2>
+          <p className="text-xs text-text-muted">{AI_GENERATED_NOTE}</p>
+        </div>
         {request && (request.state === "queued" || request.state === "running") && (
           <InProgress request={{ ...request, state: request.state }} />
         )}
@@ -484,7 +486,7 @@ export default function AiTestInsightsSummaryCard({
             canEdit={canEdit}
             submitting={submitting}
             // Always a new request: `generateAgain` stops the create route from
-            // answering with an earlier completed AI Summary of the same tests,
+            // answering with an earlier completed Summary of the same tests,
             // and the new insert closes a stalled request in the same transaction.
             onTryAgain={() => generate(request.selectedTestIds, true)}
           />

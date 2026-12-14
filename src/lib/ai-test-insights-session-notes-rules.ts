@@ -118,24 +118,24 @@ function validateDraftRule(input: unknown): SessionNotesValidation {
 }
 
 /**
- * The Insight Request a submit links: the key of the request the AI Summary
+ * The Insight Request a submit links: the key of the request the Summary
  * card shows when it is `completed`; null for none or any other state.
  */
 export function openInsightRequestKey(request: InsightRequestView | null): string | null {
   return request?.state === "completed" ? request.requestKey : null;
 }
 
-/** The line under the form saying which AI Summary a submit links, dated by its request day in India. */
+/** The line under the form saying which Summary a submit links, dated by its request day in India. */
 export function sessionNotesLinkText(request: InsightRequestView | null): string {
   if (openInsightRequestKey(request) === null || !request) {
-    return "No AI Summary is open, so these notes won't be linked to one.";
+    return "No Summary is open, so these notes won't be linked to one.";
   }
   return `Linked to the ${aiSummaryTitle(request)}`;
 }
 
 /** The line under the form saying who reads submitted notes. */
 export const SESSION_NOTES_VISIBILITY_TEXT =
-  "Submitted notes are visible to staff with access to this School and are used for the next AI Summary.";
+  "Submitted notes are visible to staff with access to this School and are used for the next Summary.";
 
 /** The 409 code of a save made from an older copy of the notes. */
 export const SESSION_NOTES_STALE_CODE = "stale";
@@ -182,10 +182,10 @@ export interface SessionNotesDraftRequest extends SessionNotesEditRequest {
   draftId: number | null;
 }
 
-/** `POST …/sessions`: a submit of the draft with that id at `expectedRevision`, linked to the open AI Summary. */
+/** `POST …/sessions`: a submit of the draft with that id at `expectedRevision`, linked to the open Summary. */
 export interface SessionNotesSubmitRequest extends SessionNotesEditRequest {
   draftId: number;
-  /** The key of the `completed` Insight Request the AI Summary card shows, or null when none is open. */
+  /** The key of the `completed` Insight Request the Summary card shows, or null when none is open. */
   openRequestKey: string | null;
 }
 

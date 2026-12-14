@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
-// The AI Summary card's test picker route (#559) through the real Student
+// The Summary card's test picker route (#559) through the real Student
 // access helper and permission matrix: the session, the Postgres `query()`
 // boundary and BigQuery are stubbed. Postgres answers the permission row,
 // centre seats and the listed-Student rows of one Student; the warehouse

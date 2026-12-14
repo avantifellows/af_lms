@@ -6,7 +6,7 @@ import AiTestInsightsStudentSections from "./AiTestInsightsStudentSections";
 import type { AiTestInsightsStudentCardData, InsightRequestView } from "@/lib/ai-test-insights-shared";
 
 // The Student page's cards around one read of the test picker route (#559):
-// the Student card's newest test line and the AI Summary card's picker come
+// the Student card's newest test line and the Summary card's picker come
 // from the same response. Session Notes (#575) links the request the AI
 // Summary card shows, and a submit refreshes the page (the router is
 // stubbed). History (#576) shows for everyone, from the same read of the
@@ -46,7 +46,7 @@ let pdfReplies: Reply[];
  * Stubs fetch, answering each read of the test picker route with the next
  * reply (the last repeats), each write from `writeReplies`, each read of the
  * sessions route from `sessionsReplies`, each PDF ask from `pdfReplies`, and
- * every other read (the AI Summary text) with `NO_DRAFT`. Returns the picker
+ * every other read (the Summary text) with `NO_DRAFT`. Returns the picker
  * route's calls.
  */
 function stubFetch(...replies: Reply[]) {
@@ -82,7 +82,7 @@ const newestTestLine = () => {
   const card = screen.getByRole("region", { name: "Student" });
   return within(card).getByText("Newest test").nextElementSibling?.textContent;
 };
-const summary = () => screen.getByRole("region", { name: "AI Summary" });
+const summary = () => screen.getByRole("region", { name: "Summary" });
 
 function renderSections(canEdit = true, centreId: number | null = null, latestRequest: InsightRequestView | null = null) {
   render(
@@ -147,21 +147,21 @@ describe("AiTestInsightsStudentSections", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/ai-test-insights/students/1005/tests");
   });
 
-  it("puts the Student card first, the other cards next, then the AI Summary card, Session Notes and History", async () => {
+  it("puts the Student card first, the other cards next, then the Summary card, Session Notes and History", async () => {
     stubFetch({ status: 200, body: { tests: TESTS } });
     renderSections();
 
     const regions = screen.getAllByRole("region").map((region) => region.getAttribute("aria-label"));
-    expect(regions).toEqual(["Student", "Performance", "AI Summary", "Session Notes", "History"]);
+    expect(regions).toEqual(["Student", "Performance", "Summary", "Session Notes", "History"]);
     await within(summary()).findAllByRole("checkbox");
   });
 
-  it("puts History right after the AI Summary card for a viewer", async () => {
+  it("puts History right after the Summary card for a viewer", async () => {
     stubFetch({ status: 200, body: { tests: TESTS } });
     renderSections(false);
 
     const regions = screen.getAllByRole("region").map((region) => region.getAttribute("aria-label"));
-    expect(regions).toEqual(["Student", "Performance", "AI Summary", "History"]);
+    expect(regions).toEqual(["Student", "Performance", "Summary", "History"]);
     await within(summary()).findAllByRole("checkbox");
   });
 
@@ -170,14 +170,14 @@ describe("AiTestInsightsStudentSections", () => {
     stubFetch({ status: 200, body: { tests: TESTS } });
     renderSections(true, 302);
 
-    expect(await within(history()).findByText("AI Summary of 27 Nov 2026")).toBeInTheDocument();
+    expect(await within(history()).findByText("Summary of 27 Nov 2026")).toBeInTheDocument();
     expect(await within(notes()).findByLabelText("Areas of concern")).toBeInTheDocument();
     // The History names the tests from the page's one picker read.
     expect(await within(history()).findByText("Made from: Major Test 2")).toBeInTheDocument();
     expect(sessionsReads().map(([url]) => url)).toEqual([`${SESSIONS_ROUTE}?centre=302`]);
   });
 
-  it("keeps the AI Summary card and Session Notes' section when the read fails, and History's Retry reads again", async () => {
+  it("keeps the Summary card and Session Notes' section when the read fails, and History's Retry reads again", async () => {
     const user = userEvent.setup();
     sessionsReplies = [{ status: 500, body: { error: "Session Notes could not be loaded" } }, WITH_COMPLETED];
     stubFetch({ status: 200, body: { tests: TESTS } });
@@ -188,7 +188,7 @@ describe("AiTestInsightsStudentSections", () => {
 
     await user.click(within(history()).getByRole("button", { name: "Retry" }));
 
-    expect(await within(history()).findByText("AI Summary of 27 Nov 2026")).toBeInTheDocument();
+    expect(await within(history()).findByText("Summary of 27 Nov 2026")).toBeInTheDocument();
     expect(await within(notes()).findByLabelText("Areas of concern")).toBeInTheDocument();
     expect(sessionsReads()).toHaveLength(2);
   });
@@ -211,7 +211,7 @@ describe("AiTestInsightsStudentSections", () => {
     renderSections(false);
 
     await within(summary()).findAllByRole("checkbox");
-    expect(await within(history()).findByText("No Insight Sessions or AI Summaries yet.")).toBeInTheDocument();
+    expect(await within(history()).findByText("No Insight Sessions or Summaries yet.")).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Session Notes" })).not.toBeInTheDocument();
     expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url)).sort()).toEqual([
       SESSIONS_ROUTE,
@@ -227,11 +227,11 @@ describe("AiTestInsightsStudentSections", () => {
     stubFetch({ status: 200, body: { tests: TESTS } });
     renderSections(false, 302);
     const summaryRoute = "/api/ai-test-insights/students/1005/requests/req-completed-1005/summary?centre=302";
-    await within(history()).findByText("AI Summary of 27 Nov 2026");
+    await within(history()).findByText("Summary of 27 Nov 2026");
     const summaryReads = () => vi.mocked(fetch).mock.calls.filter(([url]) => url === summaryRoute);
     expect(summaryReads()).toHaveLength(0);
 
-    await user.click(within(history()).getByRole("button", { name: "View AI Summary" }));
+    await user.click(within(history()).getByRole("button", { name: "View Summary" }));
 
     expect(summaryReads()).toHaveLength(1);
     expect(within(history()).getByRole("link", { name: "Download PDF" })).toHaveAttribute(
@@ -285,12 +285,12 @@ describe("AiTestInsightsStudentSections", () => {
       expect(checkbox).toBeChecked();
     }
   });
-  describe("Session Notes and the AI Summary card", () => {
+  describe("Session Notes and the Summary card", () => {
     it("links the completed request the card shows on load", async () => {
       stubFetch({ status: 200, body: { tests: TESTS } });
       renderSections(true, null, COMPLETED);
 
-      expect(await within(notes()).findByText("Linked to the AI Summary of 27 Nov 2026")).toBeInTheDocument();
+      expect(await within(notes()).findByText("Linked to the Summary of 27 Nov 2026")).toBeInTheDocument();
       await within(summary()).findAllByRole("checkbox");
     });
 
@@ -307,12 +307,12 @@ describe("AiTestInsightsStudentSections", () => {
       };
       stubFetch({ status: 200, body: { tests: TESTS } });
       renderSections(true, null, COMPLETED);
-      await within(notes()).findByText("Linked to the AI Summary of 27 Nov 2026");
+      await within(notes()).findByText("Linked to the Summary of 27 Nov 2026");
 
       await user.click(await within(summary()).findByRole("button", { name: "Generate" }));
 
       expect(
-        await within(notes()).findByText("No AI Summary is open, so these notes won't be linked to one."),
+        await within(notes()).findByText("No Summary is open, so these notes won't be linked to one."),
       ).toBeInTheDocument();
     });
 
@@ -358,14 +358,14 @@ describe("AiTestInsightsStudentSections", () => {
       sessionsReplies = [NO_DRAFT, { status: 200, body: { timeline: [submitted], draft: null, notesAccess: "write" } }];
       stubFetch({ status: 200, body: { tests: TESTS } });
       renderSections(true, null, COMPLETED);
-      expect(await within(history()).findByText("No Insight Sessions or AI Summaries yet.")).toBeInTheDocument();
+      expect(await within(history()).findByText("No Insight Sessions or Summaries yet.")).toBeInTheDocument();
 
       await user.type(await within(notes()).findByLabelText("Areas of concern"), "Weak in optics");
       await user.type(within(notes()).getByLabelText("Immediate actions"), "Two worksheets");
       await user.click(within(notes()).getByRole("button", { name: "Submit" }));
 
       expect(await within(history()).findByText("20 Nov 2026")).toBeInTheDocument();
-      expect(within(history()).getByText("AI Summary of 27 Nov 2026")).toBeInTheDocument();
+      expect(within(history()).getByText("Summary of 27 Nov 2026")).toBeInTheDocument();
       expect(sessionsReads()).toHaveLength(2);
     });
 
@@ -377,12 +377,12 @@ describe("AiTestInsightsStudentSections", () => {
       sessionsReplies = [NO_DRAFT, WITH_COMPLETED];
       stubFetch({ status: 200, body: { tests: TESTS } });
       renderSections();
-      expect(await within(history()).findByText("No Insight Sessions or AI Summaries yet.")).toBeInTheDocument();
+      expect(await within(history()).findByText("No Insight Sessions or Summaries yet.")).toBeInTheDocument();
       expect(sessionsReads()).toHaveLength(1);
 
       await user.click(await within(summary()).findByRole("button", { name: "Generate" }));
 
-      expect(await within(history()).findByText("AI Summary of 27 Nov 2026")).toBeInTheDocument();
+      expect(await within(history()).findByText("Summary of 27 Nov 2026")).toBeInTheDocument();
       expect(sessionsReads()).toHaveLength(2);
     });
 
@@ -411,7 +411,7 @@ describe("AiTestInsightsStudentSections", () => {
       expect(await within(history()).findByRole("alert")).toHaveTextContent("History could not be loaded.");
       expect(within(notes()).getByLabelText("Areas of concern")).toHaveValue("Weak in optics");
       expect(within(notes()).queryByRole("alert")).not.toBeInTheDocument();
-      expect(await within(notes()).findByText("Linked to the AI Summary of 27 Nov 2026")).toBeInTheDocument();
+      expect(await within(notes()).findByText("Linked to the Summary of 27 Nov 2026")).toBeInTheDocument();
       await user.type(within(notes()).getByLabelText("Immediate actions"), "Two worksheets");
       expect(within(notes()).getByRole("button", { name: "Submit" })).toBeEnabled();
     });
@@ -560,7 +560,7 @@ describe("AiTestInsightsStudentSections", () => {
       expect(mockPush).not.toHaveBeenCalled();
     });
 
-    it("downloads from the AI Summary card and from History when notes were typed less than a second ago", async () => {
+    it("downloads from the Summary card and from History when notes were typed less than a second ago", async () => {
       const user = userEvent.setup();
       const historySigned = "https://store.example.test/acad-mentorship/staging/items/42/output/report.pdf?X-Amz-Expires=60";
       setupWithDownload(
@@ -570,7 +570,7 @@ describe("AiTestInsightsStudentSections", () => {
         ],
         [{ status: 200, body: { timeline: [{ kind: "test_insight", testInsight: HISTORY_COMPLETED }], draft: null, notesAccess: "write" } }],
       );
-      await user.click(await within(history()).findByRole("button", { name: "View AI Summary" }));
+      await user.click(await within(history()).findByRole("button", { name: "View Summary" }));
       const area = await within(notes()).findByLabelText("Areas of concern");
       fireEvent.change(area, { target: { value: "Typed right before download [fix580b]" } });
 
@@ -613,7 +613,7 @@ describe("AiTestInsightsStudentSections", () => {
         ],
         [{ status: 200, body: { timeline: [OWN_SESSION_WITH_INSIGHT], draft: null, notesAccess: "write" } }],
       );
-      await user.click(await within(history()).findByRole("button", { name: "View AI Summary" }));
+      await user.click(await within(history()).findByRole("button", { name: "View Summary" }));
       await user.click(within(history()).getByRole("button", { name: "Edit" }));
       const editArea = within(history()).getByLabelText("Areas of concern");
       fireEvent.change(editArea, { target: { value: "Unsaved History edit [fix580b]" } });
@@ -634,7 +634,7 @@ describe("AiTestInsightsStudentSections", () => {
       const user = userEvent.setup();
       const overLimit = "b".repeat(2001);
       setupWithDownload([
-        { status: 502, body: { error: "AI Summary PDF could not be read" } },
+        { status: 502, body: { error: "Summary PDF could not be read" } },
         { status: 200, body: { url: SIGNED_URL } },
       ]);
       const area = await within(notes()).findByLabelText("Areas of concern");

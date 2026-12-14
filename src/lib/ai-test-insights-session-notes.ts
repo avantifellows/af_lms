@@ -343,7 +343,7 @@ export async function submitDraft(params: SubmitParams): Promise<SubmitResult> {
         [student.studentId, openRequestKey],
       );
       if (!found.rows[0]) {
-        return { outcome: "invalid", field: "openRequestKey", error: "The AI Summary these notes link to is not open." };
+        return { outcome: "invalid", field: "openRequestKey", error: "The Summary these notes link to is not open." };
       }
       insightRequestId = Number(found.rows[0].id);
     }

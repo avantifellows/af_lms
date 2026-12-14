@@ -20,7 +20,7 @@ export const GET = withInsightRequestAccess(async (requestKey, student) => {
       return NextResponse.json(body, { headers: NO_STORE });
     }
     case "no_file":
-      return NextResponse.json({ error: "AI Summary not found" }, { status: 404, headers: NO_STORE });
+      return NextResponse.json({ error: "Summary not found" }, { status: 404, headers: NO_STORE });
     case "not_configured":
       return readingNotConfigured();
     case "unreadable":
@@ -29,6 +29,6 @@ export const GET = withInsightRequestAccess(async (requestKey, student) => {
           read.reason
         }${read.errorName ? ` error=${read.errorName}` : ""}`,
       );
-      return NextResponse.json({ error: "AI Summary could not be read" }, { status: 502, headers: NO_STORE });
+      return NextResponse.json({ error: "Summary could not be read" }, { status: 502, headers: NO_STORE });
   }
 });

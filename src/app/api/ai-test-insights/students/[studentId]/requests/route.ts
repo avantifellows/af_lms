@@ -27,7 +27,7 @@ function parseBody(raw: unknown): Body | null {
 }
 
 export const POST = withAiTestInsightsStudentWrite(
-  { log: "AI Test Insights request create failed", message: "The AI Summary could not be requested" },
+  { log: "AI Test Insights request create failed", message: "The Summary could not be requested" },
   (raw): ParsedBody<Body> => {
     const body = parseBody(raw);
     return body ? { ok: true, value: body } : { ok: false };
@@ -36,7 +36,7 @@ export const POST = withAiTestInsightsStudentWrite(
     const result = await createRequest({ student, actorUserId, ...body });
     if (result.outcome === "not_configured") {
       return NextResponse.json(
-        { error: "AI Summary generation is not set up in this environment.", code: NOT_CONFIGURED_CODE },
+        { error: "Summary generation is not set up in this environment.", code: NOT_CONFIGURED_CODE },
         { status: 503 },
       );
     }

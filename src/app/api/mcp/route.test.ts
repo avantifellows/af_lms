@@ -104,7 +104,6 @@ describe("/api/mcp", () => {
       "list_my_schools",
       "list_views",
       "get_view",
-      "get_student_photos",
     ]);
   });
 

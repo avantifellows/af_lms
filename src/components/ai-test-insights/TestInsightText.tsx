@@ -1,4 +1,4 @@
-// The text of an AI Summary (Test Insight, #564): the Markdown AI Mentorship
+// The text of a Summary (Test Insight, #564): the Markdown AI Mentorship
 // Guide wrote, rendered with react-markdown and remark-gfm (the plugin the
 // generator's own report view uses, for its tables). Raw HTML in the text is
 // never rendered (`skipHtml`), images are dropped and only web links are
@@ -38,7 +38,7 @@ const COMPONENTS: Components = {
 export default function TestInsightText({ markdown }: { markdown: string }) {
   return (
     <article
-      aria-label="AI Summary text"
+      aria-label="Summary text"
       className="min-w-0 max-w-3xl space-y-3 break-words text-sm leading-relaxed text-text-primary"
     >
       <ReactMarkdown skipHtml remarkPlugins={[remarkGfm]} components={COMPONENTS}>

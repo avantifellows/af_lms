@@ -3,7 +3,7 @@ import { NextRequest } from "next/server";
 import { mockClient } from "aws-sdk-client-mock";
 import { S3Client } from "@aws-sdk/client-s3";
 
-// The AI Summary PDF route (#565) through the real Student access helper,
+// The Summary PDF route (#565) through the real Student access helper,
 // the real permission matrix, the real Insight Request module and the real
 // artifact reader, which presigns the URL with its own S3 client. The
 // session and the Postgres boundary are stubbed: Postgres answers the permission row, centre seats, the listed-Student rows

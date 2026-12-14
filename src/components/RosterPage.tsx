@@ -1085,7 +1085,7 @@ function visibleRosterTabs({
     // Shown only when RosterPage passes content (see aiTestInsightsContent).
     {
       id: "ai_test_insights",
-      label: "AI Test Insights",
+      label: "Test Insights",
       content: content.aiTestInsights,
       show: Boolean(content.aiTestInsights),
     },

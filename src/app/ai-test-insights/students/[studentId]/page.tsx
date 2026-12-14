@@ -45,13 +45,13 @@ export default async function AiTestInsightsStudentPage({ params, searchParams }
 
   return (
     <div className="min-h-screen bg-bg">
-      <PageHeader title="AI Test Insights" subtitle={student.school.code} userEmail={access.actor.email} />
+      <PageHeader title="Test Insights" subtitle={student.school.code} userEmail={access.actor.email} />
       <main className="mx-auto max-w-7xl space-y-4 px-4 py-6 sm:px-6 lg:px-8">
         <Link
           href={backHref}
           className="-ml-1 inline-flex min-h-11 items-center gap-1 rounded text-sm font-bold text-text-secondary hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
         >
-          <span aria-hidden="true">←</span> Back to AI Test Insights
+          <span aria-hidden="true">←</span> Back to Test Insights
         </Link>
         <AiTestInsightsStudentSections
           student={card}

@@ -3,9 +3,9 @@ import { render, screen, within } from "@testing-library/react";
 
 import TestInsightText from "./TestInsightText";
 
-// The AI Summary text (#564): Markdown with GitHub tables, from hand-written
+// The Summary text (#564): Markdown with GitHub tables, from hand-written
 // strings, with raw HTML never rendered as HTML.
-const text = () => screen.getByRole("article", { name: "AI Summary text" });
+const text = () => screen.getByRole("article", { name: "Summary text" });
 
 describe("TestInsightText", () => {
   it("renders headings, lists and a table", () => {

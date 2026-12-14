@@ -2,21 +2,21 @@
 
 // The cards of the AI Test Insights Student page (#550, physical centres
 // only) around one read of the test picker route: the Student card's newest
-// test line and the AI Summary card's picker show the same response, so the
+// test line and the Summary card's picker show the same response, so the
 // warehouse is read once. The cards in between (the performance card) come in
 // as children. A failed read stays inside these two cards.
 //
-// Below the AI Summary card, a Teacher (feature access `edit`) gets the
+// Below the Summary card, a Teacher (feature access `edit`) gets the
 // Session Notes section (#574), from the sessions route read with the page's
-// `centre`; a viewer gets no Session Notes section. The AI Summary card
+// `centre`; a viewer gets no Session Notes section. The Summary card
 // reports the request it shows, and Session Notes links it at submit (#575).
 // After a submit the page is refreshed from the server, so the Student card
 // shows the new count and last Insight Session date with no manual reload.
 //
 // History (#576) follows, for everyone who can open the page (a viewer has
-// no form, so it follows the AI Summary card). Session Notes and History
+// no form, so it follows the Summary card). Session Notes and History
 // share one read of the sessions route, read again after a submit, after
-// "Reload notes", and when the AI Summary card's request becomes `completed`.
+// "Reload notes", and when the Summary card's request becomes `completed`.
 // History opens its Test Insights (#577) through the same requests route as
 // the card, with the page's `centre`. The author's Edit in History (#578)
 // saves through the session's edit route with the page's `centre`; after a
@@ -70,12 +70,12 @@ export default function AiTestInsightsStudentSections({
   centreId?: number | null;
   /** The Student's latest Insight Request, read on the server. */
   latestRequest?: InsightRequestView | null;
-  /** The cards between the Student card and the AI Summary card. */
+  /** The cards between the Student card and the Summary card. */
   children?: ReactNode;
 }) {
   // Reads the picker route once, and again on each Retry; an unmount or a newer read drops an older answer.
   const { state, retry } = useFetchWithRetry(aiTestInsightsTestsUrl(studentId), readTests);
-  // The request the AI Summary card shows: the page's latest until the card reports.
+  // The request the Summary card shows: the page's latest until the card reports.
   const [shownRequest, setShownRequest] = useState<InsightRequestView | null>(latestRequest);
   // An author's edit open in History holds unsaved changes; the Session Notes leave guard covers it.
   const [unsavedEdit, setUnsavedEdit] = useState(false);

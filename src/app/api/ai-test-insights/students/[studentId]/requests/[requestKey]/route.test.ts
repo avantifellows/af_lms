@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
-// The status route of the AI Summary card (#563) through the real Student
+// The status route of the Summary card (#563) through the real Student
 // access helper, the real permission matrix and the real Insight Request
 // module. The session and the Postgres boundary are stubbed: Postgres answers
 // the permission row, centre seats, the listed-Student rows of one Student and

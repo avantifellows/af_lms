@@ -182,7 +182,7 @@ function isActiveStudentConflict(error: unknown): boolean {
 }
 
 /**
- * Asks for an AI Summary of the Student's ticked tests. The PRD's steps, in
+ * Asks for a Summary of the Student's ticked tests. The PRD's steps, in
  * order:
  *
  * 1. A fresh (not stalled) `queued` or `running` request exists for the
@@ -218,7 +218,7 @@ export async function createRequest(params: {
   const running = await inProgressRequest(student.studentId);
   if (running && isInsightRequestInProgress(running)) return { outcome: "already_running", request: running };
 
-  // 2. The same tests already have an AI Summary: show it, unless asked again.
+  // 2. The same tests already have a Summary: show it, unless asked again.
   if (generateAgain !== true) {
     const existing = await completedRequestOfTests(student.studentId, selectedTestIds);
     if (existing) return { outcome: "existing", request: existing };

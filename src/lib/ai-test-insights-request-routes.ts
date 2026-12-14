@@ -9,7 +9,7 @@ import { errorName } from "@/lib/ai-test-insights-env";
 import { requestByKey } from "@/lib/ai-test-insights-requests";
 import { NOT_CONFIGURED_CODE, type InsightRequestView } from "@/lib/ai-test-insights-shared";
 
-/** The AI Summary text and PDF answers are never cached. */
+/** The Summary text and PDF answers are never cached. */
 export const NO_STORE = { "Cache-Control": "no-store" };
 
 type InsightRequestRouteContext = { params: Promise<{ studentId: string; requestKey: string }> };
@@ -63,10 +63,10 @@ export function withInsightRequest(notFoundError: string, handle: InsightRequest
   });
 }
 
-/** The 503 when this environment has no AI Summary reading settings. */
+/** The 503 when this environment has no Summary reading settings. */
 export function readingNotConfigured(): NextResponse {
   return NextResponse.json(
-    { error: "AI Summary reading is not configured", code: NOT_CONFIGURED_CODE },
+    { error: "Summary reading is not configured", code: NOT_CONFIGURED_CODE },
     { status: 503, headers: NO_STORE },
   );
 }

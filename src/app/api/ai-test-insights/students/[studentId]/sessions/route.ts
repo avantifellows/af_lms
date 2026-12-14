@@ -50,7 +50,7 @@ export const GET = withAiTestInsightsStudent(
 );
 
 // Submit (#575): turns the acting Teacher's saved draft into an Insight
-// Session, linked to the AI Summary open on the page (`openRequestKey`, null
+// Session, linked to the Summary open on the page (`openRequestKey`, null
 // for none). The Student route opening gates first, as a write: 401 no
 // session, 422 bad id, 403 no `ai_test_insights` view, 403 access not `edit`
 // (before any Student read), 404 Student missing, not listed or out of scope;
