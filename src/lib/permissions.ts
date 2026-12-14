@@ -4,6 +4,8 @@ import {
   isBlendedRole,
   ALUMNI_MANAGER_ROLE,
   isAlumniRole,
+  COMMS_ROLE,
+  isCommsRole,
   PHYSICAL_CENTRE_PROGRAM_IDS,
   PMU_PROGRAM_ID,
   PMU_ROLES,
@@ -33,6 +35,7 @@ const USER_ROLES = [
   ...PMU_ROLES,
   ...BLENDED_ROLES,
   ALUMNI_MANAGER_ROLE,
+  COMMS_ROLE,
 ] as const;
 export type UserRole = (typeof USER_ROLES)[number];
 
@@ -56,7 +59,8 @@ export type Feature =
   | "test_attendance"
   | "nvs_performance"
   | "exam_passwords"
-  | "ai_test_insights";
+  | "ai_test_insights"
+  | "comms_photos";
 
 // Feature access levels
 export type FeatureAccess = "none" | "view" | "edit";
@@ -71,39 +75,44 @@ export type FeatureAccess = "none" | "view" | "edit";
 // "none" (and the shared permission lookup denies them anyway).
 // alumni_manager (ADR 0008) gets alumni only — never students.
 const FEATURE_PERMISSIONS: Record<Feature, Record<UserRole, FeatureAccess>> = {
-  students: { teacher: "edit", program_manager: "edit", program_admin: "edit", holistic_mentorship_admin: "none", admin: "edit", pmu_manager: "edit", pmu_govt_school_user: "edit", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
-  visits: { teacher: "none", program_manager: "edit", program_admin: "edit", holistic_mentorship_admin: "none", admin: "edit", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
-  curriculum: { teacher: "edit", program_manager: "view", program_admin: "edit", holistic_mentorship_admin: "none", admin: "edit", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
-  holistic_mentorship: { teacher: "edit", program_manager: "view", program_admin: "view", holistic_mentorship_admin: "edit", admin: "edit", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
-  performance: { teacher: "view", program_manager: "view", program_admin: "view", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "view", pmu_govt_school_user: "view", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
-  summary_stats: { teacher: "none", program_manager: "view", program_admin: "view", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
-  pm_dashboard: { teacher: "none", program_manager: "view", program_admin: "view", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
-  quiz_sessions: { teacher: "edit", program_manager: "view", program_admin: "view", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
+  students: { teacher: "edit", program_manager: "edit", program_admin: "edit", holistic_mentorship_admin: "none", admin: "edit", pmu_manager: "edit", pmu_govt_school_user: "edit", blended_mentor: "none", blended_admin: "none", alumni_manager: "none", comms: "none" },
+  visits: { teacher: "none", program_manager: "edit", program_admin: "edit", holistic_mentorship_admin: "none", admin: "edit", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none", comms: "none" },
+  curriculum: { teacher: "edit", program_manager: "view", program_admin: "edit", holistic_mentorship_admin: "none", admin: "edit", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none", comms: "none" },
+  holistic_mentorship: { teacher: "edit", program_manager: "view", program_admin: "view", holistic_mentorship_admin: "edit", admin: "edit", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none", comms: "none" },
+  performance: { teacher: "view", program_manager: "view", program_admin: "view", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "view", pmu_govt_school_user: "view", blended_mentor: "none", blended_admin: "none", alumni_manager: "none", comms: "none" },
+  summary_stats: { teacher: "none", program_manager: "view", program_admin: "view", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none", comms: "none" },
+  pm_dashboard: { teacher: "none", program_manager: "view", program_admin: "view", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none", comms: "none" },
+  quiz_sessions: { teacher: "edit", program_manager: "view", program_admin: "view", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none", comms: "none" },
   // PM-driven: a PM/admin sets up student feedback ABOUT teachers, so teachers
   // must not have edit (or view) here. Mirrors `visits`, which main widened to
   // program_admin: "edit" — feedback setup is the same class of PM fieldwork.
   // `holistic_mentorship_admin` is scoped to its own feature only.
-  teacher_feedback: { teacher: "none", program_manager: "edit", program_admin: "edit", holistic_mentorship_admin: "none", admin: "edit", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
-  blended_learning: { teacher: "none", program_manager: "none", program_admin: "none", holistic_mentorship_admin: "none", admin: "edit", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "edit", blended_admin: "edit", alumni_manager: "none" },
-  alumni: { teacher: "none", program_manager: "none", program_admin: "none", holistic_mentorship_admin: "none", admin: "edit", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "edit" },
+  teacher_feedback: { teacher: "none", program_manager: "edit", program_admin: "edit", holistic_mentorship_admin: "none", admin: "edit", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none", comms: "none" },
+  blended_learning: { teacher: "none", program_manager: "none", program_admin: "none", holistic_mentorship_admin: "none", admin: "edit", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "edit", blended_admin: "edit", alumni_manager: "none", comms: "none" },
+  alumni: { teacher: "none", program_manager: "none", program_admin: "none", holistic_mentorship_admin: "none", admin: "edit", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "edit", comms: "none" },
   // Not NVS-gated: it exists for NVS-only users. No edit level, so read_only keeps view.
-  test_attendance: { teacher: "none", program_manager: "none", program_admin: "none", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "view", pmu_govt_school_user: "view", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
+  test_attendance: { teacher: "none", program_manager: "none", program_admin: "none", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "view", pmu_govt_school_user: "view", blended_mentor: "none", blended_admin: "none", alumni_manager: "none", comms: "none" },
   // The NVS Performance tab (#553). Like test_attendance: view-only, not
   // NVS-gated here; its gate adds the JNV check. Its viewers must stay a
   // subset of `performance` viewers: the NVS view reuses the combined-reports
   // routes, which gate on `performance`.
-  nvs_performance: { teacher: "none", program_manager: "none", program_admin: "none", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "view", pmu_govt_school_user: "view", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
+  nvs_performance: { teacher: "none", program_manager: "none", program_admin: "none", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "view", pmu_govt_school_user: "view", blended_mentor: "none", blended_admin: "none", alumni_manager: "none", comms: "none" },
   // Revealing a decrypted exam-portal password on the Exams tab. Only "view"
   // means anything; setting or replacing a password rides on `students` edit.
   // School scope comes from canAccessStudent, so a teacher sees their own
   // schools' Students and a PM their assigned schools'. Programs confirmed
   // teachers and PMs must be able to see it; admins and program admins may.
-  exam_passwords: { teacher: "view", program_manager: "view", program_admin: "view", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
+  exam_passwords: { teacher: "view", program_manager: "view", program_admin: "view", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none", comms: "none" },
   // AI Test Insights (#550): physical centres only, so NVS-gated. Only a
   // Teacher generates a Test Insight (edit; read_only downgrades to view);
   // Program Managers, Program Admins and Admins read and never generate.
   // List and Student scope come from src/lib/ai-test-insights-access.ts.
-  ai_test_insights: { teacher: "edit", program_manager: "view", program_admin: "view", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
+  ai_test_insights: { teacher: "edit", program_manager: "view", program_admin: "view", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none", comms: "none" },
+  // Centre photos (lms-photos v1): student portraits and centre events. Everyone
+  // who works with a School manages its photos (Comms mostly works through
+  // Teachers); the Comms role gets every School through its own policy
+  // (src/lib/comms-photos-access.ts). Not NVS-gated.
+  comms_photos: { teacher: "edit", program_manager: "edit", program_admin: "edit", holistic_mentorship_admin: "none", admin: "edit", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none", comms: "edit" },
 };
 
 // Features gated to CoE/Nodal programs only (NVS-only users get "none")
@@ -224,18 +233,33 @@ export interface ProgramPermissionContext {
 }
 
 // The permission every Student, School, centre and admin gate reads. This is
-// the single deny-point (ADR 0008 shape): Blended Learning and alumni roles
-// resolve to null here, so getResolvedPermission, canAccessSchool,
+// the single deny-point (ADR 0008 shape): Blended Learning, alumni and comms
+// roles resolve to null here, so getResolvedPermission, canAccessSchool,
 // canAccessStudent, isAdmin and every existing guard refuse them by default.
 // Only Blended Learning code reads the Blended Learning roles, through
 // getBlendedLearningPermission, and only alumni code reads the alumni roles,
-// through getAlumniPermission.
+// through getAlumniPermission, and only comms photos code reads the comms role,
+// through getCommsPhotosPermission.
 export async function getUserPermission(
   email: string
 ): Promise<UserPermission | null> {
   const permission = await readPermissionRow(email);
   if (!permission) return null;
-  return isBlendedRole(permission.role) || isAlumniRole(permission.role) ? null : permission;
+  return isBlendedRole(permission.role) || isAlumniRole(permission.role) || isCommsRole(permission.role)
+    ? null
+    : permission;
+}
+
+// The permission for comms photo surfaces: any role, with resolved scope. Only
+// the comms photos access policy calls it; it still checks the "comms_photos"
+// feature and, for every role but comms, School scope.
+export async function getCommsPhotosPermission(
+  email: string
+): Promise<UserPermission | null> {
+  const permission = await readPermissionRow(email);
+  if (!permission) return null;
+  if (isCommsRole(permission.role)) return permission;
+  return { ...permission, scope: await resolveScope(permission) };
 }
 
 // The permission row for the Blended Learning access policy: any role, no

@@ -9,5 +9,8 @@ export const BLENDED_ROW = {
   program_ids: [] as number[],
 };
 
+export const COMMS_SEATED_ERROR =
+  "This user is assigned to a centre. Remove their centre assignments in Staff Management before giving them the Comms role.";
+
 export const BLENDED_SEATED_ERROR =
   "This user is assigned to a centre. Remove their centre assignments in Staff Management before giving them a Blended Learning role.";

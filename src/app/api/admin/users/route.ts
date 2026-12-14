@@ -8,10 +8,10 @@ import {
   withPermissionHistory,
 } from "@/lib/staff-history";
 import { isUserRole, type UserRole } from "@/lib/permissions";
-import { HOLISTIC_MENTORSHIP_PROGRAM_IDS, isAlumniRole, isBlendedRole, isPmuRole } from "@/lib/constants";
+import { HOLISTIC_MENTORSHIP_PROGRAM_IDS, isAlumniRole, isBlendedRole, isCommsRole, isPmuRole } from "@/lib/constants";
 import { requireAdminApiAccess } from "../route-helpers";
 import { ALUMNI_SEATED_ERROR, isSeatedEmail, PMU_SEATED_ERROR, resolvePmuRow, type PmuRow } from "./pmu-rows";
-import { BLENDED_ROW, BLENDED_SEATED_ERROR } from "./blended-rows";
+import { BLENDED_ROW, BLENDED_SEATED_ERROR, COMMS_SEATED_ERROR } from "./blended-rows";
 
 // Disable Next.js caching for this route
 export const dynamic = "force-dynamic";
@@ -37,7 +37,15 @@ function validateUserWrite(value: UserWrite): string | null {
   if (![1, 2, 3].includes(value.level)) return "Level must be between 1 and 3";
   if (value.role !== undefined && !isUserRole(value.role)) return "Invalid role";
   const role = userRole(value);
-  if (role === "holistic_mentorship_admin" || isPmuRole(role) || isBlendedRole(role) || isAlumniRole(role)) return null;
+  if (
+    role === "holistic_mentorship_admin" ||
+    isPmuRole(role) ||
+    isBlendedRole(role) ||
+    isAlumniRole(role) ||
+    isCommsRole(role)
+  ) {
+    return null;
+  }
   if (!Array.isArray(value.program_ids) || value.program_ids.length === 0) {
     return "At least one program must be assigned";
   }
@@ -47,7 +55,7 @@ function validateUserWrite(value: UserWrite): string | null {
 function userWriteParams(value: UserWrite, pmuRow: PmuRow | null) {
   const role = userRole(value);
   const holisticAdmin = role === "holistic_mentorship_admin";
-  const scope = isBlendedRole(role)
+  const scope = isBlendedRole(role) || isCommsRole(role)
     ? {
         level: BLENDED_ROW.level,
         schoolCodes: BLENDED_ROW.school_codes,
@@ -147,6 +155,9 @@ export async function POST(request: NextRequest) {
     }
     if (isAlumniRole(role) && (await isSeatedEmail(body.email))) {
       return NextResponse.json({ error: ALUMNI_SEATED_ERROR }, { status: 409 });
+    }
+    if (isCommsRole(role) && (await isSeatedEmail(body.email))) {
+      return NextResponse.json({ error: COMMS_SEATED_ERROR }, { status: 409 });
     }
 
     // One row per person, matched case-insensitively (the unique index on email

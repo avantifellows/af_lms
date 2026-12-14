@@ -56,6 +56,8 @@ import TeacherFeedbackTab from "@/components/teacher-feedback/TeacherFeedbackTab
 import AiTestInsightsTab from "@/components/ai-test-insights/AiTestInsightsTab";
 import { aiTestInsightsTabHasScope } from "@/lib/ai-test-insights-access";
 import AlumniTab from "@/components/alumni/AlumniTab";
+import CommsPhotosPanel, { type PhotoPlace } from "@/components/comms-photos/CommsPhotosPanel";
+import { loadReach, reachesPlace } from "@/lib/comms-photos-access";
 import { schoolHasAlumni } from "@/lib/alumni/schools";
 import {
   buildProgramStats,
@@ -623,6 +625,18 @@ async function renderHolisticAdminRoster({
 }
 
 // Derive feature access from the permission matrix
+// The Photos tab's page, when the viewer reaches its photos the way
+// comms-photos-access decides (seat-based; a School page needs a visit-manager
+// seat there). Null hides the tab.
+async function photosTabPlace(scope: RosterScope, permission: UserPermission, canView: boolean): Promise<PhotoPlace | null> {
+  if (!canView) return null;
+  const place =
+    scope.kind === "centre"
+      ? { kind: "centre" as const, id: Number(scope.centre.id), name: "", school_id: Number(scope.school.id) }
+      : { kind: "school" as const, id: Number(scope.school.id), name: "", school_id: Number(scope.school.id) };
+  return reachesPlace(await loadReach(permission), place) ? { kind: place.kind, id: place.id } : null;
+}
+
 function rosterFeatureAccess(permission: UserPermission) {
   return {
     students: getFeatureAccess(permission, "students"),
@@ -636,6 +650,7 @@ function rosterFeatureAccess(permission: UserPermission) {
     testAttendance: getFeatureAccess(permission, "test_attendance"),
     nvsPerformance: getFeatureAccess(permission, "nvs_performance"),
     aiTestInsights: getFeatureAccess(permission, "ai_test_insights"),
+    commsPhotos: getFeatureAccess(permission, "comms_photos"),
   };
 }
 
@@ -1041,7 +1056,8 @@ function visibleRosterTabs({
     | "aiTestInsights"
     | "holisticMentorship"
     | "visits"
-    | "alumni",
+    | "alumni"
+    | "photos",
     ReactNode
   >;
 }): Array<{ id: RosterTabId; label: string; content: ReactNode }> {
@@ -1098,6 +1114,8 @@ function visibleRosterTabs({
     { id: "visits", label: "School Visits", content: content.visits, show: access.visits.canView },
     // School pages only — a centre page passes no alumni content.
     { id: "alumni", label: "Alumni", content: content.alumni, show: access.alumni.canView && Boolean(content.alumni) },
+    // Centre photos (lms-photos): School pages only — a centre page passes none.
+    { id: "photos", label: "Photos", content: content.photos, show: access.commsPhotos.canView && Boolean(content.photos) },
   ];
   return candidates
     .filter((tab) => tab.show)
@@ -1166,10 +1184,11 @@ export default async function RosterPage({
     access.students.canEdit,
   );
 
-  const [{ roster, grades, batches, supportedProgramIds }, switcherOptions, alumniTab] = await Promise.all([
+  const [{ roster, grades, batches, supportedProgramIds }, switcherOptions, alumniTab, photosPlace] = await Promise.all([
     fetchRosterData(scope),
     loadCentreSwitcherOptions(scope, permission.email, permission),
     showAlumniTab(scope, access.alumni.canView),
+    photosTabPlace(scope, permission, access.commsPhotos.canView),
   ]);
   const isPmu = isPmuRole(permission.role);
   const { students, dataIssues } = scopeRosterToRole(roster.students, roster.issues, isPmu);
@@ -1288,6 +1307,7 @@ export default async function RosterPage({
       holisticMentorship: holisticContent,
       visits: <VisitsTab schoolCode={school.code} canEdit={access.visits.canEdit} />,
       alumni: alumniTab ? <AlumniTab schoolCode={school.code} canEdit={access.alumni.canEdit} /> : null,
+      photos: photosPlace ? <CommsPhotosPanel place={photosPlace} /> : null,
     },
   });
 

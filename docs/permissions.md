@@ -28,7 +28,7 @@ Separating scope, capabilities, and ownership keeps each concern simple. A singl
 | Column | Type | Purpose |
 |--------|------|---------|
 | `email` | varchar(255) | User identifier |
-| `role` | varchar(50) | `teacher`, `program_manager`, `program_admin`, `holistic_mentorship_admin`, `admin`, `pmu_manager`, `pmu_govt_school_user`, `blended_mentor`, `blended_admin`, or `alumni_manager` |
+| `role` | varchar(50) | `teacher`, `program_manager`, `program_admin`, `holistic_mentorship_admin`, `admin`, `pmu_manager`, `pmu_govt_school_user`, `blended_mentor`, `blended_admin`, `alumni_manager`, or `comms` |
 | `level` | integer | 1=specific schools, 2=region, 3=all schools |
 | `school_codes` | text[] | Specific school codes (level 1) |
 | `regions` | text[] | Region names (level 2) |
@@ -131,6 +131,7 @@ The school page query fetches `program_id` per student via a LATERAL join.
 | `blended_mentor` | No (stored as `[]`) | Blended Learning Mentor: sees and logs Conversations with only their own Mentees |
 | `blended_admin` | No (stored as `[]`) | Blended Learning Admin: every Mentor's Mentees, Mentor Flags, Call Recordings and transcripts; never logs; manages Resources and Common Action Items unless read-only |
 | `alumni_manager` | No (stored as `{}`; alumni are reached by School) | Alumni team: views and updates alumni of their Schools, nothing else |
+| `comms` | No (stored as `{}`) | Comms team: uploads and manages centre photos (student portraits, centre events) at every School and centre, nothing else |
 
 ### PMU roles (JNV NVS pinned, ADR 0007)
 
@@ -179,6 +180,14 @@ page and API denies them (`getUserPermission` returns `null` for them).
   starts, and on a reassignment ended at the new Mapping's future start the
   old Mentor keeps the Student until then. Supervisions work the same way.
 - Full detail: `.mex/context/permissions.md` ("Blended Learning roles").
+
+### Comms (centre photos only)
+
+`comms` reaches centre photos (feature `comms_photos`) at every School and centre and nothing else: it is denied by
+the shared permission lookup like the Blended Learning roles, and only `src/lib/comms-photos-access.ts` reads it.
+Admins also reach every photo. Everyone else reaches photos only through their centre seats: their centre's photos,
+plus everything at the School of a centre where they hold a visit-manager seat (APM, PM, SPM, PH), as for visits. No
+seat, no photos. A student with no Media Consent Form on record is flagged on their photos, never hidden.
 
 ### Alumni Manager (alumni only, ADR 0008)
 

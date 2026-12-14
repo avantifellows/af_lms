@@ -21,6 +21,7 @@ export const HOLISTIC_FIXTURE_MANIFEST = {
     "blended_admin",
     "blended_admin_read_only",
     "alumni_manager",
+    "comms",
   ],
   states: ["locked", "open", "active", "skipped", "pending", "completed"],
   content: ["mapping", "profile", "historical_notes", "draft_notes", "submitted_notes"],
@@ -254,11 +255,13 @@ export async function seedHolisticFixtures(
   // The Alumni Manager persona has no Programs; it reaches the fixture School's alumni.
   await actor("e2e-dev-alumni-manager@test.local", "alumni_manager", 1);
 
-  // Blended Learning Dev Login personas hold no School scope and no Programs.
+  // Blended Learning and comms Dev Login personas hold no School scope and no Programs.
   for (const [email, label, role, readOnly] of [
     ["e2e-blended-mentor@test.local", "Blended Mentor", "blended_mentor", false],
     ["e2e-blended-admin@test.local", "Blended Admin", "blended_admin", false],
     ["e2e-blended-admin-read-only@test.local", "Blended Admin Read Only", "blended_admin", true],
+    // The comms persona stores the same scope-free row (lms-photos).
+    ["e2e-dev-comms@test.local", "Comms", "comms", false],
   ] as const) {
     await client.query(
       `/* fixture_blended_actor */

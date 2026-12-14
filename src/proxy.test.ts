@@ -173,6 +173,7 @@ describe("proxy (middleware)", () => {
         "/dashboard/:path*",
         "/school/:path*",
         "/blended-learning/:path*",
+        "/photos/:path*",
       ]);
     });
 

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import AddUserModal from "./AddUserModal";
 import { Button } from "@/components/ui";
-import { isAlumniRole, isBlendedRole, isPmuRole, PROGRAM_ID_TO_LABEL } from "@/lib/constants";
+import { isAlumniRole, isBlendedRole, isCommsRole, isPmuRole, PROGRAM_ID_TO_LABEL } from "@/lib/constants";
 
 interface CentreAssignment {
   centreName: string;
@@ -49,9 +49,11 @@ const LEVEL_LABELS: Record<number, string> = {
 };
 
 // PMU roles only ever reach JNV Schools, so their level-3 badge says so.
-// Blended Learning roles reach no School at all, whatever level is stored.
+// Blended Learning roles reach no School at all, whatever level is stored; the
+// comms role reaches every School's photos and nothing else.
 function levelLabel(user: Pick<UserPermission, "level" | "role">) {
   if (isBlendedRole(user.role)) return "No School access";
+  if (isCommsRole(user.role)) return "All Schools (photos only)";
   if (user.level === 3 && isPmuRole(user.role)) return "All JNV Schools";
   return LEVEL_LABELS[user.level];
 }
@@ -259,6 +261,7 @@ export default function UserList({ initialUsers, regions, schoolCodeToName, curr
 /** A user's Programs as chips; Alumni Managers have none by design (ADR 0008), which isn't an error. */
 function ProgramsCell({ role, programIds }: { role: string; programIds: number[] | null }) {
   if (isBlendedRole(role)) return <span className="text-gray-400 text-xs">Blended Learning only</span>;
+  if (isCommsRole(role)) return <span className="text-gray-400 text-xs">Photos only</span>;
   if (programIds && programIds.length > 0) {
     return (
       <div className="flex flex-wrap gap-1">

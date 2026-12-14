@@ -31,7 +31,7 @@ last_updated: 2026-11-27
 2. `npm install`
 3. `cp .env.example .env.local` and fill in values (see below; ask team lead for secrets)
 4. `npm run dev` → http://localhost:3000
-5. In dev, log in via the **Dev Login** personas (admin / program_manager / program_admin / teacher / former_mentor / holistic_admin / read_only / pmu_manager / pmu_govt_school_user / blended_mentor / blended_admin / blended_admin_read_only / alumni_manager) — no Google needed (`src/lib/auth.ts`, only when `NODE_ENV !== "production"`). The two PMU personas are seeded by the local fixture setup at a JNV School (level 1, `program_ids = [64]`, no regions); the Alumni Manager persona at the fixture School (level 1, `program_ids = []`). The three Blended Learning personas (`e2e-blended-*@test.local`) are seeded by the same setup with level 1, no School codes, no regions and `program_ids = []`; they land on `/blended-learning`.
+5. In dev, log in via the **Dev Login** personas (admin / program_manager / program_admin / teacher / former_mentor / holistic_admin / read_only / pmu_manager / pmu_govt_school_user / blended_mentor / blended_admin / blended_admin_read_only / alumni_manager / comms) — no Google needed (`src/lib/auth.ts`, only when `NODE_ENV !== "production"`). The two PMU personas are seeded by the local fixture setup at a JNV School (level 1, `program_ids = [64]`, no regions); the Alumni Manager persona at the fixture School (level 1, `program_ids = []`). The three Blended Learning personas (`e2e-blended-*@test.local`) are seeded by the same setup with level 1, no School codes, no regions and `program_ids = []`; they land on `/blended-learning`. The Comms persona (`e2e-dev-comms@test.local`) is seeded the same way and lands on `/photos`.
 
 ## Environment Variables
 Required (app won't function without them):
@@ -75,3 +75,5 @@ Never commit real values — `.env.local` is gitignored; CI injects prod/preview
 - **DB Service writes 401/4xx:** check `DB_SERVICE_URL`/`DB_SERVICE_TOKEN`; the proxy route surfaces the upstream error text in `warnings`/`error`.
 - **Pool exhaustion / hung queries:** `src/lib/db.ts` caps at 10 connections with 15s `statement_timeout`; a leaking caller shows as `connectionTimeoutMillis` errors after 5s.
 - **Knowledge graph (`graphify-out/`) out of date:** it's regenerated locally and not committed — run `/graphify --update` to refresh it against the current code (AST refresh is free; only changed docs cost tokens).
+
+- `COMMS_PHOTOS_FEED_TOKEN`: the CRM's service token for `GET /api/comms-photos/feed`. Blank switches the feed off (401). Set as a GitHub environment secret for Preview and Production.

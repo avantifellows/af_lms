@@ -6,9 +6,11 @@ import {
   BLENDED_ADMIN_ROLE,
   BLENDED_MENTOR_ROLE,
   ALUMNI_MANAGER_ROLE,
+  COMMS_ROLE,
   HOLISTIC_MENTORSHIP_PROGRAM_IDS,
   isBlendedRole,
   isAlumniRole,
+  isCommsRole,
   isPmuRole,
   PMU_GOVT_SCHOOL_USER_ROLE,
   PMU_MANAGER_ROLE,
@@ -94,6 +96,7 @@ const ROLE_DESCRIPTIONS: Record<string, string> = {
   blended_mentor: "Blended Learning Mentors can see and log Conversations with only their own Mentees. They have no other LMS access",
   blended_admin: "Blended Learning Admins can see every Mentor's Mentees and Mentor Flags, play Call Recordings and read their transcripts, and manage Resources and Common Action Items. Only Mentors log. They have no other LMS access",
   alumni_manager: "Alumni Managers can view and update alumni of their assigned schools only — no access to students or any other feature",
+  comms: "Comms users can upload and manage centre photos (student portraits and centre events) for every School. They have no other LMS access: no students, scores or documents",
 };
 
 // Only Blended Learning Admins play recordings (play_recording is admin-only).
@@ -147,15 +150,15 @@ function toggledSelection<T>(selection: T[], value: T) {
 }
 
 // A PMU Govt School User is always School-level; the level picker is hidden.
-// Blended Learning rows hold no School scope and are stored at level 1.
+// Blended Learning and comms rows hold no School scope and are stored at level 1.
 function effectiveLevel(role: string, level: number) {
-  return role === PMU_GOVT_SCHOOL_USER_ROLE || isBlendedRole(role) ? 1 : level;
+  return role === PMU_GOVT_SCHOOL_USER_ROLE || isBlendedRole(role) || isCommsRole(role) ? 1 : level;
 }
 
 function programIdsFor(role: string, selectedPrograms: number[]) {
   if (role === "admin") return PROGRAMS.map((program) => program.id);
   if (isPmuRole(role)) return [PMU_PROGRAM_ID];
-  if (isBlendedRole(role)) return [];
+  if (isBlendedRole(role) || isCommsRole(role)) return [];
   // Alumni Managers reach alumni by School, never by Program (ADR 0008).
   if (isAlumniRole(role)) return [];
   if (role === "holistic_mentorship_admin") {
@@ -165,7 +168,9 @@ function programIdsFor(role: string, selectedPrograms: number[]) {
 }
 
 function schoolScopeFor(values: UserFormValues) {
-  if (hasGlobalSchoolAccess(values.role) || isBlendedRole(values.role)) return { school_codes: null, regions: null };
+  if (hasGlobalSchoolAccess(values.role) || isBlendedRole(values.role) || isCommsRole(values.role)) {
+    return { school_codes: null, regions: null };
+  }
   if (values.role === PMU_GOVT_SCHOOL_USER_ROLE) return { school_codes: values.selectedSchools, regions: null };
   if (values.level === 2) return { school_codes: null, regions: values.selectedRegions };
   if (values.level === 1) return { school_codes: values.selectedSchools, regions: null };
@@ -198,7 +203,11 @@ function pmuGovtSchoolError(values: Pick<UserFormValues, "role" | "selectedSchoo
 
 async function saveUser(values: UserFormValues, user: UserPermission | null) {
   const programsFixed =
-    hasGlobalSchoolAccess(values.role) || isPmuRole(values.role) || isBlendedRole(values.role) || isAlumniRole(values.role);
+    hasGlobalSchoolAccess(values.role) ||
+    isPmuRole(values.role) ||
+    isBlendedRole(values.role) ||
+    isAlumniRole(values.role) ||
+    isCommsRole(values.role);
   if (!programsFixed && values.selectedPrograms.length === 0) {
     throw new Error("At least one program must be selected");
   }
@@ -397,6 +406,7 @@ function RoleField({ role, onChange }: { role: string; onChange: (role: string) 
       <option value={BLENDED_MENTOR_ROLE}>Blended Learning Mentor - Own Mentees only</option>
       <option value={BLENDED_ADMIN_ROLE}>Blended Learning Admin - All Mentors + Mentor Flags</option>
       <option value={ALUMNI_MANAGER_ROLE}>Alumni Manager - Alumni only</option>
+      <option value={COMMS_ROLE}>Comms - Centre photos, all Schools</option>
       <option value="admin">Admin - Full access + user management</option>
     </Select>
     <p className="mt-1 text-xs text-gray-500">{ROLE_DESCRIPTIONS[role]}</p>
@@ -446,6 +456,14 @@ function AccessFields({ role, ...props }: AccessFieldsProps) {
         Blended Learning users have no School or Program access. They see only the Blended Learning section.
       </div>
       <ReadOnlyField value={props.readOnly} onChange={props.onReadOnlyChange} label={BLENDED_READ_ONLY_LABELS[role]} />
+    </>;
+  }
+  if (isCommsRole(role)) {
+    return <>
+      <div className="rounded-md bg-gray-50 p-3 text-sm text-gray-600">
+        Comms users reach every School&apos;s centre photos and nothing else in the LMS.
+      </div>
+      <ReadOnlyField value={props.readOnly} onChange={props.onReadOnlyChange} label="Read-only access (can view photos, cannot upload or delete)" />
     </>;
   }
   if (role === PMU_GOVT_SCHOOL_USER_ROLE) return <PmuGovtAccessFields {...props} />;

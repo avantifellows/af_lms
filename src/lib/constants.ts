@@ -58,6 +58,16 @@ export function isAlumniRole(role: unknown): role is typeof ALUMNI_MANAGER_ROLE 
   return role === ALUMNI_MANAGER_ROLE;
 }
 
+// Comms role (lms-photos v1). Comms upload and manage centre photos (student
+// portraits, centre events) for every School, and see nothing else: the shared
+// permission lookup resolves it to no permission (deny by default), and only the
+// comms photos access policy (src/lib/comms-photos-access.ts) reads it.
+export const COMMS_ROLE = "comms";
+
+export function isCommsRole(role: unknown): role is typeof COMMS_ROLE {
+  return role === COMMS_ROLE;
+}
+
 // Google Form the program team uses to collect School issues, feedback and
 // requests. The School page header links to it for PMU roles only.
 export const PMU_FEEDBACK_FORM_URL = "https://forms.gle/Xisa7AjkDp6fMhew6";

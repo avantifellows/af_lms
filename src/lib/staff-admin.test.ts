@@ -1443,6 +1443,7 @@ describe("positions", () => {
       "blended_mentor",
       "blended_admin",
       "alumni_manager",
+      "comms",
     ]);
   });
 

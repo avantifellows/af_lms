@@ -12,6 +12,7 @@
     "fallow:dead-code": "fallow dead-code",
     "fallow:health": "fallow health --score --hotspots --targets",
     "db:setup-permissions": "npx ts-node scripts/setup-permissions.ts",
+    "photos:seed-2026": "npx ts-node --compiler-options '{\"module\":\"CommonJS\"}' scripts/seed-comms-portraits-2026.ts",
     "centres:import": "npx ts-node --compiler-options '{\"module\":\"CommonJS\"}' scripts/import-centres.ts",
     "blended:import-links": "npx ts-node --compiler-options '{\"module\":\"CommonJS\"}' scripts/import-blended-learning-links.ts",
     "blended:export-latest-entries": "npx ts-node --compiler-options '{\"module\":\"CommonJS\"}' scripts/export-latest-profile-doc-entries.ts",

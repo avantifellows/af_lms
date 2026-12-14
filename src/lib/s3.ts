@@ -4,6 +4,7 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  CopyObjectCommand,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
@@ -87,6 +88,33 @@ export function blendedLearningRecordingPrefix(studentId: number): string {
   return `${prefix()}/blended-learning/recordings/${studentId}/`;
 }
 
+// Centre photos (lms-photos): originals and ~400px previews under photos/,
+// keyed by a random id. Deleting a photo moves both into photos/deleted/,
+// which a bucket lifecycle rule expires after 30 days (the undo window) and
+// which the CRM's read-only key is denied.
+export function commsPhotoKey(fileId: string, extension: string): string {
+  return `${prefix()}/photos/${fileId}.${extension}`;
+}
+
+export function commsPhotoPreviewKey(fileId: string): string {
+  return `${prefix()}/photos/preview/${fileId}.jpg`;
+}
+
+export function commsPhotoDeletedKey(s3Key: string): string {
+  const live = `${prefix()}/photos/`;
+  if (!s3Key.startsWith(live)) throw new Error("Not a centre photo key");
+  return `${prefix()}/photos/deleted/${s3Key.slice(live.length)}`;
+}
+
+// Copy then delete. Throws if the copy fails, so the original is never lost.
+export async function moveObject(fromKey: string, toKey: string): Promise<void> {
+  const b = bucket();
+  await client().send(
+    new CopyObjectCommand({ Bucket: b, Key: toKey, CopySource: `${b}/${encodeURIComponent(fromKey).replace(/%2F/g, "/")}` }),
+  );
+  await client().send(new DeleteObjectCommand({ Bucket: b, Key: fromKey }));
+}
+
 // Sign a short-lived PUT URL. The browser must send exactly `contentType`.
 export async function presignUpload(opts: {
   s3Key: string;
@@ -115,11 +143,18 @@ export async function uploadObject(opts: {
   );
 }
 
-// An object's stored size, or null when there is no object at the key.
-export async function headObject(s3Key: string): Promise<{ byteSize: number } | null> {
+// An object's stored size and ETag, or null when there is no object at the key.
+// For a single-part PUT into this SSE-S3 bucket the ETag is the object's MD5.
+export async function headObject(
+  s3Key: string,
+): Promise<{ byteSize: number; etag: string | null; contentType: string | null } | null> {
   try {
     const head = await client().send(new HeadObjectCommand({ Bucket: bucket(), Key: s3Key }));
-    return { byteSize: head.ContentLength ?? 0 };
+    return {
+      byteSize: head.ContentLength ?? 0,
+      etag: head.ETag ? head.ETag.replace(/"/g, "") : null,
+      contentType: head.ContentType ?? null,
+    };
   } catch (err) {
     if ((err as { name?: string } | null)?.name === "NotFound") return null;
     throw err;

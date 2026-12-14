@@ -224,6 +224,7 @@ describe("Holistic release preflight", () => {
         "blended_admin",
         "blended_admin_read_only",
         "alumni_manager",
+        "comms",
       ],
       states: ["locked", "open", "active", "skipped", "pending", "completed"],
       content: ["mapping", "profile", "historical_notes", "draft_notes", "submitted_notes"],
@@ -480,6 +481,7 @@ describe("Holistic release preflight", () => {
       ["e2e-blended-mentor@test.local", "Blended Mentor", "blended_mentor", false],
       ["e2e-blended-admin@test.local", "Blended Admin", "blended_admin", false],
       ["e2e-blended-admin-read-only@test.local", "Blended Admin Read Only", "blended_admin", true],
+      ["e2e-dev-comms@test.local", "Comms", "comms", false],
     ]);
     // Level 1, no Programs, no School codes, no regions.
     expect(blendedCalls[0].sql).toContain("SELECT $1, 1, $3, '{}'::int[], NULL, NULL,");

@@ -35,7 +35,7 @@ Auth config: `src/lib/auth.ts`.
 Admin user create/update APIs reject unknown roles with 400 instead of silently defaulting them.
 
 ## The model — three independent axes
-1. **Role** (`UserRole`): `teacher` | `program_manager` | `program_admin` | `holistic_mentorship_admin` | `admin` | `pmu_manager` | `pmu_govt_school_user` | `blended_mentor` | `blended_admin` | `alumni_manager`. The two PMU roles are pinned to JNV NVS; the two Blended Learning roles are denied everywhere except `/blended-learning`; `alumni_manager` reaches alumni only (see below).
+1. **Role** (`UserRole`): `teacher` | `program_manager` | `program_admin` | `holistic_mentorship_admin` | `admin` | `pmu_manager` | `pmu_govt_school_user` | `blended_mentor` | `blended_admin` | `alumni_manager` | `comms`. The two PMU roles are pinned to JNV NVS; the two Blended Learning roles are denied everywhere except `/blended-learning`; `alumni_manager` reaches alumni only; `comms` reaches centre photos only (both below).
 2. **School scope** (`AccessLevel`): `1` = specific `school_codes`, `2` = `regions`, `3` = all schools. (`isAdmin` is by **role**, not level.)
 3. **Program eligibility** (`program_ids`): COE=1, NODAL=2, NVS=64, plus non-JNV centre programs. Some features are gated to CoE/Nodal.
 
@@ -104,6 +104,49 @@ Student Addition writes deliberately use a stricter gate than `ownsRecord`: admi
 - **Landing:** `/dashboard` calls `getBlendedLearningAccess` before the no-access and program-context checks and redirects a `blended_mentor`/`blended_admin` to `/blended-learning`; LMS admins stay. `/blended-learning/:path*` is in the proxy matcher (signed-out → `/?callbackUrl=<path and query>`, so sign-in returns to the page asked for, e.g. a well-being email's Student link). The page redirects anyone the policy denies to `/dashboard`. A Mentor's landing is their own Mentee list (`listMentees`, #442). Both roles share one tab bar (`SectionTabs`): an admin's Mentors, Flags and Resources; a Mentor's My Students, Flags and Resources (`/blended-learning/resources`). The Flags tab (`?tab=flags`, the read-only Flags feed, #453) shows an admin every flag and a Mentor only the flags on Students with an active current-year Mapping to them (scoped in every query in `blended-learning-flags.ts`; no Mentor filter). An admin's Mentors tab has: one card per Mentor (`listMentorCards`, #452) opening `/blended-learning/mentors/[id]`, which gates on `view_mentors` (a Mentor is redirected to `/blended-learning`, an unknown id is a 404) and renders `listMentees({ mentorUserId })` through the same `FilteredMenteeList` the Mentor sees. Read-only admins see both. `POST /api/blended-learning/flags/seen` (`view_flags`, Mentors included) records the viewer's own "last seen"; it is the only write any Blended Learning Admin can make. The Flags feed's Mentor and Flag Recipient filters apply on change (`FlagsFilters` pushes the URL, carrying `since`). Users with Blended Learning access on `/dashboard` (LMS admins) get "Blended Learning" as a third tab in the dashboard tab strip (a lone view tab plus Blended Learning still renders); only LMS admins get the section's "Back to dashboard" link.
 - **Admin Users:** `POST`/`PATCH /api/admin/users` store a Blended row as level 1, `school_codes`/`regions` `NULL`, `program_ids = []` whatever the body says (`BLENDED_ROW` in `src/app/api/admin/users/blended-rows.ts`), 409 when the target holds a centre seat, and 400 when moving a user off a Blended role without `program_ids`. The modal shows labels, colours and descriptions, no School or Program pickers, and the read-only checkbox; the list shows "No School access" and "Blended Learning only".
 - **Staff Management:** `rejectIneligibleSeatUser` returns 409 for a Blended role (same user_id-or-email match as PMU), and `PROGRAM_SYNC_SKIPPED_ROLES` includes both roles.
+
+## Comms and centre photos (lms-photos v1)
+
+- **What:** student portraits (colour / bnw / cutout, one live per student per variant, wherever filed) and events with
+  many photos, in db-service's `comms_photos`, `comms_photo_events`, `comms_photo_students` (LMS-owned, written
+  directly; migration `20261214065502_create_comms_photos.exs`, e2e mirror in `e2e/fixtures/migrations/`). A photo or
+  event is filed under a School, a centre, or both (a city centre has no School); at least one is required.
+- **Matrix:** feature `comms_photos` is `edit` for `teacher`, `program_manager`, `program_admin`, `admin` and `comms`;
+  `none` for both PMU roles (they hold no seats), `holistic_mentorship_admin`, Blended Learning roles and
+  `alumni_manager`. `read_only` makes it view. Not NVS-gated.
+- **Reach (Pritam, 14 Dec 2026), `src/lib/comms-photos-access.ts`:** comms and `admin` reach every photo. Everyone else
+  reaches photos **only through centre seats**, never through `school_codes`, regions or level: a seat at a centre
+  reaches that centre's photos and events plus the School-only events and photos of its School (not School-only
+  portraits); a visit-manager seat (`VISIT_MANAGER_SEAT_ROLES`, `scope.visitManagedSchools`) reaches everything at that
+  centre's School, as for visits. No seat, no photos. Pages: a School page's Photos tab needs comms/admin or a
+  visit-manager seat there; a centre page's, a seat at it or a visit-manager seat at its School (`reachesPlace`). Each
+  photo or event by id is checked with `reachesFiled`; out of reach is a 404.
+- **Role `comms`:** a deny-point role like Blended Learning: `getUserPermission` returns null for it, so no School,
+  Student, centre or admin gate opens. Only `getCommsPhotosPermission` reads it. It stores the scope-free row
+  (`BLENDED_ROW`, level 1, no Programs), can't hold a centre seat (`COMMS_SEATED_ERROR`, `rejectIneligibleSeatUser`), and
+  lands on `/photos` from `/dashboard`. It sees name, Student ID and consent flag of every student to pick portraits
+  (accepted, 14 Dec). It can't use the MCP (OAuth needs `getResolvedPermission`); accepted for v1.
+- **Filing:** set by the page uploaded on. A centre page files under the centre (and its School); a School page files a
+  portrait under the School and the student's one active centre there (`studentCentreAt`), an event under the School
+  only. An event photo copies its event's School and centre. Uploading a portrait replaces the student's live one of
+  that variant even when filed elsewhere; the panel warns first (`replaces_elsewhere`).
+- **No consent gate:** every photo is shown; a student with no live `media_consent_form` in `lms_student_documents`
+  is flagged in the UI, in `get_student_photos` (`media_consent`) and in the CRM feed (`missing_consent_student_ids`).
+- **Surfaces:** a Photos tab on School and centre pages (`RosterPage` `photosTabPlace`), `/photos` (the user's places)
+  and `/photos/[kind]/[id]` (`CommsPhotosPanel`). Event uploads offer "Share to Discord" (Web Share API with files) so
+  the uploader posts to #field-photos as themselves. Routes under `/api/comms-photos` (places, upload-url, record,
+  delete, tag, events, feed) stay thin over `src/lib/comms-photos-service.ts`.
+- **Storage:** `lms-documents/photos/<uuid>.<ext>`, previews (~400px JPEG, made in the browser) at
+  `photos/preview/<uuid>.jpg`. Presigned PUTs, then a record call that checks the object and takes its MD5 from the
+  ETag (single-part PUT, SSE-S3). A double save is 409. Delete is a soft delete; files move to `photos/deleted/` after
+  the commit (ops: a bucket rule expires that prefix after 30 days; the CRM's key is denied it).
+- **MCP:** `get_student_photos` returns `comms_photos` portraits the caller reaches (`reachesFiled`); a student with
+  none falls back to the Documents-tab "Student Photograph", which needs `canAccessStudent`. Unknown or ambiguous
+  Student IDs answer `forbidden`.
+- **CRM feed:** `GET /api/comms-photos/feed?cursor=` with `Authorization: Bearer $COMMS_PHOTOS_FEED_TOKEN` (blank = off).
+  Pages by (change time, id), where change time is the later of the photo's `updated_at` and the last change to a
+  Media Consent Form of a student in it, skipping the last two minutes; deleted photos come as tombstones. Each item
+  carries its School and centre. No download links: the CRM reads S3 with its own read-only key.
 
 ## Alumni Manager — alumni only (ADR 0008)
 
