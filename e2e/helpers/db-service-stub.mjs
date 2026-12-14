@@ -1,9 +1,9 @@
 // A stand-in for the DB Service during e2e runs, so no spec ever reaches a
 // real one, and server code that writes through it can run end to end. It
-// implements what the Blended Learning JEE form, Exams tab and Exam Data Tab
-// journeys hit, against the e2e database, the way the DB Service does
-// (db-service#915 for `application_status`, `not_applied_reason` and
-// `session_not_applied`):
+// implements what the Blended Learning JEE form, Exams tab, Exam Data Tab and
+// NVS Exams admin journeys hit, against the e2e database, the way the DB
+// Service does (db-service#915 for `application_status`, `not_applied_reason`,
+// `session_not_applied` and the `exam_occurrence` registration window):
 //
 //   POST   /api/student-exam-record       create, or update the row the request describes:
 //                                          not_applied → the Student's row for the exam and year;
@@ -20,13 +20,17 @@
 // 255 characters; not_applied sent with a number or sessions (a stored number
 // and sessions are cleared instead); a reason over 1000 characters; a
 // malformed session_not_applied; a session both applied for and not.
+//   POST   /api/exam_occurrence           create (db-service#915: registration dates, unique
+//                                          exam + year + session; see the section below)
+//   PATCH  /api/exam_occurrence/:id       update the fields sent (PUT does the same)
 //   POST   /api/lms-student-document      insert (+ replace-in-slot & history for linked acks)
 //   DELETE /api/lms-student-document/:id  soft delete (+ history for linked acks)
 //
 // Deliberately does NOT mimic: FOR UPDATE row locking / concurrency races,
 // the other Ecto changeset validation errors (e.g. refusing student_id changes
 // with live docs, invalid exam_session values, exam_year range, exam contact
-// fields), or GET /api/lms-student-document.
+// fields), GET /api/lms-student-document, or GET / DELETE /api/exam_occurrence
+// (af_lms reads occurrences from Postgres and never deletes one).
 //
 // It also stands in for AWS KMS at /kms (EXAM_PASSWORD_KMS_ENDPOINT), so the
 // exam-portal password can be set and revealed without real credentials:
@@ -589,6 +593,117 @@ async function softDeleteDocument(id, meta) {
   }
 }
 
+// --- exam_occurrence (db-service#915) ----------------------------------------
+// The NVS Exams admin screen writes registration windows and new occurrences
+// here. As db-service's ExamOccurrence changeset: the fields may come nested
+// under `exam_occurrence`; dates are YYYY-MM-DD, "" or null clears one, and
+// anything else is 422 "is invalid"; exam_id and year are required; Closes
+// before Opens is 422 on registration_end_date; a second occurrence for the
+// same exam, year and session (no session counting as 0, the table's unique
+// index) is 422 on exam_id. Answers the occurrence with its dates as strings.
+
+const OCCURRENCE_INTEGER_FIELDS = ["exam_id", "year", "exam_session"];
+const OCCURRENCE_DATE_FIELDS = ["registration_start_date", "registration_end_date"];
+const OCCURRENCE_COLUMNS =
+  "id, exam_id, year, exam_session, registration_start_date::text AS registration_start_date, registration_end_date::text AS registration_end_date, session_date";
+const OCCURRENCE_TAKEN = "already has an occurrence for this year and session";
+
+function isCalendarDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function castOccurrenceInteger(value) {
+  if (Number.isSafeInteger(value)) return value;
+  return typeof value === "string" && /^-?\d+$/.test(value) ? Number(value) : undefined;
+}
+
+function occurrenceChangeset(base, body) {
+  const params = body?.exam_occurrence ?? body ?? {};
+  const attrs = { ...base };
+  const errors = {};
+  const addError = (field, message) => (errors[field] ??= []).push(message);
+
+  for (const field of OCCURRENCE_INTEGER_FIELDS) {
+    if (!(field in params)) continue;
+    const value = params[field] === "" ? null : params[field];
+    const cast = value === null ? null : castOccurrenceInteger(value);
+    if (cast === undefined) addError(field, "is invalid");
+    else attrs[field] = cast;
+  }
+  for (const field of OCCURRENCE_DATE_FIELDS) {
+    if (!(field in params)) continue;
+    const value = params[field] === "" ? null : params[field];
+    if (value !== null && !isCalendarDate(value)) addError(field, "is invalid");
+    else attrs[field] = value;
+  }
+  if ("session_date" in params) attrs.session_date = normString(params.session_date);
+
+  for (const field of ["exam_id", "year"]) if (attrs[field] == null) addError(field, "can't be blank");
+  const opens = attrs.registration_start_date;
+  const closes = attrs.registration_end_date;
+  if (opens && closes && closes < opens) {
+    addError("registration_end_date", "cannot be earlier than registration_start_date");
+  }
+  return { attrs, errors };
+}
+
+/** An occurrence as the DB Service renders it: ids as JSON numbers (pg answers bigints as strings). */
+function renderOccurrence(row) {
+  return { ...row, id: Number(row.id), exam_id: row.exam_id == null ? null : Number(row.exam_id) };
+}
+
+/** The 422 for a database refusal the changeset declares a constraint for; else null. */
+function occurrenceConstraintError(error) {
+  if (error?.code === "23505") return [422, { errors: { exam_id: [OCCURRENCE_TAKEN] } }];
+  if (error?.code === "23503") return [422, { errors: { exam_id: ["does not exist"] } }];
+  return null;
+}
+
+async function createExamOccurrence(body) {
+  const blank = { exam_id: null, year: null, exam_session: null, registration_start_date: null, registration_end_date: null, session_date: null };
+  const { attrs, errors } = occurrenceChangeset(blank, body);
+  if (Object.keys(errors).length > 0) return [422, { errors }];
+  try {
+    const { rows } = await pool.query(
+      `INSERT INTO exam_occurrence (exam_id, year, exam_session, registration_start_date, registration_end_date, session_date, inserted_at, updated_at)
+       VALUES ($1, $2, $3, $4::date, $5::date, $6, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC')
+       RETURNING ${OCCURRENCE_COLUMNS}`,
+      [attrs.exam_id, attrs.year, attrs.exam_session, attrs.registration_start_date, attrs.registration_end_date, attrs.session_date]
+    );
+    return [201, renderOccurrence(rows[0])];
+  } catch (error) {
+    const refused = occurrenceConstraintError(error);
+    if (refused) return refused;
+    throw error;
+  }
+}
+
+async function updateExamOccurrence(id, body) {
+  const existing = await pool.query(`SELECT ${OCCURRENCE_COLUMNS} FROM exam_occurrence WHERE id = $1`, [id]);
+  if (existing.rows.length === 0) return [404, { errors: { detail: "Not Found" } }];
+  const base = renderOccurrence(existing.rows[0]);
+  delete base.id;
+  const { attrs, errors } = occurrenceChangeset(base, body);
+  if (Object.keys(errors).length > 0) return [422, { errors }];
+  try {
+    const { rows } = await pool.query(
+      `UPDATE exam_occurrence
+          SET exam_id = $2, year = $3, exam_session = $4, registration_start_date = $5::date,
+              registration_end_date = $6::date, session_date = $7, updated_at = now() AT TIME ZONE 'UTC'
+        WHERE id = $1
+        RETURNING ${OCCURRENCE_COLUMNS}`,
+      [id, attrs.exam_id, attrs.year, attrs.exam_session, attrs.registration_start_date, attrs.registration_end_date, attrs.session_date]
+    );
+    return [200, renderOccurrence(rows[0])];
+  } catch (error) {
+    const refused = occurrenceConstraintError(error);
+    if (refused) return refused;
+    throw error;
+  }
+}
+
 // [method, path pattern, handler(params, body, searchParams) → [status, body]]
 const ROUTES = [
   ["POST", /^\/api\/student-exam-record$/, async (_params, body, searchParams) => {
@@ -603,6 +718,9 @@ const ROUTES = [
     const deleted = await deleteExamRecord(Number(id), historyMeta(body, searchParams));
     return deleted ? [204, undefined] : [404, { errors: { detail: "Not Found" } }];
   }],
+  ["POST", /^\/api\/exam_occurrence$/, async (_params, body) => createExamOccurrence(body)],
+  ["PATCH", /^\/api\/exam_occurrence\/(\d+)$/, async ([id], body) => updateExamOccurrence(Number(id), body)],
+  ["PUT", /^\/api\/exam_occurrence\/(\d+)$/, async ([id], body) => updateExamOccurrence(Number(id), body)],
   ["POST", /^\/api\/lms-student-document$/, async (_params, body, searchParams) => [
     201,
     await insertDocument(body, historyMeta(body, searchParams)),
@@ -666,7 +784,7 @@ async function route(req, res) {
   if (pathname === "/kms" || pathname.startsWith("/kms/")) return routeKms(req, res);
   if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(res, 401, { error: "Unauthorized" });
 
-  const body = req.method === "POST" || req.method === "PATCH" ? await readBody(req) : null;
+  const body = ["POST", "PATCH", "PUT"].includes(req.method) ? await readBody(req) : null;
   requests.push({ method: req.method, path: pathname, body });
   for (const [method, pattern, handle] of ROUTES) {
     const match = req.method === method ? pattern.exec(pathname) : null;

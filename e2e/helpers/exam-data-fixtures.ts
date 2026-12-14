@@ -5,10 +5,11 @@ import { CURRENT_ACADEMIC_YEAR, PMU_PROGRAM_ID } from "../../src/lib/constants";
 // Exam Data Tab recording journey (#643) fixture. The e2e dump has no JNV
 // School with a listed Student, so this seeds six listed Grade 12 NVS
 // Students at JNV Mehsana (14046, used by no other spec), a PMU Govt School
-// User who records for it and a read-only one who only views, and opens the
-// registration windows of the exams the journey records for. Everything is
-// removed afterwards, the Exam Applications the journey saved and their
-// history included.
+// User who records for it, a read-only one who only views and a PMU Manager
+// scoped to it (the admin journey, #644, checks they cannot open the admin
+// screen), and opens the registration windows of the exams the journey
+// records for. Everything is removed afterwards, the Exam Applications the
+// journey saved and their history included.
 
 export const EXAM_DATA_SCHOOL_CODE = "14046";
 /** Its UDISE code, which names the downloaded file. */
@@ -16,6 +17,8 @@ export const EXAM_DATA_SCHOOL_UDISE = "24040705005";
 
 export const EXAM_DATA_PMU = { name: "E2E Exam Data PMU", email: "e2e-exam-data-pmu@test.local" };
 export const EXAM_DATA_VIEWER = { name: "E2E Exam Data Viewer", email: "e2e-exam-data-viewer@test.local" };
+/** A PMU Manager scoped to the School: may record on its tab, but cannot open /admin/nvs-exams. */
+export const EXAM_DATA_MANAGER = { name: "E2E Exam Data Manager", email: "e2e-exam-data-manager@test.local" };
 
 /** The School's listed Students, in roster order (by name). */
 const EXAM_DATA_STUDENTS = [
@@ -39,7 +42,7 @@ const OPEN_EXAMS: Array<{ exam: string; session: number | null }> = [
 ];
 
 const emailOf = (key: string) => `e2e-exam-data-${key}@test.local`;
-const FIXTURE_EMAILS = [EXAM_DATA_PMU.email, EXAM_DATA_VIEWER.email, ...EXAM_DATA_STUDENTS.map((student) => emailOf(student.key))];
+const FIXTURE_EMAILS = [EXAM_DATA_PMU.email, EXAM_DATA_VIEWER.email, EXAM_DATA_MANAGER.email, ...EXAM_DATA_STUDENTS.map((student) => emailOf(student.key))];
 
 const OCCURRENCE = `SELECT eo.id FROM exam_occurrence eo JOIN exam e ON e.id = eo.exam_id
                     WHERE e.name = $1 AND eo.year = 2027 AND eo.exam_session IS NOT DISTINCT FROM $2::int`;
@@ -65,7 +68,7 @@ async function insertUser(pool: Pool, email: string, role: string, first: string
 type SavedWindow = { id: number; opens: string | null; closes: string | null; toRecordOff: boolean };
 let savedWindows: SavedWindow[] = [];
 
-/** Seeds the School's listed Students, its two PMU accounts and the open windows. Answers the Students' `student.id`s. */
+/** Seeds the School's listed Students, its three PMU accounts and the open windows. Answers the Students' `student.id`s. */
 export async function seedExamDataFixture(pool: Pool): Promise<Record<ExamDataStudentKey, number>> {
   await removeExamDataFixture(pool);
   const schoolId = await oneId(pool, `SELECT id FROM school WHERE code = $1`, [EXAM_DATA_SCHOOL_CODE], "School");
@@ -107,15 +110,16 @@ export async function seedExamDataFixture(pool: Pool): Promise<Record<ExamDataSt
     );
   }
 
-  for (const [account, readOnly] of [
-    [EXAM_DATA_PMU, false],
-    [EXAM_DATA_VIEWER, true],
+  for (const [account, role, readOnly] of [
+    [EXAM_DATA_PMU, "pmu_govt_school_user", false],
+    [EXAM_DATA_VIEWER, "pmu_govt_school_user", true],
+    [EXAM_DATA_MANAGER, "pmu_manager", false],
   ] as const) {
-    const userId = await insertUser(pool, account.email, "pmu_govt_school_user", null, null);
+    const userId = await insertUser(pool, account.email, role, null, null);
     await pool.query(
       `INSERT INTO user_permission (email, level, role, program_ids, school_codes, regions, read_only, user_id, revoked_at)
-       VALUES ($1, 1, 'pmu_govt_school_user', $2, $3, NULL, $4, $5, NULL)`,
-      [account.email, [PMU_PROGRAM_ID], [EXAM_DATA_SCHOOL_CODE], readOnly, userId],
+       VALUES ($1, 1, $2, $3, $4, NULL, $5, $6, NULL)`,
+      [account.email, role, [PMU_PROGRAM_ID], [EXAM_DATA_SCHOOL_CODE], readOnly, userId],
     );
   }
 

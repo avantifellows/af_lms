@@ -113,7 +113,13 @@ claim does). `exams-tab` and `blended-learning-jee-form` specs assert the new ke
 bodies. Since #643 the DB Service stub (`e2e/helpers/db-service-stub.mjs`) also follows db-service#915
 for `/student-exam-record` (status rules, the POST's row matching and claim, flips clearing number
 and sessions, the `session_not_applied` overlap 422, the new fields in its history), checked against
-db-service's controller tests, not af_lms code.
+db-service's controller tests, not af_lms code. Since #644 it also follows #915 for
+`/exam_occurrence` (`POST`; `PATCH` and `PUT` update the fields sent; fields may be nested under
+`exam_occurrence`; dates `YYYY-MM-DD`, null or "" clears, anything else 422 "is invalid"; `exam_id`
+and `year` required; Closes before Opens 422 on `registration_end_date`; a second occurrence for
+the same exam, year and session 422 on `exam_id`; ids rendered as JSON numbers), and
+`exam-data-admin.spec.ts` proves an Admin's dates, Add exam, Hide and switch-off on
+`/admin/nvs-exams` reach a School's Exam Data Tab on its next load, by SQL and on screen.
 
 **`lms_nvs_exam_config` (NVS Exam switches; af_lms#613/#629; ADR 0015) is LMS-owned and written
 directly** (no DB Service API; the Exam Data Tab reads it). Since #640 `/admin/nvs-exams` reads it
@@ -152,7 +158,7 @@ for 15 rows after deploying). E2E mirrors it, seed included, as
 re-runnable; `pg_dump`-identical, and the seed gives the same rows as the `.exs`; slice #631), so a
 fresh `resetDatabase()` has 15 config rows: JEE Mains sessions 1 and 2, JEE Advanced, KCET, MHT CET,
 GUJCET and WBJEE (Engineering), NEET (Medical), CA, CLAT, NDA, and CUET, NIFTEE, NCHMJEE and NEST
-(no Exam Preparing For). Since #634 the Exam Data Tab reads it (nothing writes it yet):
+(no Exam Preparing For). Since #634 the Exam Data Tab reads it (the admin screen writes it, above):
 `listNvsExams(examYear)` in server-only `src/lib/nvs-exam-list.ts` is one parameterised read of
 `lms_nvs_exam_config ⋈ exam_occurrence ⋈ exam` for the year (hidden rows included; registration
 dates selected `::text` so no time zone shifts a calendar date; bigint ids converted to numbers).
@@ -286,6 +292,13 @@ if (!res.ok) { const text = await res.text(); /* surface upstream error */ }
   sends `application_status` and `session_not_applied` only when the caller sets them (the
   plaintext-free bodies name both keys), and the Exams tab and JEE form send them on a session
   change or a not-applied → applied flip (§1, slice #633).
+- **`/exam_occurrence` (NVS Exam registration windows, #613):** written only by the
+  `/admin/nvs-exams` routes through `src/lib/db-service-exam-occurrences.ts`: `POST` creates an
+  occurrence (Add exam, when none exists for the exam, 2027 and session) and answers its id;
+  `PATCH /exam_occurrence/:id` sends only the date keys given, `YYYY-MM-DD` or null. Underscore
+  path, unlike `/student-exam-record`. The DB Service refuses Closes before Opens and a duplicate
+  exam + year + session (422); the LMS checks both first, so a 422 reaches an Admin only as a 502.
+  Reads of the table go through Postgres (§1, `lms_nvs_exam_config`).
 
 ## 3. BigQuery — quiz analytics reads (read-only)
 `src/lib/bigquery.ts`, lazy singleton `getBigQueryClient()`. Credentials via `GOOGLE_SERVICE_ACCOUNT_JSON` (string) or `GOOGLE_APPLICATION_CREDENTIALS` (file). Used by `/api/quiz-analytics/*`, and by the NVS Test Attendance tab's attendance read (§6). Read-only; uses `CURRENT_ACADEMIC_YEAR` from constants.
