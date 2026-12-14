@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { authorizeAlumni } from "@/lib/alumni/access";
-import { filterTable, loadAlumniTable, summarizeTable, tableYears } from "@/lib/alumni/table";
+import { filterTable, loadAlumniTableCached, summarizeTable, tableYears } from "@/lib/alumni/table";
 import { readTableRequest } from "@/lib/alumni/table-request";
 
 /** Rows per page of the table. */
@@ -17,7 +17,7 @@ export async function GET(request: Request) {
   if (!auth.ok) return auth.response;
 
   try {
-    const rows = await loadAlumniTable(auth.permission, school);
+    const rows = await loadAlumniTableCached(auth.permission, school);
     const matching = filterTable(rows, filters);
     // "Select all matching": who, not a page.
     if (refs) return NextResponse.json({ refs: matching.map((r) => ({ kind: r.kind, id: r.id, name: r.name })) });

@@ -1,10 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { PoolClient } from "pg";
 import { query, withTransaction } from "@/lib/db";
-import {
-  blockIfActiveAcademicMentees,
-  endIneligibleHolisticMappings,
-} from "@/lib/staff-admin";
+import { endIneligibleHolisticMappings } from "@/lib/staff-admin";
 import { isUserRole } from "@/lib/permissions";
 import { HOLISTIC_MENTORSHIP_PROGRAM_IDS, isAlumniRole, isBlendedRole, isPmuRole, type PmuRole } from "@/lib/constants";
 import { requireAdminApiAccess } from "../../route-helpers";
@@ -370,16 +367,6 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
   // other systems; the roster already hides them once no live permission
   // exists, and a later re-add reactivates the dormant record.
   const targetUserId = userToDelete[0]?.user_id ?? null;
-  if (targetUserId != null) {
-    const blocker = await blockIfActiveAcademicMentees(Number(targetUserId));
-    if (blocker) {
-      return NextResponse.json(
-        { error: blocker.error, code: blocker.code },
-        { status: blocker.status }
-      );
-    }
-  }
-
   const actor = historyActor(access.email);
   await withTransaction(async (client) => {
     // Revoke first: if the row was already revoked (a double submit, or a

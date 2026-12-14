@@ -89,4 +89,22 @@ describe("withStudentSupportRead: the caller's programs", () => {
     expect((await call("JNV CoE")).status).toBe(403);
     expect(handler).not.toHaveBeenCalled();
   });
+
+  it("passes canonical school.udise_code to the handler when the URL carries a 5-digit school code", async () => {
+    vi.mocked(query).mockResolvedValue([{ ...SCHOOL, udise_code: " 24120100101 " }]);
+    vi.mocked(getResolvedPermission).mockResolvedValue(row({ role: "teacher", level: 1, program_ids: [1] }));
+
+    expect((await call("JNV CoE")).status).toBe(200);
+    expect(handler).toHaveBeenCalledWith(
+      expect.objectContaining({ program: "JNV CoE", schoolCode: "70705", schoolUdise: "24120100101" }),
+      "24120100101",
+    );
+  });
+
+  it("refuses a non-admin with only program_ids: [64] with 403", async () => {
+    vi.mocked(getResolvedPermission).mockResolvedValue(row({ role: "teacher", level: 1, program_ids: [64] }));
+
+    expect((await call("JNV CoE")).status).toBe(403);
+    expect(handler).not.toHaveBeenCalled();
+  });
 });

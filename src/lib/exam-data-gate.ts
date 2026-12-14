@@ -1,4 +1,4 @@
-import { authorizeJnvSchoolAccess } from "@/lib/api-auth";
+import { authorizeJnvSchoolFeature } from "@/lib/test-attendance-gate";
 
 /**
  * The one gate for every Exam Data Tab route (#613), run before any data
@@ -7,5 +7,5 @@ import { authorizeJnvSchoolAccess } from "@/lib/api-auth";
  * Hiding the tab is not the gate.
  */
 export async function authorizeExamData(udise: string) {
-  return authorizeJnvSchoolAccess(udise, "exam_data");
+  return authorizeJnvSchoolFeature(udise, "exam_data");
 }

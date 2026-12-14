@@ -48,7 +48,7 @@ export interface TableFilters {
   years?: string[];
   record?: "added" | "not-added";
   fields?: Partial<Record<TableField, FieldFilter>>;
-  /** Name or AFID, any part. */
+  /** Name or AFID, any part; or a phone / WhatsApp number. */
   q?: string;
   /** One school within the rows (the all-schools table). */
   school?: string;

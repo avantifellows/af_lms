@@ -5,13 +5,6 @@ import type { Session } from "next-auth";
 import { type ReactNode } from "react";
 import { query } from "@/lib/db";
 import {
-  getAcademicMentorshipActorUserId,
-  listAcademicMentorshipMappings,
-  listAcademicMentorshipTeacherMentees,
-  type AcademicMentorshipMappingGroup,
-  type AcademicMentorshipTeacherMentee,
-} from "@/lib/academic-mentorship";
-import {
   getResolvedPermission,
   getAccessibleSchoolCodes,
   getProgramContextSync,
@@ -49,17 +42,21 @@ import {
 } from "@/lib/centre-switcher";
 import SchoolTabs from "@/components/SchoolTabs";
 import type { RosterTabId } from "@/lib/roster-tabs";
-import { Badge, Card } from "@/components/ui";
+import { Card } from "@/components/ui";
 import CurriculumTab from "@/components/curriculum/CurriculumTab";
 import PerformanceTab from "@/components/PerformanceTab";
 import TestAttendanceTab from "@/components/test-attendance/TestAttendanceTab";
+import NvsPerformanceTab from "@/components/nvs-performance/NvsPerformanceTab";
 import { isTestAttendanceStudent } from "@/lib/test-attendance-rules";
 import ExamDataTab from "@/components/exam-data/ExamDataTab";
 import { isExamDataStudent } from "@/lib/nvs-exam-rules";
+import { hasPerformanceProgramAccess } from "@/lib/performance-program";
 import VisitsTab from "@/components/VisitsTab";
 import { Batch } from "@/components/EditStudentModal";
 import QuizSessionsTab from "@/components/quiz-sessions/QuizSessionsTab";
 import TeacherFeedbackTab from "@/components/teacher-feedback/TeacherFeedbackTab";
+import AiTestInsightsTab from "@/components/ai-test-insights/AiTestInsightsTab";
+import { aiTestInsightsTabHasScope } from "@/lib/ai-test-insights-access";
 import AlumniTab from "@/components/alumni/AlumniTab";
 import { schoolHasAlumni } from "@/lib/alumni/schools";
 import {
@@ -157,163 +154,6 @@ function getDistinctNVSStreams(batches: Batch[]): string[] {
     }
   });
   return Array.from(streams).sort();
-}
-
-function menteeMeta(grade: number | null, studentId: string | null): string {
-  return [
-    grade === null ? null : `Grade ${grade}`,
-    studentId ? `ID ${studentId}` : null,
-  ]
-    .filter((value): value is string => Boolean(value))
-    .join(" | ");
-}
-
-function AcademicMentorshipFlatList({
-  mentees,
-}: {
-  mentees: AcademicMentorshipTeacherMentee[];
-}) {
-  if (mentees.length === 0) {
-    return (
-      <Card elevation="sm" className="border-dashed p-8 text-center text-sm text-text-muted">
-        <div className="font-semibold text-text-primary">
-          No mentees assigned for this academic year.
-        </div>
-        <p className="mt-1">Assigned Students will appear here once mappings are active.</p>
-      </Card>
-    );
-  }
-
-  return (
-    <div className="grid gap-3 md:grid-cols-2">
-      {mentees.map((mentee) => (
-        <Card key={mentee.studentPkId} elevation="sm" className="p-4">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="font-semibold text-text-primary">{mentee.name}</div>
-              <div className="mt-1 text-sm text-text-muted">
-                {menteeMeta(mentee.grade, mentee.studentId) || "Student details unavailable"}
-              </div>
-            </div>
-            {mentee.grade !== null ? (
-              <Badge variant="default" className="shrink-0 font-mono">
-                G{mentee.grade}
-              </Badge>
-            ) : null}
-          </div>
-        </Card>
-      ))}
-    </div>
-  );
-}
-
-function AcademicMentorshipGroupedOverview({
-  groups,
-}: {
-  groups: AcademicMentorshipMappingGroup[];
-}) {
-  const activeGroups = groups
-    .map((group) => ({
-      ...group,
-      mappings: group.mappings.filter((mapping) => mapping.status === "active"),
-    }))
-    .filter((group) => group.mappings.length > 0);
-
-  if (activeGroups.length === 0) {
-    return (
-      <Card elevation="sm" className="border-dashed p-8 text-center text-sm text-text-muted">
-        <div className="font-semibold text-text-primary">
-          No active Academic Mentor-Mentee Mappings for this academic year.
-        </div>
-        <p className="mt-1">Use the admin page to add mappings for the selected School.</p>
-      </Card>
-    );
-  }
-
-  return (
-    <div className="space-y-3">
-      {activeGroups.map((group) => (
-        <Card key={group.mentor.userId} elevation="sm" className="overflow-hidden p-0">
-          <div className="flex flex-col gap-3 border-b border-border bg-bg-card-alt px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h3 className="font-bold text-text-primary">{group.mentor.name}</h3>
-              {group.mentor.email && (
-                <p className="text-sm text-text-muted">{group.mentor.email}</p>
-              )}
-            </div>
-            <Badge variant="accent" className="w-fit font-mono">
-              {group.mappings.length} {group.mappings.length === 1 ? "Mentee" : "Mentees"}
-            </Badge>
-          </div>
-          <div className="divide-y divide-border">
-            {group.mappings.map((mapping) => (
-              <div
-                key={mapping.id}
-                className="grid gap-2 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
-              >
-                <div>
-                  <div className="font-medium text-text-primary">{mapping.mentee.name}</div>
-                  <div className="mt-1 text-sm text-text-muted">
-                    {mapping.mentee.grade === null
-                      ? "Grade unavailable"
-                      : `Grade ${mapping.mentee.grade}`}
-                  </div>
-                </div>
-                {mapping.mentee.studentId ? (
-                  <span className="font-mono text-xs text-text-muted">
-                    {mapping.mentee.studentId}
-                  </span>
-                ) : null}
-              </div>
-            ))}
-          </div>
-        </Card>
-      ))}
-    </div>
-  );
-}
-
-function AcademicMentorshipSchoolTab({
-  mode,
-  mentees,
-  groups,
-  manageHref,
-}: {
-  mode: "teacher" | "overview";
-  mentees?: AcademicMentorshipTeacherMentee[];
-  groups?: AcademicMentorshipMappingGroup[];
-  manageHref?: string;
-}) {
-  return (
-    <section className="space-y-4">
-      <div className="flex flex-col gap-3 border-b border-border pb-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h2 className="text-lg font-bold uppercase tracking-wide text-text-primary">
-            Academic Mentorship
-          </h2>
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-text-muted">
-            <span>Current academic year: {CURRENT_ACADEMIC_YEAR}</span>
-            <Badge variant={mode === "teacher" ? "info" : "default"}>
-              {mode === "teacher" ? "My mentees" : "School overview"}
-            </Badge>
-          </div>
-        </div>
-        {manageHref && (
-          <Link
-            href={manageHref}
-            className="inline-flex min-h-10 w-fit items-center justify-center rounded-lg bg-accent px-4 py-2 text-sm font-bold text-white hover:bg-accent-hover"
-          >
-            Manage mappings
-          </Link>
-        )}
-      </div>
-      {mode === "teacher" ? (
-        <AcademicMentorshipFlatList mentees={mentees ?? []} />
-      ) : (
-        <AcademicMentorshipGroupedOverview groups={groups ?? []} />
-      )}
-    </section>
-  );
 }
 
 // The holistic-mentorship admin has no roster scope at all — their whole
@@ -790,7 +630,6 @@ function rosterFeatureAccess(permission: UserPermission) {
     students: getFeatureAccess(permission, "students"),
     curriculum: getFeatureAccess(permission, "curriculum"),
     performance: getFeatureAccess(permission, "performance"),
-    mentorship: getFeatureAccess(permission, "academic_mentorship"),
     holisticMentorship: getFeatureAccess(permission, "holistic_mentorship"),
     visits: getFeatureAccess(permission, "visits"),
     quizSessions: getFeatureAccess(permission, "quiz_sessions"),
@@ -798,6 +637,8 @@ function rosterFeatureAccess(permission: UserPermission) {
     alumni: getFeatureAccess(permission, "alumni"),
     testAttendance: getFeatureAccess(permission, "test_attendance"),
     examData: getFeatureAccess(permission, "exam_data"),
+    nvsPerformance: getFeatureAccess(permission, "nvs_performance"),
+    aiTestInsights: getFeatureAccess(permission, "ai_test_insights"),
   };
 }
 
@@ -866,6 +707,79 @@ function examDataContent(
     scope.school.af_school_category === "JNV" &&
     roster.some(isExamDataStudent);
   return show ? <ExamDataTab schoolUdise={schoolUdise} /> : null;
+}
+
+/** A Student in (or dropped from) a Program other than JNV NVS. */
+function inNonNvsProgram(s: RosterStudent): boolean {
+  const ids = [
+    ...(Array.isArray(s.student_program_ids) ? s.student_program_ids : [s.program_id]),
+    ...(s.dropout_program_ids ?? []),
+  ];
+  return ids.some((id) => id != null && Number(id) !== PMU_PROGRAM_ID);
+}
+
+function shouldShowNvsPerformance(scope: RosterScope, canViewNvs: boolean): boolean {
+  return canViewNvs && scope.kind === "school" && scope.school.af_school_category === "JNV";
+}
+
+// NVS Performance view audience: NVS Schools only (#553). On a JNV School
+// page (never a Centre page), PMU roles always get the NVS view as the whole
+// Performance tab (even before any Student is on the Test Attendance list — it
+// handles empty/no-tests states cleanly). An Admin on a JNV School page always
+// receives the NVS view (so viewing "JNV NVS" never falls back to legacy/v2
+// FullTestReport even with 0 active G11/G12 NVS students on the roster): as
+// the whole tab when the roster has only NVS Students, or as the "JNV NVS"
+// program tab inside PerformanceTab otherwise (proactively offering the tab
+// before results exist once a listed Test Attendance student is on the roster).
+// A viewer without `nvs_performance` (teachers, Program Managers, program
+// admins) gets no Performance tab (null) when they have no non-NVS performance
+// programs (e.g. `program_ids: [64]` only) or on a School page whose roster
+// has only NVS Students; elsewhere they keep the old tab, whose program list
+// no longer offers JNV NVS to them.
+function performanceContent(
+  scope: RosterScope,
+  permission: UserPermission,
+  canViewNvs: boolean,
+  isPmu: boolean,
+  roster: RosterStudent[],
+  schoolUdise: string,
+  lockedProgram: string | undefined,
+): ReactNode {
+  if (!hasPerformanceProgramAccess(permission)) return null;
+  const nvsOnlyRoster = roster.some(isNvsStudent) && !roster.some(inNonNvsProgram);
+  if (!canViewNvs && scope.kind === "school" && nvsOnlyRoster) return null;
+  const nvsView = shouldShowNvsPerformance(scope, canViewNvs) ? (
+    <NvsPerformanceTab schoolUdise={schoolUdise} schoolCode={scope.school.code} schoolName={scope.school.name} />
+  ) : undefined;
+  if (nvsView && (isPmu || nvsOnlyRoster)) return nvsView;
+  return (
+    <PerformanceTab
+      schoolUdise={schoolUdise}
+      lockedProgram={lockedProgram}
+      nvsView={nvsView}
+      offerNvsProgram={roster.some(isTestAttendanceStudent)}
+    />
+  );
+}
+
+// AI Test Insights tab audience: physical centres only (#550). A Centre page
+// whose centre has a physical-centre Program, or a School page whose School
+// has at least one such active centre, for a viewer with `ai_test_insights`
+// view whose list scope there is not empty: the same rule as the list route
+// (`aiTestInsightsTabHasScope`), so the tab never shows where its list would
+// answer 403. The tab loads its own list; this page runs no AI Test Insights query.
+function aiTestInsightsContent(scope: RosterScope, permission: UserPermission, canView: boolean): ReactNode {
+  if (!canView) return null;
+  if (scope.kind === "centre") {
+    const centreId = Number(scope.centre.id);
+    return aiTestInsightsTabHasScope(permission, { centreId, programId: scope.centre.program_id }) ? (
+      <AiTestInsightsTab schoolCode={scope.school.code} centreId={centreId} />
+    ) : null;
+  }
+  const centreProgramIds = (scope.school.centre_program_ids ?? []).map(Number);
+  return aiTestInsightsTabHasScope(permission, { centreProgramIds }) ? (
+    <AiTestInsightsTab schoolCode={scope.school.code} />
+  ) : null;
 }
 
 async function fetchRosterData(scope: RosterScope) {
@@ -1123,74 +1037,6 @@ function DataIssuesBanner({ issues }: { issues: RosterDataIssue[] }) {
   );
 }
 
-function academicMentorshipManageHref(
-  permission: UserPermission,
-  schoolCode: string,
-): string | undefined {
-  const isManager = permission.role === "admin" || permission.role === "program_admin";
-  return isManager
-    ? `/admin/academic-mentorship?${new URLSearchParams({
-        school_code: schoolCode,
-        academic_year: CURRENT_ACADEMIC_YEAR,
-      }).toString()}`
-    : undefined;
-}
-
-async function listTeacherMentees(permission: UserPermission, schoolId: number) {
-  const mentorUserId = await getAcademicMentorshipActorUserId(permission.email, permission);
-  return mentorUserId !== null
-    ? await listAcademicMentorshipTeacherMentees({
-        schoolId,
-        academicYear: CURRENT_ACADEMIC_YEAR,
-        mentorUserId,
-      })
-    : null;
-}
-
-// Centre pages scope the manager overview to the centre's program — the
-// school-wide mapping list (all programs, all centres) is school-page data.
-// A program-less centre gets an empty overview rather than the school's.
-async function listManagerMentorshipGroups(
-  schoolId: number,
-  centre: { programId: number | undefined; hasNoProgram: boolean },
-) {
-  return centre.hasNoProgram
-    ? []
-    : await listAcademicMentorshipMappings({
-        schoolId,
-        academicYear: CURRENT_ACADEMIC_YEAR,
-        includeHistory: false,
-        programId: centre.programId ?? null,
-      });
-}
-
-async function buildAcademicMentorshipContent({
-  permission,
-  school,
-  canView,
-  centre,
-}: {
-  permission: UserPermission;
-  school: RosterSchool;
-  canView: boolean;
-  centre: { programId: number | undefined; hasNoProgram: boolean };
-}): Promise<ReactNode> {
-  const schoolId = Number(school.id);
-  const isTeacher = permission.role === "teacher";
-  const teacherMentees =
-    canView && isTeacher ? await listTeacherMentees(permission, schoolId) : null;
-  const mentorshipGroups =
-    canView && !isTeacher ? await listManagerMentorshipGroups(schoolId, centre) : null;
-  return (
-    <AcademicMentorshipSchoolTab
-      mode={isTeacher ? "teacher" : "overview"}
-      mentees={teacherMentees ?? undefined}
-      groups={mentorshipGroups ?? undefined}
-      manageHref={academicMentorshipManageHref(permission, school.code)}
-    />
-  );
-}
-
 /**
  * Tab visibility driven by feature permission matrix. Visits are school-linked
  * (a PM visits all of a school's centres in one trip), so the label stays
@@ -1214,7 +1060,7 @@ function visibleRosterTabs({
     | "examData"
     | "quizSessions"
     | "teacherFeedback"
-    | "mentorship"
+    | "aiTestInsights"
     | "holisticMentorship"
     | "visits"
     | "alumni",
@@ -1236,7 +1082,8 @@ function visibleRosterTabs({
       id: "performance",
       label: "Performance",
       content: programScoped(content.performance),
-      show: access.performance.canView,
+      // Hidden when RosterPage passes no content (see performanceContent).
+      show: access.performance.canView && content.performance != null,
     },
     // Shown only when RosterPage passes content (see testAttendanceContent).
     {
@@ -1264,7 +1111,13 @@ function visibleRosterTabs({
       content: content.teacherFeedback,
       show: access.teacherFeedback.canView,
     },
-    { id: "mentorship", label: "Academic Mentorship", content: content.mentorship, show: access.mentorship.canView },
+    // Shown only when RosterPage passes content (see aiTestInsightsContent).
+    {
+      id: "ai_test_insights",
+      label: "Test Insights",
+      content: content.aiTestInsights,
+      show: Boolean(content.aiTestInsights),
+    },
     {
       id: "holistic_mentorship",
       label: "Holistic Mentorship",
@@ -1396,13 +1249,6 @@ export default async function RosterPage({
     </div>
   );
 
-  const mentorshipContent = await buildAcademicMentorshipContent({
-    permission,
-    school,
-    canView: access.mentorship.canView,
-    centre,
-  });
-
   const holistic = resolveHolisticProgram(scope, permission, holisticProgramParam);
   const holisticContent = await buildHolisticMentorshipContent({
     session,
@@ -1437,12 +1283,15 @@ export default async function RosterPage({
           programId={centre.programId}
         />
       ),
-      performance: (
-        <PerformanceTab
-          schoolUdise={schoolUdise}
-          // PMU roles see only JNV NVS — the same lock a centre page uses.
-          lockedProgram={isPmu ? PROGRAM_ID_TO_LABEL[PMU_PROGRAM_ID] : centre.programName}
-        />
+      performance: performanceContent(
+        scope,
+        permission,
+        access.nvsPerformance.canView,
+        isPmu,
+        roster.students,
+        schoolUdise,
+        // PMU roles see only JNV NVS — the same lock a centre page uses.
+        isPmu ? PROGRAM_ID_TO_LABEL[PMU_PROGRAM_ID] : centre.programName,
       ),
       testAttendance: testAttendanceContent(scope, access.testAttendance.canView, roster.students, schoolUdise),
       examData: examDataContent(scope, access.examData.canView, roster.students, schoolUdise),
@@ -1465,7 +1314,7 @@ export default async function RosterPage({
           centreId={centre.centreId}
         />
       ),
-      mentorship: mentorshipContent,
+      aiTestInsights: aiTestInsightsContent(scope, permission, access.aiTestInsights.canView),
       holisticMentorship: holisticContent,
       visits: <VisitsTab schoolCode={school.code} canEdit={access.visits.canEdit} />,
       alumni: alumniTab ? <AlumniTab schoolCode={school.code} canEdit={access.alumni.canEdit} /> : null,

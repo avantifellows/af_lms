@@ -89,7 +89,6 @@ describe("AdminPage (server component)", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText(/School links, streams/)).not.toBeInTheDocument();
     expect(screen.getByText("Centre Option Configuration")).toBeInTheDocument();
-    expect(screen.queryByText("Academic Mentorship")).not.toBeInTheDocument();
 
     // verify links
     expect(screen.getByText("User Management").closest("a")).toHaveAttribute(

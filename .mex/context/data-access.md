@@ -31,7 +31,7 @@ Five backends. Picking the wrong one for a write is a real bug — read this bef
 ## 1. PostgreSQL — `query()` (the default)
 `import { query } from "@/lib/db"` → `query<RowType>(sql, params)`. Returns `rows`.
 - **All reads** (lists, dashboards, detail pages, scope resolution).
-- **Direct writes** for LMS-owned tables only: PM visits (`lms_pm_school_visits`, `lms_pm_school_visit_actions`), curriculum (including Curriculum Plans: `lms_curriculum_plans`, `lms_curriculum_plan_chapters`, `lms_curriculum_plan_assignments`, written through `src/lib/curriculum-plans.ts` (Plan Assignments, by plan and by Centre, plus Centre coverage through `src/lib/curriculum-plan-assignments.ts`) in `withTransaction()` with the plan row locked `FOR UPDATE`; the plan schema preflight (`checkCurriculumPlansSchema`) lists every column those writes use, audit columns included, so a partly applied migration 503s; db-service owns their migrations, mirrored by `e2e/fixtures/migrations/20261019120000_add_lms_curriculum_plans.sql` and `20261023091700_widen_lms_curriculum_plan_exam_tracks.sql`, which lets `exam_tracks` include `cet` and indexes the remaining foreign keys), permissions/centre tables, Academic Mentor-Mentee Mappings, Holistic Mentorship product records, intervention flags (`lms_student_intervention_flags` + append-only `lms_student_intervention_flag_updates`; a DB trigger allows only clearing `body`; mirrored for e2e, idempotently, by `e2e/fixtures/migrations/20261027130000_add_lms_student_intervention_flags.sql`), and NVS Exam switches (`lms_nvs_exam_config`; db-service migrates and seeds it; mirrored for e2e by `e2e/fixtures/migrations/20261210101453_create_lms_nvs_exam_config.sql`; see its paragraph below).
+- **Direct writes** for LMS-owned tables only: PM visits (`lms_pm_school_visits`, `lms_pm_school_visit_actions`), curriculum (including Curriculum Plans: `lms_curriculum_plans`, `lms_curriculum_plan_chapters`, `lms_curriculum_plan_assignments`, written through `src/lib/curriculum-plans.ts` (Plan Assignments, by plan and by Centre, plus Centre coverage through `src/lib/curriculum-plan-assignments.ts`) in `withTransaction()` with the plan row locked `FOR UPDATE`; the plan schema preflight (`checkCurriculumPlansSchema`) lists every column those writes use, audit columns included, so a partly applied migration 503s; db-service owns their migrations, mirrored by `e2e/fixtures/migrations/20261019120000_add_lms_curriculum_plans.sql` and `20261023091700_widen_lms_curriculum_plan_exam_tracks.sql`, which lets `exam_tracks` include `cet` and indexes the remaining foreign keys), permissions/centre tables, Holistic Mentorship product records, intervention flags (`lms_student_intervention_flags` + append-only `lms_student_intervention_flag_updates`; a DB trigger allows only clearing `body`; mirrored for e2e, idempotently, by `e2e/fixtures/migrations/20261027130000_add_lms_student_intervention_flags.sql`), AI Test Insights requests and sessions (`ai_test_insight_*`, db-service-owned DDL; see "AI Test Insights tables" below), and NVS Exam switches (`lms_nvs_exam_config`; db-service migrates and seeds it; mirrored for e2e by `e2e/fixtures/migrations/20261210101453_create_lms_nvs_exam_config.sql`; see its paragraph below).
 - Holistic Profile regeneration first records an attributable request atomically in Postgres, then calls the configured ETL collection endpoint at `/{request_key}/enqueue` with the matching `APP_ENV` in the body. No Student data is sent. Ambiguous network outcomes remain queued for retry; confirmed rejection is recorded as failed without replacing the previous Profile.
 - Curriculum eligible Centres (#417) have one definition: `src/lib/curriculum-eligible-centres.ts`. `ELIGIBLE_CENTRE_TRACKS_FROM_SQL` (`centres c` + `school s` + `centre_exam_tracks cet`) and `ELIGIBLE_CENTRE_SQL` (active, physical, JNV) are static fragments. Plan assignment (by plan, by Centre, Centre coverage) and the Curriculum Summary's `scoped_centres` both build their queries from them, so the Centres you can assign match the Centres the Summary shows. `loadTracksWithContent(db, { gradeIds } | { gradeNumbers })` returns the Grade's in-syllabus LMS Chapter Exam Config tracks, keyed by Grade number. Change the rule there, never in a copy.
 - Multi-statement writes: `withTransaction(async (client) => { ... })` (no nesting — it throws).
@@ -59,7 +59,7 @@ migrations (`20261125120000_add_exam_link_to_lms_student_documents.sql`,
 `20261130193835_create_student_exam_record_history.sql`, all re-runnable and `pg_dump`-verified
 identical to Ecto).
 
-**NVS Exam Data columns (db-service#915, af_lms#613; ADR 0015).** `student_exam_record` gains
+**NVS Exam Data columns (db-service#915, af_lms#613; ADR 0017).** `student_exam_record` gains
 `application_status` (varchar, not null, default `applied`, CHECK `applied` | `not_applied`; rows
 written before it read `applied`), `not_applied_reason` (text) and `session_not_applied` (jsonb).
 `exam_occurrence` gains `registration_start_date` (date), `registration_end_date` changes from
@@ -122,7 +122,7 @@ the same exam, year and session 422 on `exam_id`; ids rendered as JSON numbers),
 `exam-data-admin.spec.ts` proves an Admin's dates, Add exam, Hide and switch-off on
 `/admin/nvs-exams` reach a School's Exam Data Tab on its next load, by SQL and on screen.
 
-**`lms_nvs_exam_config` (NVS Exam switches; af_lms#613/#629; ADR 0015) is LMS-owned and written
+**`lms_nvs_exam_config` (NVS Exam switches; af_lms#613/#629; ADR 0017) is LMS-owned and written
 directly** (no DB Service API; the Exam Data Tab reads it). Since #640 `/admin/nvs-exams` reads it
 too, through the same `listNvsExams` (`loadNvsExamAdminList` in `src/lib/exam-data.ts`, every exam
 including hidden ones, behind `requireAdmin`). Since #641 `PATCH /api/admin/nvs-exams/[id]` writes
@@ -321,29 +321,33 @@ if (!res.ok) { const text = await res.text(); /* surface upstream error */ }
 - **Performance report history (#393):** opening a report pushes `session` (one step, `scroll: false`); `TestDeepDiveView` is keyed by session, so a new report starts fresh and nameless until its own data names it. "Back to overview" calls `router.back()` only when the hook's transient trail (in `usePerformanceUrl`, in memory per mount) proves the current entry was pushed by the tab directly on top of its own overview (same query without `session`). The trail follows Back/Forward by matching exactly one neighbouring entry's URL; an ambiguous or unrelated URL, a replace of the entry, a reload, a direct link or a remount leaves nothing proven, and then the in-page Back replaces away only `session`. No storage. `SchoolTabs` derives the visible tab from `?tab=` (absent/invalid → `defaultTab` if visible, else the first tab), so history to `tab=performance` remounts Performance from its URL. A tab click synchronously uses native `history.replaceState`, preserving every unrelated query parameter and the hash before its content mounts; this prevents a fast automatic Grade replace from erasing `tab=performance`. Performance loading frames keep the previous settled height only while data reloads, then release it to the new content's natural height or the minimum needed to keep the current non-zero scroll valid. Scrolling upward can only shrink that floor, while downward scrolling cannot grow it; stale interactive content is never kept on screen. On report-to-overview transitions, if the shorter natural overview is entirely above the current viewport, the frame releases the report height and scrolls only as far as the last viewport that intersects the overview. Normal filter/history transitions and report exits that already overlap the viewport keep their scroll position.
 - **Deep-dive response ownership (#393):** `TestDeepDive` aborts an obsolete request and also marks its lifecycle inactive, so a fetch implementation that resolves or rejects after abort cannot publish stale report data, errors, loading state, or the report-name callback over the current session.
 - **Student support (Teacher View v2, #324; physical centres only):** `src/lib/student-support.ts` replaces the Cumulative AL table (`CumulativeALTable` and the `cumulative-als` route are gone; `getCumulativeALData` and `CumulativeALRow` remain as the Score journey's per-test source). Sources: `dim_student` (`academic_level` = Mode AL, `predicted_academic_level` from etl-next #198/#204 (`predicted_jee_percentile` is not read), current year, enrolled), `dim_test_cutoffs`, `fact_student_test_results_overall` (test history, rank among everyone at the School + grade + program who sat, including leavers), and `fact_student_test_results_question_level` (pruned by the student's `hashed_session_id`s) joined to etl-next `bridge_question_chapter` (question → live new-CMS chapter; old-CMS questions via per-question tags, untagged ones dropped). Topics: `bridge_question_topic` + `dim_topic` for new-CMS questions and `curriculum.legacy_question_topic_tags` for old-CMS ones; the tag for the test's exam (JM-/JA-/NE-) wins, then primary / most confident. Each student sees only their own exam stream's tests (no stream = engineering). Retests: a session the creator flagged as a retest (session `meta_data.is_retest`, read live from Postgres by `getRetestSessionIds` in `src/lib/quiz-session-retests.ts`) is a Retest column for everyone in it, including a student who sat only the retest (programs treat them as absent from the original; the warehouse AL uses the same flag via `dim_session.session_is_retest`). A student's own repeat of a test name (`studentRetests`) is also a retest for that student; a column with no flag is marked Retest only when every sitting in it is one. Retest columns are greyed, struck through and tagged "Retest · not in AL", with a note above the table. Latest AL, the score graph and the ▲/▼ change skip the student's retests; the graph and the change also skip sittings with no level (Not Eligible, e.g. State CET / Advanced), and the change is score % minus the student's previous counted sitting of the same `test_course` (`sittingChanges`, shared by the journey row and the report's history so they agree). Listed sessions (`listedSessions`): the per-test columns and the report's test history show only sessions dated on or after 1 April of `CURRENT_ACADEMIC_YEAR` (the fact table tags some earlier-year sittings with the current year) sat by ≥ 20% of the session's cohort (everyone who sat an in-year test of the same test stream; everyone for a stream-less test) or, in the report, by the student; a student's own in-year sittings always count for their Latest AL, graph and change. MCP's `redact` drops `category` from both views. PYQ links come from Postgres `resource`/`resource_chapter`. Views are cached 15 min per server instance (`src/lib/ttl-cache.ts`), cutoffs and PYQ links 1 h. Rules live in `student-support-rules.ts`.
-- **NVS Time Spent (#357):** `getStudentTimeSpentData()` reads `MAX(total_time_spent)` (INT64 seconds) from `fact_student_test_results_overall`, grouped by `enrollment_user_id` + `LOWER(section)`. Its filters are the same as `getStudentQuestionLevelData` (udise, student grade, session, current year, optional program/stream, `enrollment_user_id IS NOT NULL`). It returns `Map<id, { overall, bySection }>`. The `test-deep-dive` route calls it only when `isNvsProgram(program)`, in parallel with the DynamoDB read, and merges `time_spent_seconds` onto each student (overall) and each subject score (`subject.toLowerCase()`). Unmatched students get null. If the lookup fails, the route logs only the error message and returns the deep dive with null times; DynamoDB failures still return 500/404. `StudentResultsTable` shows a sortable "Time Spent (min)" column after Attempt Rate (`Math.round(s/60)` or "—", nulls last in both directions), a subject-row time cell, and a blank chapter cell. Non-NVS payloads have no time fields.
+- **NVS Time Spent (#357):** `getStudentTimeSpentData()` reads `MAX(total_time_spent)` (INT64 seconds) from `fact_student_test_results_overall`, grouped by `enrollment_user_id` + `LOWER(section)`. Its filters are the same as `getStudentQuestionLevelData` (udise, student grade, session, current year, optional program/stream, `enrollment_user_id IS NOT NULL`). It returns `Map<id, { overall, bySection }>`. The `test-deep-dive` route calls it for every program (since the Performance v2 branch; NVS only before), in parallel with the DynamoDB read, and merges `time_spent_seconds` onto each student (overall) and each subject score (`subject.toLowerCase()`). Unmatched students get null. If the lookup fails, the route logs only the error message and returns the deep dive with null times; DynamoDB failures still return 500/404. `StudentResultsTable` shows a sortable "Time Spent (min)" column after Attempt Rate (`Math.round(s/60)` or "—", nulls last in both directions), a subject-row time cell, and a blank chapter cell. Non-NVS payloads have no time fields.
 
-- **Chapter-test report (physical centres, lms-chapter-reports):** opening a single-chapter test (`test_format = chapter_test`) from the Chapter tests overview (`category=chapter`, not JNV NVS) renders `ChapterTestReport` instead of the general stats and analysis; Student Results and the combined reports are kept.
+- **Chapter-test report (physical centres, lms-chapter-reports):** opening a single-chapter test (`test_format = chapter_test`) from the Chapter tests overview (`category=chapter`, not JNV NVS; `deepDiveReport` in `PerformanceTab.tsx` picks the report) renders `ChapterTestReport` instead of the general stats and analysis; Student Results and the combined reports are kept.
   - **Which report:** the card passes its `test_format` through `onTestClick`, so combined chapter tests and homework open the general report directly. A report reached by URL has no format yet: the chapter report loads and shows its `fallback` (the general report) when the session is not a `chapter_test`. Any load error (including 404 "no results") also shows the fallback, never a bare error.
-  - **Data:** `GET /api/quiz-analytics/[udise]/chapter-test-report` (`getChapterTestReport` in `src/lib/question-analytics.ts`; 403 when the `program` sent is JNV NVS). It reads:
+  - **Data:** `GET /api/quiz-analytics/[udise]/chapter-test-report` (`getChapterTestReport` in `src/lib/question-analytics.ts`; also the full-test report's data, so JNV NVS is allowed here: `authorizeChapterReportRead(…, { allowNvs: true })`). It reads:
     - per-question stats from the question-level fact, **filtered on its partition column** `hashed_session_id = MOD(ABS(FARM_FINGERPRINT(@sessionId)), 4000) + 1` (10 MB instead of 2.4 GB);
     - topics from `bridge_question_topic` + `dim_topic` (a question with several topics counts under each);
     - overview and gender split from `fact_student_test_results_overall` (section `overall`, submitted only; class figures are combined from unrounded slices, accuracy weighted by `COUNT(accuracy)` since a student who attempted nothing has none);
-    - **one cohort for every number:** when the test has a stream, only students in it count (`IN_TEST_STREAM`: `test_stream IS NULL OR student_stream = test_stream`), in the overview, gender split, per-question stats and comparison rows alike. "X of Y appeared": X = those students who submitted; Y = enrolled in that stream. The card uses the same rule (`CHAPTER_CARD_COHORT` in `bigquery.ts` for `appeared_count` and its averages);
-    - enrolled from `dim_student` in the test's stream;
-    - other Schools on the same `cms_test_id` (`getSchoolComparison`): same grade, same stream filter, and programs of the same model as this School's (CoEs with CoEs, Nodals with Nodals, `comparisonPrograms`); any other program gets no comparison. This School's row is replaced by the overview cohort;
+    - **one cohort for every number (Pritam, 8 Dec 2026):** `testCohort(program)` in `bigquery.ts` counts everyone who submitted, except that at a physical centre a JEE (`engineering`) test drops NEET students and vice versa, a student's stream read as an exam stream (`examStream` in `student-support-rules.ts`, `examStreamSql` in SQL: pcm / engg = JEE, pcb / med = NEET; 11 Dec 2026); null / pcmb / other streams count, case ignored; JNV NVS counts everyone. Per student in JS: `inTestCohort` (`levelMovement`, and the Score journey's per-test results, so a no-stream or pcmb student keeps a NEET test and NVS keeps CA / CLAT tests; the journey line and levels still follow the student's own exam stream). The overview, gender split, per-question stats, comparison rows, the overview card (`appeared_count` and its averages) and Academic Levels all use it. "X of Y appeared": X = those students; Y = enrolled at the School + grade less the other JEE/NEET stream (`crossOverStream` in `constants.ts`, also used by `BatchOverview.enrolledFor`);
+    - enrolled from `dim_student` (`getEnrolledForTest`);
+    - other Schools on the same `cms_test_id` (`getSchoolComparison`): same grade, same stream filter, same cohort, and programs of the same model as this School's (CoEs with CoEs, Nodals with Nodals, `comparisonPrograms`); any other program gets no comparison. A student counts once, on their first sitting (`QUALIFY ROW_NUMBER()` by student + section). This School's rows read only the report's session, and its overall row is replaced by the overview cohort (marks included);
     - chapter and priority from `dim_test` → `dim_chapter`.
   - **Aggregation** (by topic and difficulty; rankings) is pure and client-safe in `src/lib/question-aggregates.ts`, meant for reuse by Teacher View v2 (#324).
   - **Question content** comes from the CMS, never from Postgres: `GET /api/quiz-analytics/[udise]/question-content?grade&sessionId&program&stream&questionId` looks the CMS test up from the session server-side (`getSessionCmsTest`), then fetches `/api/service/test` with `CMS_SERVICE_TOKEN` and returns one question. `QuestionContentView` sanitises it with DOMPurify and renders the maths with KaTeX.
   - **PDFs:** `GET /api/quiz-analytics/[udise]/test-pdf` serves the paper and answer key through `serveCmsTestPdf` (`src/lib/cms-test-pdf.ts`, shared with `/api/cms/test-pdf`).
   - **Gating:** both content routes are gated on Performance access to the School, not quiz-session access.
-- **Chapter-test cards:** on the Chapter tests overview (not JNV NVS), `BatchOverview` renders `ChapterTestCard`, matching the chapter-test report index exactly:
-  - "code – chapter · subject" title, exam, priority;
-  - "Grade · date · X of Y students appeared" (X = `appeared_count`: submitted, in the test's stream; the card's averages use the same students);
-  - Attempt / Accuracy / Score;
-  - no attendance block and no summary stat cards.
-  - `getBatchOverviewData` adds per-test `avg_attempt_rate` / `avg_accuracy` / `avg_score` (overall rows, submitted only), `cms_test_id` and `exam` (test_course).
+- **Test cards (Performance v2, `feat/perf-v2-full-test-questions`):** every test on the overview, chapter or full, physical centre or JNV NVS, is one `TestCard` (newest first, Latest badge):
+  - title: "code – chapter · subject" for a chapter test (plus exam badge and priority), else "name · exam"; meta "Grade N · date";
+  - Appeared "X of Y" (X = `appeared_count`, the `testCohort` students; Y as in the report), Avg score (marks / max), Avg accuracy, Avg attempt rate;
+  - full tests and NVS have tiles above (Tests Conducted, Avg Appeared = mean `appeared_count`, Total Enrolled); chapter tests don't.
+  - `getBatchOverviewData` adds per-test `avg_attempt_rate` / `avg_accuracy` / `avg_score` / `avg_marks` / `max_marks` over the cohort, `cms_test_id` and `exam` (test_course).
   - The batch-overview route adds `chapter` for new-CMS chapter tests from `dim_test` → `dim_chapter` (`getCmsTestChapters`). A failed lookup leaves the cards on the test name. Old-CMS tests (combined chapter tests still are, e.g. 2026-10-18) have no chapter.
+
+- **Full-test report (Performance v2):** a full test (and every JNV NVS mandated test) opens `full-report/FullTestReport.tsx`, four tabs, each mounted on first open:
+  - Class Performance: the general deep dive (`TestDeepDive`), Time Spent for every program;
+  - Academic Levels: `lib/level-movement.ts` over the Score journey (`/student-support?…&sessionId=`; the route reads the session's `test_grade` via `getSessionTestGrade`), its own fetch. Levels are the warehouse's per-test AL: M1–M3 / B1–B3, CA `Cf1` / Not Qualified, CLAT `L1` / Not Qualified; CET, CUET and NDA have none. Each student is compared with their own previous non-retest test;
+  - Questions to Revise and Comparison share one `chapter-test-report` fetch. Revision lists come from `lib/revision-insights.ts`. Comparison is hidden for JNV NVS (500+ JNVs per test). NVS tests are old-CMS: no question text, no priority; difficulty codes 1/2/3 read as easy/medium/hard for every program.
 
 ## 4. DynamoDB — performance dashboard reads (read-only)
 `src/lib/dynamodb.ts`, lazy singleton via `@aws-sdk/lib-dynamodb` `DynamoDBDocumentClient`. Holds test deep-dive reports keyed by school student identifiers (cross-referenced against Postgres rosters). Read-only.
@@ -361,6 +365,21 @@ if (!res.ok) { const text = await res.text(); /* surface upstream error */ }
 - **Loader** (`loadTestAttendance` in `src/lib/test-attendance.ts`; shapes in `src/types/test-attendance.ts`): the single entry point for the read route (#530 Download has no route: the browser turns the loaded response into one Excel sheet with `testAttendanceSheet` / `downloadTestAttendance` in `src/lib/test-attendance-export.ts`, so the file holds the rows on screen, never newer data). It reads the roster once (then the joining dates) and the Monthly Tests + `session` windows in parallel, then the attendance, and hands them plus "now" to `testAttendanceFrom` (rules module). Each Student gets `attendance: {[monthlyTestKey]: "not_opened" | "opened" | "submitted"}` for every Monthly Test they are counted for — their grade is one of its grades and they joined on or before the IST calendar day it closes (joining on the closing day counts; no joining date = counted) — and nothing for the others, so they drop out of every "y" and list for it. Any Paper of the Monthly Test counts, whatever its grade. The browser turns marks into statuses, tiles and the month list with the same module (`attendanceStatus`, `monthTiles`, `monthStudents`).
 - If the Monthly Tests read, the `session` read, the roster or the attendance read fails, `loadTestAttendance` throws and the route answers 500. The tab shows its error panel, never zeros. On the e2e server (`GOOGLE_SERVICE_ACCOUNT_JSON=" "`), BigQuery is unavailable; because the e2e Postgres has no matching NVS mandated sessions, the attendance read skips BigQuery and the tab shows "No Monthly Tests yet".
 - **Pre-launch data check** (`npm run test-attendance:check [-- --env-path=<file>]`, #531; release gate for #517): `scripts/check-test-attendance.ts` wires read-only sources into `runTestAttendanceCheck` / `formatCheckReport` (`src/lib/test-attendance-check.ts`, pure, unit-tested with stub sources). For every closed Monthly Test across all `af_school_category = 'JNV'` Schools it compares the Students `loadTestAttendance` marks `submitted` with the Students who have `has_quiz_ended = TRUE` in `fact_student_test_results_overall` for one of its Papers (`test_id` = quiz id; `session_id` there is not the quiz id), using `openedMonthlyTests` (rules) for the Papers. Each School is read once, through `loadSchoolTestAttendance` (the loader the routes use, plus each listed Student's raw Exam Preparing For and whether they have a joining date, from the same roster read; `loadTestAttendance` drops those fields, so they never reach the tab's response). Schools are read 4 at a time; the first failure stops the run. Prints per test: counted, both sides, both difference lists (LMS user ids only) and results from Students the tab doesn't count (not compared); plus unrecognised Exam Preparing For values, listed Students with no joining date, and quiz ids whose `session` row is missing or lacks a grade or a time (switched-off Papers can no longer enter Monthly Tests under ADR 0014). Postgres runs with `PGOPTIONS=-c default_transaction_read_only=on`; no DB Service call. Any failed source (incl. the attendance read before etl-next#238) exits 1. Runs under jiti with `JITI_ALIAS` for `@/` (no other script imports `@/` modules; `--env-file` is taken by Node, hence `--env-path`). Default env file `.env.production`; shell variables win. 24 Nov 2026 production run: 875 NVS Schools, 77,475 listed Students; July 38,629 counted / 31,208 submitted on the tab / 31,206 with a submitted result / 2 tab-only / 0 result-only; August 38,801 / 33,156 / 33,147 / 9 / 0; September 74,820 / 63,336 / 63,333 / 3 / 0; October 77,075 / 63,789 / 63,779 / 10 / 0; 60 quiz ids, every one with a `session` row; 0 unrecognised Exam Preparing For; 0 without a joining date.
+- **NVS Performance Paper catalogue** (#553 slice #582, ADR 0014/0015): `readNvsPapers()` in `src/lib/test-set-list.ts` returns every session of the year's Papers under the same rule — one shared `FROM session … ORDER BY start_time, platform_id` fragment and parameter list (`monthlyTestPapersSql()`) that `getNvsTestSets()` also uses — as `{quizId, sessionId, sessionKey, name, grade, month, opensAt, closesAt}` (`sessionId` = `session.id`; `sessionKey` = `session.session_id`, the key the combined-report routes and the warehouse `session_id` use, added in #586; times IST → UTC ISO). The pure client-safe `src/lib/nvs-paper-series.ts` owns the Paper Series name rule (`NVS G<grade> <label> <Month> Test`, whitespace-tolerant, fixed label list; anything else is its own series keyed `session <id>`) and builds the catalogue (`buildPaperCatalogue`: same month + grade + label = one Paper, earliest opening/latest closing), `previousSitting` and `countedOnceAttempt` (submitted attempt; else the later session's). Shapes in `src/types/nvs-performance.ts`. Production check, 30 Nov 2026 (read-only): 60 sessions → 59 Papers in 18 Paper Series, none unread; Oct G12 JEE (sessions 20797 + 20825) is the one merged Paper; G12 NDA skipped October; the CUET Commerce label is stored as "CUET Commerece" (both spellings map to one series) and CUET Engineering carries trailing spaces.
+- **NVS Performance year read** (#553 slice #583, ADR 0016: BigQuery only, no DynamoDB): `GET /api/school/[udise]/nvs-performance` → `loadNvsPerformance` (`src/lib/nvs-performance.ts`, server-only), passing canonical `auth.school.udise_code?.trim() || udise` as `udise`. It reads the Paper catalogue (`readNvsPapers` + `buildPaperCatalogue`), the School roster narrowed to the Test Attendance list (`isTestAttendanceStudent`) with `readNvsJoiningDates`, and two BigQuery reads in `src/lib/nvs-performance-warehouse.ts`, both on `production_dbt_final.fact_student_test_results_overall`, parameterised and typed `STRING`: (1) the **year read** bound to `student_school_udise_code = @udise`, `student_program = @program` ("JNV NVS") and `CAST(test_id AS STRING) IN UNNEST(@quizIds)` (the year's quiz ids, `test_id` = `session.platform_id`), one row per student × quiz × section (`overall` and each subject; duplicates resolved by `QUALIFY` — finished, then more time — an ordering, not a filter) with `marks_scored`, `max_marks_possible`, `num_correct`, `num_wrong`, `num_partially_correct` (attempted = their sum), `total_questions`, `total_time_spent` (seconds), `has_quiz_ended`, and the warehouse name/grade/stream for a student not on the list; (2) the **results-available read**, which of the quiz ids have any JNV NVS row at any School (bound to program + quiz ids, deliberately not the School). Never: `SUBMITTED_ONLY` / `has_quiz_ended IS NOT FALSE`, `percentage` (floors negatives), `academic_year`. Each read has its own 60-second `ttlCache` (year: per udise + sorted quiz ids; available: per sorted quiz ids). No quiz ids → no BigQuery call. The pure client-safe `src/lib/nvs-performance-rules.ts` owns every number: `paperResultsFrom` (counted-once attempt per student × Paper), `papersWithStatus(papers, available, results, now)` (`results` / `no_attempts` / `closed_no_results` — closed more than 1 day before the loader's `now` with no result anywhere: omitted from By paper and never held, so no strip month, Attempted, Compare, Months held, last-3 sittings or charts, and its grade's students stay Absent — / `awaiting_results`), `enrolledByMonth` (the Test Attendance list + joining rule via `testAttendanceFrom`; months whose Papers have opened), and the client side — `monthsWithResults`, `defaultMonth`, `scopeLine`, `monthTiles` (Score = marks ÷ max, negatives kept, unknown/0 max left out; Accuracy = correct ÷ attempted; Attempt rate = attempted ÷ questions; mean over student × Paper rows; "of y" = enrolled ∪ students with a result that month), `percentText` (whole %, "−1%" with a minus sign, rounded −0 → "0%"), `durationText`. Response shape `NvsPerformanceResponse` in `src/types/nvs-performance.ts` (`papers` with status, `enrolled` per month × grade, `students`, `results`, `region`, `serverTime`). A failed read throws → 500 `{"error":"Failed to load NVS Performance"}`, logging the message only. The e2e server can't read the warehouse, so `e2e/tests/nvs-performance.spec.ts` answers the route in the browser (`e2e/helpers/nvs-performance-fixtures.ts`, hand-worked tile figures).
+- **NVS Performance month detail** (#553 slice #585): `GET /api/school/[udise]/nvs-performance/months/[month]` → `loadNvsMonth` (`src/lib/nvs-performance.ts`), passing canonical `auth.school.udise_code?.trim() || udise`. Same gate as the year route; then a malformed month (not `YYYY-MM`) → 400 and a month with no Papers in the year's catalogue → 404 `{"error":"No Papers in this month"}`, both before any warehouse read. Three BigQuery reads in `nvs-performance-warehouse.ts`, each with its own 60-second `ttlCache`: (1) **chapter read** on `fact_student_test_results_chapter_level`, bound to `@udise`, `@program` ("JNV NVS") and the month's quiz ids (per student × quiz × section × `chapter_name`, deduplicated with `QUALIFY ROW_NUMBER() OVER (PARTITION BY enrollment_user_id, test_id, LOWER(TRIM(section)), LOWER(TRIM(chapter_name)) ORDER BY has_quiz_ended DESC NULLS LAST, marks_scored DESC NULLS LAST) = 1`: marks, max, correct + wrong + partial = attempted, `total_questions`, `has_quiz_ended`, `priority_engineering` / `priority_medical`); (3, slice #587) **chapter names read**, `SELECT DISTINCT` quiz × section × `chapter_name` on the same table bound only to `@program` and the quiz ids (all JNVs, names only, no student data; cache key = quiz-ids digest); (2) **question read** on `fact_student_test_results_question_level` (per student × quiz × `question_id`, deduplicated with `QUALIFY ROW_NUMBER() OVER (PARTITION BY enrollment_user_id, test_id, question_id ORDER BY has_quiz_ended DESC NULLS LAST, time_spent DESC NULLS LAST) = 1`: section, chapter, `question_position_index`, `is_answered`, `is_correct`, `time_spent`, `has_quiz_ended`). When the month contains a merged Paper (multiple sessions), `loadNvsMonth` also reads `readSchoolYearResults(udise, allQuizIds)` (sharing the year read's 60-second cache key) and passes `paperResultsFrom(monthPapers, yearRows)` as `countedResults` to `monthDetailFrom` so merged-paper attempt selection stays in sync with the year read. Same forbidden list as the year read; no `jee_priority` / `neet_priority`. Facts found on production, 30 Nov 2026: the chapter table has **no generic `priority` column** and the question table's `priority` is empty on every NVS paper, so chapter priority is the curriculum's High/Medium/Low `priority_engineering` / `priority_medical` (both sent; JEE vs NEET choice is the Paper page's); the chapter table's `time_spent` is always null, so a chapter's time is the sum of its questions' `time_spent`; CA, CLAT, NDA and CUET papers do have `chapter_name`s, but they are placeholders (one per section, two at most, named after the subject or the paper) with real `chapter_id`s; real Papers have ≥ 4 per section. So "a Paper with no chapter level" is `hasChapterLevel` (rules, slice #587): every section of the Paper (all its sessions) has ≤ 2 distinct chapter names over all JNV NVS students (the names read) — data-driven, no name list; the earlier `dim_chapter_curriculum` join is gone. Dry-run bytes: ~0.10 GB (chapter) + ~0.14 GB (question) per uncached load; the largest School's November was ~38k question rows server-side. The pure `monthDetailFrom` (rules) keeps only each student's counted-once attempt per Paper (`countedResults` when supplied, else `countedOnceAttempt` on `has_quiz_ended`), drops chapter rows of Papers with no chapter level (their questions get `chapter: null`), and returns `NvsMonthResponse` `{ month, chapters: [{userId, paperKey, subject, chapter, …NvsMeasures, chapterOrder (first question's number), priority: {engineering, medical}}], questions: [{paperKey, subject, chapter, questionNumber (position + 1), tookTest, correct, incorrect (answered, not fully correct — partial counts here), notAttempted}] }`. `byPaperRows` (rules) builds the By paper table from the year response plus this detail (`chapters: null` until it loads or when the Paper has no chapter level). `paperBreakdown` (rules, slice #587) builds a Paper's page Chapters to focus on and subjects → chapters → questions from the year response (subject averages from per-subject results) plus this detail (chapter averages, priority for JEE → engineering / NEET → medical, questions most incorrect first). The tab (`useMonthDetails`) fetches a month the first time it is shown (or a Paper's page needs it), keeps it for the tab's life, and offers Retry when it fails ("Couldn't load chapter results"). NVS downloads (slice #588 onward) have **no export route**: Excel files are built in the browser from this detail and the year response (`src/lib/nvs-performance-export.ts`), so the read routes' gate is the only gate.
+- **NVS Performance Paper page** (#553 slice #586): no new route or read. `PaperPage` (`src/components/nvs-performance/`) is built from the year response: `paperHeader` (label, questions and maximum marks as most of the Paper's results carry them, months its Paper Series has results anywhere), `paperSittings` (the series' Papers with results at this School, newest first) and `paperTiles` (the month tiles' figures over the Paper's results only; Attempted a plain count; a merged Paper's students are already counted once by `paperResultsFrom`). The combined student reports card is the existing `CombinedReportPanel`, one per session of the Paper, keyed by `sessionKey` (`session.session_id`) and posting program "JNV NVS" + the Paper's grade, so it uses the existing `/api/quiz-analytics/[udise]/combined-reports` routes (gate on `performance`; the PMU session pin checks the session is JNV NVS only at the School). A session with no `session_id` gets no card. The e2e spec stubs those routes in the browser.
+- **NVS Performance Students list** (#553 slice #589): no new route or read. Built from the year response by the rules: `monthStudentRows` (one row per student × Paper of the month in the Grade filter, plus an Absent row for each student on that month's `enrolled` lists with no result on those Papers — so absence follows the Test Attendance list + joining rule) and `paperStudentRows` (a Paper's results only, no Absent rows). Each row carries the row's Score / Accuracy / Attempt rate / time and the Paper's class average (mean Score over the Paper's results), Struggled (marks ≤ 0) and Under 90 Min (`timeSpent` < 5400 s; null time → no tag). Names, student IDs, grade and Exam preparing for come from the response's `students`.
+- **NVS Performance Compare → Previous** (#553 slice #591, PF-B3): no new route or read. Rules (`nvs-performance-rules.ts`): `previousMonthTiles(data, month, grade)` = `monthTiles` of the latest month before `month` that has a Paper with results (status `results` or `no_attempts`) in the Grade filter — so a gap month is skipped and Grade 12 can compare with a different month than Grade 11 — or null; `previousPaperTiles(data, paperKey)` = `paperTiles` of the Paper's previous sitting via `previousSitting` (`nvs-paper-series.ts`) over the series' held sittings (a sitting nobody here opened still counts, with no figures), or null for the first sitting. `MonthTiles` / `PaperTiles` take `comparisons` (`TileComparison`: label + tiles, or label + reason) and render one line per ticked option; the main figures, By paper and the Students list never read the comparison.
+- **NVS Performance Compare → All JNVs / JNVs in our region** (#553 slice #597, PF-B3 phase 3): the year route also returns `comparisons` (`NvsComparisons`: `papers` = per quiz id × scope `all` / `region` overall sums and counts — `sumScore`/`scoreStudentCount`, accuracy, attempt rate, time; `months` = per month × grade (null = both grades) × scope attempted and enrolled-or-attempted students) from the nightly etl-next summary tables in `avantifellows.production_dbt_analytics`: `fact_nvs_test_results_summary_overall` (section `overall` only) and `fact_nvs_test_results_summary_monthly` (avantifellows/etl-next#250). Reads `readComparisons` in `nvs-performance-warehouse.ts`: bound `@quizIds` (the year's) / `@months` (`YYYY-MM`, the catalogue's) and `@region` (the School's `school.region`; a null region binds NULL so only `all` rows return), cached 60 s per region and id set in one `cachedComparisons` cache (`SUMMARY_OVERALL_TABLE` / `SUMMARY_MONTHLY_TABLE`, literal column names inline). **A failed or missing summary read never fails the route** (owner's decision 30 Nov 2026, overriding the issue's "→ 500"): the loader logs the message only and returns `comparisons: null`; the tiles then say "<group>: Comparison not available yet". Rules: `comparisonMonthTiles(data, month, grade, scope)` pools over the same Papers as the tile (the month's Papers with results in the Grade filter, every session's quiz id) by adding sums and counts first, then dividing (never an average of School or Paper averages), plus Attempted = attempted ÷ enrolled-or-attempted from the monthly row of that grade (never added from per-Paper counts); `comparisonPaperTiles(data, paperKey, scope)` = that Paper's sessions, no Attempted. Both return null when `comparisons` is null, or for `region` when the School has none. `CompareControl` gains "All JNVs" and "JNVs in our region" (off by default; lines in Previous, All JNVs, region order via `monthComparisons` / `paperComparisons` in `MonthTiles.tsx`); a group's Attempted line is "89% attempted" on the whole school and absent on a Paper's page (both groups, PF-B2). Comparisons never change a tile, tag or count. Not yet checked against real data: the tables exist only after etl-next#250 merges.
+- **NVS Performance Compare on the All year charts and Subjects weak again and again** (#553 slice #598, PF-F3, PF-G4): the summary read (`readSummaryPapers`) now reads every section of `fact_nvs_test_results_summary_overall`, not only `overall`: the overall rows stay `comparisons.papers`; each subject section becomes `comparisons.subjects` (`NvsComparisonSubject`: quiz id × scope × trimmed section name, `sumScore` / `scoreStudentCount`). Same binding, cache and "Comparison not available yet" fallback as above. Rules: `yearChartComparison(data, grade, paperFilter, scope)` pools over the same Papers as each School chart point (the filtered set's Papers with results that month) and keeps a figure only where the School has one, so the lines break together and are never zero-filled; `yearChartGist` counts months with both figures where the School is at or above, comparing the figures as shown (whole %, whole minutes); `weakSubjectComparison(data, rows, scope)` gives the group's pooled score for the same sitting and subject (matched case- and space-insensitively) under cells the School has a figure in. Neither changes a tag, verdict or count. The weak-subjects download (PF-G5) does not include group figures.
+- **NVS Performance All year charts** (#553 slice #592, PF-A3, PF-A4, PF-F1, PF-F2, PF-F4): no new route or read; built from the year response. "All year" is the first choice on the period strip (`NvsPerformanceTab`, `YearPage`); the tab still opens on the latest month, and All year loads no month detail. Rules (`nvs-performance-rules.ts`): `yearScopeLine(papers, grade)` → "All year · July to November" (first and last month with results for the Grade filter; one month named once); `yearChartMonths(data, grade, paperFilter)` → every calendar month from the first to the last month with results for the Grade filter, each with `point` = the month tiles' four figures over the filtered set's student × Paper rows (the Grade filter's Papers, or one Paper Series) or null when it had no sitting with results here (a Paper nobody here opened gives no point), and `papersHeld` = the filtered set's Papers with results anywhere that month; `yearPaperOptions(papers, grade)` → the Paper Series the grade held this year (by grade, then label); `shortMonthName`. `YearCharts` draws Average score, Accuracy, Attempt rate, Time spent (recharts `LineChart`, band x-axis so a dot sits over its month's text, no `connectNulls` so missing months break the line and a lone sitting is a dot), the drawing `aria-hidden`, with month and figure as text under each point (a month without a point keeps an empty, hidden column — never a zero) and "Papers held: Jul 10 · Aug 10" (months with none left out). The Paper filter opens on All papers; a series the Grade filter no longer offers counts as All papers.
+- **NVS Performance Subjects weak again and again** (#553 slice #593, PF-G1–PF-G3, PF-G5): no new route or read; built from the year response's per-subject results. Rules (`nvs-performance-rules.ts`): `weakSubjects(data, grade)` → `months` (the months with results for the Grade filter, the All year scope line's) and `rows`, one per Paper Series × subject over the series' held Papers (`hasResults(paper)`: status `results` or `no_attempts`, so a held Paper nobody here opened still counts as a sitting in the series' window, while `awaiting_results` / `closed_no_results` do not); a cell = mean over the Paper's results of each student's subject Score (marks ÷ max marks, negatives kept), `under20` on the rounded value; `under20Months` = which of the Paper Series' last 3 held sittings the subject was under 20% in (a sitting with no result for the subject is in the window and not under 20%); `enoughSittings` = the series has 3; `weak` = `enoughSittings` and ≥ 2 under 20%. Groups are ordered by weak-subject count (then grade, label); subjects by a fixed paper order (`PAPER_SUBJECT_ORDER`, then A → Z), since the year read has no subject position. `weakSubjectVerdict`, `weakSubjectsShown(rows, view, filters)`, `weakSubjectCounts`, `weakSubjectFilterOptions`, and `weakSubjectSheet(months, rows)` (one sheet of the given, on-screen rows, with a "Weak again and again" Yes/No column). Comparisons (PF-G4) are phase 3.
+- **NVS Performance Students over the year** (#553 slice #594, PF-H1, PF-H2, PF-H4): no new route or read; built from the year response's overall results, `enrolled` and `students`. Rules (`nvs-performance-rules.ts`): `yearStudents(data, grade)` → `months` (months with results for the Grade filter, newest first) and `rows`, one per student × Paper Series with a result on one of its held Papers (status `results` or `no_attempts`, so a Paper nobody here opened is still a sitting). A student's joining month = the earliest month they are on an `enrolled` list or have a result (`enrolled` already applies the Test Attendance joining rule; joining dates are mostly load dates, db-service#885). Only the series' held Papers from that month on are sittings: a cell is the Score (`struggled` = marks ≤ 0), `not_attempted` ("—") or `blank` (not held, or before joining). `struggledMonths` = which of the last 3 sittings the student Struggled; `struggling` = ≥ 2 of them. `direction` = `studentDirection(scores)` slices the last 3 attempted sittings first (never reaching back to a 4th sitting) and returns `not_enough` if fewer than 3 or if any of those 3 scores is null/non-finite; otherwise compares on rounded whole percentages (±10 inclusive = Flat, then strictly up / down, else Up and down). `yearStudentCounts`, `yearStudentsShown(rows, view, filters)` (Exam preparing for incl. `not_set`, series key, name / ID search), `yearStudentFilterOptions`, `yearCellText`, `struggledInText`, `directionText`.
+- **NVS Performance Students over the year: subject rows and download** (#553 slice #595, PF-H3, PF-H5): no new route or read; built from the year response's per-subject results. Rules (`nvs-performance-rules.ts`): `yearStudentSubjectRows(data, row)` → the subjects the student has a result for on the row's Paper Series (`PAPER_SUBJECT_ORDER`, then A → Z), each with a cell per month column of the row: `blank` / `not_attempted` copied from the row's cell; on an attempted sitting, `blank` when no result on that Paper has the subject and `not_attempted` when the student's result lacks it; else the subject Score with `classAverage` (mean over that Paper's results of each one's subject Score) and `belowClassAverage` (rounded values). `yearStudentSheets(data, months, rows)` → **Students** and **Students + subjects** (`YEAR_STUDENT_SHEET_NAMES`) of the given, on-screen rows in order; cells as `yearCellText`; Direction and Follow-up on student rows only. `YearStudents` opens only rows whose student has a result with subjects on that series. File `nvs-performance-<school code>-year[-grade-<g>]-students-<view>.xlsx` (`yearStudentsScope` in `NvsPerformanceTab`).
+- **NVS Performance Student report** (#553 slice #599, PF-I1–PF-I6): no new route or read; built from the year response. Rules (`nvs-performance-rules.ts`): `studentReport(data, userId, seriesKey)` → null unless the student has a Students over the year row on the series (`yearStudents(data, "all")`); else `row` (that row, so Direction and Struggling match it), `otherSeries` (the student's other rows, by grade then label), `tiles` (`attempted` of `held` = the row's non-blank cells; `classAttemptedShare` = mean over the series' rows of attempted ÷ held since joining; `student` / `class` = `groupFigures` over the results on the sittings the student attempted), `sittings` newest first (one per non-blank cell: the student's and the class's figures on that Paper; `change` = shown whole-percent score minus the previous attempted sitting's; `belowClassAverage` on rounded values; `struggled`, `under90`), and `subjects` (`yearStudentSubjectRows` over the same sittings, each cell with `change` since the previous sitting scored on that subject). `changeText` ("+35 pts", "−45 pts", "0 pts", "—"), `reportNotes` (Struggled, Under 90 min, Not submitted; or Not attempted).
+- **NVS Performance Student report PDF** (#553 slice #600, PF-I7): no route; "Download PDF" on the Student report builds the PDF in the browser from the `studentReport` the page already holds (`downloadStudentReportPdf`, `src/lib/nvs-performance-pdf.ts`; jsPDF + jspdf-autotable by dynamic import on the click). File `<student name>-<paper series>.pdf` (only `/ \ : * ? " < > |` replaced). It carries the header, the tiles with the class figure, the four charts drawn natively (student solid with a dot per sitting attempted, class dashed), sitting by sitting and subjects sitting by sitting (red below the class average, Time spent amber when Under 90 min), all formatted with the rules' text helpers and `NVS_REPORT_FIGURES` (shared with the screen). A failure shows "Couldn't download this report. Please try again." beside the button. Never logs names or ids.
+- **NVS Performance Students list: open a row, and download** (#553 slice #590): no new route or read. A row opens in place to `studentSubjectRows` (rules): its subjects from the year response's per-subject results, in paper order (each subject's first question in the month detail; unknown last, in the result's order before the detail loads), each with the Paper's class average on that subject; a subject's chapters come from the month detail's chapter rows (chapter order = first question), each with the class average on that chapter. A Paper with no chapter level has no chapter rows in the detail (`hasChapterLevel` in `monthDetailFrom`), so no chapter rows on screen or in the file. `belowClassAverage` (student, subject and chapter rows) compares the shown, rounded values. "Download students" builds `studentSheets(rows, data, detail, placement)` from the rows on screen in the order shown (tab, filters, search and column sort; every row): **Students**; **Students + subjects**; **Students + chapters** (dropped when none of the rows' Papers has chapters; `studentSheetNames` names them for the button without building). File `nvs-performance-<school code>-<month>[-grade-<g>]-students-<tab>.xlsx` (whole school) or `…-<paper key>-students-<tab>.xlsx`; disabled until the month detail loads. The button and failure line are the shared `SheetsDownload` (also "Download for teachers").
 
 (SNS — `src/lib/sns.ts` — publishes session-creation messages, not a data store.)
 
@@ -368,7 +387,7 @@ if (!res.ok) { const text = await res.text(); /* surface upstream error */ }
 | Operation | Backend |
 |-----------|---------|
 | Any read / list / dashboard | Postgres `query()` |
-| Visit / curriculum / permissions / centre / Academic or Holistic Mentorship write | Postgres `query()` / `withTransaction()` (direct) |
+| Visit / curriculum / permissions / centre / Holistic Mentorship write | Postgres `query()` / `withTransaction()` (direct) |
 | Student / batch / quiz-session / document-metadata write | DB Service `fetch` (Bearer token) |
 | Quiz analytics read | BigQuery (`bigquery.ts`) |
 | Performance deep-dive read | DynamoDB (`dynamodb.ts`) |
@@ -386,7 +405,7 @@ if (!res.ok) { const text = await res.text(); /* surface upstream error */ }
 
 The September 11, 2026 production Admin progress request for Program 1 / 2026–2027 hit PostgreSQL `57014` after the configured 15-second timeout (CloudWatch at 09:32:52 UTC). The live `centre_students` EXISTS membership view from DB Service #727 expanded repeatedly within the per-Mapping eligibility check. The empty HTTP 500 then surfaced as a client JSON parsing error; reset counters did not indicate zero mapped Students.
 
-`listHolisticProgress` now materializes the selected current-year Program roster once and reuses it in both eligibility and Grade lookup. Keep both references on the same snapshot. Program, Academic Year, current-year, and Grade 11/12 constraints live in the snapshot; its consumers retain Student/School matching and the single-Grade check without repeating those filters. The snapshot carries only Centre ID, User ID, and Grade. The existing School predicate still scopes Mapping history before first-start/latest-Mapping selection; the single-Grade HAVING check and historical enrollment fallback remain intact. Do not replace the shared membership view or increase the database timeout to fix this consumer.
+`listHolisticProgress` now materializes the selected current-year Program roster once and reuses it in both eligibility and Grade lookup. Keep both references on the same snapshot. Program, Academic Year, current-year, and Grade 11/12 constraints live in the snapshot; its consumers retain Student/School matching and the single-Grade check without repeating those filters. The snapshot carries only Centre ID, User ID, and Grade. The existing School predicate still scopes latest-Mapping selection, whereas a Student's first Mapping for Skipped/Pending is taken over the whole Program and Academic Year (not only the Schools in the viewer's scope or School filter) so Students & Progress matches the Student page (this changes what a School-filtered view shows for a Student who moved School, with or without a replacement); the single-Grade HAVING check and historical enrollment fallback remain intact. Do not replace the shared membership view or increase the database timeout to fix this consumer.
 
 The progress route catches failures after preserving its auth/permission gates, returning a safe JSON 503 for statement cancellation/timeouts and 500 for other failures; logs contain only an error code. The client handles empty/non-JSON bodies and permits Refresh to recover, without surfacing errors from aborted requests. Local E2E fixtures mirror the current DB Service view so they exercise the same roster rules. Read-only production timing of the final SQL was approximately 1.1 seconds for 50 rows / 1,670 mapped Students; the previous query timed out. See the fix PR for final local and staging verification.
 
@@ -414,12 +433,12 @@ Student detail now returns only real current Grade 12 phases when no continuing 
 
 Issue #516 (Audience: the six Holistic Mentorship Programs; nothing for NVS Schools). The displayed `Phase N` is per Grade: a Phase's place among its own Grade's Phases in Plan order, plus 3 for Grade 12. Grade 11 Phases read 1, 2, 3 and Grade 12 Phases 4, 5, 6, whatever order the Grades' Phases were added in (JNV CoE's Plan runs Grade 11, 12, 11, 12 and used to read 1, 2, 3, 4).
 
-- One rule, in client-safe `src/lib/holistic-phase-number.ts`: `holisticPhaseNumber(grade, placeInGrade)`, `withHolisticPhaseNumbers(phases)` for rows that carry `grade` and `position`, and `holisticPhaseNumberSql(phaseAlias, gradeNumberExpr)` for the one query that sorts and pages by the number. Used by `getHolisticPhasePlan` (Phase Setup), `numberPhases` in `holistic-student-phase.ts` (student page tabs, heading, "From Phase N" context label; each Academic Year's Plan numbered on its own), `listAssignedMentees` and `getHolisticProgressOptions` in `holistic-progress.ts` (rows, Phase filter, sort by Phase, CSV, and the MCP view registered for the path `/api/holistic-mentorship/progress` in `src/lib/mcp/views.ts`, which wraps the same route), and `heatmapPhases`. Issue #536's two server messages that name a Phase, the Open Phase confirmation's closing Phase (`getHolisticPhaseOpenImpact`) and the refused out-of-order open (`validateOpenOrder`), use `holisticPhaseNumberSql` too.
-- Nothing stores the number. `holistic_mentorship_phases.position` is unchanged and still drives Active (highest-position Open Phase per Grade) and Skipped: the progress query now selects `phase_position` beside `phase_number` and compares `phase_position` with `initial_active_position`.
+- One rule, in client-safe `src/lib/holistic-phase-number.ts`: `holisticPhaseNumber(grade, placeInGrade)`, `withHolisticPhaseNumbers(phases)` (requires `grade`, `position`, and `state: HolisticPhaseState`), `isHolisticPhaseInSequence(state)`, `holisticPhaseInSequenceSql(phaseAlias)`, and `holisticPhaseNumberSql(phaseAlias, gradeNumberExpr)`. Let `before` = earlier-position Phases **in the sequence** (`locked`, `open`) of the same Grade: in-sequence and `archived` Phases take `before + 1` (+ 3 for Grade 12), and `replacement_draft` takes `before` (its target, right before it). Used by `getHolisticPhasePlan` (Phase Setup), `numberPhases` in `holistic-student-phase.ts`, `listAssignedMentees` and `getHolisticProgressOptions` in `holistic-progress.ts`, `heatmapPhases` in `holistic-challenge-category-heatmap.ts`, and `getHolisticPhaseOpenImpact` / `getHolisticPhaseReplaceImpact` / `validateOpenOrder`.
+- Nothing stores the number. `holistic_mentorship_phases.position` still drives Active (highest-position `open` Phase per Grade) and Skipped (`phase_position` vs `initial_active_position`). The 3-per-Grade limit (`gradeIsFull`, `overfullGrade`, `fullGrades`) counts only Phases in the sequence (`locked`, `open`).
 - A Grade holds at most `HOLISTIC_PHASES_PER_GRADE` (3) Phases per Plan. `addHolisticPhase`, and `updateHolisticPhase` when the Grade changes, return 422 "Grade N already has 3 Phases" (`gradeIsFull`). Both run under the Plan row lock: add takes it in `lockPhasePlanForYear`; a definition save, a state change and a delete take it first in `lockPhasePlanForPhase` (called from `checkedPhase`) and only then lock the Phase row (`getMutablePhase`, `FOR UPDATE OF p`). That is the same Plan-then-Phase order reorder uses (`lockPhasePlanForYear`, then `loadReorderPhases`), so a Grade change, which updates the later Phases of the Plan while it holds the Plan row, cannot deadlock with another save, state change, delete or reorder: the other request waits for the Plan row and then goes on, with 409 "Phase changed" when its Phase was one the Grade change renumbered. A Grade change renumbers only never-opened Locked Phases, so that 409 reaches only Admin actions on those Phases. A Mentor write or Dictation clip cannot deadlock with it either: its write check (`loadHolisticMentorWriteScope`, #536) share-locks the Plan row before the Mapping and Phase rows, and it refuses a Locked Phase with 422. Before 25 Nov 2026 `getMutablePhase` locked the Phase row first and the Plan row with it (bare `FOR UPDATE`), and a save or state change of a later Phase racing a Grade change ended in `deadlock detected` (reproduced on local Postgres). A save that keeps the Phase's Grade is never counted, so a Plan that somehow holds more than 3 in a Grade stays editable. Copy previous year (`createHolisticPhasePlan`) refuses with 422 "The prior Plan has more than 3 Phases in Grade N" when a Grade of the source Plan is over the limit (`overfullGrade`), so a copy cannot show two Phases with one number; no production Plan had more than 3 per Grade on 20 Nov 2026.
 - No change to another Phase renumbers an opened or used Phase. Add appends, Move swaps two never-opened Phases of one Grade, and Delete is refused when a later Phase was opened, so none of them renumbers one. A Grade change would (every later Phase of both Grades shifts), so `validateGradeChange` returns 422 "Changing the Grade would renumber an opened or used Phase" when a later-position Phase of the old or the new Grade is open, frozen, ever opened or has Notes. This rule never refuses the last Phase of a Plan (the 3-per-Grade limit and the frozen rule still can). A Phase whose own Grade changes, which stays possible until Notes exist and only while the Phase is Locked (an Open Phase keeps its Grade, #536), takes a number in its new Grade. An allowed Grade change adds 1 to the `revision` of the later Phases of both Grades (`bumpPhasesRenumberedByGradeChange`), as delete and reorder do for the Phases they renumber, so an Admin acting on a page that still shows the old number gets 409 "Phase changed". Each of those Phases also gets a `reordered` audit row with the same actor, in Plan order, after the changed Phase's own `definition_updated` row (the order a delete writes them in). The refusal query is unit-tested against a mocked client and was checked on a local database by hand; no automated test executes it. The reorder action keeps the Grade of every position (`validateReorder`, `loadReorderPhases` reads each Phase's Grade): a Phase that moves must land on a position that held a Phase of its own Grade, else 422 "Phases can be reordered only within their Grade". So each Grade's Phases only trade places among that Grade's positions, every Phase that does not move keeps its number (also with gaps in `position` and with more than 3 Phases in a Grade), and an opened or used Phase, which cannot move, is never renumbered by a reorder. Revisions of the whole request are checked first (409), then the Grade rule and the opened-or-used rule (422). Phase Setup only sends same-Grade swaps, so it never meets the 422; a direct API call or a stale page can.
-- Phase Setup (`PhasePlanSetup.tsx`) lists the Plan in two groups, Grade 11 then Grade 12. Move up / Move down swap a Phase with its neighbour in the same Grade (`gradeNeighbour`) and send the whole Plan order to the unchanged reorder action; Add Phase starts in the first Grade with room and is off when both are full; a full Grade's button is disabled for a Phase of the other Grade (never the Grade the Phase is saved in), with the reason tied to the control by `aria-describedby`. The editor opens on the first Phase in list order (`firstListedPhase`), not the Plan's first position.
-- Students & Progress lists its Phase filter options by displayed number (`getHolisticProgressOptions` sorts after numbering).
+- Phase Setup (`PhasePlanSetup.tsx`) lists the Plan in two groups, Grade 11 then Grade 12. Move up / Move down swap a Phase with its neighbour in the same Grade among Phases in the sequence (`gradeNeighbour`) and send only Phases in the sequence to the reorder action (Archived Phases and Replacement Drafts stay at their positions); Add Phase starts in the first Grade with room and is off when both are full; a full Grade's button is disabled for a Phase of the other Grade (never the Grade the Phase is saved in), with the reason tied to the control by `aria-describedby`. The editor opens on the first Phase in list order (`firstListedPhase`), not the Plan's first position.
+- Students & Progress lists its Phase filter options in-sequence first by displayed number, then Archived Phases in Plan order (`getHolisticProgressOptions` excludes Replacement Drafts and sorts after numbering).
 - `src/lib/holistic-phase-number.integration.test.ts` runs the SQL form on a disposable local Postgres and compares it with the JS form (opt in with `HOLISTIC_PHASE_NUMBER_TEST_DATABASE=dbservice_test_...`; its rows are rolled back). The e2e Holistic fixture orders its Plan Grade 11, 11, 11, 12, 12, 12, where old and new numbers are the same, so e2e does not cover a mixed Plan.
 - No schema or data change is needed for the numbers. Phase titles that already had a number typed in ("Phase 2 - ...") are data and need a one-off title fix on production.
 
@@ -475,8 +494,7 @@ missing scope or a non-Mentor actor, 422 `Phase is not Open` for a Locked Phase,
 Only the **Active Phase** of the Mentee's current Grade takes Mentor writes: the latest
 ordered `open` Phase of the current Academic Year's Plan for that Grade. Every other
 opened Phase is **Closed**: an earlier Open Phase of the Grade, and every prior-year Phase.
-Closed is derived, never stored (`holistic_mentorship_phases.state` is still only
-`locked` / `open`; no db-service change).
+Closed is derived, never stored (`open` Phases other than the Grade's Active Phase are Closed; #614 adds `replacement_draft` and `archived` as stored states, see below).
 
 - **Write path:** the loader returns `phase_active`. It share-locks the Plan row in its
   **own first statement**, then locks the Mapping and Phase rows, then reads the Grade's latest
@@ -551,12 +569,31 @@ Closed is derived, never stored (`holistic_mentorship_phases.state` is still onl
   within seconds cannot close a Phase neither was warned about; the screen reloads the Plan,
   keeps any unsaved edits to that Phase, and shows that message (a different one if the reload
   fails). The API skips the check only when the field is absent, which this screen never does.
-- **Undo:** returning the unused Active Phase to Locked makes the previous Open Phase Active
-  and writable again. There is no other reopen.
+- **Undo:** returning an unused regular Active Phase to Locked makes the previous Open Phase Active
+  and writable again (the only reopen for a Closed Phase). For a live replacement Phase (`replaces_phase_id`
+  set), Undo replacement makes its Archived Phase Active and writable again while the replacement has no
+  Mentor work and no waiting draft (#614).
 - **Tests:** `holistic-closed-phases.integration.test.ts` (opt-in `HOLISTIC_NOTES_TEST_DATABASE`,
   real Postgres): the racing write and the reorder deadlock both drive the real Admin function,
   paused on a Phase row held by a third connection, and wait on `pg_stat_activity` instead of a
   timer; the two-Admins case runs the impact read and both opens for real. Unit tests sit beside each module.
+
+### Replacing an Active Phase (#614)
+
+**Deploy dependency:** avantifellows/db-service#897 (PR #899, migration `20261211141912_allow_holistic_mentorship_phase_replacement.exs`) **must be applied to an environment before this LMS code deploys** (the code selects `replaces_phase_id` and uses the two new states). **Rollback warning:** rolling LMS back is unsafe once the first `replacement_draft` is saved in production — prior LMS code treats any state other than `locked` as open (exposing unpublished drafts to Mentors, leaking Archived Notes back into Student Context and Performance notes, and shifting Phase numbers). Fix forward only.
+
+- **Schema & states:** `holistic_mentorship_phases.state` accepts `locked`, `open`, `replacement_draft`, `archived`, plus nullable `replaces_phase_id` (unique; same Plan and Grade; `locked` rows cannot carry it; `replacement_draft` must carry it). `holistic_mentorship_phase_state_transitions` accepts `locked→open`, `open→locked`, `open→archived`, `replacement_draft→open`, `open→replacement_draft`, `archived→open` (Undo erases the replacement's transition rows rather than inserting undo rows). Phases **in the sequence** are `locked` and `open`.
+- **Phase Setup writes (`src/lib/holistic-phase-plans.ts`, `/api/holistic-mentorship/phase-plans`):** all run under the Plan `FOR UPDATE` lock (`phase_configure` gate; impact GET uses `phase_configuration_read`, denying PM/PA/Teacher with 403). On refused saves, Phase Setup shows the server message and keeps the typed text (no automatic reload or copy-only mode):
+  - `POST action: "prepare_replacement"` (`prepareHolisticPhaseReplacement`): inserts a `replacement_draft` at `target.position + 1` (shifting later Phases down in two statements `+10000` then final without bumping their `revision` or writing `reordered` audit rows; one waiting draft per target, else 409). Drafts may be saved with empty Guidance, cannot change Grade, never trigger the previously-opened confirmation, and can always be deleted (including after Undo, closing the gap with no revision bump). A regular target with a waiting draft refuses Return to Locked and Grade change with the waiting-draft messages; a live replacement with a waiting draft refuses Grade change as a replacement Phase (`"A replacement Phase cannot change Grade"`).
+  - `GET ?replace_impact_phase_id=<draftId>` (`getHolisticPhaseReplaceImpact`): returns `{ programName, archiving: { id, number, title, submittedNotes, unsubmittedDrafts, followUpNotes } }` over every Notes row on the target Phase (not only active Mappings).
+  - `PATCH action: "replace"` (`replaceHolisticPhase`): checks current year, draft revision, target still Active and matching `expected_archiving_phase_id` (409 otherwise), and `validateOpenReadiness`, then atomically flips target `open→archived` and draft `replacement_draft→open`, bumping both revisions and writing two transition rows.
+  - `PATCH action: "undo_replacement"` (`undoHolisticPhaseReplacement`): requires live replacement (`open` with `replaces_phase_id`), Active, zero `holistic_mentorship_post_session_notes` rows, `frozen_at IS NULL`, and no waiting draft; flips `open→replacement_draft` and `archived→open`, and deletes the draft's transition rows and the restored Phase's latest `open→archived` row so the old Phase reads as continuously Open and the draft is an ordinary deletable draft. A live replacement never returns to `locked` (`HOLISTIC_REPLACEMENT_LOCK_ERROR`).
+  - **Frozen & copy rules:** Archived Phases refuse edit, open/lock, delete, and reorder. Reorder accepts only Phases in the sequence (409 otherwise) and leaves Archived/draft positions intact. Copy previous year copies only in-sequence Phases with renumbered positions and empty `replaces_phase_id`. Draft clean-up on Mapping end / dropout and privacy tombstones continue unchanged on Archived Phases.
+- **Who may read what:**
+  - **Teachers (Mentors):** see only Phases in the sequence. `getHolisticStudentPhase` loads all four states for numbering and Skipped/Pending transition replay (transitions to `archived` count as not open), then trims Teachers to in-sequence Phases (masking Archived Guidance in SQL and querying Questions/Notes only for in-sequence ids). `GET .../phases/[phaseId]` returns 404 with no title for Archived/draft ids; `page.tsx` redirects Teachers from any non-visible Phase id to `getHolisticStudentActivePhaseId` (or the back link). Student Context skips Archived Phases as sources; entry-Grade Student Profile attaches to the first in-sequence Phase. Performance-tab notes (`src/lib/student-support-notes.ts`) exclude Archived and draft Phases for Teachers.
+  - **Admins, Holistic Mentorship Admins, scoped Program Managers / Program Admins:** see Archived Phases read-only as `Phase N (archived)` on the Student page (with Guidance, Questions, submitted Notes, Follow-up Notes, and Student Profile without Regenerate if it was the entry Grade's first Phase), in Students & Progress (`phaseState: "archived"` checked before past-year `closed`, options ordered in-sequence then Archived, CSV `Phase N (archived)` / `archived`; for Skipped/Pending, a Student's first Mapping is taken over the whole Program and Academic Year rather than only the Schools in the viewer's scope or School filter, so the status matches the Student page — changing what a School-filtered view shows for a Student who moved School, with or without a replacement), in Challenge Category Heatmap (excluded from "All Phases" in single- and All-Programs mode, selectable individually with `-archived` CSV suffix), and in Performance-tab notes (` (archived)` suffix). Replacement Drafts are visible only in Phase Setup (`phase_configuration_read`); draft ids are treated as unknown in Students & Progress (assigned and Unassigned) and heatmap.
+- **Mentor write refusals (`src/lib/holistic-mentor-write-scope.ts`):** all Mentor write paths (Post-Session Notes, Follow-up Notes, Dictation) run under `FOR SHARE OF plan` → `FOR UPDATE OF mapping, phase` → Active Phase read. Archived Phases return 422 `HOLISTIC_PHASE_REPLACED_ERROR` with `currentPhaseId` (passed through by all three routes); any `replacement_draft` Phase returns 404 `"Not found"`. The Student Phase UI freezes both Post-Session Notes and Follow-up Notes (and stops Dictation without counting usage) with the replaced alert, preserved text, and link to `currentPhaseId` **without** calling `router.refresh()` (refreshes wait until both sections are clean, with no probe request; the frozen notice's own link leaves without prompting while Back, Phase tabs, and closing the tab still ask when unsaved text exists).
+- **Tests:** `holistic-phase-number{.test,.integration.test}.ts`, `holistic-phase-replacement.integration.test.ts`, `holistic-phase-replacement-views.integration.test.ts`, `holistic-phase-replacement-reporting.integration.test.ts`, `e2e/tests/holistic-phase-replacement.spec.ts`.
 
 ## Holistic answer length (#508)
 
@@ -695,12 +732,16 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   Categories read "Categories not recorded"; Student Context carries them only when Notes-based.
 - **Heatmap:** `GET /api/holistic-mentorship/challenge-categories` (`program_id` number or `all`,
   `academic_year`, `grade` 11|12, optional `phase_id`, optional `format=csv`) gates on `program_read`
-  (Teachers 403); bad filters, an off-Plan Phase, or `all` with a Phase are 422. One SQL aggregation
-  counts each Student once per code over `submitted` Notes with ≥1 Category, under the latest
+  (Teachers 403); bad filters, an off-Plan or `replacement_draft` Phase, or `all` with a Phase are 422.
+  Under "All Phases" (`phase_id` null), only Phases **in the sequence** (`locked`, `open`) count,
+  leaving Archived Phases out in both single-Program and All-Programs mode; an Archived Phase can still
+  be picked individually (listed after in-sequence Phases using `withHolisticPhaseNumbers`). One SQL
+  aggregation counts each Student once per code over `submitted` Notes with ≥1 Category, under the latest
   Mapping **after** the School-scope predicate (`started_at DESC, id DESC`), across all requested
   Programs. Schools are keyed by id (`school.code` may be null or shared). `total` is over the same
   Students; hidden Schools = in-scope Mapping Schools with n = 0. Counts only, no Student identity.
-  The CSV reuses the grid's percent and `csvCell`; its filename encodes year, Grade, Program, Phase.
+  The CSV reuses the grid's percent and `csvCell`; its filename encodes year, Grade, Program, Phase
+  (ending in `-archived` when an Archived Phase is picked).
 - **Tests:** `holistic-challenge-categories.test.ts`, `holistic-notes.test.ts` and
   `holistic-notes.integration.test.ts` (opt-in `HOLISTIC_NOTES_TEST_DATABASE`),
   `holistic-privacy.integration.test.ts`, `holistic-progress.test.ts`, the MCP route test,
@@ -1396,3 +1437,334 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   overrides the older record). The Exams tab keeps one record per exam, so a Student with both a
   yearless and a 2027 JEE Mains record (which the form no longer creates) shows only one there.
 
+## AI Test Insights tables (#550; e2e mirror #554, 2026-11-27)
+
+- **Ownership (ADR 0015):** db-service owns the DDL (PR #884, migration
+  `create_ai_test_insight_tables`) and exposes no API for these tables. The LMS
+  reads and writes `ai_test_insight_requests`, `ai_test_insight_sessions` and
+  `ai_test_insight_session_note_audits` through its own Postgres boundary (`query()` /
+  `withTransaction()`, `$n` placeholders), never through a DB Service HTTP call. AI Mentorship Guide
+  updates only a request's progress (state, Item link, times, outcome code) and owns the
+  `acad_mentorship_*` tables; the LMS only reads its Items and Item File rows.
+- **What the database enforces:** one `queued`/`running` request per Student
+  (`ati_requests_active_student_unique`; a second insert is a unique violation), lifecycle CHECKs on
+  requests and sessions, the composite FK `(inference_item_id, student_id)` onto
+  `am_items_id_student_unique` (the Item is the same Student's), and append-only Session Note audits
+  (trigger `ati_session_note_audits_immutable`, `23514`). Times are `timestamp(0)` UTC: write and
+  compare with `now() AT TIME ZONE 'UTC'` and set `updated_at` yourself (no trigger).
+- **E2E fixture schema:** `e2e/fixtures/migrations/20261127120000_add_ai_test_insights_schema.sql`
+  mirrors, idempotently and pg_dump-identically, db-service `20260616100000_create_academic_mentorship_tables`
+  (all 15 `acad_mentorship_*` tables plus its seeded `global` runtime-settings row),
+  `20260616173000_allow_scoring_status_in_eval_run_benchmarks` and
+  `create_ai_test_insight_tables`, read from `origin/feat/issue-880-ai-test-insights-tables`.
+  It seeds no Insight Request or Session rows. Re-diff with `patterns/mirror-db-service-schema-in-e2e.md`
+  whenever db-service PR #884 changes.
+- **Listed Students (#555):** the one rule for "which Students AI Test Insights is for" is
+  `listedStudentRowsSql(firstParam)` in `src/lib/ai-test-insights-students.ts`, a subquery of
+  `(student_id, user_id, centre_id, program_id, grade)` rows: `centre_students` for
+  `CURRENT_ACADEMIC_YEAR`, Grade 11 or 12, an active centre whose Program is not JNV NVS,
+  `student.status IS DISTINCT FROM 'dropout'`, and `LOWER(BTRIM(student.stream))` in
+  `ENGINEERING_STREAM_VALUES` (`engineering`, `engg`, `pcm`; exported from
+  `src/lib/student-support-rules.ts`, the exam-stream normaliser). A blank stream is **not**
+  listed, unlike the Student Report's `studentExamStream`, which defaults blank to engineering.
+  A Student on two centres' rosters gives two rows: `listAiTestInsightsStudents(centreIds)` groups
+  by Student (lowest Grade if two), orders by Grade, then name, and adds each Student's counts
+  (below). Later slices reuse the same subquery for Student access.
+- **Insight counts (#556):** `readAiTestInsightsCounts(studentIds)` in
+  `src/lib/ai-test-insights-counts.ts` is the one read of "how much attention a Student has had";
+  the Tab uses it now and the Student page reuses it, so the two never disagree. It makes two
+  `query()` reads keyed by `student_id = ANY($1::bigint[])`, across all academic years:
+  1. `ai_test_insight_sessions WHERE state = 'submitted'` → `insightSessionsCompleted` (count) and
+     `lastInsightSessionDate` (`TO_CHAR(MAX(session_date), 'YYYY-MM-DD')`);
+  2. `ai_test_insight_requests WHERE state = 'completed'` → `testInsightsGenerated` (count).
+  Drafts and requests in any other state are not counted. A Student with no rows gets 0, 0 and
+  null; a failed read throws, and the list route answers 500 (never zeros). The Tab's search (name
+  or Student ID) and Grade filter run in the browser on the loaded list.
+- **Student access and the Student card (#557):** Student access reads the Student's listed rows
+  with the same `listedStudentRowsSql` joined to `centres` and `school` (`WHERE student_id = $1`,
+  one row per listing centre, lowest id first), then filters by the user's list scope (see
+  `context/permissions.md`). `readAiTestInsightsStudentCard(context)` in
+  `src/lib/ai-test-insights-student-card.ts` reads name, `student.student_id`, `user.gender`,
+  `student.category`, `student.stream` (blank → null, shown as a dash) and Batch = distinct names
+  of the Student's current batch enrollments (`enrollment_record` `group_type = 'batch'`,
+  `is_current`, `group_id = batch.id`) whose `batch.program_id` is the context's Program; Grade
+  comes from the context, and the session values from `readAiTestInsightsCounts`. Null when the
+  Student is gone (page → not found).
+- **Performance card (#558):** no new read. The Student page's client card asks the existing
+  Student Report endpoint (`/api/quiz-analytics/[udise]/student-report`, gate and data unchanged)
+  with `school.udise || school.code`, the context's Grade, `PROGRAM_ID_TO_LABEL[programId]` and
+  `student=<user.id>` (the warehouse's `enrollment_user_id`), and shows only the score graph and
+  the per-test table. It lists every test the report lists; limiting to Major, Full Syllabus and
+  Mock is the test picker's job.
+- **Test picker (#559):** `readAiTestInsightsTests(userId)` in `src/lib/ai-test-insights-tests.ts`
+  (server-only, BigQuery, parameterised, no cache) reads `fact_student_test_results_overall` with
+  `enrollment_user_id = @userId` (the Student's `user.id` from Student access), `section =
+  'overall'`, `test_format IN UNNEST(@formats)` (`AI_TEST_INSIGHTS_TEST_FORMATS`: Major, Full
+  Syllabus, Mock — never Part or Chapter), `academic_year = CURRENT_ACADEMIC_YEAR`, `start_date` on
+  or after that year's 1 April (`academicYearStart`), `test_id IS NOT NULL` and `SUBMITTED_ONLY`
+  (`has_quiz_ended IS NOT FALSE`: unknown counts as submitted). It groups by
+  `CAST(test_id AS STRING)` with the newest sitting date and orders by date then id, both
+  descending, casting the id and date to strings; the reader only maps those rows (since PR #573
+  it no longer repeats the null-id drop, grouping, format filter or order in JS). The unit test's
+  fake warehouse applies each of those SQL clauses only when the read has it, so dropping one
+  fails a test. Served by `GET /api/ai-test-insights/students/[studentId]/tests`;
+  the Student page reads it once for the picker and the Student card's Newest test line.
+- **Insight Requests (#560):** the LMS **writes `ai_test_insight_requests` directly** (ADR 0015),
+  only through `src/lib/ai-test-insights-requests.ts` (server-only). Reads `latestRequest(studentId)`
+  (newest by `requested_at`, then `id`) and `requestByKey(studentId, requestKey)` (`WHERE
+  student_id = $1 AND request_key = $2`, so another Student's key is null) return one view shape,
+  `InsightRequestView` in `ai-test-insights-shared.ts`: `requestKey`, `state`, `outcomeCode`,
+  `selectedTestIds`, `requestedAt` / `finishedAt` (`to_char(… 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`, so
+  no layer reads the UTC `timestamp(0)` as local time) and `requestedByName` (the requester
+  `user`'s name, else their email). `createRequest` keeps the PRD's step order in comments: (1) a
+  `queued`/`running` request → `already_running` with it; (2) same tests (#567, below); (3) not
+  configured; (4) `withTransaction`: close a stalled request (#566), then insert — a `23505` on
+  `ati_requests_active_student_unique` returns `already_running` with the winner; (5: later)
+  deliver. The insert writes a server `randomUUID()` key, the Student context's `school.id` and
+  `programId` (the page's `centre` if it lists the Student, else the lowest centre),
+  `CURRENT_ACADEMIC_YEAR`, `requested_by_user_id`, `selected_test_ids` as sent (newest first,
+  `$7::jsonb`), `notes_snapshot` (the notes copy, #579 below; `'[]'` until then), `state 'queued'` and `requested_at` / `inserted_at` /
+  `updated_at` = `now() AT TIME ZONE 'UTC'`. The actor's User is `user_permission.user_id`, else
+  the lowest-id `user` with the same email (`actorUserId` in `src/lib/actor-user.ts`, which
+  `getAcademicMentorshipActorUserId` also uses since the PR #573 review); neither → 409 `no_linked_user`. The Student page reads
+  `latestRequest` on the server (no "page data" route). E2E: `readInsightRequests` and
+  `markInsightRequestRunning` in `e2e/helpers/ai-test-insights-fixtures.ts`.
+- **Same tests again (#567):** step 2 of `createRequest`, after the already-running check and
+  before the not-configured check: unless the body says `generateAgain: true`, it reads the
+  Student's newest `completed` request `WHERE student_id = $1 AND state = 'completed' AND
+  selected_test_ids @> $2::jsonb AND selected_test_ids <@ $2::jsonb` (each array holds the other:
+  the same ids in any order, as the ids are distinct) `ORDER BY requested_at DESC, id DESC LIMIT 1`,
+  and if there is one
+  returns `existing` with it — route 200 `{ outcome: "existing", request }`, nothing written, no
+  wake or enqueue, even where generation is not configured. `no_data` and `failed` rows never
+  count. With `generateAgain: true` the step is skipped and a new row is inserted; the earlier
+  completed row is not touched. On the card, Generate reads "Generate again" while the ticked set
+  equals the shown `completed` request's set and opens a confirmation (`Modal`, "Generate again?")
+  first; an `existing` answer shows that request with "An AI Summary for these tests already
+  exists". E2E "AI Summary" uses a second, stale tab of the Teacher to get an `existing` answer.
+  Order is not compared because the picker lists tests by their newest sitting: after a re-sit the
+  same tests come in another order than the stored one (still stored as sent, newest first at the
+  time). Before the final checks the step used jsonb `=`, so that order made a new request with no
+  confirmation; the route test and the e2e "same tests sent in another order" cover it.
+- **Stall rule (#566):** a `queued` or `running` request whose `requested_at` is 20 minutes old or
+  more is shown as `failed` with `outcomeCode: "timed_out"`. The rule lives in one place,
+  `insightRequestAsShown(view, nowUtc)` in `src/lib/ai-test-insights-requests.ts`, and `toView`
+  applies it to every read (`latestRequest`, `requestByKey`, the already-running check), so every
+  route and the Student page agree. The clock is the database's: each view read also selects
+  `read_at` = `(now() AT TIME ZONE 'UTC')::timestamp(0)`, rounded to the second as the
+  `timestamp(0)` `requested_at` is stored (`to_char` truncates, the column rounds; a truncated
+  clock read a request made in the same second as one second in the future, so a request
+  back-dated by exactly 20 minutes still read in progress). A read never changes the row. Only the
+  next Generate closes a stalled row: `createRequest` counts only a fresh in-progress request as
+  `already_running`; otherwise, in the insert's transaction, it runs `UPDATE … SET state =
+  'failed', outcome_code = 'timed_out', finished_at, updated_at (UTC) WHERE student_id = $1 AND
+  state IN ('queued', 'running') AND requested_at <= <rounded UTC now> - interval '20 minutes'`
+  before the insert. The re-delivery claim adds `AND NOT (<same stall condition>)`, so a stalled
+  request is never woken or enqueued again (the status route also sees it as `failed`). A late
+  generator result on a stalled row nobody retried is accepted (AI Mentorship Guide updates `WHERE
+  state IN ('queued', 'running')`), so the row reads `completed`. E2E `backdateInsightRequest`
+  moves `requested_at` back by N minutes.
+- **Requests ended without an AI Summary (#561):** `no_data` and `failed` rows carry
+  `outcome_code`; the card turns it into words with `outcomeMessage(code)` in the client-safe
+  `src/lib/ai-test-insights-outcomes.ts` (the PRD table; any other code, or none, reads "Something
+  went wrong while writing the AI Summary."). "Try again" posts the ended request's
+  `selectedTestIds`, in their stored order, with `generateAgain: true` to the same create route,
+  so it is always an ordinary new `queued` row: never the `existing` answer, even when an earlier
+  completed request has the same tests (PR #573 review: after a failed "Generate again" it used
+  to show that earlier AI Summary and write nothing). A row that really ended is never updated
+  by the LMS; a stalled one (#566, still `queued`/`running` in the table) is closed `timed_out`
+  by that insert's transaction. E2E `endInsightRequestWithoutSummary`
+  ends a row as AI Mentorship Guide does (`WHERE state IN ('queued', 'running')`, UTC
+  `finished_at` / `updated_at`, `started_at` kept or set); `readInsightRequests` also returns
+  `outcomeCode` and `finishedAt`.
+- **Status route and re-delivery (#563):** `GET /api/ai-test-insights/students/[studentId]/requests/[requestKey]`
+  reads `requestByKey` after Student access (a read), so another Student's key is 404, and answers
+  `{ request }` (`AiTestInsightsRequestStatusResponse`). It is the one read with a side effect: for
+  `student.canEdit` and a `queued` request it calls `redeliver(requestKey)`, one of the three updates the PRD lets
+  the LMS make after insert (with `enqueue_rejected` and the stall close): `UPDATE … SET
+  updated_at = now() AT TIME ZONE 'UTC' WHERE request_key = $1 AND state = 'queued' AND not stalled (#566) AND updated_at
+  <= now() AT TIME ZONE 'UTC' - interval '30 seconds' RETURNING request_key`. Only a returned row
+  delivers (5 s per call), so two polls inside 30 s make one enqueue call; a rejection marks
+  `enqueue_rejected` with the same `state = 'queued'` guard. Not configured → no claim. The route
+  re-reads the row after a delivery; any error in the side effect is logged and the answer stays
+  `{ request }`. E2E `backdateInsightRequestUpdate` moves `updated_at` back; `readInsightRequests`
+  also returns `startedAt`. The fake generator claims (`WHERE state = 'queued'`) and ends
+  (`WHERE state IN ('queued', 'running')`) rows as AI Mentorship Guide does, in UTC with `updated_at`.
+- **Wording (11 Dec 2026):** users see "Summary", not "AI Summary", with the muted `AI_GENERATED_NOTE` line by the card heading and in an opened History entry. The notes below keep the older name.
+- **AI Summary text and the artifact reader (#564):** `GET .../requests/[requestKey]/summary` gates
+  Student access first (a read, so viewers read it), then `requestByKey`: 404 unless the request is that
+  Student's and `completed`. `readTestInsightText` in `src/lib/ai-test-insights-artifacts.ts`
+  (server-only) finds the file with one `$n` read, `ai_test_insight_requests r JOIN
+  acad_mentorship_inference_item_files f ON f.item_id = r.inference_item_id WHERE r.student_id = $1 AND
+  r.request_key = $2 AND f.file_kind = $3 AND r.state = 'completed' ORDER BY f.id DESC LIMIT 1`
+  (`report` for the text; `report_pdf` is the PDF's kind) — no row is 404. The key must start with
+  `{AI_TEST_INSIGHTS_S3_PREFIX}/{APP_ENV}/items/{item id}/` and hold no `.` or `..` segment, or the route
+  answers 502 without reading it; the reader's own S3 client (`AI_TEST_INSIGHTS_S3_*` read-only key,
+  path-style only with the local endpoint override) then `GetObject`s it, 502 on a store error, an empty
+  body or more than 1 MB (by `ContentLength`, then by the bytes read). Not configured → 503
+  `not_configured`. Answers `{ markdown }` (`AiTestInsightsSummaryResponse`) with `no-store`; it writes
+  nothing and never wakes or enqueues. Logs: request key, `student.id`, reason, error name — never the
+  text, a key or a name. Route tests mock S3 with `aws-sdk-client-mock`. In e2e the fake generator's
+  complete writes the Session, Item and two Item File rows; `readInsightRequestItem` reads them back, and
+  `removeInsightRequestsMadeBySpecs` / `removeAiTestInsightsFixture` remove the fake's Items and Sessions
+  (marked `config_snapshot_json = '{"fake_ai_mentorship_guide":true}'`; Item Files cascade). Persona Users
+  now carry the persona's name as `first_name`, so the card shows "Asked for by E2E ATI Teacher".
+- **AI Summary PDF (#565):** `GET .../requests/[requestKey]/pdf` gates like the summary route (Student
+  access, then `requestByKey`; 404 unless that Student's and `completed`). `presignTestInsightPdf` in
+  `src/lib/ai-test-insights-artifacts.ts` finds the `report_pdf` file with the same `$n` read (no row →
+  404), applies the same folder check (502, nothing signed), then `getSignedUrl` on the reader's own
+  client with `expiresIn: 60` and `ResponseContentType: application/pdf` +
+  `ResponseContentDisposition: attachment; filename="ai-summary-{student.id}-{YYYY-MM-DD}.pdf"` (the
+  request's date in India, `aiTestInsightPdfFileName` in `src/lib/ai-test-insights-shared.ts`; never a
+  name). Answers 302 with `Cache-Control: no-store` and the same `Content-Disposition`; 503
+  `not_configured`; 502 when signing throws. No bytes pass through the LMS, nothing is written, no wake
+  or enqueue. Logs: request key, `student.id`, reason, error name — never a key, the URL or a name.
+  Asked with `Accept: application/json` it answers 200 `{ url }` (`AiTestInsightsPdfResponse`,
+  `no-store`) with the same presigned URL instead of the 302; a browser visit (a new tab) still
+  gets the 302. The link (`DownloadPdf` in `TestInsightSummary.tsx`, moved out of
+  `AiTestInsightsSummaryCard.tsx` in #577) carries `data-no-leave-guard` (`NO_LEAVE_GUARD_ATTR`) so
+  `useNotesNavigationGuard` skips it, and handles a plain click in script: one JSON ask, then starts
+  the download in a hidden `<iframe>` pointed at the presigned URL (removed after 60 seconds), which
+  the store answers as a download, so the top window never navigates, an armed `beforeunload` leave
+  guard never fires, and the route is called once per download. Any other answer keeps the Student page and shows a `RetryAlert`: 503 `not_configured` → "The PDF can't be
+  downloaded here: AI Summary reading is not set up in this environment.", 404 → "The PDF of this AI
+  Summary could not be found.", anything else or a network error → "The PDF could not be downloaded.
+  Please try again.". A modified click (new tab or window) is left to the browser. E2E moves the
+  `report_pdf` key out of the Item folder (502) and back, then Retry downloads.
+- **Session Notes drafts (#551 slice #574, 2026-11-27):** `src/lib/ai-test-insights-session-notes.ts`
+  (server-only) is the only reader and writer of `ai_test_insight_sessions`; it does not import the
+  Insight Request module. `readOwnDraft(studentId, authorUserId)` is the one draft read (`state =
+  'draft'`, author = the caller), so a draft reaches nobody but its author. `saveSessionNotes({ mode:
+  "draft", … })`, one `withTransaction` per save: `expectedRevision` 0 inserts at revision 1 with the
+  Student context's School and Program (the page's `centre`), `CURRENT_ACADEMIC_YEAR` and the acting
+  User — unless all three text fields are blank (nothing written, revision 0); a hit on
+  `ati_sessions_author_student_draft_unique` is `stale` with the existing draft's revision, not a 500.
+  1+ updates `WHERE student_id = $1 AND author_user_id = $2 AND revision = $3 AND state = 'draft'`
+  with `revision + 1` and `updated_at`; zero rows is `stale` with the caller's current draft revision
+  (0 when none). Text is stored as typed, a blank field as null; no audit row. Routes:
+  `GET …/students/[studentId]/sessions` (view; 200 `{ timeline: [], draft, notesAccess }`, `no-store`;
+  `notesAccess` `write` / `no_linked_user` / `read`, draft read only for an `edit` caller with a User;
+  `timeline` is the History timeline since #576, below) and `PUT …/sessions/draft` (edit; 200 `{ revision }`, 409
+  `{ code: "stale", currentRevision }`, 422 `{ error, field }`). Both open through
+  `src/lib/ai-test-insights-student-routes.ts` (`withAiTestInsightsStudent` /
+  `withAiTestInsightsStudentWrite`: Student access with `centre`, then body 422, then the shared
+  `actorUserId` lookup 409 `no_linked_user`; a 500 logs only `student.id` and the error name), which
+  Generate's create route now uses too. Labels, the 2,000-character limit, `validateSessionNotes`
+  (draft and final rules), `parseSessionNotesRequest`, URL builders and types live in
+  the client-safe `src/lib/ai-test-insights-session-notes-rules.ts`. E2E: seeded sessions carry
+  `other_notes = 'e2e-ati-fixture'`; `readInsightSessions` / `readSessionNoteAudits` read rows back and
+  `removeInsightSessionsMadeBySpecs` deletes every other session of the given Students with its audit
+  rows (one transaction, `SET LOCAL session_replication_role = replica`, test DB only). The mirror was
+  re-diffed against db-service `44b4cac6` on 2026-11-27: identical.
+- **Session Notes submit (#551 slice #575, 2026-11-27):** `saveSessionNotes({ mode: "submit",
+  openRequestKey, … })` checks the final rule (`validateSessionNotes(notes, "final", getTodayIST())`:
+  the draft rule, Areas of concern and Immediate actions non-blank after trim, a date present and not
+  after today in India) and then, in one `withTransaction`: (1) when `openRequestKey` is not null,
+  `SELECT id FROM ai_test_insight_requests WHERE student_id = $1 AND request_key = $2 AND state =
+  'completed'` — no row is `invalid` (`field: "openRequestKey"`, route 422) and nothing is written (the
+  module reads that table in its own SQL; it still imports nothing from the Insight Request module);
+  (2) `UPDATE ai_test_insight_sessions SET state = 'submitted'`, trimmed text (blank Other notes →
+  null), `insight_request_id`, `school_id` / `program_id` / `academic_year` from the Student context
+  (the page's `centre`) and `CURRENT_ACADEMIC_YEAR`, `submitted_at`, `revision + 1`, `updated_at`
+  `WHERE student_id = $1 AND author_user_id = $2 AND revision = $3 AND state = 'draft' RETURNING id,
+  revision` — zero rows is `stale` with the caller's draft revision (0 when none), so a second press of
+  Submit never makes a second session; (3) `INSERT INTO ai_test_insight_session_note_audits
+  (session_id, actor_user_id, action, revision, …) VALUES (…, 'submitted', <new revision>, …)` — no
+  note text. Route `POST …/students/[studentId]/sessions` (edit): body `sessionDate`,
+  `areasOfConcern`, `immediateActions`, `otherNotes`, `expectedRevision` (1 or more),
+  `openRequestKey` (null or 1–200 characters), parsed by `parseSessionNotesSubmitRequest(raw,
+  getTodayIST())`; 201 `{ sessionId, revision }`. The counts read is unchanged: the Tab and the
+  Student card count the new `submitted` row. E2E cleanup order: sessions before requests (a submitted
+  session's composite FK holds its request); the Submit specs' own `afterEach` does both in that order.
+- **History timeline (#551 slice #576, 2026-11-28):** server-only `src/lib/ai-test-insights-history.ts`
+  (`readTimeline(studentId, callerUserId)`) composes the timeline from two reads keyed by
+  `student_id` only (no School, Program or year filter): `listSubmittedSessions` in the Session Notes
+  module (`state = 'submitted'`; author name by the "Asked for by" rule — first + last name, else
+  email — joined from `"user"`; `lastEditedAt` = newest `submitted_edited` audit `occurred_at`, null
+  when none; times as `YYYY-MM-DDTHH:MM:SSZ`) and `listCompletedRequests` in the Insight Request
+  module (`state = 'completed'`, the request view plus `id`). Dependencies run History → Session
+  Notes and Insight Requests. A completed request whose `id` a submitted session's
+  `insight_request_id` holds appears only inside that session's entry. The order is
+  `orderTimeline` in the client-safe `src/lib/ai-test-insights-timeline.ts` (with the `TimelineEntry`
+  type): day newest first (`session_date`; a request's `requested_at` day in India), then moment
+  (`submitted_at` / `requested_at`), then sessions before Test Insights, then id descending.
+  `GET …/sessions` fills `timeline` for every viewer; `isAuthor` is true only when the caller has
+  `edit`, a User, and wrote the session. E2E: Asha's seeded rows (sessions by the Teacher and the
+  seated Teacher over two years with declared text and `submitted_at`, one `submitted_edited` audit,
+  a draft; requests with declared `requested_at`, the 14 Nov one recorded by her 14 Nov session, plus
+  failed, no-data and running) and her expected entries, `AI_TEST_INSIGHTS_ASHA_HISTORY`, are in
+  `e2e/helpers/ai-test-insights-fixtures.ts`; her counts are unchanged (3, 2, 14 Nov 2026).
+- **View AI Summary in History (#551 slice #577, 2026-11-28):** no new read or route. Each Test Insight
+  in the timeline (by itself or the one a session records) has "View AI Summary", which mounts the
+  shared client piece `src/components/ai-test-insights/TestInsightSummary.tsx` (moved out of the AI
+  Summary card, which now uses it too: text from part 1's `…/requests/[requestKey]/summary`, Download
+  PDF through `…/pdf`, `TestInsightMadeBy`) and "Hide AI Summary" unmounts it. Both routes are reached
+  with `aiTestInsightsRequestsUrl(studentId, centreId)`, the same URL the card gets, so the page's
+  `centre` rides along. The text is read only on open; nothing polls, wakes or enqueues. The seeded
+  fixture requests have no Item files, so the e2e "From History" specs (inside "AI Summary") use
+  requests the fake generator completed for Esha. `next dev` mounts effects twice and aborts the first
+  fetch, so a spec that counts reads counts `requestfinished`, not `request`.
+- **Session Notes edit (#551 slice #578, 2026-11-28):** `saveSessionNotes({ mode: "edit", sessionId, … })`
+  in the Session Notes module, one transaction: `SELECT … WHERE id = $1 AND student_id = $2 AND state =
+  'submitted' FOR UPDATE` (none → `not_found`; another `author_user_id` → `not_author`; another revision
+  → `stale` with the current one), then, when the trimmed fields (a blank Other notes is null) differ
+  from the stored ones, `UPDATE … SET` the four fields, `revision + 1`, `updated_at` `WHERE id … AND
+  student_id … AND author_user_id … AND revision = $4 AND state = 'submitted'` and one
+  `submitted_edited` audit row at the new revision (no note text). Unchanged notes write nothing and
+  return the same revision (`changed: false`). `submitted_at`, `insight_request_id`, School, Program,
+  academic year and author are never in the SET. Route `PATCH …/sessions/[sessionId]` (body: the four
+  fields and `expectedRevision` ≥ 1, `parseSessionNotesEditRequest`; the submit parser now builds on
+  it) answers 200 `{ revision }`; ids are parsed by `parseAiTestInsightsId` (exported from the access
+  module, the Student id's rule). `withAiTestInsightsStudent(Write)` now passes the route's `params`
+  and an optional `logIds` (here `session=<id>`, or `invalid`). Page: History's author entries have
+  Edit, which opens `SessionNotesEdit` (four fields through the shared `SessionNotesInputs`, also the
+  form's; "Save changes" under the final rule, no autosave; Cancel; 409 → the other-tab message and
+  "Reload notes"; other failures → `SESSION_NOTES_EDIT_FAILED_MESSAGE`). A save reads the timeline
+  again and Sections calls `router.refresh()`, so the Student card's last date moves; the Session
+  Notes form and draft are untouched. The submit and the edit share `sendSessionNotes` (in
+  `SessionNotesInputs.tsx`); the stale text is `SESSION_NOTES_STALE_MESSAGE` in the rules module (the
+  route helper uses it too). E2E "Session Notes › Edit" uses Bhavya with `addCompletedInsightRequest`
+  and `addSubmittedInsightSession` (new fixture helpers: a spec's completed request with its own Item,
+  and a submitted session by any author, both removed by the existing cleanups). An open edit
+  survives a later read of the timeline since the PR #580 fixes (below).
+- **Notes copy (#551 slice #579, 2026-11-28):** the Insight Request insert **reads
+  `ai_test_insight_sessions`**: its `notes_snapshot` value is a scalar subquery the Session Notes
+  module builds (`notesCopySql("$2", "$5")`, the insert's own Student and academic-year
+  placeholders, so the params are unchanged), in the same `INSERT … VALUES` statement, so the copy
+  and the row are one write. It is the only dependency of the Insight Request module on the Session
+  Notes module (the Session Notes module still imports nothing from it). Selection: `state =
+  'submitted'`, the same `student_id`, `academic_year` = `CURRENT_ACADEMIC_YEAR`, any author, `ORDER
+  BY session_date DESC, submitted_at DESC, id DESC LIMIT 5`; `jsonb_agg(jsonb_build_object(…))` in
+  that order with exactly `session_date` (`to_char(…, 'YYYY-MM-DD')`), `areas_of_concern`,
+  `immediate_actions` and `other_notes` (null unless it has a non-space character), `COALESCE(…,
+  '[]'::jsonb)`, so no notes is `[]`, never null. Nothing updates it afterwards; `existing`,
+  `already_running` and `not_configured` run no insert. The request view never returns it and no
+  log holds it. The fake generator checks it as AI Mentorship Guide does (avantifellows/ai-mentorship-guide#151):
+  not a list of objects whose four fields are each a string, null or absent → `failed` /
+  `invalid_request`, no Item (on a run and on a `completed` `/__fake/end`). E2E "Delivery › Notes
+  copy" seeds Esha with `addInsightSessions` (declared sessions and hand-written copies in
+  `AI_TEST_INSIGHTS_NOTES_COPY`, removed by `removeInsightSessionsMadeBySpecs`) and breaks a copy
+  with `setInsightRequestNotesCopy`.
+- **PR #580 review fixes (#551 part 2, 2026-11-28):** (1) **Drafts carry their id.** `readOwnDraft`
+  returns `draftId`; `PUT …/sessions/draft` takes `draftId` (null or absent with `expectedRevision` 0,
+  else required; 422 `draftId`) and answers `{ draftId, revision }`; `POST …/sessions` requires
+  `draftId`. Both UPDATEs add `id = $8` / `id = $12` to their WHERE, because every new draft starts at
+  revision 1: without the id a tab still holding an already-submitted draft A saved over, or
+  submitted, the author's next draft B. (2) **History keeps its timeline across reads**: only the
+  first read shows "Loading history…"; a later read keeps the last timeline (a failed one shows Retry
+  above it), so open Edits and "View AI Summary" panels stay. An edit saves at the revision it was
+  opened from and closes itself after a save or "Reload notes". (3) **Leaving**: Session Notes use
+  the shared `useNotesNavigationGuard` (see `context/conventions.md`): an in-app link saves the
+  pending draft first and goes on, and confirms when it cannot be saved (save fails again, stale, over
+  the limit, submitting) or while a History edit holds unsaved changes (History reports it through
+  `onUnsavedEditChange`; Sections passes it to the form as `unsavedEdit`). `DownloadPdf` carries
+  `data-no-leave-guard` and downloads via a hidden iframe (removed after 60 s) so it never trips the
+  guard. While no draft exists yet (revision 0) and all three text fields are blank, the form holds
+  off autosave and flush (no PUT, no "Saved") and treats a prior `failed` status as `idle` (no stuck
+  Retry alert or leave guard on an empty form); once a draft exists, clearing all text still autosaves
+  and still shows failure and guards leaving. (4) `withAiTestInsightsStudent`
+  resolves Student access inside its `try`: a database error there answers the route's JSON 500 and
+  logs `student=unresolved`. Part 1's request opening (`ai-test-insights-request-routes.ts`), the
+  tests route and the School list route do the same since PR #573 (30 Nov 2026). (5) The fields (and an edit's Cancel) are
+  disabled while Submit or "Save changes" is sending. (6) `formatInsightSessionDate` takes its month
+  from the same list as `formatInsightRequestTime`: September is "Sep" everywhere.

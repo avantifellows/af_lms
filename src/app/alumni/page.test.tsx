@@ -85,6 +85,15 @@ describe("Alumni home page", () => {
     expect(screen.queryByLabelText("Find an alumnus")).not.toBeInTheDocument();
   });
 
+  it("with every school in reach, shows the page before the school list has loaded", async () => {
+    vi.mocked(getAlumniPermission).mockResolvedValue({ ...manager, level: 3 });
+    vi.mocked(listAlumniSchools).mockReturnValue(new Promise(() => {}));
+    render(await AlumniHomePage());
+    expect(screen.getByText("Studying").parentElement).toHaveTextContent("5,726");
+    expect(screen.getByLabelText("Find an alumnus")).toBeInTheDocument();
+    expect(screen.getByLabelText("Loading schools")).toBeInTheDocument();
+  });
+
   it("goes straight to the only school", async () => {
     vi.mocked(listAlumniSchools).mockResolvedValue([school("1", "RSMS Bathinda", 9, 7)]);
     await expect(AlumniHomePage()).rejects.toThrow("REDIRECT:/alumni/1");

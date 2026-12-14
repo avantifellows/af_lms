@@ -1,4 +1,4 @@
-import { Button } from "@/components/ui";
+import { RetryAlert } from "@/components/ui/RetryAlert";
 
 /**
  * What a screen shows until its data is loaded: `Loading <what>…`, or, after
@@ -8,12 +8,5 @@ export default function NotLoaded({ failed, what, onRetry }: { failed: boolean; 
   if (!failed) {
     return <p className="py-8 text-center text-sm text-text-muted">{`Loading ${what}…`}</p>;
   }
-  return (
-    <div role="alert" className="flex flex-col items-start gap-3 rounded-lg border border-danger bg-danger-bg p-4">
-      <p className="text-sm text-text-primary">{`Couldn't load ${what}. Please try again.`}</p>
-      <Button variant="secondary" onClick={onRetry}>
-        Retry
-      </Button>
-    </div>
-  );
+  return <RetryAlert onRetry={onRetry}>{`Couldn't load ${what}. Please try again.`}</RetryAlert>;
 }

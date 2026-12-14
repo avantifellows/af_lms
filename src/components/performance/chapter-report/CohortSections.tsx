@@ -61,7 +61,7 @@ export function GenderSplitSection({ gender }: { gender: GenderStat[] }) {
   );
 }
 
-function Bar({ value, highlight }: { value: number; highlight: boolean }) {
+export function Bar({ value, highlight }: { value: number; highlight: boolean }) {
   const width = Math.max(0, Math.min(100, value));
   return (
     <div className="flex items-center gap-2 min-w-[140px]">

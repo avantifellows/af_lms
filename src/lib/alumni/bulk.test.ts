@@ -35,7 +35,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(canAccessAlumni).mockResolvedValue(true);
   vi.mocked(getAlumnusContext).mockResolvedValue(ctx("edit"));
-  vi.mocked(prepareSave).mockResolvedValue({ ok: true, values: {}, changed: ["ug_status"], notCleared: [], codes: {} as never });
+  vi.mocked(prepareSave).mockResolvedValue({ ok: true, values: {}, changed: ["ug_status"], notCleared: [], cleared: [], codes: {} as never });
 });
 
 describe("studentValues", () => {

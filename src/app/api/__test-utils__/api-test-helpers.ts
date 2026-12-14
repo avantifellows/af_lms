@@ -61,6 +61,21 @@ export const ALUMNI_MANAGER_SESSION = {
 export const NO_SESSION = null;
 
 /**
+ * An Admin's resolved permission row. Routes that read JNV NVS results need a
+ * caller with `nvs_performance` view (#553); a mocked gate with no permission
+ * row is refused JNV NVS.
+ */
+export const ADMIN_PERMISSION = {
+  email: "admin@avantifellows.org",
+  level: 3 as const,
+  role: "admin" as const,
+  school_codes: null,
+  regions: null,
+  program_ids: [1, 2, 64],
+  read_only: false,
+};
+
+/**
  * Resolved permission rows for the PMU sessions above, as
  * `authorizeSchoolAccess` returns them. Both roles are pinned to JNV NVS.
  */

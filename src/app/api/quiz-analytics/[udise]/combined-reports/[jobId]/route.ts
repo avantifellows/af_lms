@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { authorizeSchoolAccess } from "@/lib/api-auth";
-import { refuseOutsidePmuSession } from "@/lib/performance-session-pin";
+import { hasPerformanceProgramAccess } from "@/lib/performance-program";
+import { refuseCombinedReportSession } from "@/lib/performance-session-pin";
 import {
   getCombinedReportJob,
   ReportingServiceError,
@@ -15,6 +16,9 @@ export async function GET(
   const { udise, jobId } = await params;
   const auth = await authorizeSchoolAccess(udise, { feature: "performance" });
   if (!auth.authorized) return auth.response;
+  if (!hasPerformanceProgramAccess(auth.permission)) {
+    return NextResponse.json({ error: "Access denied" }, { status: 403 });
+  }
 
   try {
     const job = await getCombinedReportJob(jobId);
@@ -23,15 +27,8 @@ export async function GET(
     if (job.school_code !== auth.school.code) {
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
-    // A PMU caller only sees jobs for JNV NVS tests; any other job is out of
-    // scope, so it 404s like another School's job.
-    const outside = await refuseOutsidePmuSession(
-      auth.permission,
-      udise,
-      job.session_id,
-      404,
-    );
-    if (outside) return outside;
+    const refused = await refuseCombinedReportSession(auth, job.session_id, 404);
+    if (refused) return refused;
     return NextResponse.json(job);
   } catch (error) {
     if (error instanceof ReportingServiceError && error.status === 404) {

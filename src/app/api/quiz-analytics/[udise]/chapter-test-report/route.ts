@@ -4,7 +4,8 @@ import { getChapterTestReport } from "@/lib/question-analytics";
 
 // The chapter-test report: overview, topic and difficulty insights, per-question
 // results, gender split and the comparison with other physical centres on the
-// same CMS test. Physical centres only, so JNV NVS is refused.
+// same CMS test. Also the question-level tabs of a full test's report, which JNV
+// NVS uses too (without the centre comparison).
 // The Next.js handler shape every quiz-analytics route shares.
 // fallow-ignore-next-line code-duplication
 export async function GET(
@@ -12,7 +13,7 @@ export async function GET(
   { params }: { params: Promise<{ udise: string }> }
 ) {
   const { udise } = await params;
-  const read = await authorizeChapterReportRead(request, udise);
+  const read = await authorizeChapterReportRead(request, udise, { allowNvs: true });
   if (!read.ok) return read.response;
 
   try {

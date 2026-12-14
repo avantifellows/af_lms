@@ -169,72 +169,6 @@ export function safeStaffApiError(result: {
   };
 }
 
-interface AcademicMentorshipBlockerTarget {
-  school_code: string | null;
-  academic_year: string;
-}
-
-interface AcademicMentorshipBlockerRow extends AcademicMentorshipBlockerTarget {
-  mentee_count: string | number;
-}
-
-function academicMentorshipManagementLink(
-  row: AcademicMentorshipBlockerTarget | undefined
-): string {
-  if (!row?.school_code || !row.academic_year) {
-    return "/admin/academic-mentorship";
-  }
-  return `/admin/academic-mentorship?school_code=${encodeURIComponent(
-    row.school_code
-  )}&academic_year=${encodeURIComponent(row.academic_year)}`;
-}
-
-function isMissingAcademicMentorshipMappingSchema(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code;
-  return code === "42P01" || code === "42703";
-}
-
-async function queryAcademicMentorshipBlockers<T>(
-  sql: string,
-  mentorUserId: number
-): Promise<T[]> {
-  try {
-    return await query<T>(sql, [mentorUserId]);
-  } catch (error) {
-    if (isMissingAcademicMentorshipMappingSchema(error)) return [];
-    throw error;
-  }
-}
-
-// Exiting or removing a Teacher is refused while they still have active
-// Academic Mentees. Ended mappings don't block: nothing is deleted, so their
-// history stays.
-export async function blockIfActiveAcademicMentees(
-  mentorUserId: number
-): Promise<StaffValidationFailure | null> {
-  const rows = await queryAcademicMentorshipBlockers<AcademicMentorshipBlockerRow>(
-    `SELECT s.code AS school_code,
-            m.academic_year,
-            COUNT(*) AS mentee_count
-     FROM academic_mentorship_mentor_mentee_mappings m
-     JOIN school s ON s.id = m.school_id
-     WHERE m.mentor_user_id = $1
-       AND m.ended_at IS NULL
-     GROUP BY s.code, m.academic_year
-     ORDER BY m.academic_year DESC, s.code ASC`,
-    mentorUserId
-  );
-  if (rows.length === 0) return null;
-
-  const count = rows.reduce((total, row) => total + Number(row.mentee_count), 0);
-  return {
-    ok: false,
-    status: 409,
-    code: "active_academic_mentees",
-    error: `This Teacher has ${count} active ${count === 1 ? "Mentee" : "Mentees"}. Remove or reassign them before exiting or removing the Teacher: ${academicMentorshipManagementLink(rows[0])}`,
-  };
-}
-
 // --- Roster ---
 
 export type StaffRosterResult =
@@ -670,8 +604,12 @@ export async function updateTeacherRecord(params: {
   }
 
   if (payload.exit_date && existing[0].user_id !== null) {
-    const blocker = await teacherExitBlocker(Number(existing[0].user_id), payload.exit_date);
-    if (blocker) return blocker;
+    const backdated = await seatDateFailure(
+      { userId: Number(existing[0].user_id) },
+      payload.exit_date,
+      "exit_date"
+    );
+    if (backdated) return backdated;
   }
 
   const patched = await dbServiceTeacherPatch(params.id, payload);
@@ -686,18 +624,6 @@ export async function updateTeacherRecord(params: {
   }
 
   return { ok: true };
-}
-
-// A teacher exit is refused while they still have Academic Mentees, or when
-// the exit date is before one of their seats' last recorded change.
-async function teacherExitBlocker(
-  userId: number,
-  exitDate: string
-): Promise<StaffValidationFailure | null> {
-  return (
-    (await blockIfActiveAcademicMentees(userId)) ??
-    (await seatDateFailure({ userId }, exitDate, "exit_date"))
-  );
 }
 
 // An exit vacates every seat as of the exit date (what payroll needs) and

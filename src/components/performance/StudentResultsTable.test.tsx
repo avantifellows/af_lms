@@ -193,7 +193,8 @@ describe("StudentResultsTable", () => {
         students={[{ ...STUDENTS[0], category: null }]}
       />
     );
-    expect(screen.getByText("—")).toBeInTheDocument();
+    // The category badge's dash (the time cell, empty here, has its own).
+    expect(screen.getAllByText("—").some((el) => el.tagName === "SPAN")).toBe(true);
   });
 
   it("shortens the long AL values so they fit a table cell", () => {
@@ -286,10 +287,10 @@ describe("StudentResultsTable", () => {
   // The expanded row must span the whole table in every column variant, so the
   // subject breakdown never leaves a ragged gap under the trailing columns.
   it.each([
-    // NVS: no AL / On Track, plus Time Spent.
+    // Every program has Time Spent; NVS has no AL / On Track.
     ["JNV NVS", { program: "JNV NVS", testName: "Major Test 4" }, 9],
-    ["non-NVS", { program: "CoE", testName: "Major Test 4" }, 10],
-    ["Advanced", { program: "CoE", testName: "Advanced MoT 2 (Paper-1)-PB" }, 8],
+    ["non-NVS", { program: "CoE", testName: "Major Test 4" }, 11],
+    ["Advanced", { program: "CoE", testName: "Advanced MoT 2 (Paper-1)-PB" }, 9],
   ])("spans every header column in the expanded row (%s)", (_label, extra, columns) => {
     const { container } = render(<StudentResultsTable {...props} {...extra} />);
     const headerCells = container.querySelectorAll(":scope table > thead > tr > th");
@@ -311,9 +312,12 @@ describe("StudentResultsTable", () => {
     expect(screen.getByText("On track")).toBeInTheDocument();
   });
 
-  it("shows Off track for a Not Qualified student", () => {
+  it("shows Off track for a Not Qualified student using defined warning theme tokens", () => {
     render(<StudentResultsTable {...props} />);
-    expect(screen.getByText("Off track")).toBeInTheDocument();
+    const badge = screen.getByText("Off track");
+    expect(badge).toBeInTheDocument();
+    expect(badge).toHaveClass("bg-warning-bg", "text-warning-text", "border-warning-border/30");
+    expect(badge).not.toHaveClass("text-warning", "border-warning/30");
   });
 
   it("shows NA rather than guessing when qualification_status is absent", () => {
@@ -348,6 +352,29 @@ describe("StudentResultsTable", () => {
     expect(screen.getByText("Q2")).toBeInTheDocument();
     expect(screen.getByText("Correct")).toBeInTheDocument();
     expect(screen.getByText("Skipped")).toBeInTheDocument();
+  });
+
+  it("styles partially correct question status with the defined text-warning-text token", async () => {
+    mockFetchOk([
+      {
+        enrollment_user_id: "368592",
+        chapter_id: "c-kin",
+        chapter_name: "Kinematics",
+        question_id: "q-partial",
+        position_index: 0,
+        status: "partial",
+      },
+    ]);
+    render(<StudentResultsTable {...props} />);
+
+    fireEvent.click(screen.getByText("Asha Rao"));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByText("Physics"));
+    fireEvent.click(await screen.findByText("Kinematics"));
+
+    const partialCell = await screen.findByText("Partially correct");
+    expect(partialCell).toHaveClass("text-warning-text");
+    expect(partialCell).not.toHaveClass("text-warning");
   });
 
   it("does not re-fetch when the student is collapsed and re-expanded", async () => {
@@ -466,10 +493,12 @@ describe("StudentResultsTable", () => {
       render(<StudentResultsTable {...props} program="JNV NVS" students={[student]} />);
       fireEvent.click(screen.getByText("Asha Rao"));
       fireEvent.click(screen.getByText("Physics"));
-      fireEvent.click(await screen.findByText("Kinematics"));
-      const q1Row = (await screen.findByText("Q1")).closest("tr") as HTMLElement;
+      // The default 1 s wait is too short on a busy CI runner (this test failed there
+      // several times on unrelated branches); wait longer for each async step.
+      fireEvent.click(await screen.findByText("Kinematics", {}, { timeout: 5000 }));
+      const q1Row = (await screen.findByText("Q1", {}, { timeout: 5000 })).closest("tr") as HTMLElement;
       expect(q1Row.querySelector("td[colspan]")).toHaveAttribute("colspan", "5");
-    });
+    }, 15000);
 
     it("sorts by time with nulls last in both directions, keeping unsubmitted below", () => {
       render(
@@ -506,14 +535,12 @@ describe("StudentResultsTable", () => {
       ]);
     });
 
-    it("has no time column outside NVS", () => {
+    it("has the time column for a physical centre too", () => {
       render(
         <StudentResultsTable {...props} program="JNV CoE" students={[nvsStudent("Asha Rao", 1530)]} />
       );
-      expect(screen.queryByText("Time Spent (min)")).not.toBeInTheDocument();
-      expect(screen.queryByText("26")).not.toBeInTheDocument();
-      fireEvent.click(screen.getByText("Asha Rao"));
-      expect(screen.queryByText("Time Spent (min)")).not.toBeInTheDocument();
+      expect(screen.getByText("Time Spent (min)")).toBeInTheDocument();
+      expect(screen.getByText("26")).toBeInTheDocument();
     });
   });
 });

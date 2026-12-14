@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { mockQuery, mockWithTransaction, clientResult, liveRow } = vi.hoisted(() => {
+const { mockQuery, mockClientQuery, mockWithTransaction, clientResult, liveRow } = vi.hoisted(() => {
   const mockQuery = vi.fn();
   // Array results from the shared mock become pg results; an UPDATE given a
   // plain array reports one row written.
@@ -10,19 +10,22 @@ const { mockQuery, mockWithTransaction, clientResult, liveRow } = vi.hoisted(() 
     const isUpdate = String(args[0]).trimStart().startsWith("UPDATE");
     return { rows, rowCount: isUpdate ? Math.max(rows.length, 1) : rows.length };
   };
+  // Dedicated transaction-client spy that still forwards to mockQuery so
+  // existing PATCH/DELETE tests reading mockQuery.mock.calls keep working,
+  // while transaction assertions can distinguish client.query from pool query.
+  const mockClientQuery = vi.fn(async (...args: unknown[]) =>
+    clientResult(args, await mockQuery(...args))
+  );
   // PATCH first checks that the row is live; tests flip this for a removed row.
   const liveRow = { value: true };
   return {
     clientResult,
     liveRow,
     mockQuery,
-    // Run the callback with a client whose query routes to the same mock, so
-    // top-level and in-transaction queries are captured in one call list.
+    mockClientQuery,
     mockWithTransaction: vi.fn(
-      async (fn: (client: { query: typeof mockQuery }) => Promise<unknown>) =>
-        fn({
-          query: async (...args: unknown[]) => clientResult(args, await mockQuery(...args)),
-        })
+      async (fn: (client: { query: typeof mockClientQuery }) => Promise<unknown>) =>
+        fn({ query: mockClientQuery })
     ),
   };
 });
@@ -65,110 +68,17 @@ function permissionUpdateArgs(): unknown[] {
 beforeEach(() => {
   vi.resetAllMocks();
   liveRow.value = true;
+  mockClientQuery.mockImplementation(async (...args: unknown[]) =>
+    clientResult(args, await mockQuery(...args))
+  );
   mockWithTransaction.mockImplementation(
-    async (fn: (client: { query: typeof mockQuery }) => Promise<unknown>) =>
-      fn({
-        query: async (...args: unknown[]) => clientResult(args, await mockQuery(...args)),
-      })
+    async (fn: (client: { query: typeof mockClientQuery }) => Promise<unknown>) =>
+      fn({ query: mockClientQuery })
   );
 });
 
 describe("DELETE /api/admin/users/[id]", () => {
   const params = routeParams({ id: "5" });
-
-  it("returns 401 when not authenticated", async () => {
-    mockSession.mockResolvedValue(NO_SESSION);
-    const req = jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" });
-    const res = await DELETE(req as never, params);
-    expect(res.status).toBe(401);
-    expect(mockQuery).not.toHaveBeenCalled();
-  });
-
-  it("returns 403 when not admin", async () => {
-    mockSession.mockResolvedValue(ADMIN_SESSION);
-    mockGetUserPermission.mockResolvedValue(null);
-    const req = jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" });
-    const res = await DELETE(req as never, params);
-    expect(res.status).toBe(403);
-    expect(mockQuery).not.toHaveBeenCalled();
-  });
-
-  it("prevents deleting yourself", async () => {
-    mockSession.mockResolvedValue(ADMIN_SESSION);
-    mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
-    mockQuery.mockResolvedValue([{ email: "admin@avantifellows.org" }]);
-
-    const req = jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" });
-    const res = await DELETE(req as never, params);
-    expect(res.status).toBe(400);
-    const json = await res.json();
-    expect(json.error).toContain("Cannot delete your own");
-  });
-
-  it("blocks removing a user who still has active Academic Mentees", async () => {
-    mockSession.mockResolvedValue(ADMIN_SESSION);
-    mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
-    mockQuery
-      .mockResolvedValueOnce([{ email: "mentor@test.com", user_id: 70 }])
-      .mockResolvedValueOnce([
-        {
-          school_code: "54019",
-          academic_year: "2026-2027",
-          mentee_count: 2,
-        },
-      ]);
-
-    const req = jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" });
-    const res = await DELETE(req as never, params);
-
-    expect(res.status).toBe(409);
-    const json = await res.json();
-    expect(json.error).toContain("2 active Mentees");
-    expect(json.code).toBe("active_academic_mentees");
-    expect(String(mockQuery.mock.calls[1][0])).toContain("m.ended_at IS NULL");
-    expect(json.error).toContain(
-      "/admin/academic-mentorship?school_code=54019&academic_year=2026-2027"
-    );
-    expect(String(mockQuery.mock.calls[1][0])).toContain("m.mentor_user_id = $1");
-    expect(mockQuery.mock.calls[1][1]).toEqual([70]);
-    expect(mockWithTransaction).not.toHaveBeenCalled();
-  });
-
-  it("revokes LMS access and ends Holistic Mappings without blocking on history", async () => {
-    mockSession.mockResolvedValue(ADMIN_SESSION);
-    mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
-    mockQuery
-      .mockResolvedValueOnce([{ email: "mentor@test.com", user_id: 70 }])
-      .mockResolvedValueOnce([])
-      .mockResolvedValue([]);
-
-    const req = jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" });
-    const res = await DELETE(req as never, params);
-
-    expect(res.status).toBe(200);
-    const cleanup = mockQuery.mock.calls.find(([sql]) =>
-      String(sql).includes("holistic_mentorship_mentor_mentee_mappings")
-    );
-    expect(cleanup?.[1]).toEqual([
-      70,
-      "af_lms_staff_management",
-      "mentor_access_revoked",
-      true,
-      expect.any(Array),
-    ]);
-    expect(mockWithTransaction).toHaveBeenCalledOnce();
-    // Delete revokes the row (keeping its history) instead of deleting it.
-    expect(
-      mockQuery.mock.calls.some(([sql]) => String(sql).includes("DELETE FROM user_permission"))
-    ).toBe(false);
-    const revoke = mockQuery.mock.calls.find(([sql]) =>
-      String(sql).includes("UPDATE user_permission SET revoked_at = now()")
-    );
-    expect(revoke?.[1]).toEqual(["5"]);
-    expect(
-      mockQuery.mock.calls.some(([sql]) => String(sql).includes("has_mapping_history"))
-    ).toBe(false);
-  });
 
   it("records the removal in seat and permission history, by the acting admin", async () => {
     mockSession.mockResolvedValue(ADMIN_SESSION);
@@ -206,51 +116,6 @@ describe("DELETE /api/admin/users/[id]", () => {
       5, "admin@avantifellows.org", "lms_ui", "revoked",
       JSON.stringify({ revoked_at: "2026-12-07T10:00:00.000Z" }), "removed in Admin → Users",
     ]);
-  });
-
-  it("resolves legacy null permission user_id by email before mapping-history checks", async () => {
-    mockSession.mockResolvedValue(ADMIN_SESSION);
-    mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
-    mockQuery
-      .mockResolvedValueOnce([{ email: "mentor@test.com", user_id: 70 }])
-      .mockResolvedValueOnce([{ school_code: "54019", academic_year: "2026-2027", mentee_count: 1 }]);
-
-    const req = jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" });
-    const res = await DELETE(req as never, params);
-
-    expect(res.status).toBe(409);
-    expect(String(mockQuery.mock.calls[0][0])).toContain(
-      "COALESCE(up.user_id, u.id) AS user_id"
-    );
-    expect(String(mockQuery.mock.calls[0][0])).toContain("LOWER(u.email) = LOWER(up.email)");
-    expect(mockQuery.mock.calls[1][1]).toEqual([70]);
-    expect(mockWithTransaction).not.toHaveBeenCalled();
-  });
-
-  it("deletes another user and vacates their centre seats", async () => {
-    mockSession.mockResolvedValue(ADMIN_SESSION);
-    mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
-    mockQuery
-      .mockResolvedValueOnce([{ email: "other@test.com", user_id: 70 }]) // lookup
-      .mockResolvedValueOnce([]) // mapping history blocker
-      .mockResolvedValueOnce([]) // vacate seats (soft-delete)
-      .mockResolvedValueOnce([]); // delete permission
-
-    const req = jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" });
-    const res = await DELETE(req as never, params);
-    expect(res.status).toBe(200);
-    const json = await res.json();
-    expect(json.success).toBe(true);
-    // The seats are soft-deleted (removing them from the centre + roster).
-    expect(
-      mockQuery.mock.calls.some((c) =>
-        String(c[0]).includes("centre_positions SET deleted_at")
-      )
-    ).toBe(true);
-    // The teacher/staff/user identity rows are NOT destroyed.
-    expect(
-      mockQuery.mock.calls.some((c) => /DELETE FROM (teacher|staff|"user")/.test(String(c[0])))
-    ).toBe(false);
   });
 
   it("leaves seats alone when the row was revoked between the check and the transaction", async () => {
@@ -291,6 +156,136 @@ describe("DELETE /api/admin/users/[id]", () => {
     const req = jsonRequest("http://localhost/api/admin/users/999", { method: "DELETE" });
     const res = await DELETE(req as never, routeParams({ id: "999" }));
     expect(res.status).toBe(200);
+  });
+});
+
+// Parity tests for deleting a user permission: the database mock answers by
+// SQL text (any query it doesn't recognise gets no rows), so adding or removing
+// a read never shifts the answers the other reads get.
+describe("DELETE /api/admin/users/[id] — delete and free seats", () => {
+  const params = routeParams({ id: "5" });
+  let targetRows: { email: string; user_id: number | null }[];
+
+  function deleteRequest() {
+    return jsonRequest("http://localhost/api/admin/users/5", { method: "DELETE" });
+  }
+
+  // Statements issued through the transaction client spy (not the pool).
+  function transactionStatements() {
+    return mockClientQuery.mock.calls.map(([sql, values]) => ({
+      sql: String(sql).replace(/\s+/g, " "),
+      params: values,
+    }));
+  }
+
+  beforeEach(() => {
+    targetRows = [{ email: "teacher@test.com", user_id: 70 }];
+    mockSession.mockResolvedValue(ADMIN_SESSION);
+    mockGetUserPermission.mockResolvedValue(ADMIN_PERMISSION);
+    mockQuery.mockImplementation(async (sql: unknown) =>
+      String(sql).includes("FROM user_permission up") ? targetRows : []
+    );
+  });
+
+  it("revokes the permission, ends Holistic Mappings and soft-deletes seats in one transaction", async () => {
+    const res = await DELETE(deleteRequest() as never, params);
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ success: true });
+    expect(mockWithTransaction).toHaveBeenCalledOnce();
+    const statements = transactionStatements();
+    expect(statements).toContainEqual({
+      sql: expect.stringContaining("UPDATE user_permission SET revoked_at = now()"),
+      params: ["5"],
+    });
+    expect(
+      statements.some((s) => s.sql.includes("DELETE FROM user_permission"))
+    ).toBe(false);
+    expect(statements).toContainEqual({
+      sql: expect.stringContaining("UPDATE holistic_mentorship_mentor_mentee_mappings"),
+      params: [70, "af_lms_staff_management", "mentor_access_revoked", true, expect.any(Array)],
+    });
+    expect(statements).toContainEqual({
+      sql: expect.stringContaining("UPDATE centre_positions SET deleted_at = now()"),
+      params: [70],
+    });
+    // The teacher/staff/user identity rows are NOT destroyed.
+    expect(
+      mockQuery.mock.calls.some((c) => /DELETE FROM (teacher|staff|"user")/.test(String(c[0])))
+    ).toBe(false);
+  });
+
+  it("pins the lookup SQL email join when permission has no user_id and uses the resolved user_id to free seats", async () => {
+    const res = await DELETE(deleteRequest() as never, params);
+
+    expect(res.status).toBe(200);
+    const [lookupSql] = mockQuery.mock.calls[0];
+    expect(String(lookupSql)).toContain("COALESCE(up.user_id, u.id) AS user_id");
+    expect(String(lookupSql)).toContain("up.user_id IS NULL");
+    expect(String(lookupSql)).toContain("LOWER(u.email) = LOWER(up.email)");
+    expect(transactionStatements()).toContainEqual({
+      sql: expect.stringContaining("UPDATE centre_positions SET deleted_at = now()"),
+      params: [70],
+    });
+  });
+
+  it("revokes a permission with no linked user, touching only the permission row", async () => {
+    targetRows = [{ email: "nobody@test.com", user_id: null }];
+
+    const res = await DELETE(deleteRequest() as never, params);
+
+    expect(res.status).toBe(200);
+    expect(mockWithTransaction).toHaveBeenCalledOnce();
+    const statements = transactionStatements();
+    expect(statements).toContainEqual({
+      sql: expect.stringContaining("UPDATE user_permission SET revoked_at = now()"),
+      params: ["5"],
+    });
+    expect(statements.some((s) => s.sql.includes("centre_positions"))).toBe(false);
+    expect(statements.some((s) => s.sql.includes("holistic_mentorship"))).toBe(false);
+  });
+
+  it("refuses (400) to delete the signed-in admin's own permission", async () => {
+    targetRows = [{ email: "Admin@AvantiFellows.org", user_id: 1 }];
+
+    const res = await DELETE(deleteRequest() as never, params);
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Cannot delete your own account" });
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+  });
+
+  it("returns 401 without a session and deletes nothing", async () => {
+    mockSession.mockResolvedValue(NO_SESSION);
+
+    const res = await DELETE(deleteRequest() as never, params);
+
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: "Unauthorized" });
+    expect(mockQuery).not.toHaveBeenCalled();
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+  });
+
+  it("returns 403 for a non-admin, missing permission, or a read-only admin and deletes nothing", async () => {
+    mockGetUserPermission.mockResolvedValue(null);
+    const withoutPermission = await DELETE(deleteRequest() as never, params);
+    expect(withoutPermission.status).toBe(403);
+
+    mockGetUserPermission.mockResolvedValue({
+      email: "admin@avantifellows.org",
+      level: 3,
+      role: "program_manager",
+    } as UserPermission);
+    const asProgramManager = await DELETE(deleteRequest() as never, params);
+    expect(asProgramManager.status).toBe(403);
+    expect(await asProgramManager.json()).toEqual({ error: "Forbidden" });
+
+    mockGetUserPermission.mockResolvedValue({ ...ADMIN_PERMISSION, read_only: true });
+    const asReadOnlyAdmin = await DELETE(deleteRequest() as never, params);
+    expect(asReadOnlyAdmin.status).toBe(403);
+
+    expect(mockQuery).not.toHaveBeenCalled();
+    expect(mockWithTransaction).not.toHaveBeenCalled();
   });
 });
 

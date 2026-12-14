@@ -333,8 +333,8 @@ function FilterBar({ filters, years, schools, onChange, downloadHref }: {
             value={filters.q}
             maxLength={100}
             onChange={(e) => onChange({ q: e.target.value })}
-            placeholder="Name or AFID"
-            aria-label="Search by name or AFID"
+            placeholder="Name, AFID/UUID or phone"
+            aria-label="Search by name, AFID/UUID or phone"
             className="w-full rounded-md border border-border bg-bg-card py-2 pl-9 pr-3 text-sm text-text-primary focus:border-accent focus:outline-none"
           />
         </div>

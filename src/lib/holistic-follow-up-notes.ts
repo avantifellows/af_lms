@@ -20,7 +20,7 @@ type FollowUpNoteInput = {
 
 export type HolisticFollowUpNoteResult =
   | { ok: true; id: number }
-  | { ok: false; status: 404 | 422; error: string };
+  | { ok: false; status: 404 | 422; error: string; currentPhaseId?: number | null };
 
 async function postSessionNotesState(client: PoolClient, input: FollowUpNoteInput) {
   const notes = await client.query<{ state: "draft" | "submitted" }>(

@@ -1,15 +1,13 @@
 import type { Pool } from "pg";
 
+import { fixtureIdReader } from "./fixture-ids";
+
 // SQL helpers the seeded-School fixtures share (Test Attendance, Exam Data).
 // Each fixture names itself, so a missing row says which fixture it broke.
 
 export function fixtureSql(fixture: string) {
   /** The id of the one row `sql` answers; throws when there is none. */
-  async function oneId(pool: Pool, sql: string, params: unknown[], what: string): Promise<number> {
-    const result = await pool.query<{ id: string | number }>(sql, params);
-    if (result.rows.length === 0) throw new Error(`${fixture} fixture: ${what} not found`);
-    return Number(result.rows[0].id);
-  }
+  const oneId = fixtureIdReader(fixture);
 
   /** Inserts a `user` row and answers its id. */
   async function insertUser(

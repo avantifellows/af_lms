@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  inTestCohort,
   type JourneySitting,
   academicYearStart,
   alStatus,
@@ -20,6 +21,26 @@ import {
   studentRetests,
   topicFlag,
 } from "./student-support-rules";
+
+describe("inTestCohort", () => {
+  it.each([
+    // [student stream, test stream, program, counts]
+    ["PCB", "engineering", "EMRS CoE", false],
+    ["Med", "engineering", "EMRS CoE", false],
+    ["PCM", "medical", "EMRS CoE", false],
+    ["engineering", "medical", "EMRS CoE", false],
+    [null, "medical", "EMRS CoE", true],
+    ["PCMB", "medical", "EMRS CoE", true],
+    ["PCMB", "engineering", "EMRS CoE", true],
+    ["PCB", "medical", "EMRS CoE", true],
+    ["PCB", null, "EMRS CoE", true],
+    ["PCB", "engineering", "JNV NVS", true],
+    ["engineering", "ca", "JNV NVS", true],
+    ["engineering", "clat", "EMRS CoE", true],
+  ])("%s on a %s test at %s: %s", (student, test, program, counts) => {
+    expect(inTestCohort(student, test, program)).toBe(counts);
+  });
+});
 
 describe("examStream", () => {
   it("maps the warehouse's stream spellings", () => {

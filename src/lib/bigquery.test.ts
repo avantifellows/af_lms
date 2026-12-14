@@ -103,7 +103,7 @@ describe("getBatchOverviewData", () => {
         test_name: "Quiz 1",
         start_date: "2025-01-15",
         student_count: 30,
-        stream_student_count: 25,
+       
         test_format: "full_test",
         test_stream: "engineering",
         sections: ["overall", "Physics", "Chemistry"],
@@ -113,7 +113,7 @@ describe("getBatchOverviewData", () => {
         test_name: "Chapter Test",
         start_date: "2025-01-20",
         student_count: 12,
-        stream_student_count: 10,
+       
         test_format: "chapter_test",
         test_stream: "engineering",
         sections: ["Maths"],
@@ -148,12 +148,30 @@ describe("getBatchOverviewData", () => {
 
     const [testListCall, enrolledCall] = mocks.mockQueryFn.mock.calls;
     expect(testListCall[0].query).toContain("COUNT(DISTINCT enrollment_user_id) AS student_count");
-    expect(testListCall[0].query).toContain(
-      "COUNT(DISTINCT CASE WHEN student_stream = test_stream THEN enrollment_user_id END) AS stream_student_count"
-    );
     expect(testListCall[0].query).not.toContain("fk_student_id");
     expect(enrolledCall[0].query).toContain("COUNT(DISTINCT enrollment_user_id) AS total");
     expect(enrolledCall[0].query).not.toContain("pk_student_id");
+  });
+
+  it.each([
+    ["EMRS CoE", true],
+    ["JNV NVS", false],
+  ])("counts the card's cohort with the program's rule (%s)", async (program, dropsCrossOvers) => {
+    mocks.mockQueryFn.mockResolvedValueOnce([[]]).mockResolvedValueOnce([[]]);
+    const { getBatchOverviewData, testCohort } = await import("./bigquery");
+    await getBatchOverviewData("11223344", 12, program);
+    const sql = mocks.mockQueryFn.mock.calls[0][0].query;
+    expect(sql).toContain(testCohort(program));
+    expect(sql.includes("!= LOWER(test_stream)")).toBe(dropsCrossOvers);
+    expect(sql).not.toContain("student_stream = test_stream");
+  });
+
+  it("reads a student's stream as an exam stream in the cohort: PCM / Engg as JEE, PCB / Med as NEET", async () => {
+    const { examStreamSql, testCohort } = await import("./bigquery");
+    const exam = examStreamSql("student_stream");
+    expect(exam).toContain("LOWER(TRIM(student_stream)) IN ('engineering', 'engg', 'pcm') THEN 'engineering'");
+    expect(exam).toContain("LOWER(TRIM(student_stream)) IN ('medical', 'med', 'pcb') THEN 'medical'");
+    expect(testCohort("EMRS CoE")).toContain(`${exam} != LOWER(test_stream)`);
   });
 
   it("filters the test list by stream but leaves the enrolment query unfiltered", async () => {
@@ -843,5 +861,74 @@ describe("isSessionOnlyForProgram", () => {
     await expect(
       isSessionOnlyForProgram("11223344", "sess-1", "JNV NVS")
     ).rejects.toThrow("BQ error");
+  });
+});
+
+describe("hasNvsStudentsInSession", () => {
+  it("checks for any JNV NVS row for the School and session", async () => {
+    const { hasNvsStudentsInSession } = await import("./bigquery");
+    mocks.mockQueryFn.mockResolvedValueOnce([[{ has_nvs: 1 }]]);
+    await expect(hasNvsStudentsInSession("27361106702", "EnableStudents_opt")).resolves.toBe(true);
+
+    const [call] = mocks.mockQueryFn.mock.calls[0];
+    expect(call.query).toContain("`avantifellows.production_dbt_final.fact_student_test_results_overall`");
+    expect(call.query).toContain("LIMIT 1");
+    expect(call.params).toEqual({
+      udise: "27361106702",
+      sessionId: "EnableStudents_opt",
+      program: "JNV NVS",
+    });
+
+    mocks.mockQueryFn.mockResolvedValueOnce([[]]);
+    await expect(hasNvsStudentsInSession("27361106702", "CoE_session")).resolves.toBe(false);
+  });
+});
+
+describe("getSessionTestGrade", () => {
+  beforeEach(() => {
+    mocks.mockQueryFn.mockReset();
+  });
+
+  it("scopes the lookup by udise, sessionId, and student_program", async () => {
+    mocks.mockQueryFn.mockResolvedValueOnce([[{ test_grade: "11" }]]);
+    const { getSessionTestGrade } = await import("./bigquery");
+    await expect(getSessionTestGrade("11223344", "sess-1", "JNV CoE")).resolves.toBe(11);
+    const call = mocks.mockQueryFn.mock.calls[0][0];
+    expect(call.query).toContain("AND student_program = @program");
+    expect(call.params).toEqual({ udise: "11223344", sessionId: "sess-1", program: "JNV CoE" });
+  });
+
+  it("returns null when no rows match the program", async () => {
+    mocks.mockQueryFn.mockResolvedValueOnce([[{ test_grade: null }]]);
+    const { getSessionTestGrade } = await import("./bigquery");
+    await expect(getSessionTestGrade("11223344", "sess-other", "JNV CoE")).resolves.toBeNull();
+    mocks.mockQueryFn.mockResolvedValueOnce([[]]);
+    await expect(getSessionTestGrade("11223344", "sess-missing", "JNV CoE")).resolves.toBeNull();
+  });
+});
+
+describe("getSessionAppeared", () => {
+  beforeEach(() => {
+    mocks.mockQueryFn.mockReset();
+  });
+
+  it("counts the card's appeared for one session: submitted, in the test's cohort, this School and grade", async () => {
+    mocks.mockQueryFn.mockResolvedValueOnce([[{ appeared: "45" }]]);
+    const { getSessionAppeared, testCohort } = await import("./bigquery");
+    await expect(getSessionAppeared("11223344", 12, "sess-1", "EMRS CoE", "engineering")).resolves.toBe(45);
+    const call = mocks.mockQueryFn.mock.calls[0][0];
+    expect(call.query).toContain("COUNT(DISTINCT enrollment_user_id) AS appeared");
+    expect(call.query).toContain("section = 'overall'");
+    expect(call.query).toContain("has_quiz_ended IS NOT FALSE");
+    expect(call.query).toContain(testCohort("EMRS CoE"));
+    expect(call.query).toContain("session_id = @sessionId");
+    expect(call.query).toContain("LOWER(student_stream) = @stream");
+    expect(call.params).toMatchObject({ udise: "11223344", grade: 12, sessionId: "sess-1", program: "EMRS CoE", stream: "engineering" });
+  });
+
+  it("is 0 when nobody appeared", async () => {
+    mocks.mockQueryFn.mockResolvedValueOnce([[]]);
+    const { getSessionAppeared } = await import("./bigquery");
+    await expect(getSessionAppeared("11223344", 12, "sess-1", "EMRS CoE")).resolves.toBe(0);
   });
 });

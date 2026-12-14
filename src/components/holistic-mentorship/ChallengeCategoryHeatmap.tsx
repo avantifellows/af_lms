@@ -21,6 +21,18 @@ import type {
 
 const LOAD_ERROR = "Unable to load Challenge Categories. Please try again.";
 
+class HeatmapFetchError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function isMissingPhaseError(phaseId: number | null, problem: unknown): boolean {
+  return phaseId !== null && problem instanceof HeatmapFetchError && problem.status === 422;
+}
+
 // A failed request (offline, blocked) gets the same message as a failed response,
 // never the browser's own "Failed to fetch".
 async function fetchHeatmap(search: string, signal: AbortSignal): Promise<Heatmap> {
@@ -29,13 +41,24 @@ async function fetchHeatmap(search: string, signal: AbortSignal): Promise<Heatma
       throw signal.aborted ? problem : new Error(LOAD_ERROR);
     });
   const body = await response.json().catch(() => null);
-  if (!response.ok || !body) throw new Error(body?.error || LOAD_ERROR);
+  if (!response.ok || !body) throw new HeatmapFetchError(body?.error || LOAD_ERROR, response.status);
   return body;
 }
 
 // A scope's Phase options arrive with its default, so they never outlive it.
 type PhaseSelection = { scope: string; phaseId: number | null; phases: Heatmap["phases"] };
 type Loaded = { key: string; data: Heatmap | null; error: string };
+
+function fallbackToAllPhases(
+  current: PhaseSelection | null,
+  scope: string,
+  missingPhaseId: number,
+): PhaseSelection {
+  const phases = current?.scope === scope
+    ? current.phases.filter((phase) => phase.id !== missingPhaseId)
+    : [];
+  return { scope, phaseId: null, phases };
+}
 
 // Changing Program, year or Grade (the scope) resets Phase to the new default:
 // the first request for a scope is All Phases, whose response names the default.
@@ -60,20 +83,28 @@ function useHeatmap(programId: number | "all", academicYear: string, grade: 11 |
     const controller = new AbortController();
     fetchHeatmap(search, controller.signal)
       .then((data) => {
-        if (pendingDefault) {
-          setSelection({ scope, phaseId: data.defaultPhaseId, phases: data.phases });
-          if (data.defaultPhaseId !== null) return;
-        }
+        if (controller.signal.aborted) return;
+        setSelection({
+          scope,
+          phaseId: pendingDefault ? data.defaultPhaseId : phaseId,
+          phases: data.phases,
+        });
+        if (pendingDefault && data.defaultPhaseId !== null) return;
         loadedKey.current = key;
         setLoaded({ key, data, error: "" });
       })
       .catch((problem: Error) => {
         if (controller.signal.aborted || problem.name === "AbortError") return;
+        if (isMissingPhaseError(phaseId, problem)) {
+          setSelection((current) => fallbackToAllPhases(current, scope, phaseId!));
+          setRefresh((value) => value + 1);
+          return;
+        }
         loadedKey.current = key;
         setLoaded({ key, data: null, error: problem.message });
       });
     return () => controller.abort();
-  }, [key, pendingDefault, scope, search]);
+  }, [key, pendingDefault, phaseId, scope, search]);
 
   // An error can end the default-resolving request too; Retry then resolves it again.
   const error = loaded.key === key ? loaded.error : "";
@@ -142,7 +173,9 @@ function HeatmapFilters({ grade, phaseId, phases, disabled, onGradeChange, onPha
         onChange={(event) => onPhaseChange(event.target.value ? Number(event.target.value) : null)}>
         <option value="">All Phases</option>
         {phases.map((phase) => <option key={phase.id} value={phase.id}>
-          Phase {phase.number} - {phase.title}
+          {phase.state === "archived"
+            ? `Phase ${phase.number} (archived) - ${phase.title}`
+            : `Phase ${phase.number} - ${phase.title}`}
         </option>)}
       </Select>
     </label>

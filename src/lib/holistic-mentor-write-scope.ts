@@ -1,6 +1,10 @@
 import type { PoolClient } from "pg";
 import { CURRENT_ACADEMIC_YEAR } from "./constants";
-import { HOLISTIC_PHASE_CLOSED_ERROR } from "./holistic-phase-messages";
+import {
+  HOLISTIC_PHASE_CLOSED_ERROR,
+  HOLISTIC_PHASE_REPLACED_ERROR,
+} from "./holistic-phase-messages";
+import type { HolisticPhaseState } from "./holistic-phase-number";
 
 export type HolisticMentorWriteScopeInput = {
   studentId: number;
@@ -14,22 +18,35 @@ export type HolisticMentorWriteScope = {
   mapping_id: number | string;
   mentor_user_id: number | string;
   phase_revision: number;
-  phase_state: "locked" | "open";
+  phase_state: HolisticPhaseState;
   /**
    * True only for the Active Phase of the Mentee's current Grade in the
    * current Academic Year's Plan. Every other opened Phase is Closed (#536),
    * including every Phase of a past year's Plan, whichever year the request names.
    */
   phase_active: boolean;
+  /**
+   * The Grade's Active Phase now in the current Academic Year's Plan (null when
+   * none, or when not needed). Carried on replaced-Phase refusals (#614).
+   */
+  current_phase_id: number | null;
 };
 
-type ScopeRow = Omit<HolisticMentorWriteScope, "phase_active"> & {
+type ScopeRow = Omit<
+  HolisticMentorWriteScope,
+  "phase_active" | "current_phase_id"
+> & {
   phase_plan_id: number | string;
   phase_grade_id: number | string;
   current_year_plan: boolean;
 };
 
-export type HolisticMentorWriteScopeError = { ok: false; status: 404 | 422; error: string };
+export type HolisticMentorWriteScopeError = {
+  ok: false;
+  status: 404 | 422;
+  error: string;
+  currentPhaseId?: number | null;
+};
 
 function priorAcademicYearOf(academicYear: string): string {
   const academicYearStart = Number(academicYear.slice(0, 4));
@@ -106,29 +123,36 @@ export async function loadHolisticMentorWriteScope(
   const row = scope.rows[0];
   if (!row) return null;
   const { phase_plan_id, phase_grade_id, current_year_plan, ...rest } = row;
-  // A Phase outside the current Academic Year's Plan is never Active, so skip the read.
+  // A Phase outside the current Academic Year's Plan is never Active, and Locked or
+  // Replacement Draft Phases do not report a replacement target, so skip the read for those.
+  const needsActivePhase = current_year_plan && (
+    row.phase_state === "open" ||
+    row.phase_state === "archived"
+  );
+  const current_phase_id = needsActivePhase
+    ? await activePhaseId(client, Number(phase_plan_id), Number(phase_grade_id))
+    : null;
   const phase_active = current_year_plan && row.phase_state === "open" &&
-    await isActivePhase(client, input.phaseId, Number(phase_plan_id), Number(phase_grade_id));
-  return { ...rest, phase_active };
+    current_phase_id === input.phaseId;
+  return { ...rest, phase_active, current_phase_id };
 }
 
 // Active = the latest ordered Open Phase of the Plan and Grade. Read in its own
 // statement, after the Plan row is share-locked: every Phase state change locks
-// that row for update, so a Phase opened by an Admin just before this write is
-// always seen here.
-async function isActivePhase(
+// that row for update, so a Phase opened or replaced by an Admin just before this
+// write is always seen here.
+async function activePhaseId(
   client: PoolClient,
-  phaseId: number,
   phasePlanId: number,
   gradeId: number
-): Promise<boolean> {
+): Promise<number | null> {
   const active = await client.query<{ id: number | string }>(
     `SELECT id FROM holistic_mentorship_phases
      WHERE phase_plan_id = $1 AND grade_id = $2 AND state = 'open'
      ORDER BY position DESC LIMIT 1`,
     [phasePlanId, gradeId]
   );
-  return active.rows[0] !== undefined && Number(active.rows[0].id) === phaseId;
+  return active.rows[0] === undefined ? null : Number(active.rows[0].id);
 }
 
 export function checkHolisticMentorWriteScope(
@@ -136,6 +160,17 @@ export function checkHolisticMentorWriteScope(
   actorUserId: number
 ): HolisticMentorWriteScopeError | null {
   if (!scope || Number(scope.mentor_user_id) !== actorUserId) {
+    return { ok: false, status: 404, error: "Not found" };
+  }
+  if (scope.phase_state === "archived") {
+    return {
+      ok: false,
+      status: 422,
+      error: HOLISTIC_PHASE_REPLACED_ERROR,
+      currentPhaseId: scope.current_phase_id,
+    };
+  }
+  if (scope.phase_state === "replacement_draft") {
     return { ok: false, status: 404, error: "Not found" };
   }
   if (scope.phase_state !== "open") return { ok: false, status: 422, error: "Phase is not Open" };

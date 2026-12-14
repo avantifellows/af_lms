@@ -17,6 +17,10 @@ function q(overrides: Partial<QuestionStat>): QuestionStat {
     position: 0,
     difficulty: null,
     subject: "Physics",
+    chapter_id: null,
+    chapter_name: null,
+    priority: null,
+    question_type: null,
     topics: [],
     responses: 10,
     attempted: 0,
@@ -116,6 +120,11 @@ describe("combineCohorts", () => {
 
   it("is all zeros for no students", () => {
     expect(combineCohorts([])).toEqual({ students: 0, avg_attempt_rate: 0, avg_accuracy: 0, avg_score: 0 });
+  });
+
+  it("averages marks over the slices that have them, never reading a missing one as 0", () => {
+    const slice = { avg_attempt_rate: 50, avg_accuracy: 50, avg_score: 50 };
+    expect(combineCohorts([{ ...slice, students: 10, avg_marks: 40 }, { ...slice, students: 30 }]).avg_marks).toBe(40);
   });
 });
 

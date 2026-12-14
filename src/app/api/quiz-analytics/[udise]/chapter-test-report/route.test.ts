@@ -17,6 +17,7 @@ import { isSessionOnlyForProgram } from "@/lib/bigquery";
 import { getChapterTestReport } from "@/lib/question-analytics";
 import { GET } from "./route";
 import {
+  ADMIN_PERMISSION,
   PMU_GOVT_PERMISSION,
   PMU_MANAGER_PERMISSION,
   routeParams,
@@ -58,8 +59,23 @@ describe("GET /api/quiz-analytics/[udise]/chapter-test-report", () => {
     expect(res.status).toBe(400);
   });
 
-  it("refuses JNV NVS before reading any data", async () => {
-    mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL });
+  it("serves JNV NVS for Admin: a full test's report reads it", async () => {
+    mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL, permission: ADMIN_PERMISSION });
+    mockReport.mockResolvedValue(REPORT);
+    const res = await GET(
+      new Request(`${BASE}?grade=12&sessionId=s1&program=JNV+NVS`),
+      routeParams({ udise: "1234" })
+    );
+    expect(res.status).toBe(200);
+    expect(mockReport).toHaveBeenCalledWith(expect.objectContaining({ program: "JNV NVS" }));
+  });
+
+  it("refuses JNV NVS for a teacher (no nvs_performance access)", async () => {
+    mockAuth.mockResolvedValue({
+      authorized: true,
+      school: SCHOOL,
+      permission: { role: "teacher", program_ids: [1, 64] } as never,
+    });
     const res = await GET(
       new Request(`${BASE}?grade=12&sessionId=s1&program=JNV+NVS`),
       routeParams({ udise: "1234" })
@@ -106,11 +122,12 @@ describe.each([
   ["PMU Manager", PMU_MANAGER_PERMISSION],
   ["PMU Govt School User", PMU_GOVT_PERMISSION],
 ])("GET chapter-test-report as %s", (_label, permission) => {
-  it("is refused without reading the report", async () => {
+  it("reads the report pinned to NVS", async () => {
     mockAuth.mockResolvedValue({ authorized: true, school: SCHOOL, readOnly: false, permission });
     mockSessionPin.mockResolvedValue(true);
+    mockReport.mockResolvedValue(REPORT);
     const res = await GET(new Request(`${BASE}?grade=12&sessionId=s1`), routeParams({ udise: "1234" }));
-    expect(res.status).toBe(403);
-    expect(mockReport).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(mockReport).toHaveBeenCalledWith(expect.objectContaining({ program: "JNV NVS" }));
   });
 });

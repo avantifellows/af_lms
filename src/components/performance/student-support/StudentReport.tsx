@@ -298,8 +298,8 @@ function TestRow({ t, pill }: { t: TestHistoryRow; pill: string }) {
 }
 
 /** The chosen exam's full tests, newest first, with Overall / subject pills
- *  to switch the score columns. */
-function TestHistory({ tests }: { tests: TestHistoryRow[] }) {
+ *  to switch the score columns. The AI Test Insights performance card reuses it. */
+export function TestHistory({ tests }: { tests: TestHistoryRow[] }) {
   const [pill, setPill] = useState(OVERALL);
   if (!tests.length) return <p className="text-sm text-text-muted">No full tests yet.</p>;
   const pills = subjectPills(tests);

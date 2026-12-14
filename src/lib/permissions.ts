@@ -45,7 +45,6 @@ export type Feature =
   | "students"
   | "visits"
   | "curriculum"
-  | "academic_mentorship"
   | "holistic_mentorship"
   | "performance"
   | "summary_stats"
@@ -55,18 +54,21 @@ export type Feature =
   | "blended_learning"
   | "alumni"
   | "test_attendance"
+  | "nvs_performance"
   | "exam_data"
-  | "exam_passwords";
+  | "exam_passwords"
+  | "ai_test_insights";
 
 // Feature access levels
 export type FeatureAccess = "none" | "view" | "edit";
 
 // Feature permission matrix: feature → role → access level
-// PMU roles (ADR 0007) get students, performance, test_attendance and
-// exam_data only; every other feature is "none" at every level, whatever their
-// program context says. test_attendance (#517) is view-only and NVS-only by
-// design: the School page and its API add the JNV and NVS-roster checks.
-// exam_data (#613) is the same NVS-only shape with an edit level.
+// PMU roles (ADR 0007) get students, performance, test_attendance,
+// nvs_performance and exam_data only; every other feature is "none" at every
+// level, whatever their program context says. test_attendance (#517) is
+// view-only and NVS-only by design: the School page and its API add the JNV
+// and NVS-roster checks. exam_data (#613) is the same NVS-only shape with an
+// edit level.
 // Blended Learning roles get blended_learning only; every other feature is
 // "none" (and the shared permission lookup denies them anyway).
 // alumni_manager (ADR 0008) gets alumni only — never students.
@@ -74,7 +76,6 @@ const FEATURE_PERMISSIONS: Record<Feature, Record<UserRole, FeatureAccess>> = {
   students: { teacher: "edit", program_manager: "edit", program_admin: "edit", holistic_mentorship_admin: "none", admin: "edit", pmu_manager: "edit", pmu_govt_school_user: "edit", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
   visits: { teacher: "none", program_manager: "edit", program_admin: "edit", holistic_mentorship_admin: "none", admin: "edit", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
   curriculum: { teacher: "edit", program_manager: "view", program_admin: "edit", holistic_mentorship_admin: "none", admin: "edit", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
-  academic_mentorship: { teacher: "none", program_manager: "none", program_admin: "none", holistic_mentorship_admin: "none", admin: "none", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
   holistic_mentorship: { teacher: "edit", program_manager: "view", program_admin: "view", holistic_mentorship_admin: "edit", admin: "edit", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
   performance: { teacher: "view", program_manager: "view", program_admin: "view", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "view", pmu_govt_school_user: "view", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
   summary_stats: { teacher: "none", program_manager: "view", program_admin: "view", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
@@ -89,6 +90,11 @@ const FEATURE_PERMISSIONS: Record<Feature, Record<UserRole, FeatureAccess>> = {
   alumni: { teacher: "none", program_manager: "none", program_admin: "none", holistic_mentorship_admin: "none", admin: "edit", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "edit" },
   // Not NVS-gated: it exists for NVS-only users. No edit level, so read_only keeps view.
   test_attendance: { teacher: "none", program_manager: "none", program_admin: "none", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "view", pmu_govt_school_user: "view", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
+  // The NVS Performance tab (#553). Like test_attendance: view-only, not
+  // NVS-gated here; its gate adds the JNV check. Its viewers must stay a
+  // subset of `performance` viewers: the NVS view reuses the combined-reports
+  // routes, which gate on `performance`.
+  nvs_performance: { teacher: "none", program_manager: "none", program_admin: "none", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "view", pmu_govt_school_user: "view", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
   // Exam Data Tab (#613): recording NVS Exam Applications. Not NVS-gated, like
   // test_attendance; read_only turns edit into view. The School page and its
   // API add the JNV and listed-Student checks.
@@ -99,12 +105,17 @@ const FEATURE_PERMISSIONS: Record<Feature, Record<UserRole, FeatureAccess>> = {
   // schools' Students and a PM their assigned schools'. Programs confirmed
   // teachers and PMs must be able to see it; admins and program admins may.
   exam_passwords: { teacher: "view", program_manager: "view", program_admin: "view", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
+  // AI Test Insights (#550): physical centres only, so NVS-gated. Only a
+  // Teacher generates a Test Insight (edit; read_only downgrades to view);
+  // Program Managers, Program Admins and Admins read and never generate.
+  // List and Student scope come from src/lib/ai-test-insights-access.ts.
+  ai_test_insights: { teacher: "edit", program_manager: "view", program_admin: "view", holistic_mentorship_admin: "none", admin: "view", pmu_manager: "none", pmu_govt_school_user: "none", blended_mentor: "none", blended_admin: "none", alumni_manager: "none" },
 };
 
 // Features gated to CoE/Nodal programs only (NVS-only users get "none")
 const NVS_GATED_FEATURES: Set<Feature> = new Set([
   "visits", "curriculum", "pm_dashboard", "summary_stats", "quiz_sessions",
-  "teacher_feedback",
+  "teacher_feedback", "ai_test_insights",
 ]);
 
 export interface FeatureAccessResult {
@@ -705,6 +716,10 @@ export async function canAccessStudent(
   if (!email) return false;
   const permission = await getResolvedPermission(email);
   if (!(await hasStudentSchoolAccess(email, permission, school))) return false;
+  // School scope alone is not enough: a role whose "students" feature is none
+  // (holistic_mentorship_admin, blended_*, alumni_manager) has no business
+  // reading a Student's records, documents or photos, even in its schools.
+  if (!getFeatureAccess(permission, "students").canView) return false;
   if (permission && isPmuRole(permission.role)) {
     // PMU roles reach a Student (view and edit) only through a current JNV
     // NVS batch — including in mixed Schools that also run other Programs.

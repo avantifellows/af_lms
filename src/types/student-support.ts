@@ -119,6 +119,9 @@ export interface ScoreJourneyData {
    *  some student sat in their own exam stream. */
   tests: JourneyTest[];
   students: ScoreJourneyRow[];
+  /** Only when read for one test (`sessionId`, for Academic Levels): the
+   *  students the test card counts as appeared (getSessionAppeared). */
+  appeared?: number;
 }
 
 /** One AL cutoff: the marks a student of this category needs on a JEE Main

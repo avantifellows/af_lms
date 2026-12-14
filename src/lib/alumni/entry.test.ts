@@ -3,20 +3,27 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/db", () => ({ query: vi.fn() }));
 
 import { query } from "@/lib/db";
-import { getAlumnusContext, getEntryContext } from "./entry";
+import { getAlumnusContext, getEntryContext, loadLastRemark } from "./entry";
 
 const mockQuery = vi.mocked(query);
 
+type Rows = Partial<Record<"owner" | "student" | "alumni" | "meta" | "cohort", object[]>>;
+
+/** What each query reads, in the order checked: the pass-out query also mentions "FROM alumni a". */
+const QUERIES: [string, keyof Rows][] = [
+  ["SELECT s.user_id FROM alumni a", "owner"],
+  ['FROM "user" u JOIN student s', "student"],
+  ["cohort_flagged", "cohort"],
+  ["FROM alumni a", "alumni"],
+  ["FROM (SELECT 1) one", "meta"],
+];
+
 /** Answer each query by what it reads, so the order of calls doesn't matter. */
-function answer(rows: { owner?: object[]; student?: object[]; alumni?: object[]; meta?: object[]; cohort?: object[] }) {
+function answer(rows: Rows) {
   mockQuery.mockImplementation(async (sql: string) => {
-    if (sql.includes("SELECT s.user_id FROM alumni a")) return (rows.owner ?? []) as never;
-    if (sql.includes('FROM "user" u JOIN student s')) return (rows.student ?? []) as never;
-    // Checked before the alumni lookup: the pass-out query also mentions "FROM alumni a".
-    if (sql.includes("cohort_flagged")) return (rows.cohort ?? []) as never;
-    if (sql.includes("FROM alumni a")) return (rows.alumni ?? []) as never;
-    if (sql.includes("FROM (SELECT 1) one")) return (rows.meta ?? []) as never;
-    throw new Error(`unexpected query: ${sql.slice(0, 60)}`);
+    const hit = QUERIES.find(([text]) => sql.includes(text));
+    if (!hit) throw new Error(`unexpected query: ${sql.slice(0, 60)}`);
+    return (rows[hit[1]] ?? []) as never;
   });
 }
 
@@ -167,5 +174,28 @@ describe("getAlumnusContext", () => {
   it("returns null when the student's record is a different alumni row", async () => {
     answer({ owner: [{ user_id: "86655" }], student: [STUDENT], alumni: [{ id: 9999 }] });
     expect(await getAlumnusContext("8340")).toBeNull();
+  });
+});
+
+describe("loadLastRemark", () => {
+  it("is the newest note that holds a remark, with its date and who saved it", async () => {
+    mockQuery.mockResolvedValue([
+      { notes: "Contact: Phone 1 → 2", reported_on: "2026-12-09", actor_email: "c@x" },
+      { notes: "College ID not found: RV University Mysore · Contact: Phone 1 → 2", reported_on: "2026-12-08", actor_email: "b@x" },
+      { notes: "Updated by student", reported_on: "2026-11-01", actor_email: "a@x" },
+    ] as never);
+    expect(await loadLastRemark("8553")).toEqual({
+      option: "College ID not found", details: "RV University Mysore", on: "2026-12-08", by: "b@x",
+    });
+    expect(mockQuery.mock.calls[0][1]).toEqual(["8553"]);
+  });
+
+  it("is null with no remark in the history, or no history table yet", async () => {
+    mockQuery.mockResolvedValue([{ notes: "Restored the record of 2026-11-01 (history #4)", reported_on: "2026-12-01", actor_email: null }] as never);
+    expect(await loadLastRemark("8553")).toBeNull();
+    mockQuery.mockRejectedValue(Object.assign(new Error("no table"), { code: "42P01" }));
+    expect(await loadLastRemark("8553")).toBeNull();
+    mockQuery.mockRejectedValue(new Error("down"));
+    await expect(loadLastRemark("8553")).rejects.toThrow("down");
   });
 });

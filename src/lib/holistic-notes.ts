@@ -25,7 +25,13 @@ type NotesInput = {
 
 export type HolisticNotesResult =
   | { ok: true; changed: boolean; revision: number }
-  | { ok: false; status: 403 | 404 | 409 | 422; error: string; currentRevision?: number };
+  | {
+      ok: false;
+      status: 403 | 404 | 409 | 422;
+      error: string;
+      currentRevision?: number;
+      currentPhaseId?: number | null;
+    };
 
 type ExistingNotes = {
   id: number | string;

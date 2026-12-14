@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/alumni/access", () => ({ authorizeAlumni: vi.fn() }));
 vi.mock("@/lib/alumni/table", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/alumni/table")>();
-  return { ...actual, loadAlumniTable: vi.fn() };
+  // The table route reuses a built table (loadAlumniTableCached); here both load through one mock.
+  const loadAlumniTable = vi.fn();
+  return { ...actual, loadAlumniTable, loadAlumniTableCached: (...args: Parameters<typeof loadAlumniTable>) => loadAlumniTable(...args) };
 });
 
 import { NextResponse } from "next/server";

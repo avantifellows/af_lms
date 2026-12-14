@@ -95,7 +95,23 @@ export default function CombinedReportPanel({
         `${base}?session_id=${encodeURIComponent(sessionId)}`,
         { cache: "no-store" },
       );
-      if (!res.ok) throw new Error("Failed to load reports");
+      if (!res.ok) {
+        if (res.status === 403) {
+          const body = await res.json().catch(() => ({}));
+          if (body?.code === "nvs_shared_session") {
+            setJobs([]);
+            setCanGenerate(false);
+            setBlockedReason("nvs_shared_session");
+            setBlockedMessage(
+              "Combined reports aren't available for tests shared with JNV NVS students.",
+            );
+            setSessionEndTime(null);
+            setError(null);
+            return;
+          }
+        }
+        throw new Error("Failed to load reports");
+      }
       const data = await res.json();
       setJobs(data.jobs ?? []);
       setCanGenerate(Boolean(data.can_generate));
@@ -113,6 +129,9 @@ export default function CombinedReportPanel({
   // Initial load + reload when the selected test changes.
   useEffect(() => {
     setLoading(true);
+    setBlockedReason(null);
+    setBlockedMessage(null);
+    setError(null);
     refresh();
   }, [refresh]);
 
@@ -183,6 +202,19 @@ export default function CombinedReportPanel({
   // job_in_progress the moment the job is queued, and reverting the wording
   // mid-run reads as the button having reset.
   const hasFinishedReport = jobs.some((j) => j.status === "done");
+
+  if (!loading && blockedReason === "nvs_shared_session") {
+    return (
+      <div className="bg-bg-card-alt border border-border rounded-lg p-4 space-y-2">
+        <h3 className="text-sm font-bold uppercase tracking-wide text-text-primary">
+          Combined student reports
+        </h3>
+        <p className="text-xs text-text-muted">
+          {blockedMessage}
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="bg-bg-card-alt border border-border rounded-lg p-4 space-y-3">

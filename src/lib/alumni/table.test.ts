@@ -4,7 +4,7 @@ vi.mock("@/lib/db", () => ({ query: vi.fn() }));
 
 import { query } from "@/lib/db";
 import type { UserPermission } from "@/lib/permissions";
-import { completeness, filterTable, loadAlumniTable, summarizeTable, tableYears, type AlumniTableRow } from "./table";
+import { completeness, filterTable, forgetAlumniTables, loadAlumniTable, loadAlumniTableCached, summarizeTable, tableYears, type AlumniTableRow } from "./table";
 
 const mockQuery = vi.mocked(query);
 const perm = (overrides: Partial<UserPermission> = {}) =>
@@ -46,10 +46,10 @@ describe("filterTable / summarizeTable / tableYears", () => {
   const rows = [
     row({ id: "1", missing: ["college_id_ug"] }),
     row({ id: "2", name: "Bhanu", kind: "pass-out", cohortYear: "2024-2025", missing: ["contact_status"] }),
-    row({ id: "3", name: "Chitra", schoolCode: "49060", values: { ...row({}).values, ug_status: "Studying" } }),
+    row({ id: "3", name: "Chitra", schoolCode: "49060", phone: "9876543210", whatsapp: "9123456780", values: { ...row({}).values, ug_status: "Studying" } }),
   ];
 
-  it("filters by year, record, school, search (name or AFID) and field", () => {
+  it("filters by year, record, school, search (name, AFID, phone or WhatsApp) and field", () => {
     const ids = (f: Parameters<typeof filterTable>[1]) => filterTable(rows, f).map((r) => r.id);
     expect(ids({ years: ["2024-2025"] })).toEqual(["2"]);
     expect(ids({ record: "added" })).toEqual(["1", "3"]);
@@ -57,6 +57,8 @@ describe("filterTable / summarizeTable / tableYears", () => {
     expect(ids({ school: "49060" })).toEqual(["3"]);
     expect(ids({ q: "bhan" })).toEqual(["2"]);
     expect(ids({ q: "26324" })).toEqual(["1", "2", "3"]);
+    expect(ids({ q: "+91 98765 43210" })).toEqual(["3"]);
+    expect(ids({ q: "91234" })).toEqual(["3"]);
     expect(ids({ fields: { college_id_ug: "missing" } })).toEqual(["1"]);
     expect(ids({ fields: { ug_status: "filled" } })).toEqual(["3"]);
   });
@@ -111,3 +113,64 @@ describe("loadAlumniTable", () => {
     expect(mockQuery.mock.calls.some(([sql]) => sql.includes("members AS MATERIALIZED"))).toBe(false);
   });
 });
+
+describe("loadAlumniTableCached", () => {
+  let stamp = "1";
+  const builds = () => mockQuery.mock.calls.filter(([sql]) => String(sql).includes("cohort_flagged f")).length;
+
+  beforeEach(() => {
+    stamp = "1";
+    mockQuery.mockReset();
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes("AS stamp")) return [{ stamp }] as never;
+      return [] as never;
+    });
+  });
+
+  it("reuses a view's rows while nothing was saved, and rebuilds after a save", async () => {
+    await loadAlumniTableCached(perm(), "11111");
+    await loadAlumniTableCached(perm(), "11111");
+    expect(builds()).toBe(1);
+    stamp = "2";
+    await loadAlumniTableCached(perm(), "11111");
+    expect(builds()).toBe(2);
+  });
+
+  it("keeps views apart: another school or another scope is built on its own", async () => {
+    await loadAlumniTableCached(perm(), "22222");
+    await loadAlumniTableCached(perm(), "33333");
+    await loadAlumniTableCached(perm({ level: 1, school_codes: ["22222"] }), "22222");
+    expect(builds()).toBe(3);
+  });
+
+  it("rebuilds after a phone/email save (forgetAlumniTables)", async () => {
+    await loadAlumniTableCached(perm(), "55555");
+    forgetAlumniTables();
+    await loadAlumniTableCached(perm(), "55555");
+    expect(builds()).toBe(2);
+  });
+
+  it("works without the history table, checking the alumni rows alone", async () => {
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes("alumni_journey")) throw Object.assign(new Error("no table"), { code: "42P01" });
+      if (sql.includes("AS stamp")) return [{ stamp }] as never;
+      return [] as never;
+    });
+    await loadAlumniTableCached(perm(), "66666");
+    await loadAlumniTableCached(perm(), "66666");
+    expect(builds()).toBe(1);
+  });
+
+  it("rebuilds after a few minutes even when nothing was saved", async () => {
+    vi.useFakeTimers();
+    try {
+      await loadAlumniTableCached(perm(), "44444");
+      vi.advanceTimersByTime(5 * 60_000 + 1);
+      await loadAlumniTableCached(perm(), "44444");
+      expect(builds()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+

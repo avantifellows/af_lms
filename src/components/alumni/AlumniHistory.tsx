@@ -213,7 +213,6 @@ interface ItemProps {
 function VersionItem({ entry, latest, selected, onClick }: ItemProps) {
   const source = SOURCES[entry.source] ?? SOURCES.form;
   const late = entry.recordedAt && formatRecorded(entry.recordedAt) !== formatDate(entry.reportedOn);
-  const changed = entry.changes.map((c) => c.label);
   return (
     <li>
       <button
@@ -232,13 +231,16 @@ function VersionItem({ entry, latest, selected, onClick }: ItemProps) {
         {late && <p className="mt-0.5 text-[11px] text-text-muted">logged {formatRecorded(entry.recordedAt)}</p>}
         <p className="mt-0.5 truncate text-xs text-text-muted">{entry.recordedBy || "—"}</p>
         {entry.notes && <p className="mt-1 text-xs text-text-secondary">“{entry.notes}”</p>}
-        <p className="mt-1 text-xs text-text-secondary">{summary(entry, changed)}</p>
+        <p className="mt-1 text-xs text-text-secondary">{summary(entry)}</p>
       </button>
     </li>
   );
 }
 
-function summary(entry: JourneyEntry, changed: string[]): string {
-  if (changed.length) return `Changed: ${changed.join(", ")}`;
-  return entry.source === "initial" ? "The record as it was first saved" : "No field changed";
+/** "Changed: …. Cleared: …" — a value that went blank was cleared. */
+function summary(entry: JourneyEntry): string {
+  if (!entry.changes.length) return entry.source === "initial" ? "The record as it was first saved" : "No field changed";
+  const cleared = entry.changes.filter((c) => !c.after).map((c) => c.label);
+  const set = entry.changes.filter((c) => c.after).map((c) => c.label);
+  return [set.length && `Changed: ${set.join(", ")}`, cleared.length && `Cleared: ${cleared.join(", ")}`].filter(Boolean).join(". ");
 }

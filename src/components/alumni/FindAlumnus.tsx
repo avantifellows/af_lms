@@ -8,9 +8,9 @@ import type { FoundAlumnus } from "@/lib/alumni/students";
 /** Same as the API's MAX_FIND_LENGTH (a type-only import keeps server code out of the bundle). */
 const MAX_LENGTH = 100;
 
-// "Find an alumnus" on the Alumni home: by AFID or name, across every school
-// in the person's scope. Reaches alumni who are in no school's list (many
-// bulk-imported records have no School on record).
+// "Find an alumnus" on the Alumni home: by name, AFID (the sheets' UUID), phone
+// or WhatsApp, across every school in the person's scope. Reaches alumni who
+// are in no school's list (many bulk-imported records have no School on record).
 
 const MIN_LENGTH = 2;
 const DEBOUNCE_MS = 300;
@@ -70,7 +70,7 @@ export default function FindAlumnus() {
           type="search"
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          placeholder="Name or AFID"
+          placeholder="Name, AFID/UUID or phone"
           autoComplete="off"
           maxLength={MAX_LENGTH}
           className="w-full rounded-md border border-border bg-bg-card py-2 pl-9 pr-3 text-sm text-text-primary focus:border-accent focus:outline-none"

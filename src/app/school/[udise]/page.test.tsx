@@ -13,9 +13,6 @@ const {
   mockNotFound,
   mockProcessStudents,
   mockRouterRefresh,
-  mockGetAcademicMentorshipActorUserId,
-  mockListAcademicMentorshipMappings,
-  mockListAcademicMentorshipTeacherMentees,
   mockListHolisticAssignmentRoster,
   mockGetHolisticAssignmentCoverageSummary,
   mockListEligibleHolisticMentors,
@@ -35,9 +32,6 @@ const {
     throw new Error("NOT_FOUND");
   }),
   mockProcessStudents: vi.fn(),
-  mockGetAcademicMentorshipActorUserId: vi.fn(),
-  mockListAcademicMentorshipMappings: vi.fn(),
-  mockListAcademicMentorshipTeacherMentees: vi.fn(),
   mockListHolisticAssignmentRoster: vi.fn(),
   mockGetHolisticAssignmentCoverageSummary: vi.fn(),
   mockListEligibleHolisticMentors: vi.fn(),
@@ -73,12 +67,6 @@ vi.mock("@/lib/lms-programs", () => ({
 }));
 vi.mock("@/lib/school-student-list-data-issues", () => ({
   processStudents: mockProcessStudents,
-}));
-vi.mock("@/lib/academic-mentorship", () => ({
-  getAcademicMentorshipActorUserId: mockGetAcademicMentorshipActorUserId,
-  listAcademicMentorshipMappings: mockListAcademicMentorshipMappings,
-  listAcademicMentorshipTeacherMentees:
-    mockListAcademicMentorshipTeacherMentees,
 }));
 vi.mock("@/lib/holistic-mentorship", () => ({
   requireHolisticMentorshipAccess: mockRequireHolisticMentorshipAccess,
@@ -206,16 +194,32 @@ vi.mock("@/components/PerformanceTab", () => ({
   default: ({
     schoolUdise,
     lockedProgram,
+    nvsView,
+    offerNvsProgram,
   }: {
     schoolUdise: string;
     lockedProgram?: string;
+    nvsView?: React.ReactNode;
+    offerNvsProgram?: boolean;
   }) => (
     <div
       data-testid="performance-tab"
       data-school-udise={schoolUdise}
       data-locked-program={lockedProgram ?? ""}
+      data-offer-nvs-program={offerNvsProgram === undefined ? "" : String(offerNvsProgram)}
     >
       PerformanceTab
+      {nvsView}
+    </div>
+  ),
+}));
+
+// The real NVS Performance tab fetches on mount; its own tests cover it.
+vi.mock("@/components/nvs-performance/NvsPerformanceTab", () => ({
+  __esModule: true,
+  default: ({ schoolUdise }: { schoolUdise: string }) => (
+    <div data-testid="nvs-performance-tab" data-school-udise={schoolUdise}>
+      NvsPerformanceTab
     </div>
   ),
 }));
@@ -276,6 +280,16 @@ vi.mock("@/components/exam-data/ExamDataTab", () => ({
   ),
 }));
 
+// The real AI Test Insights tab fetches its own list; its own tests cover it.
+vi.mock("@/components/ai-test-insights/AiTestInsightsTab", () => ({
+  __esModule: true,
+  default: ({ schoolCode, centreId }: { schoolCode: string; centreId?: number }) => (
+    <div data-testid="ai-test-insights-tab" data-school-code={schoolCode} data-centre-id={centreId ?? ""}>
+      AiTestInsightsTab
+    </div>
+  ),
+}));
+
 vi.mock("@/components/EditStudentModal", () => ({
   __esModule: true,
   default: () => null,
@@ -283,6 +297,7 @@ vi.mock("@/components/EditStudentModal", () => ({
 }));
 
 import SchoolPage from "./page";
+import { resolveVisibleTab } from "@/lib/roster-tabs";
 import EnrollmentTabContent from "@/components/enrollment/EnrollmentTabContent";
 import {
   PMU_FEEDBACK_FORM_URL,
@@ -431,8 +446,6 @@ describe("SchoolPage (server component)", () => {
         json: async () => ({ consent: {} }),
       }),
     );
-    mockListAcademicMentorshipMappings.mockResolvedValue([]);
-    mockListAcademicMentorshipTeacherMentees.mockResolvedValue([]);
     mockListHolisticAssignmentRoster.mockResolvedValue([]);
     mockGetHolisticAssignmentCoverageSummary.mockResolvedValue({
       eligible: 0,
@@ -445,7 +458,6 @@ describe("SchoolPage (server component)", () => {
       noActivePhase: 0,
     });
     mockListEligibleHolisticMentors.mockResolvedValue([]);
-    mockGetAcademicMentorshipActorUserId.mockResolvedValue(101);
     mockRequireHolisticMentorshipAccess.mockResolvedValue({
       ok: false,
       status: 403,
@@ -860,9 +872,115 @@ describe("SchoolPage (server component)", () => {
     expect(screen.getByTestId("tab-curriculum")).toBeInTheDocument();
     expect(screen.getByTestId("tab-performance")).toBeInTheDocument();
     expect(screen.getByTestId("tab-quiz_sessions")).toBeInTheDocument();
-    expect(screen.getByTestId("tab-mentorship")).toBeInTheDocument();
     expect(screen.getByTestId("tab-visits")).toBeInTheDocument();
     expect(screen.getByTestId("tab-alumni")).toBeInTheDocument();
+  });
+
+  // The tab ids each role sees, in display order, with the real matrix and
+  // Program context. Expected lists are written out literally (captured from
+  // main before #552 removed a retired tab) — never recomputed from the
+  // matrix — so a change to any role's tabs shows up here.
+  describe("tab list per role", () => {
+    const tabIds = () =>
+      screen
+        .getAllByTestId(/^tab-/)
+        .map((element) => element.dataset.testid!)
+        .filter((id) => !id.startsWith("tab-content-"))
+        .map((id) => id.slice("tab-".length));
+
+    const PMU_SCOPE = { level: 1, school_codes: ["70705"], program_ids: [64] };
+    const GLOBAL_SCOPE = { level: 3, school_codes: null, program_ids: [1, 64] };
+
+    async function setupRolePage(
+      role: string,
+      { nvsOnly }: { nvsOnly: boolean },
+    ) {
+      setupAdminDefaults({ centre_program_ids: nvsOnly ? [64] : [1] });
+      mockSchoolHasAlumni.mockResolvedValue(!nvsOnly);
+      const actual = await vi.importActual<typeof import("@/lib/permissions")>(
+        "@/lib/permissions",
+      );
+      const pmu = role === "pmu_manager" || role === "pmu_govt_school_user";
+      mockGetUserPermission.mockResolvedValue(
+        makePermission({ role, ...(pmu ? PMU_SCOPE : GLOBAL_SCOPE) }),
+      );
+      mockGetFeatureAccess.mockImplementation(actual.getFeatureAccess);
+      mockGetProgramContextSync.mockImplementation(actual.getProgramContextSync);
+      mockProcessStudents.mockResolvedValue({
+        students: [
+          nvsOnly
+            ? makeStudent({ grade: 11, student_program_ids: [64] })
+            : makeStudent({
+                program_id: 1,
+                program_name: "JNV CoE",
+                grade: 11,
+                student_program_ids: [1],
+              }),
+        ],
+        issues: [],
+      });
+    }
+
+    it.each([
+      ["teacher", ["enrollment", "curriculum", "performance", "quiz_sessions", "ai_test_insights"]],
+      ["program_manager", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "ai_test_insights", "visits"]],
+      ["program_admin", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "ai_test_insights", "visits"]],
+      ["admin", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "ai_test_insights", "visits", "alumni"]],
+    ] as const)("CoE School: %s", async (role, expected) => {
+      await setupRolePage(role, { nvsOnly: false });
+
+      await renderPage();
+
+      expect(tabIds()).toEqual(expected);
+    });
+
+    // #553/#584: Performance is hidden on an NVS-only School for teacher,
+    // program_manager and program_admin (NVS performance is admin + PMU only).
+    it.each([
+      ["teacher", ["enrollment", "curriculum", "quiz_sessions"]],
+      ["program_manager", ["enrollment", "curriculum", "quiz_sessions", "teacher_feedback", "visits"]],
+      ["program_admin", ["enrollment", "curriculum", "quiz_sessions", "teacher_feedback", "visits"]],
+      ["admin", ["enrollment", "curriculum", "performance", "test_attendance", "quiz_sessions", "teacher_feedback", "visits"]],
+      ["pmu_manager", ["enrollment", "performance", "test_attendance"]],
+      ["pmu_govt_school_user", ["enrollment", "performance", "test_attendance"]],
+    ] as const)("NVS-only School: %s", async (role, expected) => {
+      await setupRolePage(role, { nvsOnly: true });
+
+      await renderPage();
+
+      expect(tabIds()).toEqual(expected);
+    });
+
+    // Without School Holistic access this role is sent to its console instead.
+    it("Holistic Mentorship Admin with School Holistic access", async () => {
+      await setupRolePage("holistic_mentorship_admin", { nvsOnly: false });
+      mockRequireHolisticMentorshipAccess.mockResolvedValue({
+        ok: true,
+        permission: makePermission({ role: "holistic_mentorship_admin", program_ids: [1] }),
+        school: { id: 20, code: "70705", programId: 1 },
+        canEdit: true,
+      });
+
+      await renderPage("70705", "1", "progress");
+
+      expect(tabIds()).toEqual(["holistic_mentorship"]);
+    });
+  });
+
+  // An old bookmark: with every feature open, ?tab=mentorship names no tab the
+  // page shows, so the tab bar (same resolver) falls back to Enrollment.
+  it("opens an old ?tab=mentorship bookmark on Enrollment", async () => {
+    setupAdminDefaults();
+
+    await renderPage();
+
+    const tabIds = screen
+      .getAllByTestId(/^tab-/)
+      .map((element) => element.dataset.testid!)
+      .filter((id) => !id.startsWith("tab-content-"))
+      .map((id) => id.slice("tab-".length));
+    const defaultTab = screen.getByTestId("school-tabs").dataset.defaultTab;
+    expect(resolveVisibleTab("mentorship", tabIds, defaultTab)).toBe("enrollment");
   });
 
   it("hides the Alumni tab on a school with no alumni-program students or alumni (NVS-only)", async () => {
@@ -889,7 +1007,6 @@ describe("SchoolPage (server component)", () => {
     expect(screen.getByTestId("tab-enrollment")).toBeInTheDocument();
     expect(screen.queryByTestId("tab-curriculum")).not.toBeInTheDocument();
     expect(screen.queryByTestId("tab-performance")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("tab-mentorship")).not.toBeInTheDocument();
     expect(screen.queryByTestId("tab-visits")).not.toBeInTheDocument();
     expect(screen.queryByTestId("tab-alumni")).not.toBeInTheDocument();
     // Without the alumni feature, the audience check isn't even run.
@@ -1100,15 +1217,13 @@ describe("SchoolPage (server component)", () => {
         expect(screen.queryByRole("button", { name: "Bulk Upload" })).not.toBeInTheDocument();
       });
 
-      it("locks the Performance tab to JNV NVS", async () => {
+      it("renders the NVS Performance tab directly instead of the legacy Performance tab", async () => {
         await setupPmuPage();
 
         await renderPage();
 
-        expect(screen.getByTestId("performance-tab")).toHaveAttribute(
-          "data-locked-program",
-          "JNV NVS",
-        );
+        expect(screen.getByTestId("nvs-performance-tab")).toBeInTheDocument();
+        expect(screen.queryByTestId("performance-tab")).not.toBeInTheDocument();
       });
 
       it("hides the tabs the matrix gives PMU roles no access to", async () => {
@@ -1123,7 +1238,6 @@ describe("SchoolPage (server component)", () => {
           "curriculum",
           "quiz_sessions",
           "teacher_feedback",
-          "mentorship",
           "holistic_mentorship",
         ]) {
           expect(screen.queryByTestId(`tab-${id}`)).not.toBeInTheDocument();
@@ -1231,7 +1345,7 @@ describe("SchoolPage (server component)", () => {
 
         await renderPage();
 
-        expect(screen.getByTestId("tab-performance")).toBeInTheDocument();
+        expect(screen.getByTestId("tab-enrollment")).toBeInTheDocument();
         expect(screen.queryByTestId("tab-test_attendance")).not.toBeInTheDocument();
       },
     );
@@ -1345,7 +1459,7 @@ describe("SchoolPage (server component)", () => {
 
         await renderPage();
 
-        expect(screen.getByTestId("tab-performance")).toBeInTheDocument();
+        expect(screen.getByTestId("tab-enrollment")).toBeInTheDocument();
         expect(screen.queryByTestId("tab-exam_data")).not.toBeInTheDocument();
       },
     );
@@ -1375,6 +1489,355 @@ describe("SchoolPage (server component)", () => {
 
       expect(screen.getByTestId("tab-test_attendance")).toBeInTheDocument();
       expect(screen.queryByTestId("tab-exam_data")).not.toBeInTheDocument();
+    });
+  });
+
+  // NVS Performance (#553): NVS Schools only. Real matrix, so the
+  // `nvs_performance` row decides the role part of the rule.
+  describe("NVS Performance view", () => {
+    const listedStudent = () =>
+      makeStudent({ group_user_id: "gu-nvs", user_id: "u-nvs", grade: 11, student_program_ids: [64] });
+
+    async function setupViewer(
+      role: string,
+      { schoolOverrides = {}, permissionOverrides = {}, students = [listedStudent()] }: {
+        schoolOverrides?: Record<string, unknown>;
+        permissionOverrides?: Record<string, unknown>;
+        students?: ReturnType<typeof makeStudent>[];
+      } = {},
+    ) {
+      setupAdminDefaults(schoolOverrides);
+      const actual = await vi.importActual<typeof import("@/lib/permissions")>("@/lib/permissions");
+      const pmu = role === "pmu_manager" || role === "pmu_govt_school_user";
+      mockGetUserPermission.mockResolvedValue(
+        makePermission({
+          role,
+          ...(pmu
+            ? { level: 1, school_codes: ["70705"], program_ids: [64] }
+            : { level: 3, school_codes: null, program_ids: [1, 64] }),
+          ...permissionOverrides,
+        }),
+      );
+      mockGetFeatureAccess.mockImplementation(actual.getFeatureAccess);
+      if (pmu) mockGetProgramContextSync.mockImplementation(actual.getProgramContextSync);
+      mockProcessStudents.mockResolvedValue({ students, issues: [] });
+    }
+
+    const performance = () => screen.getByTestId("tab-content-performance");
+
+    it.each([
+      ["pmu_manager", {}],
+      ["pmu_govt_school_user", {}],
+      ["read_only pmu_govt_school_user", { read_only: true }],
+    ] as const)("is the whole Performance tab for %s", async (label, permissionOverrides) => {
+      await setupViewer(label.replace("read_only ", ""), { permissionOverrides });
+
+      await renderPage();
+
+      expect(within(performance()).getByTestId("nvs-performance-tab")).toHaveAttribute("data-school-udise", "24120100101");
+      expect(within(performance()).queryByTestId("performance-tab")).not.toBeInTheDocument();
+    });
+
+    it.each(["pmu_manager", "pmu_govt_school_user"] as const)(
+      "is the whole Performance tab for %s on a JNV School even with an empty roster",
+      async (role) => {
+        await setupViewer(role, { students: [] });
+
+        await renderPage();
+
+        expect(within(performance()).getByTestId("nvs-performance-tab")).toHaveAttribute("data-school-udise", "24120100101");
+        expect(within(performance()).queryByTestId("performance-tab")).not.toBeInTheDocument();
+      },
+    );
+
+    it("is the whole Performance tab for pmu_manager even when students are not on the Test Attendance list", async () => {
+      await setupViewer("pmu_manager", {
+        students: [makeStudent({ grade: 10, student_program_ids: [64] })],
+      });
+
+      await renderPage();
+
+      expect(within(performance()).getByTestId("nvs-performance-tab")).toBeInTheDocument();
+      expect(within(performance()).queryByTestId("performance-tab")).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ["admin", {}],
+      ["read_only admin", { read_only: true }],
+    ] as const)("is the whole Performance tab (skipping legacy PerformanceTab) for %s at an NVS-only JNV School", async (_label, permissionOverrides) => {
+      await setupViewer("admin", { permissionOverrides });
+
+      await renderPage();
+
+      expect(within(performance()).getByTestId("nvs-performance-tab")).toHaveAttribute("data-school-udise", "24120100101");
+      expect(within(performance()).queryByTestId("performance-tab")).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ["admin", {}],
+      ["read_only admin", { read_only: true }],
+    ] as const)("is the JNV NVS program view inside PerformanceTab for %s at a mixed JNV School", async (_label, permissionOverrides) => {
+      await setupViewer("admin", {
+        permissionOverrides,
+        schoolOverrides: { centre_program_ids: [1, 64] },
+        students: [
+          listedStudent(),
+          makeStudent({ group_user_id: "gu-coe", user_id: "u-coe", program_id: 1, program_name: "JNV CoE", student_program_ids: [1] }),
+        ],
+      });
+
+      await renderPage();
+
+      const tab = within(performance()).getByTestId("performance-tab");
+      expect(within(tab).getByTestId("nvs-performance-tab")).toHaveAttribute("data-school-udise", "24120100101");
+    });
+
+    // Teachers, Program Managers and program admins lose the NVS view (#553):
+    // an NVS-only School hides Performance for them; a mixed School keeps it
+    // for its other programs (the grades route drops JNV NVS from their
+    // program tabs); a physical-centre School is unchanged.
+    describe.each(["teacher", "program_manager", "program_admin"])("for %s", (role) => {
+      const coeStudent = () =>
+        makeStudent({ group_user_id: "gu-coe", user_id: "u-coe", program_id: 1, program_name: "JNV CoE", student_program_ids: [1] });
+
+      it("hides the Performance tab at a JNV School whose roster has only NVS students", async () => {
+        await setupViewer(role, {
+          students: [
+            listedStudent(),
+            makeStudent({ group_user_id: "gu-nvs-12", user_id: "u-nvs-12", grade: 12, student_program_ids: [64] }),
+            makeStudent({ group_user_id: "gu-nvs-drop", user_id: "u-nvs-drop", status: "dropout", student_program_ids: [], dropout_program_ids: [64] }),
+          ],
+        });
+
+        await renderPage();
+
+        expect(screen.queryByTestId("tab-performance")).not.toBeInTheDocument();
+        expect(screen.getByTestId("tab-enrollment")).toBeInTheDocument();
+      });
+
+      it("keeps the old Performance tab, with no NVS view, at a mixed JNV School", async () => {
+        await setupViewer(role, {
+          schoolOverrides: { centre_program_ids: [1, 64] },
+          students: [listedStudent(), coeStudent()],
+        });
+
+        await renderPage();
+
+        expect(within(performance()).getByTestId("performance-tab")).toBeInTheDocument();
+        expect(screen.queryByTestId("nvs-performance-tab")).not.toBeInTheDocument();
+      });
+
+      it("keeps the Performance tab at a physical-centre School", async () => {
+        await setupViewer(role, {
+          schoolOverrides: { af_school_category: "Punjab CoE", centre_program_ids: [74] },
+          students: [
+            makeStudent({ program_id: 74, program_name: "Punjab CoE", student_program_ids: [74] }),
+          ],
+        });
+
+        await renderPage();
+
+        expect(within(performance()).getByTestId("performance-tab")).toBeInTheDocument();
+      });
+
+      it("hides the Performance tab at a mixed JNV School when the viewer has only program_ids: [64] (P2 #9)", async () => {
+        await setupViewer(role, {
+          schoolOverrides: { centre_program_ids: [1, 64] },
+          permissionOverrides: { program_ids: [64] },
+          students: [listedStudent(), coeStudent()],
+        });
+        const actual = await vi.importActual<typeof import("@/lib/permissions")>("@/lib/permissions");
+        mockGetProgramContextSync.mockImplementation(actual.getProgramContextSync);
+
+        await renderPage();
+
+        expect(screen.queryByTestId("tab-performance")).not.toBeInTheDocument();
+        expect(screen.getByTestId("tab-enrollment")).toBeInTheDocument();
+      });
+    });
+
+    it("is not shown at a non-JNV School", async () => {
+      await setupViewer("admin", { schoolOverrides: { af_school_category: "Punjab CoE", centre_program_ids: [94] } });
+
+      await renderPage();
+
+      expect(within(performance()).getByTestId("performance-tab")).toBeInTheDocument();
+      expect(screen.queryByTestId("nvs-performance-tab")).not.toBeInTheDocument();
+    });
+
+    it("still passes NvsPerformanceTab to PerformanceTab (without proactive offer) for Admin at a mixed JNV School with 0 active G11/G12 NVS students (P2 #5)", async () => {
+      await setupViewer("admin", {
+        schoolOverrides: { centre_program_ids: [1, 64] },
+        students: [
+          makeStudent({ group_user_id: "gu-coe", user_id: "u-coe", program_id: 1, program_name: "JNV CoE", student_program_ids: [1] }),
+          makeStudent({ group_user_id: "gu-13", user_id: "u-13", grade: 13, student_program_ids: [64] }),
+        ],
+      });
+
+      await renderPage();
+
+      const tab = within(performance()).getByTestId("performance-tab");
+      expect(tab).toHaveAttribute("data-offer-nvs-program", "false");
+      expect(within(tab).getByTestId("nvs-performance-tab")).toHaveAttribute("data-school-udise", "24120100101");
+    });
+
+    it("renders NvsPerformanceTab as the whole Performance tab for Admin at an NVS-only JNV School with only G13 NVS students (P2 #5)", async () => {
+      await setupViewer("admin", {
+        students: [makeStudent({ group_user_id: "gu-13", user_id: "u-13", grade: 13, student_program_ids: [64] })],
+      });
+
+      await renderPage();
+
+      expect(within(performance()).getByTestId("nvs-performance-tab")).toHaveAttribute("data-school-udise", "24120100101");
+      expect(within(performance()).queryByTestId("performance-tab")).not.toBeInTheDocument();
+    });
+  });
+
+  // AI Test Insights tab (#550): physical centres only. Real matrix and real
+  // program context, so the `ai_test_insights` row and NVS gating decide the
+  // role part of the rule; the School's active centres decide the page part.
+  describe("AI Test Insights tab", () => {
+    const tabOrder = () =>
+      screen
+        .getAllByTestId(/^tab-/)
+        .map((element) => element.dataset.testid!)
+        .filter((id) => !id.startsWith("tab-content-"))
+        .map((id) => id.slice("tab-".length));
+
+    async function setupViewer(
+      role: string,
+      { schoolOverrides = {}, permissionOverrides = {} }: {
+        schoolOverrides?: Record<string, unknown>;
+        permissionOverrides?: Record<string, unknown>;
+      } = {},
+    ) {
+      // A JNV School with an active CoE centre and NVS Students.
+      setupAdminDefaults({ centre_program_ids: [1, 64], ...schoolOverrides });
+      const actual = await vi.importActual<typeof import("@/lib/permissions")>(
+        "@/lib/permissions",
+      );
+      const pmu = role === "pmu_manager" || role === "pmu_govt_school_user";
+      mockGetUserPermission.mockResolvedValue(
+        makePermission({
+          role,
+          ...(pmu
+            ? { level: 1, school_codes: ["70705"], program_ids: [64] }
+            : { level: 3, school_codes: null, program_ids: [1, 64] }),
+          ...permissionOverrides,
+        }),
+      );
+      mockGetFeatureAccess.mockImplementation(actual.getFeatureAccess);
+      mockGetProgramContextSync.mockImplementation(actual.getProgramContextSync);
+    }
+
+    describe.each([
+      ["teacher", {}],
+      ["read_only teacher", { read_only: true }],
+      ["program_manager", {}],
+      ["program_admin", {}],
+      ["admin", {}],
+    ] as const)("%s", (label, permissionOverrides) => {
+      const role = label.replace("read_only ", "");
+
+      it("shows AI Test Insights after Teacher Feedback at a School with an active centre", async () => {
+        await setupViewer(role, { permissionOverrides });
+
+        await renderPage();
+
+        expect(screen.getByTestId("tab-ai_test_insights")).toHaveTextContent("Test Insights");
+        const order = tabOrder();
+        // Teacher Feedback is not a Teacher's tab; the next tab before it is Quiz Sessions.
+        const before = order.includes("teacher_feedback") ? "teacher_feedback" : "quiz_sessions";
+        expect(order[order.indexOf(before) + 1]).toBe("ai_test_insights");
+        const tab = screen.getByTestId("ai-test-insights-tab");
+        expect(tab).toHaveAttribute("data-school-code", "70705");
+        expect(tab).toHaveAttribute("data-centre-id", "");
+      });
+
+      it("is hidden at a School with no active centre", async () => {
+        await setupViewer(role, { permissionOverrides, schoolOverrides: { centre_program_ids: [] } });
+
+        await renderPage();
+
+        expect(screen.getByTestId("tab-enrollment")).toBeInTheDocument();
+        expect(screen.queryByTestId("tab-ai_test_insights")).not.toBeInTheDocument();
+      });
+
+      it("is hidden at a School whose only active centre is JNV NVS", async () => {
+        await setupViewer(role, { permissionOverrides, schoolOverrides: { centre_program_ids: [64] } });
+
+        await renderPage();
+
+        expect(screen.getByTestId("tab-enrollment")).toBeInTheDocument();
+        expect(screen.queryByTestId("tab-ai_test_insights")).not.toBeInTheDocument();
+      });
+    });
+
+    // Review finding 3 (#573): the list route keeps only the School's centres
+    // whose Program is in the user's program context, so the tab must too.
+    it.each(["program_manager", "program_admin"])(
+      "is hidden for a %s whose Programs include none of the School's physical centres",
+      async (role) => {
+        await setupViewer(role, { schoolOverrides: { centre_program_ids: [2, 64] } });
+
+        await renderPage();
+
+        expect(screen.getByTestId("tab-enrollment")).toBeInTheDocument();
+        expect(screen.queryByTestId("tab-ai_test_insights")).not.toBeInTheDocument();
+      },
+    );
+
+    it("shows a Program Manager the tab when one of the School's physical centres is in their Programs", async () => {
+      await setupViewer("program_manager", { schoolOverrides: { centre_program_ids: [1, 2, 64] } });
+
+      await renderPage();
+
+      expect(screen.getByTestId("tab-ai_test_insights")).toBeInTheDocument();
+    });
+
+    it("shows an Admin the tab whatever their Program list, as the list route does", async () => {
+      await setupViewer("admin", { schoolOverrides: { centre_program_ids: [2, 64] } });
+
+      await renderPage();
+
+      expect(screen.getByTestId("tab-ai_test_insights")).toBeInTheDocument();
+    });
+
+    it.each(["pmu_manager", "pmu_govt_school_user"])("is hidden for %s", async (role) => {
+      await setupViewer(role);
+
+      await renderPage();
+
+      expect(screen.getByTestId("tab-enrollment")).toBeInTheDocument();
+      expect(screen.queryByTestId("tab-ai_test_insights")).not.toBeInTheDocument();
+    });
+
+    it.each(["teacher", "program_manager", "program_admin"])(
+      "is hidden for an NVS-only %s",
+      async (role) => {
+        await setupViewer(role, { permissionOverrides: { level: 1, school_codes: ["70705"], program_ids: [64] } });
+
+        await renderPage();
+
+        expect(screen.getByTestId("tab-enrollment")).toBeInTheDocument();
+        expect(screen.queryByTestId("tab-ai_test_insights")).not.toBeInTheDocument();
+      },
+    );
+
+    it("is hidden for the Holistic Mentorship admin", async () => {
+      await setupViewer("holistic_mentorship_admin", { permissionOverrides: { program_ids: [1] } });
+      mockRequireHolisticMentorshipAccess.mockResolvedValue({
+        ok: true,
+        permission: makePermission({ role: "holistic_mentorship_admin", program_ids: [1] }),
+        school: { id: 20, code: "70705", programId: 1 },
+        canEdit: true,
+      });
+      mockListHolisticAssignmentRoster.mockResolvedValue([]);
+
+      await renderPage("70705", "1");
+
+      expect(screen.getByTestId("tab-holistic_mentorship")).toBeInTheDocument();
+      expect(screen.queryByTestId("tab-ai_test_insights")).not.toBeInTheDocument();
     });
   });
 
@@ -2213,49 +2676,7 @@ describe("SchoolPage (server component)", () => {
     expect(batchQuery![1]).toEqual([64]); // PROGRAM_IDS.NVS
   });
 
-  // --- Mentorship tab content ---
-
-  it("renders Teacher current active Academic Mentorship Mentees as a flat list", async () => {
-    setupAdminDefaults({ id: 20 });
-    mockGetServerSession.mockResolvedValue(
-      googleSession({ user: { email: "teacher@avantifellows.org" } }),
-    );
-    mockGetUserPermission.mockResolvedValue(
-      makePermission({ role: "teacher", email: "teacher@avantifellows.org" }),
-    );
-    mockListAcademicMentorshipTeacherMentees.mockResolvedValue([
-      {
-        studentPkId: 201,
-        name: "Anaya Student",
-        studentId: "STU002",
-        grade: 10,
-        assignedDate: "2026-07-02",
-      },
-      {
-        studentPkId: 202,
-        name: "Ravi Student",
-        studentId: "STU001",
-        grade: 11,
-        assignedDate: "2026-07-01",
-      },
-    ]);
-
-    await renderPage();
-
-    expect(screen.getByTestId("tab-mentorship")).toBeInTheDocument();
-    expect(screen.getAllByText("Academic Mentorship")).toHaveLength(2);
-    expect(screen.getByText("Anaya Student")).toBeInTheDocument();
-    expect(screen.getByText("Ravi Student")).toBeInTheDocument();
-    expect(screen.queryByText("Manage mappings")).not.toBeInTheDocument();
-    expect(mockListAcademicMentorshipTeacherMentees).toHaveBeenCalledWith({
-      schoolId: 20,
-      academicYear: "2026-2027",
-      mentorUserId: 101,
-    });
-    expect(mockListAcademicMentorshipMappings).not.toHaveBeenCalled();
-  });
-
-  it("keeps Academic Mentorship separate and shows the eligible Teacher workspace", async () => {
+  it("shows the eligible Teacher the Holistic Mentorship workspace", async () => {
     setupAdminDefaults();
     const teacherPermission = makePermission({
       role: "teacher",
@@ -2274,7 +2695,6 @@ describe("SchoolPage (server component)", () => {
 
     await renderPage();
 
-    expect(screen.getByTestId("tab-mentorship")).toHaveTextContent("Academic Mentorship");
     expect(screen.getByTestId("tab-holistic_mentorship")).toHaveTextContent(
       "Holistic Mentorship"
     );
@@ -2620,101 +3040,6 @@ describe("SchoolPage (server component)", () => {
     expect(mockProcessStudents).not.toHaveBeenCalled();
   });
 
-  it("renders Admin read-only Academic Mentorship overview with a prefilled Manage mappings link", async () => {
-    setupAdminDefaults({ id: 20, code: "SCH001" });
-    mockListAcademicMentorshipMappings.mockResolvedValue([
-      {
-        mentor: {
-          userId: 101,
-          name: "Anita Mentor",
-          email: "anita@avantifellows.org",
-        },
-        menteeCount: 1,
-        mappings: [
-          {
-            id: 1,
-            mentee: {
-              studentPkId: 201,
-              name: "Meena Student",
-              studentId: "STU001",
-              grade: 11,
-            },
-            assignedDate: "2026-07-01",
-            endedDate: null,
-            status: "active",
-          },
-        ],
-      },
-    ]);
-
-    await renderPage();
-
-    expect(screen.getByText("Anita Mentor")).toBeInTheDocument();
-    expect(screen.getByText("Meena Student")).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: "Manage mappings" }),
-    ).toHaveAttribute(
-      "href",
-      "/admin/academic-mentorship?school_code=SCH001&academic_year=2026-2027",
-    );
-    expect(mockListAcademicMentorshipMappings).toHaveBeenCalledWith({
-      schoolId: 20,
-      academicYear: "2026-2027",
-      includeHistory: false,
-      programId: null,
-    });
-  });
-
-  it("renders Teacher empty state when no current active Mentees exist", async () => {
-    setupAdminDefaults({ id: 20 });
-    mockGetServerSession.mockResolvedValue(
-      googleSession({ user: { email: "teacher@avantifellows.org" } }),
-    );
-    mockGetUserPermission.mockResolvedValue(
-      makePermission({ role: "teacher", email: "teacher@avantifellows.org" }),
-    );
-    mockListAcademicMentorshipTeacherMentees.mockResolvedValue([]);
-
-    await renderPage();
-
-    expect(
-      screen.getByText("No mentees assigned for this academic year."),
-    ).toBeInTheDocument();
-  });
-
-  it("renders Program Manager read-only overview without a Manage mappings link", async () => {
-    setupAdminDefaults({ id: 20 });
-    mockGetUserPermission.mockResolvedValue(
-      makePermission({ role: "program_manager" }),
-    );
-    mockListAcademicMentorshipMappings.mockResolvedValue([
-      {
-        mentor: { userId: 101, name: "Anita Mentor", email: null },
-        menteeCount: 1,
-        mappings: [
-          {
-            id: 1,
-            mentee: {
-              studentPkId: 201,
-              name: "Meena Student",
-              studentId: "STU001",
-              grade: 11,
-            },
-            assignedDate: "2026-07-01",
-            endedDate: null,
-            status: "active",
-          },
-        ],
-      },
-    ]);
-
-    await renderPage();
-
-    expect(screen.getByText("Anita Mentor")).toBeInTheDocument();
-    expect(screen.getByText("Meena Student")).toBeInTheDocument();
-    expect(screen.queryByText("Manage mappings")).not.toBeInTheDocument();
-  });
-
   it.each(["admin", "program_manager", "program_admin"] as const)(
     "gives a read-only %s no Download List (unchanged by the PMU rule)",
     async (role) => {
@@ -2738,74 +3063,6 @@ describe("SchoolPage (server component)", () => {
       expect(screen.queryByRole("button", { name: "Download List" })).not.toBeInTheDocument();
     },
   );
-
-  it("keeps the Manage mappings link visible for read-only Program Admins", async () => {
-    setupAdminDefaults({ id: 20, code: "SCH001" });
-    mockGetUserPermission.mockResolvedValue(
-      makePermission({ role: "program_admin", read_only: true }),
-    );
-
-    await renderPage();
-
-    expect(
-      screen.getByText(
-        "No active Academic Mentor-Mentee Mappings for this academic year.",
-      ),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: "Manage mappings" }),
-    ).toHaveAttribute(
-      "href",
-      "/admin/academic-mentorship?school_code=SCH001&academic_year=2026-2027",
-    );
-  });
-
-  it("does not render mapping history on the School page Mentorship tab", async () => {
-    setupAdminDefaults({ id: 20 });
-    mockListAcademicMentorshipMappings.mockResolvedValue([
-      {
-        mentor: { userId: 101, name: "Anita Mentor", email: null },
-        menteeCount: 2,
-        mappings: [
-          {
-            id: 1,
-            mentee: {
-              studentPkId: 201,
-              name: "Meena Student",
-              studentId: "STU001",
-              grade: 11,
-            },
-            assignedDate: "2026-07-01",
-            endedDate: null,
-            status: "active",
-          },
-          {
-            id: 2,
-            mentee: {
-              studentPkId: 202,
-              name: "Historical Student",
-              studentId: "STU002",
-              grade: 12,
-            },
-            assignedDate: "2026-06-01",
-            endedDate: "2026-07-01",
-            status: "historical",
-          },
-        ],
-      },
-    ]);
-
-    await renderPage();
-
-    expect(screen.getByText("Meena Student")).toBeInTheDocument();
-    expect(screen.queryByText("Historical Student")).not.toBeInTheDocument();
-    expect(mockListAcademicMentorshipMappings).toHaveBeenCalledWith({
-      schoolId: 20,
-      academicYear: "2026-2027",
-      includeHistory: false,
-      programId: null,
-    });
-  });
 
   // --- level 2 region check with null school region ---
 

@@ -240,21 +240,6 @@ describe("getFeatureAccess", () => {
       expect(result.canEdit).toBe(false);
     });
 
-    it.each([
-      "teacher",
-      "program_manager",
-      "program_admin",
-      "holistic_mentorship_admin",
-      "admin",
-    ] as const)("disables academic mentorship for %s", (role) => {
-      const permission = makePermission({ role, program_ids: [PROGRAM_IDS.NVS] });
-      expect(getFeatureAccess(permission, "academic_mentorship")).toEqual({
-        access: "none",
-        canView: false,
-        canEdit: false,
-      });
-    });
-
     it("gives admin edit on visits", () => {
       const perm = makePermission({ role: "admin" });
       const result = getFeatureAccess(perm, "visits");
@@ -288,7 +273,6 @@ describe("getFeatureAccess", () => {
       });
       expect(getFeatureAccess(permission, "holistic_mentorship").access).toBe("edit");
       expect(getFeatureAccess(permission, "students").access).toBe("none");
-      expect(getFeatureAccess(permission, "academic_mentorship").access).toBe("none");
     });
   });
 
@@ -1106,6 +1090,35 @@ describe("canAccessStudent", () => {
     expect(result).toBe(false);
   });
 
+  describe("students feature gate (view)", () => {
+    // Every role, all-schools scope, so only the feature matrix decides.
+    const cases: Array<[string, boolean]> = [
+      ["admin", true],
+      ["program_admin", true],
+      ["program_manager", true],
+      ["teacher", true],
+      ["holistic_mentorship_admin", false],
+      ["blended_mentor", false],
+      ["blended_admin", false],
+      ["alumni_manager", false],
+    ];
+    it.each(cases)("%s → %s", async (role, expected) => {
+      mockQuery.mockResolvedValueOnce([{ code: "12345", region: null, program_id: null }]);
+      mockQuery.mockResolvedValueOnce([
+        { email: "u@af.org", level: 3, role, school_codes: null, regions: null, program_ids: null, read_only: false },
+      ]);
+      expect(await canAccessStudent({ user: { email: "u@af.org" } }, 42)).toBe(expected);
+    });
+
+    it("a read-only user still gets view access", async () => {
+      mockQuery.mockResolvedValueOnce([{ code: "12345", region: null, program_id: 1 }]);
+      mockQuery.mockResolvedValueOnce([
+        { email: "ro@af.org", level: 3, role: "program_admin", school_codes: null, regions: null, program_ids: [1], read_only: true },
+      ]);
+      expect(await canAccessStudent({ user: { email: "ro@af.org" } }, 42)).toBe(true);
+    });
+  });
+
   describe("requireEdit", () => {
     it("rejects a read-only user with school access (feature-edit gate)", async () => {
       mockQuery.mockResolvedValueOnce([{ code: "12345", region: null, program_id: 1 }]);
@@ -1396,7 +1409,6 @@ describe("PMU roles (JNV NVS pinned)", () => {
       students: "edit",
       visits: "none",
       curriculum: "none",
-      academic_mentorship: "none",
       holistic_mentorship: "none",
       performance: "view",
       summary_stats: "none",
@@ -1404,7 +1416,9 @@ describe("PMU roles (JNV NVS pinned)", () => {
       quiz_sessions: "none",
       teacher_feedback: "none",
       test_attendance: "view",
+      nvs_performance: "view",
       exam_data: "edit",
+      ai_test_insights: "none",
     };
     const EXPECTED_READ_ONLY: Record<string, FeatureAccess> = {
       ...EXPECTED,
@@ -1534,5 +1548,110 @@ describe("exam_data feature (Exam Data Tab, #613)", () => {
   it("is not NVS-gated: an NVS-only PMU Govt School User keeps edit", () => {
     const permission = makePermission({ role: "pmu_govt_school_user", program_ids: [PROGRAM_IDS.NVS] });
     expect(getFeatureAccess(permission, "exam_data").access).toBe("edit");
+  });
+});
+
+describe("nvs_performance feature (NVS Performance tab, #553)", () => {
+  // Literal expectations from the PRD: view for Admin and both PMU roles,
+  // none for every other role. No edit level, so read_only changes nothing.
+  const EXPECTED: Array<[UserPermission["role"], FeatureAccess]> = [
+    ["admin", "view"],
+    ["pmu_manager", "view"],
+    ["pmu_govt_school_user", "view"],
+    ["teacher", "none"],
+    ["program_manager", "none"],
+    ["program_admin", "none"],
+    ["holistic_mentorship_admin", "none"],
+    ["blended_mentor", "none"],
+    ["blended_admin", "none"],
+    ["alumni_manager", "none"],
+  ];
+
+  it.each(EXPECTED.flatMap(([role, access]) => [false, true].map((readOnly) => [role, readOnly, access] as const)))(
+    "%s (read_only %s) → %s",
+    (role, readOnly, access) => {
+      const permission = makePermission({ role, level: 3, read_only: readOnly, school_codes: null });
+      expect(getFeatureAccess(permission, "nvs_performance")).toEqual({
+        access,
+        canView: access !== "none",
+        canEdit: false,
+      });
+    },
+  );
+
+  it("is not NVS-gated: an NVS-only PMU Govt School User keeps view", () => {
+    const permission = makePermission({ role: "pmu_govt_school_user", program_ids: [PROGRAM_IDS.NVS] });
+    expect(getFeatureAccess(permission, "nvs_performance").access).toBe("view");
+  });
+
+  it("leaves performance unchanged: teachers, program managers and program admins keep view", () => {
+    for (const role of ["teacher", "program_manager", "program_admin"] as const) {
+      const permission = makePermission({ role, program_ids: [PROGRAM_IDS.COE, PROGRAM_IDS.NVS] });
+      expect(getFeatureAccess(permission, "performance").access).toBe("view");
+    }
+  });
+
+  it("every nvs_performance viewer also views performance (the reused combined-reports routes gate on it)", () => {
+    for (const [role] of EXPECTED) {
+      for (const readOnly of [false, true]) {
+        const permission = makePermission({ role, level: 3, read_only: readOnly, school_codes: null });
+        if (getFeatureAccess(permission, "nvs_performance").canView) {
+          expect(getFeatureAccess(permission, "performance").canView).toBe(true);
+        }
+      }
+    }
+  });
+});
+
+describe("ai_test_insights feature (AI Test Insights tab, #550)", () => {
+  // Literal expectations from the PRD (#550, Decision Summary): Teacher edit;
+  // Program Manager, Program Admin and Admin view; every other role none.
+  const EXPECTED: Array<[UserPermission["role"], FeatureAccess]> = [
+    ["teacher", "edit"],
+    ["program_manager", "view"],
+    ["program_admin", "view"],
+    ["admin", "view"],
+    ["holistic_mentorship_admin", "none"],
+    ["pmu_manager", "none"],
+    ["pmu_govt_school_user", "none"],
+    ["blended_mentor", "none"],
+    ["blended_admin", "none"],
+    ["alumni_manager", "none"],
+  ];
+
+  it.each(EXPECTED)("%s → %s", (role, access) => {
+    const permission = makePermission({ role, level: 3, school_codes: null, program_ids: [PROGRAM_IDS.COE] });
+    expect(getFeatureAccess(permission, "ai_test_insights")).toEqual({
+      access,
+      canView: access !== "none",
+      canEdit: access === "edit",
+    });
+  });
+
+  it("gives a read_only Teacher view", () => {
+    const permission = makePermission({ role: "teacher", read_only: true, program_ids: [PROGRAM_IDS.COE] });
+    expect(getFeatureAccess(permission, "ai_test_insights")).toEqual({
+      access: "view",
+      canView: true,
+      canEdit: false,
+    });
+  });
+
+  it.each(["teacher", "program_manager", "program_admin"] as const)(
+    "is NVS-gated: an NVS-only %s gets none",
+    (role) => {
+      const permission = makePermission({ role, program_ids: [PROGRAM_IDS.NVS] });
+      expect(getFeatureAccess(permission, "ai_test_insights").access).toBe("none");
+    },
+  );
+
+  it("keeps view for an Admin, whose program context is never NVS-only", () => {
+    const permission = makePermission({ role: "admin", level: 3, program_ids: [PROGRAM_IDS.NVS] });
+    expect(getFeatureAccess(permission, "ai_test_insights").access).toBe("view");
+  });
+
+  it("gives a Punjab CoE Teacher edit", () => {
+    const permission = makePermission({ role: "teacher", program_ids: [PROGRAM_IDS.PUNJAB_COE] });
+    expect(getFeatureAccess(permission, "ai_test_insights").access).toBe("edit");
   });
 });

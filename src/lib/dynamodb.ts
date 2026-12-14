@@ -4,6 +4,7 @@ import {
   getSchoolRoster,
   filterActiveRosterStudents,
 } from "@/lib/school-students";
+import type { ProgramFilter } from "@/lib/program-filter";
 import type {
   TestDeepDiveData,
   TestDeepDiveSummary,
@@ -58,7 +59,7 @@ interface StudentIdentifiers {
 async function getSchoolStudentIdentifiers(
   schoolId: string,
   grade: number,
-  program?: string,
+  program?: ProgramFilter,
   stream?: string
 ): Promise<StudentIdentifiers[]> {
   const { students } = await getSchoolRoster(schoolId);
@@ -326,7 +327,7 @@ export async function getTestDeepDiveFromDynamo(
   schoolName: string,
   grade: number,
   sessionId: string,
-  program?: string,
+  program?: ProgramFilter,
   stream?: string
 ): Promise<TestDeepDiveData | null> {
   // Step 1: Get student identifiers from Postgres (filters by school/grade/program/stream)

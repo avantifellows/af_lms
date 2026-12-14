@@ -142,6 +142,26 @@ _Avoid_: Test set, monthly mandated test, test (for the whole month's set)
 One System-wide Mandated Test session inside a Monthly Test, such as "NVS G11 NDA October Test".
 _Avoid_: Test (for one session), quiz, stream paper
 
+**Paper Series**:
+The same Paper across Monthly Tests, such as "Grade 12 · JEE": the Papers that share a grade and a name label.
+_Avoid_: Paper (for the line across months), sitting (for one Paper in the series), test series
+
+**Struggled**:
+A Student struggled on a Paper if they opened it and their marks are zero or below, whether or not they submitted.
+_Avoid_: Failed, weak student, low scorer
+
+**Under 90 Min**:
+A mark on a Student who spent less than 90 minutes on a Paper, whatever the Paper's allowed time.
+_Avoid_: Rushed, early leaver, fast finisher
+
+**Weak Subject**:
+A subject of a Paper in which the School's average score is below 20%.
+_Avoid_: Low subject, poor subject
+
+**Chapter To Focus On**:
+A chapter of a Paper in which the School's average score is below 20%.
+_Avoid_: Weak chapter, focus chapter
+
 **Test Attendance Tab**:
 The School page tab that shows, for each JNV NVS Student, whether they opened and submitted each Monthly Test.
 _Avoid_: Attendance tab, test tracking tab, live tracking
@@ -264,32 +284,6 @@ _Avoid_: Alumni admin, alumni teacher
 Numeric access scope: Level 3 = all schools, Level 2 = region, Level 1 = specific school codes.
 _Avoid_: Access tier, role level
 
-### Academic Mentorship
-
-**Academic Mentorship**:
-The LMS domain for assigning teacher mentors to selected students for a school and academic year.
-_Avoid_: Mentorship tab, holistic mentorship, AI report generation
-
-**Academic Mentor**:
-A completed Staff Management Teacher who is eligible to be assigned responsibility for one or more Mentees at their school.
-_Avoid_: Pending teacher, owner, counsellor
-
-**Mentee**:
-A Student assigned to an Academic Mentor for the academic year.
-_Avoid_: Learner, advisee
-
-**Academic Mentor-Mentee Mapping**:
-A historical assignment record connecting one Academic Mentor to one Mentee for one school and academic year.
-_Avoid_: Pairing, link row, live assignment only
-
-**Academic Mentorship Mentor-Mentee Mapping Table**:
-The database table `academic_mentorship_mentor_mentee_mappings`, storing Academic Mentor-Mentee Mapping history.
-_Avoid_: `acad_mentorship_teacher_feedback`, report-generation tables
-
-**Academic Mentorship Tab**:
-The School page top-level surface for Academic Mentorship workflows.
-_Avoid_: Mentorship Tab, Holistic Mentorship Tab
-
 ### Holistic Mentorship
 
 **Holistic Mentorship**:
@@ -313,8 +307,28 @@ The academic-year version of one Program's full ordered Holistic Phase sequence 
 _Avoid_: Evergreen phase configuration, separate mentorship cycle
 
 **Holistic Phase**:
-A stable item in a Holistic Phase Plan, assigned to Grade 11 or Grade 12, given a required short title, and placed in the Program's full phase sequence. Its displayed `Phase N` number is derived from its place among its own Grade's Phases (Grade 11: 1 to 3, Grade 12: 4 to 6) rather than stored as identity.
+A stable item in a Holistic Phase Plan, assigned to Grade 11 or Grade 12, given a required short title, and placed in the Program's full phase sequence. Its displayed `Phase N` number is derived from its position among its own Grade's Phases in the sequence (Grade 11: 1 to 3, Grade 12: 4 to 6) rather than stored as identity; an Archived Phase keeps the number of the Phase that replaced it (`Phase N (archived)`), and a Replacement Draft takes the number of the Phase it sits immediately after.
 _Avoid_: Session, stored phase number
+
+**Phase in the sequence**:
+A Holistic Phase whose state is `locked` or `open`. Archived Phases and Replacement Drafts are not in the sequence.
+_Avoid_: Active Phase only, all Phase rows
+
+**Replacement Draft**:
+A Phase an Admin is preparing to take the place of a Grade's Active Phase. Only Phase Setup shows it. It has no place in the Plan's sequence yet.
+_Avoid_: Unpublished Phase, Locked Phase
+
+**Archived Phase**:
+A Phase that was replaced. Hidden from Mentors, read-only for everyone else who could read it, never Active again except through Undo replacement.
+_Avoid_: Closed Phase, deleted Phase
+
+**Replace**:
+The one atomic action that archives a Grade's Active Phase and opens its Replacement Draft in its place.
+_Avoid_: Swap Phase, republish Phase
+
+**Undo replacement**:
+The reverse of Replace, allowed only while the new Phase has no Mentor work and no Replacement Draft waits on it, restoring the Archived Phase to Active and returning the new Phase to Replacement Draft.
+_Avoid_: Return to Locked, reopen Archived Phase
 
 **Student Context**:
 The live preparation content resolved for one Holistic Mentee and Phase from the Student Profile, earlier submitted Post-Session Notes, or Historical Holistic Notes.
@@ -450,6 +464,32 @@ _Avoid_: Student Profile, Holistic Student Profile
 The per-Student link from the Profile Dashboard Sheet's Screener Form column, shown to whoever handles a Mentor Flag.
 _Avoid_: Screener Form (as a Quiz Form), Holistic Student Profile Questionnaire
 
+### AI Test Insights
+
+**AI Test Insights**:
+The LMS domain in which a Teacher at a physical centre opens any Student of their School, gets an AI-written reading of the tests the Teacher selects, holds an offline conversation with the Student, and records it. No Student is assigned to a Teacher.
+_Avoid_: Academic Mentorship, Test-Based Mentorship, AI Mentorship, Mentorship Dashboard
+
+**AI Test Insights Tab**:
+The School and Centre page tab that lists the JEE Students of a physical-centre Program for AI Test Insights.
+_Avoid_: Mentorship Dashboard, Academic Mentorship Tab, Mentees list
+
+**Test Insight**:
+One AI-written document about one Student, generated from the tests a Teacher selected and the Student's earlier Session Notes. It is labelled "AI Summary" on screen.
+_Avoid_: Report, mentorship summary, Student Profile, Student Report
+
+**Insight Request**:
+One Teacher's ask for a Test Insight for one Student and one chosen set of tests. It carries the progress of that run until the Test Insight is ready or the run has failed.
+_Avoid_: Agentic Session, job, regeneration request
+
+**Insight Session**:
+One offline mentoring conversation between a Teacher and a Student about test performance, recorded as one submitted set of Session Notes.
+_Avoid_: Mentorship session, Holistic Phase, Conversation, Quiz Session
+
+**Session Notes**:
+The draft-to-submitted record of one Insight Session, written by the Teacher who held it: Areas of concern, Immediate actions, and optional Other notes.
+_Avoid_: Post-Session Notes, Teacher Feedback, Follow-up Note, mentor notes
+
 ## Relationships
 
 - A **School** has many **Students** (via `group` → `group_user`)
@@ -571,22 +611,10 @@ _Avoid_: Screener Form (as a Quiz Form), Holistic Student Profile Questionnaire
 - In Curriculum, **Exam Track** is selected before grade and subject; available subjects are filtered by the selected **Exam Track**
 - Curriculum chapter order follows **LMS Chapter Exam Config** coverage order before falling back to chapter code
 - Deleting an **LMS Curriculum Log** means soft deletion, so covered-topic and teaching-time progress ignores it without losing audit history
-- **Academic Mentorship** uses the `academic_mentorship` permission key and is part of the same mentorship product language as AI Mentorship Guide, not a separate generic "mentorship" feature
-- The School page exposes separate top-level **Academic Mentorship Tab** and **Holistic Mentorship Tab** surfaces; neither domain is nested under a generic Mentorship Tab
-- An **Academic Mentor** must be a completed Staff Management Teacher: active LMS permission with teacher role, a real AF `teacher` record, a non-exited Staff Management state, and effective access to the selected School
-- The Academic Mentor dropdown includes eligible Academic Mentors even if they already have active Mentees
-- Academic Mentorship mentor selectors are searchable by mentor name and email
-- Academic Mentorship uses a dedicated Program allowlist, separate from the existing CoE/Nodal-only gate used by other LMS features
-- Academic Mentorship allowed Program gating uses a code constant in v1
-- Academic Mentorship can proceed with the approved Program gating list set to `[*]` (all Programs) while exact Program ids are confirmed later
-- Exact Academic Mentorship allowed Program ids are not a blocker for the rest of requirements grilling; confirm before implementation and update the code constant when needed
-- Academic Mentor and Mentee eligibility requires the same selected School and an allowed Academic Mentorship Program; Mentor and Mentee do not need to be in the same Program
-- **Academic Mentor-Mentee Mappings** store the Academic Mentor as the mentor's `user.id`; `teacher` is joined only for completed Staff Management eligibility and display metadata
-- An **Academic Mentor** can have many **Mentees** in an academic year
-- A **Mentee** has at most one active **Academic Mentor-Mentee Mapping** per school and academic year
-- A **Mentee** can have multiple historical **Academic Mentor-Mentee Mappings** in one academic year when they are removed from mentorship and later selected again, or when they are reassigned from one Academic Mentor to another
-- **Holistic Mentorship** and **Academic Mentorship** are independent domains; assignment in one does not imply assignment in the other
-- **Holistic Mentorship** uses the canonical LMS Student, User, School, and Program identities without reusing Academic Mentorship-owned records
+- Academic Mentorship (Academic Mentor-Mentee Mapping) was removed from LMS in #552: dormant since PR #251 with 0 production rows, its idea replaced by AI Test Insights; DB Service drops the `academic_mentorship_mentor_mentee_mappings` table afterwards, once the removal is live in production
+- The School page exposes a top-level **Holistic Mentorship Tab**; it is not nested under a generic Mentorship Tab
+- **Holistic Mentorship** is an independent domain; a Holistic Mentor-Mentee Mapping does not imply assignment in any other mentoring domain
+- **Holistic Mentorship** uses the canonical LMS Student, User, School, and Program identities
 - The confirmed 2026 **Holistic Student Profile Questionnaires** are Grade 11 AF Session `EnableStudents_6a44a83d1184e717b920c499` / Quiz Form `6a44a83d1184e717b920c499` and Grade 12 AF Session `EnableStudents_6a4deca8e030ebe34669fb0f` / Quiz Form `6a4deca8e030ebe34669fb0f`; the separate Grade 11 and Grade 12 Student Mentoring Baseline forms are not Profile inputs
 - Quiz MongoDB is the operational questionnaire source and the current BigQuery form-response tables are its derived projection; the v1 `etl-next` operator flow consumes that projection and publishes generated Profiles to Main Postgres through `db-service`, while `reporting` has no Holistic Mentorship production role
 - For inspected 2026 production responses, Quiz `user_id` equals canonical `user.id` as a string; resolve it through `student.user_id`, require exactly one match, and reference canonical `student.id` from Holistic Mentorship records rather than joining to business `student.student_id`
@@ -603,7 +631,7 @@ _Avoid_: Screener Form (as a Quiz Form), Holistic Student Profile Questionnaire
 - V1 does not create a per-read audit trail for Student Profile summaries or Post-Session Notes; it records actor and time for important Holistic mutations without copying sensitive content into audit records
 - A generated Student Profile summary is never edited directly; v1 has no Mentor flagging flow, a **Holistic Mentorship Admin** or **Admin** may request regeneration only for a missing or failed Profile, and incorrect source answers must be corrected through the source-data process first
 - A Student has one logical **Holistic Student Profile** for their Holistic journey, tied to the configured Profile Form and AF Session projection; v1 does not retain the exact per-user Quiz attempt ID. The Profile is available as context at the Student's first real Phase subject to the context-resolution rules, and a Grade 11 entrant keeps that Profile when moving to Grade 12 while the Grade 12 Profile Form is used only for a Student first entering Holistic Mentorship in Grade 12
-- A Student's Profile context remains attached to the earliest ordered Phase assigned to their Holistic entry Grade; joining or first Mapping later in that Grade does not move the Profile to the current Active Phase, and the Mentor may open the earlier Skipped Phase to read it
+- A Student's Profile context remains attached to the earliest ordered Phase in the sequence assigned to their Holistic entry Grade; joining or first Mapping later in that Grade does not move the Profile to the current Active Phase, and the Mentor may open the earlier Skipped Phase to read it. If an Archived Phase was the entry Grade's first Phase, non-Teacher viewers still see the Student Profile on that Archived tab without the Regenerate control
 - A later Grade 12 Profile Form response never creates or replaces a second logical Profile for a Student who already has a Grade 11 Profile
 - Profile-based Student Context is live: it always renders the output selected by the current Active prompt/model configuration, including after regeneration or an Active configuration change, without storing a Phase snapshot
 - Profile-based Student Context shows each ordered Question Set title with its Active generated summary, including the fixed `No response available` state where applicable; it never shows raw questionnaire answers
@@ -624,36 +652,36 @@ _Avoid_: Screener Form (as a Quiz Form), Holistic Student Profile Questionnaire
 - A failed generation never erases a successful output and is retried on a later operator run; when no successful output exists for the Active configuration, LMS shows Profile unavailable without blocking Mapping, Phase access, or Post-Session Notes
 - V1 has no flagged-Profile state in the Mentor experience; an existing successful Profile remains visible until a successful Admin-requested regeneration replaces it, and generated text remains non-editable. Regeneration status and safe failure reasons appear with the Profile in the first-Phase Student Context for both Mentors and Admins; only Admins can request regeneration, and pending requests refresh automatically
 - The Holistic Mentorship runtime allowlist contains canonical Main DB Program IDs `1` (`JNV CoE`), `74` (`Punjab CoE`), `94` (`Punjab Nodal`), `78` (`EMRS CoE`), `88` (`Uttarakhand CoE`), and `99` (`Maharashtra Coaching Test Prep`) and covers every School in those Programs; it does not hard-code School IDs or counts
-- Each Program has one **Holistic Phase Plan** per academic year; when creating a new Plan, an Admin can start blank or, when a prior-year Plan exists, copy its Grade, title, order, Guidance, and Questions into new Phase records that are all Locked with none Active, while student work and Phase state are never copied and the prior Plan's definition and state stay read-only
+- Each Program has one **Holistic Phase Plan** per academic year; when creating a new Plan, an Admin can start blank or, when a prior-year Plan exists, copy only its Phases in the sequence (skipping Archived Phases and Replacement Drafts) — Grade, title, order renumbered from 1, Guidance, and Questions — into new Locked Phase records with none Active and empty `replaces_phase_id`, while student work and Phase state are never copied and the prior Plan's definition and state stay read-only
 - The **Holistic Mentorship Admin** and **Admin** Academic Year selector always includes the current year and includes an earlier year only when that Program has a Phase Plan or Mentor-Mentee Mapping data for it; Program Manager and Program Admin year options apply the same rule inside their resolved School and Program scope
-- Each **Holistic Phase** keeps a stable internal identity and required short title; LMS derives its displayed `Phase N` number per Grade, from the Phase's place among its own Grade's Phases in Plan order: Grade 11 Phases are 1, 2, 3 and Grade 12 Phases are 4, 5, 6, whatever order the two Grades' Phases were added in (issue #516). Every screen, export and query takes the number from `src/lib/holistic-phase-number.ts`
-- A Grade holds at most three **Holistic Phases** in a Plan: adding a fourth, or changing a Phase's Grade into a Grade that already has three, is refused, and so is copying a prior-year Plan that holds more than three in a Grade, so Grade 12's numbers never collide with Grade 11's
+- Each **Holistic Phase** keeps a stable internal identity and required short title; LMS derives its displayed `Phase N` number per Grade from its position among its own Grade's Phases in the sequence in Plan order (Grade 11: 1 to 3, Grade 12: 4 to 6): an in-sequence or Archived Phase takes `before + 1` (plus 3 for Grade 12) and a Replacement Draft takes `before` (the Phase it sits immediately after), where `before` counts earlier in-sequence Phases of the same Grade. An Archived Phase is printed as `Phase N (archived)`. Every screen, export, and query takes the number from `src/lib/holistic-phase-number.ts`
+- A Grade holds at most three **Holistic Phases** in the sequence in a Plan (Archived Phases and Replacement Drafts do not count toward the limit): adding a fourth, changing a Phase's Grade into a Grade that already has three in the sequence, or copying a prior-year Plan that holds more than three in the sequence in a Grade is refused, so Grade 12's numbers never collide with Grade 11's
 - No change to another Phase renumbers an opened or used **Holistic Phase**: changing an earlier Phase's Grade is refused when it would renumber a later Phase that has been opened or used, and this rule never refuses the last Phase in a Plan. A Phase whose own Grade changes (possible until Notes exist, and only while the Phase is Locked) takes a number in its new Grade. An allowed Grade change marks the later Phases it renumbers as changed, so an Admin whose screen still shows the old number is told "Phase changed", and records each of them as reordered in the Phase configuration audit
-- Phase Setup lists a Plan in two groups, Grade 11 then Grade 12; Move up and Move down swap a Phase with its neighbour in the same Grade and leave the other Grade's Phases in place; the server refuses any reorder that puts a Phase in a place that held the other Grade's Phase, so a reorder never renumbers a Phase that stays in place
-- Opening a **Holistic Phase** makes it the Active Phase for the selected Program, academic year, and Grade, and closes that Grade's earlier Open Phases: a Closed Phase stays readable, but Mentors can no longer add or change Post-Session Notes or Follow-up Notes in it (issue #536, which replaced the v1 rule that every already Open Phase stayed usable). Each Grade has at most one Phase that takes writes, and one Grade's Phases never close another Grade's
-- A Program, academic year, and Grade has no Active Phase before any Phase is Open; afterward, Active is derived as the latest ordered Open Phase, with no separate Make Active control. Closed is derived the same way, not stored: an Open Phase that is not its Grade's Active Phase is Closed, and the stored state stays `open`
+- Phase Setup lists each Grade's Phases in the sequence (Grade 11 then Grade 12), shows any waiting Replacement Draft directly beneath its target marked not visible to Mentors, and lists Archived Phases per Grade under an Archived heading with who archived them and when. Move up and Move down swap a Phase with its neighbour in the same Grade among Phases in the sequence; the server refuses any reorder that includes an Archived Phase or Replacement Draft or moves a Phase onto a position of the other Grade, and Archived Phases and Replacement Drafts keep their positions
+- Opening a **Holistic Phase** makes it the Active Phase for the selected Program, academic year, and Grade, and closes that Grade's earlier Open Phases: a Closed Phase stays readable, but Mentors can no longer add or change Post-Session Notes or Follow-up Notes in it. Each Grade has at most one Phase that takes writes, and one Grade's Phases never close another Grade's
+- A Program, academic year, and Grade has no Active Phase before any Phase is Open; afterward, Active is derived as the latest ordered `open` Phase, with no separate Make Active control. Stored Phase states are `locked`, `open`, `replacement_draft`, and `archived`, with nullable `replaces_phase_id` pointing from a replacement to the Phase it replaces. Closed is derived rather than stored: an `open` Phase that is not its Grade's Active Phase is Closed
 - A **Holistic Mentorship Admin** may skip ahead and open a later Locked Phase, but cannot open a Phase ordered before one that is already Open for the same Grade, because it would be Closed the moment it opened; LMS rejects that with a message naming the later Phase
-- Returning the Active Phase to Locked before Mentor work exists automatically makes the latest remaining Open Phase for that Grade Active and writable again; if none remains Open, the Grade has no Active Phase. This is the only way a Closed Phase reopens: once a Mentor has saved anything in the later Phase there is no reopen
-- A **Holistic Mentorship Admin** may move an Open Phase back to Locked only while no Mentor has saved a draft or submitted Post-Session Notes for that Phase; after student work exists, the Phase must stay Open, and it becomes Closed when a later Phase of its Grade opens
-- Only the current Academic Year's Phase Plan has Active Phases. In a past year's Plan every opened Phase is Closed, whichever Academic Year a screen or request names: the Mentor write check, the Mentor and Admin Student views, Students & Progress and Phase Setup all compare the Plan's year with the current Academic Year, never with the requested one
+- Returning a regular Active Phase to Locked before Mentor work exists automatically makes the latest remaining `open` Phase for that Grade Active and writable again; if none remains Open, the Grade has no Active Phase. A live replacement Phase (`replaces_phase_id` set) has no Return to Locked and cannot change Grade; **Undo replacement** is the only way back, allowed only while the new Phase has no Mentor work and no Replacement Draft waits on it, erasing the replacement from Phase state history, restoring the Archived Phase to Active, and returning the new Phase to an ordinary deletable `replacement_draft`. A regular Open Phase with a waiting Replacement Draft cannot Return to Locked or change Grade until the draft is deleted (and must still Return to Locked before changing Grade)
+- A **Holistic Mentorship Admin** or **Admin** may move a regular Open Phase back to Locked only while no Mentor has saved a draft or submitted Post-Session Notes for it and no Replacement Draft waits on it; after student work exists, the Phase stays Open and becomes Closed when a later Phase opens, or Archived when replaced in two steps: saving a hidden **Replacement Draft** at the position immediately after the Active Phase (without bumping other Phases' revisions), then running **Replace** (which atomically archives the Active Phase and opens its ready draft)
+- Only the current Academic Year's Phase Plan has Active Phases. In a past year's Plan every opened Phase is Closed, and every Archived Phase remains Archived, whichever Academic Year a screen or request names: the Mentor write check, the Mentor and Admin Student views, Students & Progress and Phase Setup all compare the Plan's year with the current Academic Year, never with the requested one
 - An Open **Holistic Phase** keeps its Grade: LMS refuses a Grade change while the Phase is Open (it would close or reopen other Phases without the open-order check or the confirmation), and the Admin returns it to Locked first
-- A Mentor whose Notes form was already open when its Phase closed is told so beside the form: saving stops, what they typed stays on screen read-only so they can copy it, and they can leave the page. The rest of the page refreshes by itself to show the Phase as Closed, the typed text survives that refresh even if an Admin had also edited the Phase's Questions, and text the server never accepted is not shown as Completed or Submitted. A Follow-up Note being written at that moment gets the same treatment in its pop-up. A **Dictation** recording refused because the Phase closed does the same, and a frozen form drops its Dictation: a recording in progress stops without being sent, and words still being transcribed are not added. Once the page shows a Phase as Closed, no Dictation recording continues or starts in it
+- A Mentor whose Notes form was already open when its Phase closed is told so beside the form: saving stops, what they typed stays on screen read-only so they can copy it, and they can leave the page. The rest of the page refreshes by itself to show the Phase as Closed, the typed text survives that refresh even if an Admin had also edited the Phase's Questions, and text the server never accepted is not shown as Completed or Submitted. A Follow-up Note being written at that moment gets the same treatment in its pop-up. A **Dictation** recording refused because the Phase closed does the same, and a frozen form drops its Dictation: a recording in progress stops without being sent, and words still being transcribed are not added. When a Phase is **replaced** while a Mentor is writing in Post-Session Notes, a Follow-up Note pop-up, or Dictation, the form freezes with the replaced message, keeps the typed text read-only, drops Dictation without counting usage, links to the current Phase (`currentPhaseId`), freezes both Notes and Follow-up sections together, and does **not** refresh the page (refreshes wait until both sections are clean, and never run after a replaced refusal; the frozen notice's own link to the current Phase leaves without prompting, while Back, Phase tabs, and closing the tab still ask when unsaved text is on screen)
 - When a **Holistic Mentorship Admin** confirms opening a Phase, LMS checks that the Phase about to close is still the one the confirmation named. If another Admin opened or locked a Phase of that Grade in between, nothing is opened, the screen shows the Plan as it is now (keeping any unsaved edits the Admin had made to that Phase), and the Admin is asked again
-- Before a **Holistic Mentorship Admin** opens a Phase that will close another, the confirmation names the Phase that closes and counts that Grade's currently assigned Mentees who have no submitted Notes in it, and how many of those hold an unsubmitted draft; the count uses the same Mentee set as the Mentor write check
-- The Closed-Phase rule is enforced in the write path, not only in the screens: every Mentor write (Notes draft, Submit, Edit notes, Follow-up Note) checks that its Phase is the Grade's Active Phase inside the write's own transaction, after taking a shared lock on the Plan row that every Phase state change locks, so a write that races an Admin opening the next Phase is refused
-- Students & Progress and its CSV describe an opened Phase's availability as Active or Closed (the CSV's Availability column carried `open` for a non-Active opened Phase before issue #536); a Locked Phase stays Locked
-- A **Holistic Mentorship Admin** may permanently delete only a Locked Phase that has never had Mentor work; once a Phase has been opened or used it and its history are retained, and no separate per-Phase Archive action exists in v1
-- A **Holistic Mentorship Admin** may reorder or insert Phases only among Locked future Phases that have never had Mentor work; once a Phase has been opened or used, its position in the Plan is fixed, although Admins may still skip ahead and open a later Locked Phase
-- A **Holistic Phase** does not store an Admin-controlled first-Phase flag; LMS derives the first Phase as the earliest ordered Phase assigned to each Grade, while per-Student context source and fallback rules are decided separately
+- Before a **Holistic Mentorship Admin** opens a Phase that will close another, the confirmation names the Phase that closes and counts that Grade's currently assigned Mentees who have no submitted Notes in it, and how many of those hold an unsubmitted draft; the count uses the same Mentee set as the Mentor write check. Before confirming **Replace**, the confirmation names the Program, the archiving Phase's number and title, and counts all submitted Notes, unsubmitted drafts with content, and Follow-up Notes on that Phase
+- The Active-Phase rule is enforced in the write path, not only in the screens: every Mentor write (Notes draft, Submit, Edit notes, Follow-up Note, Dictation) checks that its Phase is the Grade's Active Phase inside the write's own transaction, after taking a shared lock on the Plan row that every Phase state change locks, so a write that races an Admin opening, replacing, or undoing a Phase is refused; writes to any Replacement Draft return 404
+- Students & Progress and its CSV describe a Phase's availability as `active`, `closed`, `locked`, or `archived` (with `archived` taking precedence over past-year `closed`, and Archived Phases printed as `Phase N (archived)` in the Phase filter, Phase cell, and CSV); Replacement Drafts never appear and a draft `phase_id` is treated as unknown
+- A **Holistic Mentorship Admin** or **Admin** may permanently delete only a never-opened, unused Locked Phase or a Replacement Draft (including after Undo replacement, which erases the replacement from Phase state history); once an in-sequence Phase has been opened or used (including an Archived Phase), it and its history are retained, and archiving happens only together with opening a replacement
+- A **Holistic Mentorship Admin** may reorder or insert Phases only among Locked future Phases in the sequence that have never had Mentor work; once a Phase has been opened or used, its position in the Plan is fixed, although Admins may still skip ahead and open a later Locked Phase
+- A **Holistic Phase** does not store an Admin-controlled first-Phase flag; LMS derives the first Phase as the earliest ordered Phase in the sequence assigned to each Grade, while per-Student context source and fallback rules are decided separately
 - A **Holistic Phase** has one Open/Active state per Program, academic year, and Grade that applies to every School in that Program; v1 has no School-specific Phase state
-- A **Holistic Phase** cannot be opened until it has a Grade, required short title, valid Phase Guidance, and at least one valid Post-Session Question; the Guidance and Notes lifecycles define their detailed validation
+- A **Holistic Phase** cannot be opened or made live via Replace until it has a Grade, required short title, valid Phase Guidance, and at least one valid Post-Session Question; the Guidance and Notes lifecycles define their detailed validation
 - In v1, the first successful Post-Session Notes autosave containing a non-empty answer marks a **Holistic Phase** as started and freezes its Grade, title, sequence position, Phase Guidance, and Post-Session Questions; started Phases stay Open, while Active continues to follow the latest ordered Open Phase
-- V1 Phase opening and return-to-Locked changes are immediate manual Admin actions with confirmation and actor/time audit; the authenticated email is the required actor snapshot and the canonical User ID is optional because LMS access may be permission-only; scheduled Phase opening is out of scope
-- A Mentee's Phase UI combines independent dimensions: whether the Phase applies to the Mentee's Holistic history, the Program-level Locked/Active/Closed availability, and the Mentee-level Pending/Skipped/Completed progress
-- Active is the Program's current Phase for a Grade: the default selection and the only Phase that takes Mentor writes. A Mentor may switch to any applicable Open Phase to read it, whatever its Mentee progress, but a Closed one shows its Notes read-only with a closed notice, no Notes form, and a disabled Add notes control
+- V1 Phase opening, return-to-Locked, Replace, and Undo replacement changes are immediate manual Admin actions with confirmation and actor/time audit; the authenticated email is the required actor snapshot and the canonical User ID is optional because LMS access may be permission-only; scheduled Phase opening or go-live is out of scope
+- A Mentee's Phase UI combines independent dimensions: whether the Phase applies to the Mentee's Holistic history, the Program-level Locked/Active/Closed/Archived availability (Mentors see only Phases in the sequence; non-Teachers also see Archived Phases on `Phase N (archived)` tabs), and the Mentee-level Pending/Skipped/Completed progress
+- Active is the Program's current Phase for a Grade: the default selection and the only Phase that takes Mentor writes. A Mentor sees only Phases in the sequence (an Archived or never-visible Phase URL redirects a Teacher to the Mentee's Active Phase, and the Student Phase JSON endpoint answers 404 with no title); a Closed Phase shows its Notes read-only with a closed notice, no Notes form, and a disabled Add notes control. Non-Teachers also read Archived Phases on a `Phase N (archived)` tab showing Guidance, Questions, submitted Notes, and Follow-up Notes, read-only
 - An applicable Locked Phase shows a disabled Phase number and title but exposes no Guidance, Questions, or Notes form until an Admin opens it
 - A Mentee who was already mapped when a Phase became available starts Pending for that Phase; activating a later Phase does not change that derived progress, but it closes the earlier Phase, so an earlier Phase left Pending or Skipped can no longer be completed. The Mentor's Phase tab then reads Closed instead of Open or Skipped, while a Completed Phase still reads Completed
-- Because LMS has no trustworthy historical Holistic eligibility-start date, a Mentee's first Mapping in an academic year is the v1 starting point: applicable Phases ordered before the current Active Phase start Skipped, while the Active and later applicable Phases start Pending when available; if no Phase is Active, nothing is initially Skipped
+- Because LMS has no trustworthy historical Holistic eligibility-start date, a Mentee's first Mapping in that Program and academic year (across all Schools, not narrowed by School scope or School filter, so Students & Progress matches the Student page) is the v1 starting point: applicable Phases ordered before the current Active Phase start Skipped, while the Active and later applicable Phases start Pending when available; if no Phase is Active, nothing is initially Skipped
 - A Skipped Phase can be worked on only while it is its Grade's Active Phase (which happens only after an Admin re-locks a later Phase); for its authoring current Mentor the first non-empty Notes draft changes it to Pending, and Notes submission changes Pending or Skipped to Completed. Non-author progress surfaces treat the draft as absent, so an otherwise Skipped Phase stays Skipped. A draft left unsubmitted when its Phase closes stays visible to its author, read-only, and can never be submitted
 - Pending, Skipped, and Completed are system-derived with no manual status control; only the authoring current Mentor sees a saved Notes draft as Pending with the Draft saved indicator, non-authors derive status without that draft, and only Notes submission creates Completed status
 - Grade 12 launch Mentees with no LMS Grade 11 Holistic history see only their real configured Grade 12 Phases, each with its per-Grade `Phase N` (4 to 6); a real Locked Phase remains disabled with no persisted Notes access until it is opened
@@ -663,7 +691,7 @@ _Avoid_: Screener Form (as a Quiz Form), Holistic Student Profile Questionnaire
 - Mentorship Admins author **Phase Guidance** directly in LMS; v1 has no Markdown-file upload, PDF path, rich-text editor, fixed content template, or runtime placeholder substitution
 - The **Phase Guidance** editor and live preview appear side by side on wide screens and switch through an Edit/Preview control on narrow screens; preview shows unsaved text, while persistence requires explicit Save
 - **Phase Guidance** supports safe headings, paragraphs, emphasis, lists, blockquotes, separators, and web links; raw HTML, scripts, images, video, iframes, and embedded content are not rendered
-- A Locked Phase may have empty **Phase Guidance**, but it cannot Open without non-empty valid Guidance; an Open but unstarted Phase may replace Guidance but cannot clear it
+- A Locked Phase or Replacement Draft may be saved with empty **Phase Guidance**, but neither can go live (Open or Replace) without non-empty valid Guidance; an Open but unstarted Phase may replace Guidance but cannot clear it
 - **Phase Guidance** has no separate Publish action: Opening the Phase exposes saved Guidance to Mentors, and saving an Open but unstarted Phase warns the Admin and updates the Mentor view immediately
 - Each **Phase Guidance** Save records mutation actor/time and rejects stale concurrent edits without discarding the second Admin's unsaved text
 - V1 does not retain or expose pre-freeze **Phase Guidance** revisions; each Save replaces current content, the first persisted Notes data freezes the final content with the historical Phase, and Copy Previous Year creates an independent editable copy
@@ -697,7 +725,7 @@ _Avoid_: Screener Form (as a Quiz Form), Holistic Student Profile Questionnaire
 - Submitting **Post-Session Notes** requires at least one **Challenge Category** in each group; each group also offers `No major issue reported`, which cannot be combined with another Category in that group
 - Post-Session Notes submitted before **Challenge Categories** existed stay without Categories; LMS does not backfill or prompt for them
 - A **Challenge Category Heatmap** cell is the percentage of Students with Category-bearing submitted Post-Session Notes in that School and scope whose Notes carry that Category; each School row shows that Student count as its base, and drafts and Notes without Categories never count
-- Under all Phases, a Student counts toward a Category when any of their Category-bearing submitted Notes in that Grade and academic year carries it
+- Under All Phases, the **Challenge Category Heatmap** counts only Phases in the sequence (leaving Archived Phases and Replacement Drafts out) in both single-Program and All-Programs mode: a Student counts toward a Category when any of their Category-bearing submitted Notes across in-sequence Phases in that Grade and academic year carries it. An Archived Phase can still be picked individually in single-Program mode (listed after in-sequence Phases as `Phase N (archived)`), and its CSV filename ends in `-archived`
 - A **Challenge Category Heatmap** can combine all Programs only across all Phases; a single-Phase view is limited to one Program because Phases belong to one Program's Phase Plan
 - The **Challenge Category Heatmap** is visible to the same roles and School scope as **Students & Progress**; Teachers do not see it
 - A **Follow-up Note** has no draft and cannot be edited or deleted after it is saved; a correction is recorded as another Follow-up Note
@@ -714,7 +742,7 @@ _Avoid_: Screener Form (as a Quiz Form), Holistic Student Profile Questionnaire
 - If a Mapping ends before Notes submission, LMS warns when applicable, discards the draft content, records a content-free actor/time/reason audit event, and gives the replacement Mentor a blank form
 - Submitting **Post-Session Notes** requires every configured answer and confirmation, records submitter/time, marks the Mentee's Phase Completed, and exposes the answers to authorized Admins and future assigned Mentors
 - Submitted **Post-Session Notes** are read-only by default; their author while currently assigned may explicitly Edit notes and Save changes with confirmation, without autosave, reopen, resubmit, or changing Completed status
-- When Student Context comes from earlier **Post-Session Notes**, LMS uses the latest earlier Phase in Plan order that has submitted Notes, regardless of opening or submission order; intervening Phases without submitted Notes are skipped, drafts never qualify, and a later ordered Phase can never supply context to an earlier one
+- When Student Context comes from earlier **Post-Session Notes**, LMS uses the latest earlier Phase in the sequence in Plan order that has submitted Notes, regardless of opening or submission order; Archived Phases, Replacement Drafts, drafts, and intervening Phases without submitted Notes are skipped, and a later ordered Phase can never supply context to an earlier one
 - For a continuing Grade 12 Student, that backward search crosses the academic-year boundary into the Student's real Grade 11 history; if Phase 4 has no submitted Notes but Phase 3 does, Phase 5 uses Phase 3 Notes
 - Notes-based Student Context is live: an authorized edit to submitted **Post-Session Notes** immediately updates every later Phase that resolves to those Notes, without storing a separate context snapshot
 - Notes-based Student Context shows every source Phase Question and its latest submitted answer in source order plus the last-updated date; it does not show the authoring Mentor's name in v1
@@ -731,7 +759,7 @@ _Avoid_: Screener Form (as a Quiz Form), Holistic Student Profile Questionnaire
 - An **Admin** automatically receives the same Holistic Mentorship feature access without becoming a **Holistic Mentorship Admin**
 - In v1, the **Holistic Mentorship Admin** role grants access only to Holistic Mentorship; access to other LMS features is deferred
 - A **Holistic Mentorship Admin** can view the School and staff context needed for Holistic Mentorship across all launch Schools, but can edit only Holistic Mentorship records
-- Program Managers and Program Admins can view mapped Holistic Mentees, filtered progress, filtered CSV exports, Student Profiles, active Phase Guidance, and submitted Post-Session Notes only inside their resolved School, Program, and Academic Year scope; they cannot see draft Notes or make Holistic Mentorship changes
+- Program Managers and Program Admins can view mapped Holistic Mentees, filtered progress, filtered CSV exports, Challenge Category Heatmaps, Student Profiles, active/closed/archived Phase Guidance, submitted Post-Session Notes, and Follow-up Notes (including Archived Phases, and Performance-tab Mentor Notes with ` (archived)` on Archived titles) only inside their resolved School, Program, and Academic Year scope; they cannot see draft Notes, Replacement Drafts, or Phase Setup, and cannot make Holistic Mentorship changes
 - A **Holistic Mentorship Admin** or **Admin** can view mapped Holistic Mentees and their current Mapping status across all supported Programs
 - For the current academic year, **Students & Progress** counts Eligible, Assigned, and **Unassigned Students** alongside Mentee progress; its Student list shows Holistic Mentees by default and lists **Unassigned Students** only when the viewer selects Unassigned
 - In **Students & Progress**, Eligible, Assigned, and **Unassigned Student** counts describe coverage for the selected School, Grade, and Student search, and do not change with the Phase, Mentor, or Progress filters; Pending, Completed, and Skipped counts continue to follow every filter
@@ -744,74 +772,6 @@ _Avoid_: Screener Form (as a Quiz Form), Holistic Student Profile Questionnaire
 - Program Managers, Program Admins, Holistic Mentorship Admins, and Admins can open an eligible Student's read-only Holistic Mentorship details inside their detailed Student scope, including from assignment coverage when the Student is unassigned; Teachers can open details only for their own Mentees
 - A **Holistic Mentorship Admin** or **Admin** can read every in-scope Holistic Mentee's Student Context and submitted Post-Session Notes, manage current-year Mentor-Mentee Mappings with confirmation and an audit reason, configure Phases, and request missing or failed Profile regeneration; they cannot see draft Notes or author or edit Post-Session Notes
 - Holistic Mentorship Teacher and Admin workspaces include an in-context **View tutorial** link that opens the matching role guide in a new tab; the guide stays inside LMS and uses the same Teacher School-scope or Admin Program-scope access check as the workspace
-- Academic Mentorship is temporarily disabled for every role through the shared feature-permission matrix; its access and workflow behavior below remains implemented but dormant until the original role permissions are restored
-- The db-service table for **Academic Mentor-Mentee Mappings** is `academic_mentorship_mentor_mentee_mappings`
-- The **Academic Mentorship Mentor-Mentee Mapping Table** stores `id`, `school_id`, nullable `program_id`, `academic_year`, `mentor_user_id`, `student_id`, `assigned_at`, `assigned_by_user_id`, `ended_at`, `ended_by_user_id`, optional `end_reason`, and normal timestamps
-- `assigned_by_user_id` and `ended_by_user_id` on the **Academic Mentorship Mentor-Mentee Mapping Table** reference `user.id`, not `user_permission.id`, because mappings audit the person taking the action rather than the person's mutable permission row
-- `program_id` on the **Academic Mentorship Mentor-Mentee Mapping Table** is nullable in v1 and stores the Mentee's roster Program when available
-- New **Academic Mentor-Mentee Mappings** auto-fill nullable `program_id` from the selected Mentee's current roster program when available; otherwise it stays null
-- The **Academic Mentorship Mentor-Mentee Mapping Table** enforces one active mapping per Mentee per School and academic year with a partial unique index on `(school_id, academic_year, student_id)` where `ended_at IS NULL`
-- **Academic Mentor-Mentee Mappings** preserve history when removed or reassigned
-- Staff Management hard delete blocks Teachers with any Academic Mentor-Mentee Mapping history
-- Staff Management exit/revoke blocks Teachers only when they have active Mentees; historical mappings can remain after exit
-- Staff Management shows a warning/blocking message when Teacher delete or exit/revoke is blocked by Academic Mentor-Mentee Mappings
-- Staff Management mentorship block warnings include active Mentee count and a link to `/admin/academic-mentorship` for the relevant School and academic year when available
-- Manual reassignment is a dedicated Reassign action on an existing active **Academic Mentor-Mentee Mapping**
-- The Add Mapping form only shows unassigned **Mentees**; it does not implicitly reassign already-mapped Students
-- Academic Mentorship student selectors are searchable by Student name and external `student_id`
-- The Academic Mentorship admin table defaults to active mappings only, grouped by Academic Mentor
-- The Academic Mentorship admin table shows a Mentee count in each Academic Mentor group header
-- Academic Mentorship mapping rows show Mentee name, grade, external `student_id`, assigned date, and status; when Show history is enabled, rows also show ended date
-- Academic Mentorship mapping rows do not show `program_id`, `assigned_by_user_id`, or `ended_by_user_id` by default in v1; those fields stay stored for audit and future use
-- Active Academic Mentorship mapping rows show Reassign and Remove actions for users with edit access; historical mapping rows show no actions
-- Removing an active Academic Mentor-Mentee Mapping requires confirmation that the Student will no longer have an active Academic Mentor
-- Reassigning an active Academic Mentor-Mentee Mapping requires confirmation that the old mapping will be ended and a new mapping will be created
-- If a manual add fails because the Student was already mapped concurrently, the UI shows "Student already has a mentor mapped" and refreshes the table
-- After manual add, remove, or reassign succeeds, the UI shows a small success message and refreshes the mapping table automatically
-- Reassignment excludes the current active Academic Mentor from the replacement Academic Mentor options
-- The Academic Mentorship admin table can include historical mappings via a Show history toggle that extends the same view
-- Academic Mentorship grouped overview only shows Academic Mentors who have mappings in the selected view and academic year
-- The `/admin/academic-mentorship` page is accessible only to Admins and Program Admins; Teachers use only the School page **Academic Mentorship Tab**
-- Admins and Program Admins see a read-only overview on the School page **Academic Mentorship Tab**, with management actions kept on `/admin/academic-mentorship`
-- Admins and Program Admins see a Manage mappings link from the School page **Academic Mentorship Tab** to `/admin/academic-mentorship`; read-only Program Admins land there in view-only mode
-- The Manage mappings link preselects the current School and current academic year on `/admin/academic-mentorship` via query params
-- The School page **Academic Mentorship Tab** shows the current academic year only, with no academic year picker
-- Program Managers do not get an admin page link for Academic Mentorship; they use only the School page **Academic Mentorship Tab** read-only view
-- Academic Mentorship APIs live under `/api/academic-mentorship/*`, with route handlers checking role, School scope, Program allowlist, and requested action
-- Academic Mentorship route handlers use a shared server-side access helper for role, School scope, Program allowlist, `read_only`, and requested action checks
-- The `/admin/academic-mentorship` School picker auto-selects when the user has exactly one accessible School; otherwise it starts empty and asks the user to pick a School
-- The `/admin/academic-mentorship` academic year options reuse the existing LMS current-academic-year source and show current plus two prior academic years
-- The `/admin/academic-mentorship` page allows manual add, remove, and reassign only for the current academic year; assignment and end timestamps use the actual action time
-- Academic Mentorship CSV import allows only the current plus two prior academic years shown in the picker; unsupported years are rejected server-side even if a user crafts a direct API request
-- The `/admin/academic-mentorship` selected School and academic year are reflected in URL query params such as `school_code` and `academic_year`
-- Teachers see only their current active Mentees on the School page **Academic Mentorship Tab** as a flat list sorted by grade, then name
-- Teacher empty state for the School page **Academic Mentorship Tab** is "No mentees assigned for this academic year."
-- Program Managers see active Academic Mentor-Mentee Mappings only on the School page **Academic Mentorship Tab** in v1; history stays on the admin management page
-- Ending an **Academic Mentor-Mentee Mapping** does not ask for a reason in v1; `end_reason` stays optional in the table for later use
-- In v1, **Academic Mentor-Mentee Mapping** assignment and end timestamps are system-recorded when the action happens; admins do not backdate assignment or removal dates
-- Academic Mentorship CSV upload identifies mentors by email and mentees by external `student.student_id`; stored mappings still use internal Main DB ids
-- The Academic Mentorship admin page provides a CSV template download with `mentor_email,student_id` headers
-- Academic Mentorship CSV upload validates `mentor_email` as an eligible completed Staff Management Teacher at the selected School
-- Academic Mentorship CSV upload validates `student_id` as an active roster Student at the selected School and academic year
-- Academic Mentorship CSV upload applies to the page-selected academic year, which defaults to the current academic year; CSV files do not include an academic year column
-- Academic Mentorship CSV uploads for prior academic years are inserted as historical mappings by setting `ended_at` and `ended_by_user_id`, so Staff Management does not treat them as active Mentees
-- Academic Mentorship CSV upload requires `mentor_email` and `student_id` headers but allows extra columns and ignores them
-- Academic Mentorship CSV upload shows a normal file-level error, not an error CSV, when the file is empty or required headers are missing
-- Academic Mentorship CSV upload trims `mentor_email` and `student_id`; mentor email lookup is case-insensitive, while `student_id` matches trimmed exact text
-- Academic Mentorship CSV upload ignores completely blank rows; rows with one required field present and another required field blank produce row-level validation errors
-- Academic Mentorship CSV upload is capped at 2,000 data rows in v1
-- Academic Mentorship CSV upload fails the whole file when a row targets a student who already has an active Academic Mentor-Mentee Mapping; the validation error must include the CSV row number and say the student already has a mentor mapped
-- Academic Mentorship CSV upload fails the whole file when the same `student_id` appears more than once in the CSV; duplicate rows should be reported as duplicate student rows in the file
-- Academic Mentorship CSV upload should let admins download an error CSV containing only rejected rows and an error reason column
-- Academic Mentorship CSV error downloads include the original uploaded columns plus an `error_reason` column
-- Academic Mentorship CSV validation row numbers match spreadsheet row numbers: the header is row 1, and the first data row is row 2
-- Successful Academic Mentorship CSV upload shows a success count, and the mapping table refreshes automatically
-- Academic Mentorship v1 does not include a general "Export mappings CSV" action
-- Academic Mentorship mentee selection uses the same active-student rules as the School page roster for the selected School and academic year, excluding dropouts and students who already have an active mapping
-- Academic Mentorship access in v1 is controlled by role, school scope, `read_only`, and the Academic Mentorship Program allowlist
-- Academic Mentorship data model supports all programs, including NVS and PMU schools
-- `/admin` does not show an Academic Mentorship card; Academic Mentorship management entry comes from the School page **Academic Mentorship Tab** Manage mappings link
-- `read_only` downgrades Academic Mentorship management to view-only
 - A **PM** creates **Visits** to a **School**
 - A **Visit** has many **Actions** (each with an **Action Type**)
 - A **PM** completing a Visit requires every **Action Type** except `school_staff_interaction`
@@ -856,6 +816,15 @@ _Avoid_: Screener Form (as a Quiz Form), Holistic Student Profile Questionnaire
 - A resolved **Visit Concern** reopens automatically when a **Visit** dated after its resolution mentions it again; a Visit dated on or before the resolution never reopens it
 - The **Test Attendance Tab** is for JNV NVS only; a **PMU Manager**, a **PMU Govt School User**, and an **Admin** can view it, and nobody edits anything on it
 - A **Monthly Test** has many **Papers**; both which Papers belong to it (switched-on System-wide Mandated Test sessions in the `EnableStudents` auth group for grades 11 and 12 in the current academic year, grouped by IST start month and named after that month) and each Paper's grade and opening and closing times come from the LMS `session` table
+- A **Paper** belongs to one **Paper Series**, decided by its grade and the label in its name ("NVS G12 JEE October Test" is in Grade 12 · JEE); a Paper whose name cannot be read is a Paper Series of its own
+- Two sessions of one **Monthly Test** with the same grade and name label count as one **Paper** on the NVS Performance tab, their Students combined
+- On a JNV NVS School page the Performance tab is built around **Papers** and **Paper Series**; a **PMU Manager**, a **PMU Govt School User**, and an **Admin** can view it, and physical-centre Schools keep their own Performance tab
+- The NVS Performance tab counts every Student who opened a **Paper**, submitted or not, and shows a score as marks divided by maximum marks, so a score can be negative
+- The NVS Performance tab lists every **Paper** of a **Monthly Test** for the grade, including one no Student of the School opened, and a **Monthly Test** appears on it once the first of its Papers has results
+- A Student can be both **Struggled** and **Under 90 Min** on the same **Paper**
+- A **Weak Subject** or **Chapter To Focus On** is decided on the School's average alone, however few Students sat the **Paper**; a Paper whose questions carry no chapter has no chapter level
+- The NVS Performance tab counts Students for a **Monthly Test** by the same list and joining rule as the **Test Attendance Tab**, and a Student with a result for a **Paper** always shows for it
+- An all-JNV or region average on the NVS Performance tab is taken over all JNV NVS Students who opened the **Paper**, pooled, not over School averages
 - A **Monthly Test** is running from the earliest opening time to the latest closing time among its **Papers**
 - **Exam Preparing For** does not decide which **Paper** a Student sits: a Student may open any Paper of the **Monthly Test**, and more than one
 - A Student has one **Test Attendance Status** per **Monthly Test**, the furthest state reached on any of its **Papers**; Submitted on one Paper makes the Student Submitted
@@ -884,6 +853,23 @@ _Avoid_: Screener Form (as a Quiz Form), Holistic Student Profile Questionnaire
 - *In To record* can be switched by an Admin only while the **NVS Exam** is visible and its registration has opened; switching it sets `to_record_off` to the opposite
 - Hiding an **NVS Exam** keeps all saved **Exam Applications**, turns *In To record* off, and removes the exam everywhere on the **Exam Data Tab** (including "Other exams applied"); `to_record_off` itself is left as it was
 - Making an **NVS Exam** visible again after its registration opened leaves *In To record* off until an Admin turns it on (`to_record_off` becomes true); making it visible before it opens lets it turn on by itself at the opening date
+- **AI Test Insights** is for physical-centre Programs only and never appears on JNV NVS pages; it is independent of **Holistic Mentorship** and **Blended Learning Mentoring**
+- **AI Test Insights** has no mentor-mentee mapping: a Teacher with access to a School can open any listed Student of that School
+- The **AI Test Insights Tab** lists JEE Students only; a NEET Student is not listed
+- A JEE Student is one whose stream is engineering (`engineering`, `engg` or `pcm`, any case); a Student with a blank stream is not a JEE Student
+- A Teacher generates **Test Insights** and writes **Session Notes**; Program Managers, Program Admins and Admins read both and write neither
+- A **Test Insight** is generated from the Major, Full Syllabus and Mock tests the Teacher ticks among those the Student has submitted in the current academic year; Part and Chapter tests cannot be ticked
+- A **Test Insight** is generated by AI Mentorship Guide; the LMS never generates one itself
+- A Student has at most one running **Insight Request** at a time
+- Asking again for the same Student and the same tests shows the **Test Insight** that exists; generating again needs a confirmation and keeps the earlier **Test Insight** in history
+- An **Insight Session** exists once its **Session Notes** are submitted; it records the **Test Insight** that was open, if any, and the date the conversation happened as entered by the Teacher
+- The **Test Insight** an **Insight Session** records is the one the AI Summary card showed when the Teacher pressed Submit, and only when it was a finished one; while the card shows a failed, no-data, waiting or running request, the **Insight Session** records none. Later edits of the **Session Notes** keep it
+- A **Test Insight** can exist without an **Insight Session**, and an **Insight Session** can exist without a **Test Insight**
+- A Student's History timeline on the Student page covers the Student across Schools and academic years: every submitted **Insight Session** by any Teacher and every finished **Test Insight** no **Insight Session** records, newest first, whatever School or Program each was recorded under; a **Test Insight** an **Insight Session** records shows inside that session only, and drafts and unfinished requests never show
+- Draft **Session Notes** are visible only to their author; submitted **Session Notes** are visible to every Teacher with access to the School, whoever held the **Insight Session**
+- Only the author can edit submitted **Session Notes**, and each edit is audited
+- Submitted **Session Notes** from a Student's earlier **Insight Sessions** are given to the next **Test Insight** as input: each new **Insight Request** carries a copy of the Student's submitted **Session Notes** of the current academic year, by any Teacher, newest first (by session date, then submit time), at most 5. Drafts and earlier years are never copied. The copy is written with the request and never updated, so a later edit of those **Session Notes** does not change a request already made
+- **AI Test Insights** has no Pending or Completed status; the **AI Test Insights Tab** shows each Student's count of **Insight Sessions** and of **Test Insights**
 
 ## Example dialogue
 
@@ -905,9 +891,9 @@ _Avoid_: Screener Form (as a Quiz Form), Holistic Student Profile Questionnaire
 - Centre option labels are configurable option data; Centre rows should store stable codes rather than labels.
 - "admin" vs "program_admin": These are distinct roles. An `admin` may manage any scoped Visit; a `program_admin` may manage only their own in-progress Visits and otherwise has scoped read access. Feature permissions vary: for #155 Student Addition, `program_admin` is intentionally allowed to write student data. The naming is confusing — always use the full term.
 - "deleted" for actions vs visits: Actions already support soft delete (`deleted_at` on `lms_pm_school_visit_actions`). Issue #35 extends this to visits (`lms_pm_school_visits`).
-- "mentorship" as a UI label vs domain terms: the School page has separate **Academic Mentorship Tab** and **Holistic Mentorship Tab** surfaces; do not use a generic Mentorship Tab as their umbrella.
+- "mentorship" as a UI label vs domain terms: the School page has a **Holistic Mentorship Tab**; do not use a generic Mentorship Tab as an umbrella for mentoring surfaces.
 - "teacher" in School Visit forms means **Visit Teacher**, not every `user_permission.role = "teacher"` account.
 - "flag": a **Mentor Flag** belongs to one Conversation and names a Flag Recipient; it is unrelated to the School roster's needs-intervention flag.
 - "action": an **Action** is part of a School Visit; an **Action Item** is a follow-up agreed in a Blended Learning **Conversation**.
-- "mentor" alone is ambiguous across Academic, Holistic, and Blended Learning Mentoring; always use the full term.
+- "mentor" alone is ambiguous across Holistic and Blended Learning Mentoring; always use the full term.
 - "voice note" / "voice-to-text": **Dictation** produces answer text in Holistic Mentorship and keeps no audio; a **Call Recording** is a kept audio file of a Blended Learning Conversation. Issue #500's "Post-Mentorship Notes" are **Post-Session Notes**.

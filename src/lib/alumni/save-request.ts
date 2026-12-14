@@ -76,7 +76,8 @@ export async function respondWithSave(context: EntryContext, body: SaveBody, act
       actorRole: actor.role || undefined,
       ...(remark.note ? { notes: remark.note } : {}),
     };
-    const result = await saveAlumni(context, body.values, body.confirmed, body.version, journey, body.contact);
+    // One alumnus's form may clear a saved answer (bulk edit never does).
+    const result = await saveAlumni(context, body.values, body.confirmed, body.version, journey, body.contact, context.kind === "edit");
     if (!result.ok) {
       return NextResponse.json(
         { error: result.error, fieldErrors: result.fieldErrors, warnings: result.warnings, contactSaved: result.contactSaved },
