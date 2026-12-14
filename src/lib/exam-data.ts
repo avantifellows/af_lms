@@ -29,14 +29,17 @@ import type {
 
 const textOrNull = (value: string | null | undefined) => value?.trim() || null;
 
-type ListedStudent = Omit<ExamDataStudent, "applications" | "sharedNumbers">;
+export type ListedStudent = Omit<ExamDataStudent, "applications" | "sharedNumbers">;
 
 /**
- * The School's listed Students, in roster order. A roster row with no student
- * record cannot hold an Exam Application, so it is left out.
+ * The School's listed Students, in roster order, or null when its roster has
+ * none: the School page's rule for showing the Exam Data Tab
+ * (`roster.some(isExamDataStudent)`), which the gate applies too. A roster row
+ * with no student record cannot hold an Exam Application, so it is left out.
  */
-export async function loadListedStudents(schoolId: string | number): Promise<ListedStudent[]> {
+export async function loadListedStudents(schoolId: string | number): Promise<ListedStudent[] | null> {
   const { students } = await getSchoolRoster(schoolId, { examRecords: false });
+  if (!students.some(isExamDataStudent)) return null;
   return students
     .filter(isExamDataStudent)
     .map((student) => ({ student, id: Number(student.student_pk_id) }))
@@ -122,8 +125,7 @@ export async function loadStudentApplications(
 }
 
 /** The listed Students with their saved entries for the visible NVS Exams. */
-async function loadStudents(schoolId: string | number, visibleExams: NvsExam[]): Promise<ExamDataStudent[]> {
-  const listed = await loadListedStudents(schoolId);
+async function loadStudents(listed: ListedStudent[], visibleExams: NvsExam[]): Promise<ExamDataStudent[]> {
   const records = await readExamRecords(
     listed.map((student) => student.id),
     [...new Set(visibleExams.map((exam) => exam.examId))],
@@ -136,15 +138,16 @@ async function loadStudents(schoolId: string | number, visibleExams: NvsExam[]):
 
 /**
  * The tab's read model for one School and `today` (IST date): the visible
- * NVS Exams in list order and the School's listed Students. Hidden exams and
- * their entries are nowhere in it. The caller must already have run the gate.
+ * NVS Exams in list order and the School's listed Students (as the gate
+ * read them). Hidden exams and their entries are nowhere in it. The caller
+ * must already have run the gate.
  */
 export async function loadExamData({
-  schoolId,
+  listed,
   canEdit,
   today,
 }: {
-  schoolId: string | number;
+  listed: ListedStudent[];
   canEdit: boolean;
   today: string;
 }): Promise<ExamDataResponse> {
@@ -157,7 +160,7 @@ export async function loadExamData({
     closesOn: exam.closesOn,
     inToRecord: isInToRecord(exam, today),
   }));
-  const students = await loadStudents(schoolId, visibleExams);
+  const students = await loadStudents(listed, visibleExams);
   return { examYear: LATEST_EXAM_YEAR, academicYear: CURRENT_ACADEMIC_YEAR, today, canEdit, exams, students };
 }
 

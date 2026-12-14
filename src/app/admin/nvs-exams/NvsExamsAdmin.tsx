@@ -10,13 +10,18 @@
 // keep their answers, and the summary is counted again from the rows. Add exam
 // goes to `POST /api/admin/nvs-exams`, which answers the whole list read
 // fresh, so the rows, the summary and the exams still offered are current.
-import { useCallback, useState, type FormEvent } from "react";
+import { useCallback, useState, type ChangeEvent, type FocusEvent, type FormEvent, type KeyboardEvent } from "react";
 
 import { formatShortExamDate } from "@/components/exam-data/exam-dates";
 import NotLoaded from "@/components/NotLoaded";
 import { Badge, Button, Card, FormLabel, Input, Select } from "@/components/ui";
 import { useJsonLoad } from "@/hooks/use-json-load";
-import { isValidRegistrationWindow, NVS_EXAM_PREPARING_FOR, type NvsExamWindow } from "@/lib/nvs-exam-rules";
+import {
+  isRegistrationDate,
+  isValidRegistrationWindow,
+  NVS_EXAM_PREPARING_FOR,
+  type NvsExamWindow,
+} from "@/lib/nvs-exam-rules";
 import type {
   NvsExamAddableExam,
   NvsExamAddRequest,
@@ -160,38 +165,87 @@ const DATE_INPUT =
 const canToggle = (exam: NvsExamAdminExam) =>
   exam.visible && (exam.windowState === "open" || exam.windowState === "closed");
 
+/** A row's two date inputs as typed: `""` is an empty input. */
+type RawWindow = Record<keyof NvsExamWindow, string>;
+
+const rawWindow = (window: NvsExamWindow): RawWindow => ({ opensOn: window.opensOn ?? "", closesOn: window.closesOn ?? "" });
+
+const sameRaw = (a: RawWindow | null, b: RawWindow) => a != null && a.opensOn === b.opensOn && a.closesOn === b.closesOn;
+
+const CLOSES_BEFORE_OPENS = "Closes is before Opens. Not saved.";
+
+/** The words for each date input, in messages. */
+const DATE_LABEL: Record<keyof NvsExamWindow, string> = { opensOn: "Opens", closesOn: "Closes" };
+
 /**
- * One row's dates and saves. Dates save on change (both are sent; a cleared
- * one as null); Closes before Opens is flagged and not saved. Each change is
- * built from what the row shows, which a save's answer has already updated.
+ * Closes before Opens, judged only once both inputs hold whole registration
+ * dates, so a year still being typed (`0002-…`) never trips it.
+ */
+const closesBeforeOpens = ({ opensOn, closesOn }: RawWindow) =>
+  isRegistrationDate(opensOn) && isRegistrationDate(closesOn) && closesOn < opensOn;
+
+/**
+ * One row's dates and saves. Typing only changes the row's draft; a date is
+ * saved when its input is left (blur) or Enter is pressed, and only when it
+ * differs from what is stored and is either a whole registration date
+ * (`YYYY-MM-DD`, year 2000–2100) or deliberately emptied. A date input still
+ * being typed reports partial years (`0002-01-15`) or, with a part missing,
+ * `""` and `validity.badInput`; leaving it like that saves nothing and puts
+ * the stored date back. Closes before Opens is flagged and not saved. Both
+ * dates are sent (an empty one as null). The date inputs are never disabled
+ * while a save runs, so focus and keystrokes are not lost.
  */
 function useExamRowSave(exam: NvsExamAdminExam, onSave: (change: NvsExamChange) => Promise<SaveResult>) {
-  // Dates being saved, or refused as Closes before Opens; null shows the saved ones.
-  const [draft, setDraft] = useState<NvsExamWindow | null>(null);
+  const stored = rawWindow(exam);
+  // The inputs as typed or being saved; null shows the stored dates.
+  const [draft, setDraft] = useState<RawWindow | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const dates = draft ?? { opensOn: exam.opensOn, closesOn: exam.closesOn };
+  const dates = draft ?? stored;
+  const invalid = closesBeforeOpens(dates);
 
-  async function save(change: NvsExamChange) {
+  async function save(change: NvsExamChange, sent: RawWindow | null = null) {
     setSaving(true);
     setError(null);
     const result = await onSave(change);
     setSaving(false);
-    setDraft(null);
+    // Typing that began while the save ran stays on screen.
+    setDraft((current) => (sameRaw(current, sent ?? stored) ? null : current));
     if (!result.ok) setError(result.message ?? `Couldn't save ${exam.name}. Please try again.`);
   }
 
   function changeDate(which: keyof NvsExamWindow, value: string) {
-    const next = { ...dates, [which]: value || null };
-    setDraft(next);
-    if (!isValidRegistrationWindow(next)) {
-      setError("Closes is before Opens. Not saved.");
-      return;
-    }
-    void save(next);
+    setDraft({ ...dates, [which]: value });
+    setError(null);
   }
 
-  return { dates, invalid: !isValidRegistrationWindow(dates), saving, error, save, changeDate };
+  /** Leaving a date input (or Enter): save the row's dates if they are whole and changed. */
+  function commitDate(which: keyof NvsExamWindow, input: HTMLInputElement) {
+    const value = dates[which];
+    const partial = value === "" ? input.validity.badInput : !isRegistrationDate(value);
+    if (partial) {
+      // Put the stored date back, in the browser's half-typed input too.
+      input.value = stored[which];
+      setDraft(sameRaw({ ...dates, [which]: stored[which] }, stored) ? null : { ...dates, [which]: stored[which] });
+      setError(`${DATE_LABEL[which]} needs a whole date (year 2000 or later). Not saved.`);
+      return;
+    }
+    const other = which === "opensOn" ? "closesOn" : "opensOn";
+    // The other input may hold an unsaved Closes-before-Opens; only whole dates are sent.
+    const next = { ...stored, [which]: value, ...(isRegistrationDate(dates[other]) ? { [other]: dates[other] } : {}) };
+    if (sameRaw(next, stored)) {
+      if (!invalid) setDraft(null);
+      return;
+    }
+    if (closesBeforeOpens(next)) {
+      setError(CLOSES_BEFORE_OPENS);
+      return;
+    }
+    setDraft(next);
+    void save({ opensOn: next.opensOn || null, closesOn: next.closesOn || null }, next);
+  }
+
+  return { dates, invalid, saving, error, save, changeDate, commitDate };
 }
 
 /** The *In To record* switch and what it says beside it. */
@@ -237,9 +291,17 @@ function ExamRow({
   readOnly: boolean;
   onSave: (change: NvsExamChange) => Promise<SaveResult>;
 }) {
-  const { dates, invalid, saving, error, save, changeDate } = useExamRowSave(exam, onSave);
+  const { dates, invalid, saving, error, save, changeDate, commitDate } = useExamRowSave(exam, onSave);
   const cell = exam.visible ? CELL : `${CELL} opacity-50`;
   const locked = readOnly || saving;
+  const message = error ?? (invalid ? CLOSES_BEFORE_OPENS : null);
+  const dateEvents = (which: keyof NvsExamWindow) => ({
+    onChange: (event: ChangeEvent<HTMLInputElement>) => changeDate(which, event.target.value),
+    onBlur: (event: FocusEvent<HTMLInputElement>) => commitDate(which, event.currentTarget),
+    onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => {
+      if (event.key === "Enter") commitDate(which, event.currentTarget);
+    },
+  });
 
   return (
     <tr className="border-t border-border">
@@ -257,9 +319,9 @@ function ExamRow({
         <input
           type="date"
           aria-label={`Opens for ${exam.name}`}
-          value={dates.opensOn ?? ""}
-          onChange={(event) => changeDate("opensOn", event.target.value)}
-          disabled={locked}
+          value={dates.opensOn}
+          {...dateEvents("opensOn")}
+          disabled={readOnly}
           className={DATE_INPUT}
         />
       </td>
@@ -268,17 +330,17 @@ function ExamRow({
           type="date"
           aria-label={`Closes for ${exam.name}`}
           aria-invalid={invalid || undefined}
-          value={dates.closesOn ?? ""}
-          onChange={(event) => changeDate("closesOn", event.target.value)}
-          disabled={locked}
+          value={dates.closesOn}
+          {...dateEvents("closesOn")}
+          disabled={readOnly}
           className={`${DATE_INPUT} ${invalid ? "border-danger" : ""}`}
         />
       </td>
       <td className={`${cell} text-text-secondary`}>
         <span className="whitespace-nowrap">{registrationStatus(exam)}</span>
-        {error && (
+        {message && (
           <p role="alert" className="mt-1 text-xs text-danger">
-            {error}
+            {message}
           </p>
         )}
       </td>
@@ -305,8 +367,8 @@ const EMPTY_ADD_FORM = { exam: "", examPreparingFor: "", opensOn: "", closesOn: 
 /**
  * Add exam: a dropdown of the competitive exams not on the year's list (an
  * exam with sessions once per missing session), Exam Preparing For or None,
- * and optional Opens and Closes. Closes before Opens is flagged and cannot be
- * sent. No free-text exam. A read-only admin gets no working control.
+ * and optional Opens and Closes. Closes before Opens, or a date whose year is
+ * not 2000–2100 (still being typed), is flagged and cannot be sent. No free-text exam. A read-only admin gets no working control.
  */
 function AddExam({
   addableExams,
@@ -323,13 +385,15 @@ function AddExam({
 
   const picked = addableExams.find((exam) => addableValue(exam) === form.exam) ?? null;
   const invalid = !isValidRegistrationWindow({ opensOn: form.opensOn || null, closesOn: form.closesOn || null });
+  // A year still being typed (`0202-…`): never sent; the API refuses it too.
+  const partialDate = [form.opensOn, form.closesOn].some((value) => value !== "" && !isRegistrationDate(value));
   const locked = readOnly || saving;
   const set = (field: keyof typeof EMPTY_ADD_FORM) => (event: { target: { value: string } }) =>
     setForm((current) => ({ ...current, [field]: event.target.value }));
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!picked || invalid || locked) return;
+    if (!picked || invalid || partialDate || locked) return;
     const request: NvsExamAddRequest = {
       examId: picked.examId,
       examSession: picked.examSession,
@@ -396,7 +460,7 @@ function AddExam({
                 className={invalid ? "border-danger" : ""}
               />
             </div>
-            <Button type="submit" disabled={locked || !picked || invalid}>
+            <Button type="submit" disabled={locked || !picked || invalid || partialDate}>
               Add exam
             </Button>
           </form>
@@ -406,7 +470,12 @@ function AddExam({
             Closes is before Opens.
           </p>
         )}
-        {!invalid && error && (
+        {!invalid && partialDate && (
+          <p role="alert" className="text-xs text-danger">
+            Enter whole dates (year 2000 or later).
+          </p>
+        )}
+        {!invalid && !partialDate && error && (
           <p role="alert" className="text-xs text-danger">
             {error}
           </p>

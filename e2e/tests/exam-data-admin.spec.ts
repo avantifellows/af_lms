@@ -199,11 +199,14 @@ test.describe("NVS Exams admin: changes reach the School's Exam Data tab", () =>
     const ndaOpens = await istDay(-3);
     const ndaCloses = await istDay(20);
     const nda = adminRow(adminPage, "NDA");
+    // A date saves when its input is left (QA-06), not on each change.
     let save = nextAdminSave(adminPage, "PATCH");
     await nda.getByLabel("Opens for NDA").fill(ndaOpens);
+    await nda.getByLabel("Opens for NDA").blur();
     expect(await save).toBe(200);
     save = nextAdminSave(adminPage, "PATCH");
     await nda.getByLabel("Closes for NDA").fill(ndaCloses);
+    await nda.getByLabel("Closes for NDA").blur();
     expect(await save).toBe(200);
     await expect(nda.getByRole("cell").nth(3)).toContainText("Open now · closes");
     await expect(nda.getByRole("switch", { name: "In To record for NDA" })).toHaveAttribute("aria-checked", "true");
@@ -428,5 +431,116 @@ test.describe("NVS Exams admin: changes reach the School's Exam Data tab", () =>
       200,
       { id, exam_id: examId, year: 2027, exam_session: null, registration_start_date: null, registration_end_date: null, session_date: null },
     ]);
+  });
+
+  // QA-06: Chromium reports a date typed key by key as a change per key, with
+  // partial years (`0002-…`, `0020-…`, `0202-…`) and, over a stored date, a
+  // blank on the way. Only the whole date, once the input is left, may be saved.
+  test("an Admin types dates with the keyboard: only whole dates are saved, once each, and a stored date is never cleared on the way", async ({
+    adminPage,
+  }) => {
+    await adminPage.goto("/admin/nvs-exams");
+    await expect(adminPage.getByRole("heading", { level: 1 })).toHaveText("NVS Exams 2026-27");
+    type Part = "day" | "month" | "year";
+    /** The keys that type `YYYY-MM-DD` into a date input whose parts come in `order`. */
+    const keysFor = (date: string, order: Part[]) => {
+      const [year, month, day] = date.split("-");
+      return order.map((part) => ({ year, month, day })[part]).join("");
+    };
+    // The order the browser's date input takes its parts in follows the
+    // browser's locale (day, month, year in headless Chromium here, though
+    // `navigator.language` may say en-US). Found by typing a probe date into
+    // Add exam's Opens, which saves nothing, and then emptied.
+    const probe = adminPage.getByRole("region", { name: "Add exam" }).getByLabel("Opens");
+    let partOrder: Part[] | undefined;
+    for (const order of [["day", "month", "year"], ["month", "day", "year"], ["year", "month", "day"]] as Part[][]) {
+      await probe.fill("");
+      await probe.focus();
+      await probe.pressSequentially(keysFor("2027-12-31", order));
+      if ((await probe.inputValue()) === "2027-12-31") {
+        partOrder = order;
+        break;
+      }
+    }
+    await probe.fill("");
+    expect(partOrder, "the date input's part order").toBeDefined();
+    /**
+     * Types `YYYY-MM-DD` into a date input key by key, from its first part,
+     * then tabs out of it. Tab can first move between the input's own parts,
+     * so it is pressed until the input is left (at most once per part, plus one).
+     */
+    const typeDate = async (input: Locator, date: string) => {
+      await input.focus();
+      await input.pressSequentially(keysFor(date, partOrder!), { delay: 30 });
+      await expect(input).toHaveValue(date);
+      for (let presses = 0; presses < 4 && (await input.evaluate((element) => element === document.activeElement)); presses++) {
+        await adminPage.keyboard.press("Tab");
+      }
+      await expect(input).not.toBeFocused();
+    };
+    const datePatches = async () => (await stubCalls()).filter((call) => call.method === "PATCH");
+
+    // 1. NEST has no dates: type Opens, then Closes.
+    const nestOpens = await istDay(30);
+    const nestCloses = await istDay(60);
+    const nest = adminRow(adminPage, "NEST");
+    const nestOccurrence = Number(
+      (
+        await pool.query<{ id: string }>(
+          `SELECT eo.id FROM exam_occurrence eo JOIN exam e ON e.id = eo.exam_id WHERE e.name = 'NEST' AND eo.year = 2027`,
+        )
+      ).rows[0].id,
+    );
+    expect((await storedExam("NEST")).opens).toBeNull();
+    await fetch(`${STUB}/__requests`, { method: "DELETE" });
+    let save = nextAdminSave(adminPage, "PATCH");
+    await typeDate(nest.getByLabel("Opens for NEST"), nestOpens);
+    expect(await save).toBe(200);
+    save = nextAdminSave(adminPage, "PATCH");
+    await typeDate(nest.getByLabel("Closes for NEST"), nestCloses);
+    expect(await save).toBe(200);
+    await expect(nest.getByRole("cell").nth(3)).toContainText("Opening soon ·");
+    await expect(nest.getByRole("alert")).toHaveCount(0);
+    // One PATCH per typed date, each with whole dates only.
+    expect(await datePatches()).toEqual([
+      { method: "PATCH", path: `/api/exam_occurrence/${nestOccurrence}`, body: { registration_start_date: nestOpens, registration_end_date: null } },
+      { method: "PATCH", path: `/api/exam_occurrence/${nestOccurrence}`, body: { registration_start_date: nestOpens, registration_end_date: nestCloses } },
+    ]);
+    expect(await storedExam("NEST")).toMatchObject({ opens: nestOpens, closes: nestCloses, visible: true });
+
+    // 2. CLAT is open with stored dates: type a new Closes over the stored one.
+    const clat = adminRow(adminPage, "CLAT");
+    const clatBefore = await storedExam("CLAT");
+    expect(clatBefore.closes).not.toBeNull();
+    const clatCloses = await istDay(15);
+    await fetch(`${STUB}/__requests`, { method: "DELETE" });
+    save = nextAdminSave(adminPage, "PATCH");
+    await typeDate(clat.getByLabel("Closes for CLAT"), clatCloses);
+    expect(await save).toBe(200);
+    await expect(clat.getByRole("alert")).toHaveCount(0);
+    const clatOccurrence = Number(
+      (
+        await pool.query<{ id: string }>(
+          `SELECT eo.id FROM exam_occurrence eo JOIN exam e ON e.id = eo.exam_id WHERE e.name = 'CLAT' AND eo.year = 2027`,
+        )
+      ).rows[0].id,
+    );
+    // Never a cleared (null) Closes or a partial year on the way.
+    expect(await datePatches()).toEqual([
+      {
+        method: "PATCH",
+        path: `/api/exam_occurrence/${clatOccurrence}`,
+        body: { registration_start_date: clatBefore.opens, registration_end_date: clatCloses },
+      },
+    ]);
+    expect(await storedExam("CLAT")).toEqual({ ...clatBefore, closes: clatCloses });
+
+    // 3. A Closes before CLAT's Opens, typed key by key: flagged, never sent.
+    const tooEarly = await istDay(-10);
+    await fetch(`${STUB}/__requests`, { method: "DELETE" });
+    await typeDate(clat.getByLabel("Closes for CLAT"), tooEarly);
+    await expect(clat.getByRole("alert")).toHaveText("Closes is before Opens. Not saved.");
+    expect(await datePatches()).toEqual([]);
+    expect(await storedExam("CLAT")).toEqual({ ...clatBefore, closes: clatCloses });
   });
 });

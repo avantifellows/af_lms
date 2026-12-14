@@ -48,6 +48,12 @@ export interface RowRecording {
 export interface ExamRecordingState {
   /** Whether this Student's row for this NVS Exam is a draft. */
   isDraft: (examId: number, student: ExamDataStudent) => boolean;
+  /**
+   * Whether that draft still needs an application number: none typed, or one
+   * already used for another exam. A draft whose save failed (a server or
+   * network error, the number itself fine) does not: its row says to try again.
+   */
+  needsNumber: (examId: number, student: ExamDataStudent) => boolean;
   forRow: (examId: number, student: ExamDataStudent) => RowRecording;
 }
 
@@ -172,6 +178,10 @@ export function useExamRecording({
 
   return {
     isDraft: (examId, student) => rows[rowKey(examId, student.id)]?.draft != null,
+    needsNumber: (examId, student) => {
+      const draft = rows[rowKey(examId, student.id)]?.draft;
+      return draft != null && draft.problem !== "failed";
+    },
     forRow,
   };
 }

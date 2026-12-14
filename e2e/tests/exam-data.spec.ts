@@ -67,8 +67,39 @@ test.describe("Exam Data tab", () => {
 
     await teacherPage.goto(`/school/${TEST_ATTENDANCE_SCHOOL_CODE}`);
     const teacherTabs = teacherPage.getByRole("tablist", { name: "School sections" });
-    await expect(teacherTabs.getByRole("tab", { name: "Performance" })).toBeVisible();
+    await expect(teacherTabs.getByRole("tab", { name: "Enrollment" })).toBeVisible();
+    // Since #610 a teacher has no Performance tab on a School whose roster is NVS only.
+    await expect(teacherTabs.getByRole("tab", { name: "Performance" })).toHaveCount(0);
     await expect(teacherTabs.getByRole("tab", { name: "Exam Data" })).toHaveCount(0);
+  });
+
+  // QA-09: every CoE/Nodal physical centre sits at a JNV School, so "is JNV"
+  // is not the gate. JNV Bundi (14061) has an active physical CoE Centre and
+  // JNV CoE Students, and no listed Grade 12 NVS Student: no tab, and both
+  // Exam Data routes refuse even an Admin.
+  test("an Admin gets no Exam Data at a physical JNV CoE School: no tab, and 403 from its read and save routes", async ({ adminPage }) => {
+    const { rows } = await pool.query<{ udise_code: string; af_school_category: string }>(
+      `SELECT udise_code, af_school_category FROM school WHERE code = '14061'`,
+    );
+    expect(rows).toEqual([{ udise_code: expect.any(String), af_school_category: "JNV" }]);
+    const udise = rows[0].udise_code;
+
+    await adminPage.goto("/school/14061");
+    const tabs = adminPage.getByRole("tablist", { name: "School sections" });
+    await expect(tabs.getByRole("tab", { name: "Enrollment" })).toBeVisible();
+    await expect(tabs.getByRole("tab", { name: "Exam Data" })).toHaveCount(0);
+
+    const read = await adminPage.request.get(`/api/school/${udise}/exam-data`);
+    expect(read.status()).toBe(403);
+    expect(await read.json()).toEqual({ error: "Access denied" });
+
+    const recordsBefore = await pool.query(`SELECT count(*)::int AS n FROM student_exam_record`);
+    const save = await adminPage.request.post(`/api/school/${udise}/exam-data/applications`, {
+      data: { studentId: 1, examId: 1, status: "not_applied" },
+    });
+    expect(save.status()).toBe(403);
+    expect(await save.json()).toEqual({ error: "Access denied" });
+    expect((await pool.query(`SELECT count(*)::int AS n FROM student_exam_record`)).rows).toEqual(recordsBefore.rows);
   });
 
   test("the overview sorts dated exams into its sections, shows recording progress, and a picked exam lists the Student with what is saved", async ({ page }) => {

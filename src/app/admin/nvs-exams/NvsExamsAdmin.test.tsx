@@ -365,6 +365,12 @@ describe("NvsExamsAdmin", () => {
   });
 });
 
+/** Types a whole date into a date input in one step, then leaves it, which saves. */
+function setDate(input: HTMLElement, value: string) {
+  fireEvent.change(input, { target: { value } });
+  fireEvent.blur(input);
+}
+
 /** The request the screen sent to change NVS Exam `id`. */
 function changeRequests() {
   return mockFetch.mock.calls
@@ -388,7 +394,7 @@ describe("NvsExamsAdmin — changes", () => {
     for (const answer of after) mockFetch.mockResolvedValueOnce(answer);
   }
 
-  it("saves a date on change, sending both dates, and shows the row and summary from the answer", async () => {
+  it("saves a date when its input is left, sending both dates, and shows the row and summary from the answer", async () => {
     answers(
       [neet(), ca()],
       changed(ca({ opensOn: "2026-12-05", closesOn: null })),
@@ -399,14 +405,14 @@ describe("NvsExamsAdmin — changes", () => {
     const row = within(await rowOf("CA"));
 
     // One date alone saves; the exam stays Dates not set.
-    fireEvent.change(row.getByLabelText("Opens for CA"), { target: { value: "2026-12-05" } });
+    setDate(row.getByLabelText("Opens for CA"), "2026-12-05");
     expect(await within(await rowOf("CA")).findByText("Dates not set")).toBeInTheDocument();
     expect(changeRequests()).toEqual([
       { url: "/api/admin/nvs-exams/9", method: "PATCH", body: { opensOn: "2026-12-05", closesOn: null } },
     ]);
     expect(await summaryCount("Dates not set")).toBe("1");
 
-    fireEvent.change(within(await rowOf("CA")).getByLabelText("Closes for CA"), { target: { value: "2026-12-31" } });
+    setDate(within(await rowOf("CA")).getByLabelText("Closes for CA"), "2026-12-31");
 
     expect(await within(await rowOf("CA")).findByText("Open now · closes 31 Dec")).toBeInTheDocument();
     expect(changeRequests()[1]).toEqual({
@@ -424,7 +430,7 @@ describe("NvsExamsAdmin — changes", () => {
     answers([neet()], changed(neet({ closesOn: null, windowState: "dates_not_set", inToRecord: false })));
 
     render(<NvsExamsAdmin readOnly={false} />);
-    fireEvent.change(within(await rowOf("NEET")).getByLabelText("Closes for NEET"), { target: { value: "" } });
+    setDate(within(await rowOf("NEET")).getByLabelText("Closes for NEET"), "");
 
     expect(await within(await rowOf("NEET")).findByText("Dates not set")).toBeInTheDocument();
     expect(changeRequests()).toEqual([
@@ -437,7 +443,7 @@ describe("NvsExamsAdmin — changes", () => {
 
     render(<NvsExamsAdmin readOnly={false} />);
     const row = within(await rowOf("NEET"));
-    fireEvent.change(row.getByLabelText("Closes for NEET"), { target: { value: "2026-11-30" } });
+    setDate(row.getByLabelText("Closes for NEET"), "2026-11-30");
 
     expect(row.getByRole("alert")).toHaveTextContent("Closes is before Opens. Not saved.");
     expect(row.getByLabelText("Closes for NEET")).toHaveAttribute("aria-invalid", "true");
@@ -451,7 +457,7 @@ describe("NvsExamsAdmin — changes", () => {
 
     render(<NvsExamsAdmin readOnly={false} />);
     const row = within(await rowOf("NEET"));
-    fireEvent.change(row.getByLabelText("Opens for NEET"), { target: { value: "2026-12-15" } });
+    setDate(row.getByLabelText("Opens for NEET"), "2026-12-15");
 
     expect(await row.findByRole("alert")).toHaveTextContent("Couldn't save NEET. Please try again.");
     expect(row.getByLabelText("Opens for NEET")).toHaveValue("2026-12-01");
@@ -532,19 +538,19 @@ describe("NvsExamsAdmin — changes", () => {
 
     render(<NvsExamsAdmin readOnly={false} />);
     // CA's Opens is saved, slowly; meanwhile NEET is hidden, and that answer comes back first.
-    fireEvent.change(within(await rowOf("CA")).getByLabelText("Opens for CA"), { target: { value: "2026-12-05" } });
+    setDate(within(await rowOf("CA")).getByLabelText("Opens for CA"), "2026-12-05");
     await user.click(within(await rowOf("NEET")).getByRole("button", { name: "Hide" }));
     if (label === "answers first") await within(await rowOf("NEET")).findByRole("button", { name: "Make visible" });
     else await within(await rowOf("NEET")).findByRole("alert");
     answerCaDates(changed(ca({ opensOn: "2026-12-05", closesOn: null })));
 
     // CA shows its saved Opens…
-    await vi.waitFor(async () => expect(within(await rowOf("CA")).getByLabelText("Opens for CA")).toBeEnabled());
+    await vi.waitFor(async () => expect(within(await rowOf("CA")).getByRole("button", { name: "Hide" })).toBeEnabled());
     expect(within(await rowOf("CA")).getByLabelText("Opens for CA")).toHaveValue("2026-12-05");
     expect(within(await rowOf("NEET")).getByText(label === "answers first" ? "Hidden" : "Visible")).toBeInTheDocument();
 
     // …so changing its Closes sends that Opens, not the old one.
-    fireEvent.change(within(await rowOf("CA")).getByLabelText("Closes for CA"), { target: { value: "2026-12-31" } });
+    setDate(within(await rowOf("CA")).getByLabelText("Closes for CA"), "2026-12-31");
     expect(await within(await rowOf("CA")).findByText("Open now · closes 31 Dec")).toBeInTheDocument();
     expect(changeRequests()).toEqual([
       { url: "/api/admin/nvs-exams/9", method: "PATCH", body: { opensOn: "2026-12-05", closesOn: null } },
@@ -568,7 +574,7 @@ describe("NvsExamsAdmin — changes", () => {
     );
 
     render(<NvsExamsAdmin readOnly={false} />);
-    fireEvent.change(within(await rowOf("NEET")).getByLabelText("Opens for NEET"), { target: { value: "2026-12-15" } });
+    setDate(within(await rowOf("NEET")).getByLabelText("Opens for NEET"), "2026-12-15");
 
     const row = within(await rowOf("NEET"));
     expect(await row.findByRole("alert")).toHaveTextContent(
@@ -577,6 +583,153 @@ describe("NvsExamsAdmin — changes", () => {
     expect(await row.findByText("Opening soon · 15 Dec")).toBeInTheDocument();
     expect(row.getByLabelText("Opens for NEET")).toHaveValue("2026-12-15");
     expect(mockFetch.mock.calls.filter(([url]) => url === "/api/admin/nvs-exams")).toHaveLength(2);
+  });
+
+  // QA-06: Chromium reports each keystroke of a typed date as a change, with
+  // partial years (`0002-01-15`, `0020-…`, `0202-…`) on the way to `2027-…`,
+  // and `""` while a part is missing.
+  it("saves nothing while a date is typed key by key, then the whole date once when the input is left", async () => {
+    answers([neet(), ca()], changed(ca({ opensOn: "2027-01-15", closesOn: null })));
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    const opens = within(await rowOf("CA")).getByLabelText("Opens for CA");
+    opens.focus();
+    for (const value of ["", "0002-01-15", "0020-01-15", "0202-01-15", "2027-01-15"]) {
+      fireEvent.change(opens, { target: { value } });
+      expect(opens).toBeEnabled();
+      expect(within(await rowOf("CA")).queryByRole("alert")).not.toBeInTheDocument();
+    }
+    expect(changeRequests()).toEqual([]);
+
+    fireEvent.blur(opens);
+
+    expect(await within(await rowOf("CA")).findByLabelText("Opens for CA")).toHaveValue("2027-01-15");
+    await vi.waitFor(() =>
+      expect(changeRequests()).toEqual([
+        { url: "/api/admin/nvs-exams/9", method: "PATCH", body: { opensOn: "2027-01-15", closesOn: null } },
+      ]),
+    );
+  });
+
+  it("saves on Enter too", async () => {
+    answers([neet(), ca()], changed(ca({ opensOn: "2027-01-15", closesOn: null })));
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    const opens = within(await rowOf("CA")).getByLabelText("Opens for CA");
+    fireEvent.change(opens, { target: { value: "2027-01-15" } });
+    fireEvent.keyDown(opens, { key: "Enter" });
+
+    await vi.waitFor(() =>
+      expect(changeRequests()).toEqual([
+        { url: "/api/admin/nvs-exams/9", method: "PATCH", body: { opensOn: "2027-01-15", closesOn: null } },
+      ]),
+    );
+  });
+
+  it.each(["0002-01-15", "0202-01-15", "1999-12-31"])(
+    "never saves a date left with year %s: it puts the stored date back and says so",
+    async (value) => {
+      answers([neet()]);
+
+      render(<NvsExamsAdmin readOnly={false} />);
+      const row = within(await rowOf("NEET"));
+      setDate(row.getByLabelText("Closes for NEET"), value);
+
+      expect(row.getByRole("alert")).toHaveTextContent("Closes needs a whole date (year 2000 or later). Not saved.");
+      expect(row.getByLabelText("Closes for NEET")).toHaveValue("2026-12-28");
+      expect(row.getByText("Open now · closes 28 Dec")).toBeInTheDocument();
+      expect(changeRequests()).toEqual([]);
+    },
+  );
+
+  it("never clears a stored date when typing over it blanks the input on the way", async () => {
+    answers([neet()], changed(neet({ closesOn: "2027-01-31" })));
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    const closes = within(await rowOf("NEET")).getByLabelText("Closes for NEET");
+    for (const value of ["", "0002-01-31", "0202-01-31", "2027-01-31"]) fireEvent.change(closes, { target: { value } });
+    expect(changeRequests()).toEqual([]);
+    fireEvent.blur(closes);
+
+    await vi.waitFor(() =>
+      expect(changeRequests()).toEqual([
+        { url: "/api/admin/nvs-exams/8", method: "PATCH", body: { opensOn: "2026-12-01", closesOn: "2027-01-31" } },
+      ]),
+    );
+  });
+
+  it("never clears a stored date when the input is left half typed (the browser's badInput)", async () => {
+    answers([neet()]);
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    const row = within(await rowOf("NEET"));
+    const closes = row.getByLabelText("Closes for NEET") as HTMLInputElement;
+    fireEvent.change(closes, { target: { value: "" } });
+    Object.defineProperty(closes, "validity", { configurable: true, value: { badInput: true } });
+    fireEvent.blur(closes);
+
+    expect(row.getByRole("alert")).toHaveTextContent("Closes needs a whole date (year 2000 or later). Not saved.");
+    expect(closes).toHaveValue("2026-12-28");
+    expect(changeRequests()).toEqual([]);
+  });
+
+  it("sends nothing when an input is left unchanged", async () => {
+    answers([neet(), ca()]);
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    fireEvent.blur(within(await rowOf("NEET")).getByLabelText("Opens for NEET"));
+    fireEvent.blur(within(await rowOf("CA")).getByLabelText("Closes for CA"));
+
+    expect(changeRequests()).toEqual([]);
+  });
+
+  it("keeps the date inputs enabled and focused while a save runs, and keeps what is typed meanwhile", async () => {
+    let answerSave!: (answer: unknown) => void;
+    mockFetch.mockResolvedValueOnce(ok(response([neet(), ca()])));
+    mockFetch.mockImplementationOnce(() => new Promise((resolve) => (answerSave = resolve)));
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    const row = within(await rowOf("CA"));
+    setDate(row.getByLabelText("Opens for CA"), "2027-01-15");
+    await vi.waitFor(() => expect(changeRequests()).toHaveLength(1));
+
+    // Saving: the switch and Hide wait, the dates do not.
+    expect(row.getByRole("button", { name: "Hide" })).toBeDisabled();
+    const closes = row.getByLabelText("Closes for CA");
+    expect(row.getByLabelText("Opens for CA")).toBeEnabled();
+    expect(closes).toBeEnabled();
+    closes.focus();
+    fireEvent.change(closes, { target: { value: "2027-01-31" } });
+
+    answerSave(changed(ca({ opensOn: "2027-01-15", closesOn: null })));
+    await vi.waitFor(() => expect(row.getByRole("button", { name: "Hide" })).toBeEnabled());
+
+    expect(closes).toHaveFocus();
+    expect(closes).toHaveValue("2027-01-31");
+    expect(row.getByLabelText("Opens for CA")).toHaveValue("2027-01-15");
+  });
+
+  it("flags Closes before Opens only once both are whole dates, and never sends it", async () => {
+    answers([neet()]);
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    const row = within(await rowOf("NEET"));
+    const closes = row.getByLabelText("Closes for NEET");
+    // Years on the way to 2026 are before Opens too, but are not whole dates.
+    for (const value of ["0002-11-30", "0020-11-30", "0202-11-30"]) {
+      fireEvent.change(closes, { target: { value } });
+      expect(row.queryByRole("alert")).not.toBeInTheDocument();
+    }
+    fireEvent.change(closes, { target: { value: "2026-11-30" } });
+    expect(row.getByRole("alert")).toHaveTextContent("Closes is before Opens. Not saved.");
+
+    fireEvent.blur(closes);
+    fireEvent.keyDown(closes, { key: "Enter" });
+
+    expect(row.getByRole("alert")).toHaveTextContent("Closes is before Opens. Not saved.");
+    expect(closes).toHaveAttribute("aria-invalid", "true");
+    expect(changeRequests()).toEqual([]);
+    expect(row.getByText("Open now · closes 28 Dec")).toBeInTheDocument();
   });
 
   it("shows an error and keeps the row as it was when a change is refused", async () => {
@@ -716,6 +869,20 @@ describe("NvsExamsAdmin — Add exam", () => {
 
     expect(add.getByRole("alert")).toHaveTextContent("Closes is before Opens.");
     expect(add.getByLabelText("Closes")).toHaveAttribute("aria-invalid", "true");
+    expect(add.getByRole("button", { name: "Add exam" })).toBeDisabled();
+    expect(addRequests()).toEqual([]);
+  });
+
+  it("does not let an exam be added while a date's year is still partial (QA-06)", async () => {
+    const user = userEvent.setup();
+    mockFetch.mockResolvedValueOnce(ok(response([neet()], "2026-12-10", [ipmat])));
+
+    render(<NvsExamsAdmin readOnly={false} />);
+    const add = await addSection();
+    await user.selectOptions(add.getByLabelText("Exam"), "IPMAT");
+    fireEvent.change(add.getByLabelText("Opens"), { target: { value: "0202-12-20" } });
+
+    expect(add.getByRole("alert")).toHaveTextContent("Enter whole dates (year 2000 or later).");
     expect(add.getByRole("button", { name: "Add exam" })).toBeDisabled();
     expect(addRequests()).toEqual([]);
   });

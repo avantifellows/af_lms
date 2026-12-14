@@ -465,6 +465,12 @@ describe("PATCH /api/admin/nvs-exams/[id] — guard and request", () => {
     ["only Opens", { opensOn: "2026-12-01" }],
     ["a date that is not a date", { opensOn: "2026-02-30", closesOn: null }],
     ["a date with a time", { opensOn: "2026-12-01T00:00:00Z", closesOn: null }],
+    // QA-06: partial years a date input reports while a year is typed, and years outside 2000–2100.
+    ["a partial year 0002", { opensOn: "0002-01-15", closesOn: null }],
+    ["a partial year 0202", { opensOn: "0202-01-15", closesOn: null }],
+    ["a partial year 0202 as Closes", { opensOn: "2026-12-01", closesOn: "0202-01-31" }],
+    ["a year before 2000", { opensOn: "1999-12-31", closesOn: null }],
+    ["a year after 2100", { opensOn: null, closesOn: "2101-01-01" }],
     ["visible as text", { visible: "false" }],
     ["an unknown field", { examPreparingFor: "CA" }],
     ["not JSON", "{"],

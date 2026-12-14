@@ -9,6 +9,7 @@ import {
   hasOpened,
   isExamDataStudent,
   isInToRecord,
+  isRegistrationDate,
   isValidRegistrationWindow,
   nvsExamName,
   nvsExamOverview,
@@ -44,6 +45,27 @@ describe("isExamDataStudent — the listed-Student rule", () => {
     ["a Grade 12 Student with no current batch", rosterStudent({ program_id: null, student_program_ids: [] }), false],
   ])("%s → %s", (_label, student, listed) => {
     expect(isExamDataStudent(student)).toBe(listed);
+  });
+});
+
+describe("isRegistrationDate — a whole YYYY-MM-DD day, year 2000–2100", () => {
+  it.each(["2000-01-01", "2027-01-15", "2028-02-29", "2100-12-31"])("accepts %s", (value) => {
+    expect(isRegistrationDate(value)).toBe(true);
+  });
+
+  it.each([
+    "",
+    "0002-01-15",
+    "0020-01-15",
+    "0202-01-15",
+    "1999-12-31",
+    "2101-01-01",
+    "2027-02-30",
+    "2027-1-15",
+    "2027-01-15T00:00:00Z",
+    "15-01-2027",
+  ])("refuses %j", (value) => {
+    expect(isRegistrationDate(value)).toBe(false);
   });
 });
 

@@ -141,7 +141,8 @@ beforeEach(() => {
   vi.setSystemTime(new Date("2026-12-10T06:30:00.000Z"));
   school = jnvSchool;
   examRows = [configRow({ id: "1", opens_on: "2026-11-01", closes_on: "2026-11-30" })];
-  rosterRows = [];
+  // One listed Student, so the School has the tab (QA-09: none is a 403).
+  rosterRows = [rosterRow(101)];
   examRecordRows = [];
   permissionRow = row("pmu_govt_school_user");
   mockGetServerSession.mockResolvedValue({ user: { email } });
@@ -212,6 +213,37 @@ describe("GET /api/school/[udise]/exam-data — gate", () => {
     expect(response.status).toBe(403);
     expectNoExamListRead();
   });
+
+  // QA-09: every CoE/Nodal physical centre sits at a JNV School, so "is JNV"
+  // is not enough. The School page's rule for the tab is the gate's too: the
+  // roster must have a listed Student (Grade 12, current JNV NVS batch, not
+  // dropped out). Admin included.
+  describe.each([
+    ["admin", row("admin", { level: 3, school_codes: null })],
+    ["read_only admin", row("admin", { level: 3, school_codes: null, read_only: true })],
+    ["pmu_manager", row("pmu_manager")],
+    ["pmu_govt_school_user", row("pmu_govt_school_user")],
+  ])("as %s", (_label, permission) => {
+    it.each([
+      ["a physical JNV CoE/Nodal School (its Students are in CoE programs only)", [
+        rosterRow(201, { program_name: "JNV CoE", program_id: 1, student_program_ids: [1] }),
+        rosterRow(202, { grade: 11, program_name: "JNV Nodal", program_id: 2, student_program_ids: [2] }),
+      ]],
+      ["a JNV School with an empty roster", []],
+      ["a JNV School whose NVS Students are Grade 11 only", [rosterRow(203, { grade: 11 })]],
+      ["a JNV School whose only Grade 12 NVS Student dropped out", [rosterRow(204, { status: "dropout", student_program_ids: [] })]],
+    ])("refuses with 403 at %s, without reading the exam list or any entry", async (_school, roster) => {
+      permissionRow = permission;
+      rosterRows = roster;
+
+      const response = await get();
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: "Access denied" });
+      expectNoExamListRead();
+      expect(mockQuery.mock.calls.filter(([sql]) => isExamRecordRead(String(sql)))).toEqual([]);
+    });
+  });
 });
 
 describe("GET /api/school/[udise]/exam-data — success", () => {
@@ -243,7 +275,9 @@ describe("GET /api/school/[udise]/exam-data — success", () => {
           inToRecord: true,
         },
       ],
-      students: [],
+      students: [
+        { id: 101, name: "Asha Patel", studentId: null, apaarId: null, category: null, gender: "Female", examPreparingFor: null, applications: {}, sharedNumbers: {} },
+      ],
     });
   });
 });
@@ -525,15 +559,6 @@ describe("GET /api/school/[udise]/exam-data — the School's listed Students", (
     expect(rosterReads[0][1]?.[0]).toBe("9");
   });
 
-  it("does not read student_exam_record when the School has no listed Student", async () => {
-    examRows = mixedList();
-    rosterRows = [rosterRow(104, { grade: 11 })];
-
-    const body = await (await get()).json();
-
-    expect(body.students).toEqual([]);
-    expect(mockQuery.mock.calls.filter(([sql]) => isExamRecordRead(String(sql)))).toEqual([]);
-  });
 
   it("answers 500 when the entries cannot be read, logging the error message and no Student data", async () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});

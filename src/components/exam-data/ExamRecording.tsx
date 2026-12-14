@@ -503,8 +503,11 @@ function ListFilters({
 }
 
 /**
- * The amber note shown while any row is a draft: how many Students are marked
- * Applied without a saved number, with a way to list just them and a way back.
+ * The amber note shown while any row is a draft that still needs a number:
+ * how many Students are marked Applied with no number or one used for another
+ * exam, with a way to list just them and a way back. A row whose save failed
+ * (a server or network error) is not counted: it says `Not saved. Please try
+ * again` itself.
  */
 function MissingNumberNote({ count, onShowThem, onShowAll }: { count: number; onShowThem: () => void; onShowAll: () => void }) {
   return (
@@ -532,22 +535,27 @@ function MissingNumberNote({ count, onShowThem, onShowAll }: { count: number; on
  * The Students list's filters and the rows they leave. Kept in the table's
  * state, so Change exam (which unmounts the picked exam) clears them.
  *
- * - Once the last draft is saved or dropped, the drafts-only view (`Show
- *   them`) goes back to every Student for good: a later draft does not narrow
- *   the list again by itself.
+ * - Once the last draft that needs a number is saved or dropped, the
+ *   drafts-only view (`Show them`) goes back to every Student for good: a
+ *   later draft does not narrow the list again by itself.
  * - A row switched to Applied in this view (`keepWhileDraft`) stays listed
  *   while it is a draft, whatever the status filter, until the filters change.
  *   Counts, tiles and the file still read it as Not recorded.
  */
-function useStudentList(students: ExamDataStudent[], examId: number, isDraft: (student: ExamDataStudent) => boolean) {
+function useStudentList(
+  students: ExamDataStudent[],
+  examId: number,
+  isDraft: (student: ExamDataStudent) => boolean,
+  needsNumber: (student: ExamDataStudent) => boolean,
+) {
   const [filters, setFilters] = useState<ExamStudentFilters>(ALL_EXAM_STUDENTS);
   const [kept, setKept] = useState<ReadonlySet<number>>(() => new Set());
-  const draftCount = students.filter(isDraft).length;
+  const draftCount = students.filter(needsNumber).length;
   const draftsViewEmpty = filters.status === EXAM_DRAFTS_ONLY && draftCount === 0;
   // Adjusted while rendering, as React suggests for state that follows other state.
   if (draftsViewEmpty) setFilters(ALL_EXAM_STUDENTS);
   const current = draftsViewEmpty ? ALL_EXAM_STUDENTS : filters;
-  const matched = new Set(filterExamStudents(students, examId, current, isDraft).map((student) => student.id));
+  const matched = new Set(filterExamStudents(students, examId, current, isDraft, needsNumber).map((student) => student.id));
   const rows = students.filter((student) => matched.has(student.id) || (kept.has(student.id) && isDraft(student)));
   return {
     filters: current,
@@ -583,7 +591,8 @@ function StudentsTable({
   /** Null for a view-only table. */
   recording: ExamRecordingState | null;
 }) {
-  const { filters, changeFilters, rows, draftCount, keepWhileDraft } = useStudentList(students, exam.id, isDraft);
+  const needsNumber = (student: ExamDataStudent) => recording?.needsNumber(exam.id, student) ?? false;
+  const { filters, changeFilters, rows, draftCount, keepWhileDraft } = useStudentList(students, exam.id, isDraft, needsNumber);
   const [showAll, setShowAll] = useState(false);
   // A changed filter or search starts again on the first page.
   const narrow = (next: ExamStudentFilters) => {
@@ -610,7 +619,7 @@ function StudentsTable({
   const download = async () => {
     setDownloadFailed(false);
     try {
-      await downloadExamData({ exam, students, filters, isDraft }, schoolUdise);
+      await downloadExamData({ exam, students, filters, isDraft, needsNumber }, schoolUdise);
     } catch {
       setDownloadFailed(true);
     }

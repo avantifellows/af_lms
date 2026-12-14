@@ -1215,6 +1215,38 @@ describe("ExamDataTab", () => {
     expect(missingNumberNote()).not.toBeInTheDocument();
   });
 
+  // QA-05: a save that fails at the DB Service (502) with a valid number is
+  // not a missing or duplicate number; its row says to try again.
+  it("does not count an Applied save that failed at the server as still needing a number", async () => {
+    const user = await record([() => refusedSave(502, { error: "Failed to save" }), () => saved(3, { 8: applied("NEET-3") })]);
+    const ashaNumber = () => within(cells("Asha Patel")[3]).getByRole("textbox");
+
+    await user.clear(ashaNumber());
+    await user.type(ashaNumber(), "NEET-002{Enter}");
+
+    await waitFor(() => expect(cells("Asha Patel")[3]).toHaveTextContent("Not saved. Please try again"));
+    expect(studentRow("Asha Patel")).toHaveAttribute("data-draft", "true");
+    expect(ashaNumber()).toHaveValue("NEET-002");
+    expect(missingNumberNote()).not.toBeInTheDocument();
+    expect(screen.queryByText(/still needs? an application number/)).not.toBeInTheDocument();
+    // The failed row still counts as Not recorded: nothing is assumed saved.
+    expect(statusCounts()).toEqual(["All 4", "Not recorded 2", "Applied 0", "Not applied 2"]);
+
+    // A missing number next to it: the note counts that row alone, and Show them lists it alone.
+    await draftApplied(user, "Chirag Dave");
+    expect(missingNumberNote()).toHaveTextContent(
+      "1 student marked Applied still needs an application number (missing, or already used for another exam)",
+    );
+    await user.click(screen.getByRole("button", { name: "Show them" }));
+    expect(shownNames()).toEqual(["Chirag Dave"]);
+
+    // Once that number is saved the note goes, though Asha's save is still to be tried again.
+    await user.type(within(cells("Chirag Dave")[3]).getByRole("textbox"), "NEET-3{Enter}");
+    await waitFor(() => expect(cells("Chirag Dave")[3]).toHaveTextContent("Saved"));
+    expect(missingNumberNote()).not.toBeInTheDocument();
+    expect(cells("Asha Patel")[3]).toHaveTextContent("Not saved. Please try again");
+  });
+
   it("Show them lists exactly the drafts, whatever the filters were, and Show all students restores the list", async () => {
     const user = await record([() => saved(3, { 8: applied("NEET-3") }), () => saved(1, { 8: applied("NEET-1"), 5: applied("KCET-1") })]);
     await draftApplied(user, "Chirag Dave");

@@ -20,6 +20,8 @@ export interface ExamDataExport {
   filters: ExamStudentFilters;
   /** Whether a Student's row for this exam is a draft; none when left out. */
   isDraft?: (student: ExamDataStudent) => boolean;
+  /** Whether that draft still needs an application number (the `Show them` list); every draft when left out. */
+  needsNumber?: (student: ExamDataStudent) => boolean;
 }
 
 const HEADER = [
@@ -41,8 +43,8 @@ const STATUS_TEXT: Record<ExamListStatus, string> = {
 };
 
 /** The file's rows: the number only for Applied, the reason only for Not applied, neither for a draft. */
-function examDataRows({ exam, students, filters, isDraft }: ExamDataExport): string[][] {
-  return filterExamStudents(students, exam.id, filters, isDraft).map((student) => {
+function examDataRows({ exam, students, filters, isDraft, needsNumber }: ExamDataExport): string[][] {
+  return filterExamStudents(students, exam.id, filters, isDraft, needsNumber).map((student) => {
     const status = examListStatus(student, exam.id, isDraft);
     const entry = student.applications[exam.id];
     return [

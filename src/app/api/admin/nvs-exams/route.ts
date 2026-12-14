@@ -4,11 +4,11 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/admin-guard";
 import { authOptions } from "@/lib/auth";
 import { COMPETITIVE_EXAM_NAMES, examSessionsFor, LATEST_EXAM_YEAR } from "@/lib/competitive-exams";
-import { getTodayIST, isDateString } from "@/lib/curriculum-date-helpers";
+import { getTodayIST } from "@/lib/curriculum-date-helpers";
 import { createExamOccurrence, updateExamOccurrenceRegistrationWindow } from "@/lib/db-service-exam-occurrences";
 import { loadNvsExamAdminList } from "@/lib/exam-data";
 import { findExamOccurrence, getExam, insertNvsExamConfig, type ExamOccurrenceOnList } from "@/lib/nvs-exam-list";
-import { isValidRegistrationWindow, NVS_EXAM_PREPARING_FOR } from "@/lib/nvs-exam-rules";
+import { isRegistrationDate, isValidRegistrationWindow, NVS_EXAM_PREPARING_FOR } from "@/lib/nvs-exam-rules";
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
@@ -50,7 +50,7 @@ const isPositiveInteger = (value: unknown): value is number =>
 /** A date sent, as a YYYY-MM-DD string; null or absent is not sent; anything else is invalid (false). */
 function sentDate(value: unknown): string | undefined | false {
   if (value === undefined || value === null) return undefined;
-  return typeof value === "string" && isDateString(value) ? value : false;
+  return typeof value === "string" && isRegistrationDate(value) ? value : false;
 }
 
 const isStream = (value: unknown): value is string | null =>

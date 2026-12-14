@@ -4,12 +4,13 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/admin-guard";
 import { authOptions } from "@/lib/auth";
 import { LATEST_EXAM_YEAR } from "@/lib/competitive-exams";
-import { getTodayIST, isDateString } from "@/lib/curriculum-date-helpers";
+import { getTodayIST } from "@/lib/curriculum-date-helpers";
 import { updateExamOccurrenceRegistrationWindow } from "@/lib/db-service-exam-occurrences";
 import { withTransaction } from "@/lib/db";
 import { nvsExamAdminRow } from "@/lib/exam-data";
 import { lockNvsExam, saveNvsExamSwitches, type NvsExam } from "@/lib/nvs-exam-list";
 import {
+  isRegistrationDate,
   isValidRegistrationWindow,
   nvsExamSwitchesAfter,
   type NvsExamAdminChange,
@@ -25,7 +26,7 @@ const sameKeys = (body: object, keys: string[]) =>
   Object.keys(body).length === keys.length && keys.every((key) => key in body);
 
 const isDateOrNull = (value: unknown): value is string | null =>
-  value === null || (typeof value === "string" && isDateString(value));
+  value === null || (typeof value === "string" && isRegistrationDate(value));
 
 /** The one change the body asks for: `{ opensOn, closesOn }`, `{ visible }` or `{ inToRecord }`. Else null. */
 function parseChange(body: unknown): NvsExamAdminChange | null {

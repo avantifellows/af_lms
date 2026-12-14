@@ -496,6 +496,59 @@ describe("POST /api/school/[udise]/exam-data/applications — gate", () => {
     expect(response.status).toBe(403);
     expectNothingReadOrWritten();
   });
+
+  // QA-09: every CoE/Nodal physical centre sits at a JNV School, so "is JNV"
+  // is not enough; a School without the tab (no listed Student) refuses too.
+  it.each([
+    ["admin", row("admin", { level: 3, school_codes: null })],
+    ["pmu_manager", row("pmu_manager")],
+    ["pmu_govt_school_user", row("pmu_govt_school_user")],
+  ])("refuses %s with 403 at a physical JNV CoE/Nodal School, and reads no exam or entry and writes nothing", async (_label, permission) => {
+    permissionRow = permission;
+    rosterRows = [
+      rosterRow(101, { program_name: "JNV CoE", program_id: 1, student_program_ids: [1] }),
+      rosterRow(102, { grade: 11, program_name: "JNV Nodal", program_id: 2, student_program_ids: [2] }),
+    ];
+
+    const response = await post(notApplied);
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "Access denied" });
+    const sqls = mockQuery.mock.calls.map(([sql]) => String(sql));
+    expect(sqls.filter((sql) => isExamListRead(sql) || isExamRecordRead(sql))).toEqual([]);
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["an empty roster", []],
+    ["Grade 11 NVS Students only", [rosterRow(101, { grade: 11 })]],
+  ])("refuses an admin with 403 at a JNV School with %s", async (_label, roster) => {
+    permissionRow = row("admin", { level: 3, school_codes: null });
+    rosterRows = roster;
+
+    const response = await post(notApplied);
+
+    expect(response.status).toBe(403);
+    expect(mockWithTransaction).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("answers 500 when the School's roster cannot be read, logging the error message only", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
+      if (isRosterRead(sql)) throw new Error("connection reset");
+      return database(sql, params);
+    });
+
+    const response = await post(notApplied);
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "Failed to save" });
+    expect(consoleError).toHaveBeenCalledWith("Exam Application save failed:", "connection reset");
+    expect(mockFetch).not.toHaveBeenCalled();
+    consoleError.mockRestore();
+  });
 });
 
 describe("POST /api/school/[udise]/exam-data/applications — refusals", () => {

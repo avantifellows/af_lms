@@ -12,7 +12,7 @@ import {
   type HistoryContext,
   type SessionNotApplied,
 } from "@/lib/db-service-exam-records";
-import { loadListedStudents, loadStudentApplications, loadVisibleNvsExams } from "@/lib/exam-data";
+import { loadStudentApplications, loadVisibleNvsExams, type ListedStudent } from "@/lib/exam-data";
 import type { NvsExam } from "@/lib/nvs-exam-list";
 import {
   examRecordTargetRow,
@@ -311,12 +311,13 @@ async function lockStudentExamData(client: PoolClient, studentId: number): Promi
  * entries read fresh, or the refusal to send.
  */
 export async function recordExamApplication({
-  schoolId,
+  listed,
   body,
   actorEmail,
   today,
 }: {
-  schoolId: string | number;
+  /** The School's listed Students, as the gate read them. */
+  listed: ListedStudent[];
   body: unknown;
   actorEmail: string;
   /** The server's IST date (YYYY-MM-DD). */
@@ -329,7 +330,6 @@ export async function recordExamApplication({
   const visibleExams = await loadVisibleNvsExams();
   const exam = visibleExams.find((candidate) => candidate.id === request.examId);
   if (!exam) return refused(404, "Exam not found");
-  const listed = await loadListedStudents(schoolId);
   if (!listed.some((student) => student.id === studentId)) return refused(404, "Student not found");
 
   // An exam that has opened stays recordable however long ago it closed.

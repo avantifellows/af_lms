@@ -9,19 +9,21 @@ const NO_STORE = { "Cache-Control": "no-store" };
 
 // Exam Data Tab read (#613). Gate before any data read: signed in (401),
 // School exists (404), School access + `exam_data` view (403), School is JNV
-// (403 for every role, Admin included). Never cached: `today` and the
+// and its roster has a listed Student (403 for every role, Admin included).
+// Never cached: `today` and the
 // window rules are the server's IST date at this request.
 export async function GET(
   _request: Request,
   { params }: { params: Promise<{ udise: string }> },
 ) {
   const { udise } = await params;
-  const auth = await authorizeExamData(udise);
-  if (!auth.authorized) return auth.response;
 
   try {
+    // Inside the try: the gate's last check reads the School's roster.
+    const auth = await authorizeExamData(udise);
+    if (!auth.authorized) return auth.response;
     const canEdit = getFeatureAccess(auth.permission ?? null, "exam_data").canEdit;
-    const data = await loadExamData({ schoolId: auth.school.id, canEdit, today: getTodayIST() });
+    const data = await loadExamData({ listed: auth.listed, canEdit, today: getTodayIST() });
     return NextResponse.json(data, { headers: NO_STORE });
   } catch (error) {
     // Error message only — never a Student's name, an id number, an application number or a reason.

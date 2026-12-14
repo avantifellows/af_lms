@@ -547,6 +547,11 @@ describe("POST /api/admin/nvs-exams — refusals, without any write", () => {
     ["a free-text exam name next to an exam id", { examId: 120, examName: "IPMAT 2", examPreparingFor: null }],
     ["an exam id that is not a number", { examId: "120", examPreparingFor: null }],
     ["a date that is not a date", { examId: 120, examPreparingFor: null, opensOn: "2026-02-30" }],
+    // QA-06: partial years a date input reports while a year is typed, and years outside 2000–2100.
+    ["a partial year 0002", { examId: 120, examPreparingFor: null, opensOn: "0002-01-15" }],
+    ["a partial year 0202", { examId: 120, examPreparingFor: null, closesOn: "0202-01-15" }],
+    ["a year before 2000", { examId: 120, examPreparingFor: null, opensOn: "1999-12-31" }],
+    ["a year after 2100", { examId: 120, examPreparingFor: null, closesOn: "2101-01-01" }],
     ["Closes before Opens", { examId: 120, examPreparingFor: null, opensOn: "2026-12-20", closesOn: "2026-12-19" }],
     ["a body that is not JSON", "not json"],
   ])("refuses %s with 400", async (_label, body) => {

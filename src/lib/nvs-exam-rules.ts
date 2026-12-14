@@ -7,6 +7,7 @@ import type { ExamApplication } from "@/types/exam-data";
 
 import { APPLICATION_NUMBER_MAX_LENGTH, compareExamNames } from "./competitive-exams";
 import { PMU_PROGRAM_ID } from "./constants";
+import { isDateString } from "./curriculum-date-helpers";
 import { studentHasCurrentProgram } from "./enrollment-stats";
 
 /** The only grade the Exam Data Tab lists. */
@@ -91,6 +92,22 @@ export function isInToRecord(
   today: string,
 ): boolean {
   return exam.visible && hasOpened(exam, today) && !exam.toRecordOff;
+}
+
+/** The years an NVS Exam registration date may fall in. */
+const REGISTRATION_YEAR_MIN = 2000;
+const REGISTRATION_YEAR_MAX = 2100;
+
+/**
+ * Whether `value` is a whole registration date: a real `YYYY-MM-DD` day whose
+ * year is 2000–2100. A date input being typed reports partial years such as
+ * `0002-01-15` or `0202-01-15`, which are real days but never a registration
+ * date, so both the admin screen and its API refuse them.
+ */
+export function isRegistrationDate(value: string): boolean {
+  if (!isDateString(value)) return false;
+  const year = Number(value.slice(0, 4));
+  return year >= REGISTRATION_YEAR_MIN && year <= REGISTRATION_YEAR_MAX;
 }
 
 /**
@@ -458,7 +475,11 @@ export type ExamStatusFilter = (typeof EXAM_STATUS_FILTERS)[number];
 /** The Exam Preparing For filter's value for Students with no stream. */
 export const EXAM_PREPARING_FOR_NOT_SET = "not_set";
 
-/** Lists only the drafts: what the missing-number note's `Show them` asks for. Not one of the status buttons. */
+/**
+ * Lists only the drafts that still need an application number (none typed, or
+ * one already used for another exam): what the missing-number note's
+ * `Show them` asks for. Not one of the status buttons.
+ */
 export const EXAM_DRAFTS_ONLY = "drafts";
 
 /** What narrows the Students list of a picked NVS Exam. */
@@ -495,17 +516,20 @@ function matchesStreamAndSearch(student: FilteredStudent, filters: ExamStudentFi
 /**
  * The listed Students the filters leave, in the order given: status, Exam
  * Preparing For and search all have to match. A draft is Not recorded, and
- * `EXAM_DRAFTS_ONLY` leaves only the drafts.
+ * `EXAM_DRAFTS_ONLY` leaves only the drafts that `needsNumber` picks (every
+ * draft when left out). A draft whose save failed for another reason (a
+ * server or network error) is not one of them.
  */
 export function filterExamStudents<S extends FilteredStudent>(
   students: readonly S[],
   examId: number,
   filters: ExamStudentFilters,
   isDraft: (student: S) => boolean = noDraft,
+  needsNumber: (student: S) => boolean = isDraft,
 ): S[] {
   const hasStatus = (student: S) => {
     if (filters.status === "all") return true;
-    if (filters.status === EXAM_DRAFTS_ONLY) return isDraft(student);
+    if (filters.status === EXAM_DRAFTS_ONLY) return needsNumber(student);
     return examListStatus(student, examId, isDraft) === filters.status;
   };
   return students.filter((student) => matchesStreamAndSearch(student, filters) && hasStatus(student));
