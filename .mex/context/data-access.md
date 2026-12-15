@@ -21,7 +21,7 @@ edges:
     condition: when adding a write that must proxy to the DB Service
   - target: patterns/add-api-route.md
     condition: when adding a route that reads or writes
-last_updated: 2026-12-14
+last_updated: 2026-12-15
 ---
 
 # Data Access
@@ -42,9 +42,8 @@ Five backends. Picking the wrong one for a write is a real bug — read this bef
 read directly by `listDocumentTypesForStudents` (`src/lib/student-documents.ts`) for the Enrollment
 tab's Data completeness table (#468): one `SELECT DISTINCT student_id, document_type ... WHERE
 student_id = ANY($1::bigint[]) AND deleted_at IS NULL` for the whole School, behind
-`GET /api/schools/[code]/document-status`. The older consent summary still asks the DB Service once
-per Student in capped batches, which is why it could never answer "who is missing which of the seven
-types". Uploads and deletes stay on the DB Service. `storeExamAcknowledgement`
+`GET /api/schools/[code]/document-status`. (The older per-Student consent summary went with the NVS
+Admission row in #645.) Uploads and deletes stay on the DB Service. `storeExamAcknowledgement`
 (`src/lib/store-exam-acknowledgement.ts`) also reads `lms_student_documents` directly by S3 key
 (`pages @> ...::jsonb`) before cleaning up S3 on an uncertain DB Service error.
 
@@ -72,8 +71,8 @@ fix is production data repair and is not mirrored.
 **One visible-School predicate.** `findVisibleSchool` (`src/lib/school-lookup.ts`) resolves a School
 by UDISE or code as the School page does — the historical JNV set plus any School linked to an active
 centre. A route that filters on `af_school_category = 'JNV'` alone 404s for the centre Schools whose
-page opens fine, which is what left `% Docs` on "—" for them (#338). Both School-scoped document
-routes share it.
+page opens fine, which is what left the old `% Docs` on "—" for them (#338). The School-scoped
+document-status route uses it.
 
 ## 2. DB Service (Elixir/Phoenix) — proxied writes
 External HTTP API. **Student, batch, quiz-session, document and alumni writes go here**, never direct to Postgres. Alumni history (`alumni_journey`) is written only through `POST /alumni/:id/journey` and read from Postgres. The alumni form's contact edit goes through `PATCH /user/:id` (only `phone`, `whatsapp_phone`, `email`).

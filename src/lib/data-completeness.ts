@@ -2,9 +2,9 @@
 // field, document and expected exam, how many of the Program's Students are
 // missing it, and which Students those are.
 //
-// Physical centres only. JNV NVS keeps the Admission row it has today — PMU
-// did not ask for this, and the uniform-size, document and exam features
-// before it were all physical-centre only (#395, #431, #434).
+// Physical centres only: the uniform-size, document and exam features behind it
+// are too (#395, #431, #434). JNV NVS counts its Required Details instead, in
+// `required-details.ts` (#645), reusing the item shape and filter keys here.
 //
 // No server-only imports: the table, the filter it drives and the tests all
 // read this module, so a count and the Students behind it can never disagree.
@@ -79,12 +79,9 @@ interface InfoItemDefinition {
 }
 
 // The ten details the Programs team tracks per Student (issue #468). This is
-// the one list: the table's Info row and its percentage both read it. It is
-// deliberately not `INFO_REQUIRED_FIELDS` from `enrollment-readiness.ts` —
-// that list answers a different question (one all-or-nothing percentage per
-// School, narrowed in #338 so it reads honestly), and this one can afford the
-// rarely-filled fields because each shows as its own chip rather than sinking
-// a single number.
+// the one list: the table's Info row and its percentage both read it. It can
+// afford rarely-filled fields because each shows as its own chip rather than
+// sinking a single number, which is what #338 had to cut the old list for.
 export const INFO_ITEMS: readonly InfoItemDefinition[] = [
   {
     field: "date_of_birth",

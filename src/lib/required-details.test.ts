@@ -1,8 +1,11 @@
 import { describe, it, expect } from "vitest";
 import type { Student } from "@/components/StudentTable";
 import {
+  buildNvsDataCompleteness,
   missingRequiredDetails,
   requiredDetailsApply,
+  requiredDetailsFilterLabel,
+  studentMatchesRequiredDetailsFilter,
 } from "./required-details";
 
 // An active Grade 11 JNV NVS Student with all 13 Required Details filled;
@@ -177,5 +180,142 @@ describe("requiredDetailsApply", () => {
     [12, "dropout", false],
   ] as const)("grade %j with status %j → %j", (grade, status, expected) => {
     expect(requiredDetailsApply(student({ grade, status }))).toBe(expected);
+  });
+});
+
+describe("buildNvsDataCompleteness", () => {
+  // Five counted Students, worked out by hand:
+  //   A  complete                              E  complete
+  //   B  CWSN, Gender
+  //   C  CWSN, G10 board, Grade 10 % in Maths
+  //   D  CWSN, Gender, Grade 10 % in Maths
+  // CWSN 3, Gender 2, Maths 2, G10 board 1 = 8 empty of 5 x 13 = 65 slots,
+  // so 57 filled = 87.7%. Two of five complete = 40%.
+  const roster = [
+    student(),
+    student({ physically_handicapped: null, gender: null }),
+    student({
+      physically_handicapped: null,
+      g10_board: "Others",
+      percentage_in_grade_10_math: "101",
+      grade: 12,
+    }),
+    student({
+      physically_handicapped: null,
+      gender: " ",
+      percentage_in_grade_10_math: null,
+      grade: 12,
+    }),
+    student({ grade: 12 }),
+    // Never counted: another grade, no grade, a dropout.
+    student({ grade: 10, gender: null, phone: null }),
+    student({ grade: null, gender: null }),
+    student({ status: "dropout", gender: null }),
+  ];
+
+  it("counts a hand-counted roster, worst detail first and ties in list order", () => {
+    const section = buildNvsDataCompleteness(roster);
+
+    expect(section).toMatchObject({
+      total: 5,
+      completeCount: 2,
+      completePct: 40,
+      infoPct: 88,
+    });
+    expect(
+      section.items.map(({ key, label, missing, expected, filterLabel }) => [
+        key,
+        label,
+        missing,
+        expected,
+        filterLabel,
+      ]),
+    ).toEqual([
+      ["info:physically_handicapped", "CWSN", 3, 5, "Missing CWSN"],
+      ["info:gender", "Gender", 2, 5, "Missing Gender"],
+      [
+        "info:percentage_in_grade_10_math",
+        "Grade 10 % in Maths",
+        2,
+        5,
+        "Missing Grade 10 % in Maths",
+      ],
+      ["info:g10_board", "G10 board", 1, 5, "Missing G10 board"],
+    ]);
+    expect(section.completeLabels).toEqual([
+      "Student Name",
+      "Grade",
+      "Date of Birth",
+      "Category",
+      "Parents Phone Number",
+      "Exam Preparing For",
+      "Annual Family Income",
+      "Board Stream",
+      "Grade 10 % in Science",
+    ]);
+  });
+
+  it("has nothing to count without a Grade 11 or 12 Student", () => {
+    expect(buildNvsDataCompleteness([student({ grade: 10, gender: null })])).toEqual({
+      total: 0,
+      completeCount: 0,
+      completePct: 0,
+      infoPct: 0,
+      items: [],
+      completeLabels: [],
+    });
+  });
+});
+
+describe("studentMatchesRequiredDetailsFilter", () => {
+  const noCwsn = student({ physically_handicapped: null });
+  const noGender = student({ gender: null });
+
+  it("matches a detail's key only for a Student missing that detail", () => {
+    const key = "info:physically_handicapped";
+    expect(studentMatchesRequiredDetailsFilter(noCwsn, key)).toBe(true);
+    expect(studentMatchesRequiredDetailsFilter(noGender, key)).toBe(false);
+    expect(studentMatchesRequiredDetailsFilter(student(), key)).toBe(false);
+  });
+
+  it("matches Incomplete for a Student missing anything", () => {
+    expect(studentMatchesRequiredDetailsFilter(noCwsn, "group:info")).toBe(true);
+    expect(studentMatchesRequiredDetailsFilter(noGender, "group:info")).toBe(true);
+    expect(studentMatchesRequiredDetailsFilter(student(), "group:info")).toBe(false);
+  });
+
+  it.each(["info:gender", "group:info"])(
+    "never matches %s for a Student the rule does not cover",
+    (key) => {
+      expect(
+        studentMatchesRequiredDetailsFilter(student({ grade: 10, gender: null }), key),
+      ).toBe(false);
+      expect(
+        studentMatchesRequiredDetailsFilter(
+          student({ status: "dropout", gender: null }),
+          key,
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it.each(["gender", "info:address", "doc:caste_certificate", "group:documents", ""])(
+    "matches nobody for the unknown key %j",
+    (key) => {
+      const blank = student({ gender: null, physically_handicapped: null });
+      expect(studentMatchesRequiredDetailsFilter(blank, key)).toBe(false);
+    },
+  );
+});
+
+describe("requiredDetailsFilterLabel", () => {
+  it.each([
+    ["group:info", "Incomplete"],
+    ["info:physically_handicapped", "Missing CWSN"],
+    ["info:percentage_in_grade_10_science", "Missing Grade 10 % in Science"],
+    ["info:address", null],
+    ["group:documents", null],
+  ])("names %s as %j", (key, label) => {
+    expect(requiredDetailsFilterLabel(key)).toBe(label);
   });
 });

@@ -273,12 +273,35 @@ CBSE / Others. The shared roster columns (`STUDENT_COLUMNS`) now carry
 `percentage_in_grade_10_math` and `percentage_in_grade_10_science`, both stored as text;
 `e2e/tests/nvs-enrollment.spec.ts` proves that read against the fixture database.
 
+## NVS Data completeness section (#645, slice #654)
+
+With the JNV NVS card selected, `EnrollmentTabContent` renders `NvsDataCompleteness` where a physical
+centre gets the #468 table; both sit in the same card, row and chip (`CompletenessSection`,
+`CompletenessRow`, `CompletenessChip` in `DataCompletenessTable.tsx`). It replaced the Admission row
+(% Info, % Docs), whose rule module and per-Student `consent-status` route were deleted with it: NVS
+now makes no completeness request at all.
+
+- `buildNvsDataCompleteness` takes the Students in view and counts only those the rule covers, so a
+  Grade 10 Student or a dropout is in no number. `infoPct` is slot-based; `completePct` is whole
+  Students. Equal counts keep the Required Details order (not the exam picker's, as in #468).
+- `studentMatchesRequiredDetailsFilter` takes the #468 filter keys: `info:<key>` for a detail,
+  `group:info` (`INCOMPLETE_FILTER_KEY`) for Incomplete and the Info label. An unknown key matches
+  nobody. Download List is to use the same function.
+- `requiredDetailsFilterLabel` words the filter bar from the fixed list, so it can name a detail
+  nobody in view is missing.
+- Counts follow Grade, Exam Preparing For **and search**; the summary card follows Grade and Exam only.
+- The filter clears on a Program change, and when a grade or exam change, or refreshed roster data,
+  leaves it matching nobody **in view (search included)**. Typing a search never clears it: the bar
+  shows 0 instead, so clearing the search brings the list back.
+- With no Grade 11 or 12 Student in view it says "0 of 0 students have every detail" (never "Grade 10
+  students"), with no percentage and no chips.
+- Its buttons are 44px tall below the `sm` breakpoint; the physical-centre table's are unchanged.
+
 ## Data completeness table (Enrollment tab, #468)
 
 GitHub issue https://github.com/avantifellows/af_lms/issues/468 replaced the Admission row's two
 percentages with a table that says **who is missing what**. Physical centres only (the issue says so
-outright, and #395/#431/#434 each had to be gated afterwards); JNV NVS keeps the Admission row and
-sees no table, `EnrollmentTabContent` picking between them on `showAdmissionRow` / `showCompleteness`.
+outright, and #395/#431/#434 each had to be gated afterwards); JNV NVS has its own section, above.
 
 Three rows, built by `src/lib/data-completeness.ts`:
 
@@ -289,10 +312,8 @@ Three rows, built by `src/lib/data-completeness.ts`:
   both sizes, not two: Edit Student collects them in a single Uniform Size section, and a Student
   with only a T-shirt size still can't have a uniform ordered. APAAR ID and PEN / Grade 10
   Roll no carry a lock, Edit Student being unable to change them; PEN and the roll number are **one**
-  chip, since either identifies the Student to the board. This list is deliberately *not*
-  `INFO_REQUIRED_FIELDS` from `enrollment-readiness.ts`: that one answers "one honest percentage per
-  School" and was cut to five in #338, while this one can afford the rarely-filled fields because each
-  shows as its own chip.
+  chip, since either identifies the Student to the board. The list can afford rarely-filled fields
+  because each shows as its own chip; the single percentage it replaced had to be cut to five in #338.
 - **Documents** — all seven types in `document-types.ts`, the two consents starred as required. The
   product call the old `% Docs` was waiting on. The **caste certificate is counted only for Students
   in a reserved category**: most states issue none to a general-category Student, so Gen, Gen-EWS,
@@ -339,8 +360,7 @@ Grade and Filter by Stream, and `filterSurviving` drops a filter a grade or stre
 matching nobody. A scope with no Students says so rather than reporting 100% complete.
 
 Documents arrive from **one bulk read** for the School, `GET /api/schools/[code]/document-status`
-(see `data-access.md` §1) — the consent summary's per-Student fan-out can't answer seven types across
-a roster. A failure never writes to `documents`: null (nothing read yet) keeps the row pending and
+(see `data-access.md` §1). A failure never writes to `documents`: null (nothing read yet) keeps the row pending and
 its group label disabled, because "missing any document" would otherwise match nobody and read as
 "nobody is missing one"; a failed *re*fetch after an upload keeps the counts it already had and adds
 a "couldn't refresh" note rather than blanking a table the PM is reading.

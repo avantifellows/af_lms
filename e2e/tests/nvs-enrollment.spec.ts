@@ -31,6 +31,19 @@ test.describe("NVS Enrollment tab", () => {
               percentage_in_grade_10_math = '87', percentage_in_grade_10_science = NULL
         WHERE student_id = 'E2E-TA-11'`,
     );
+    // Grade 12 "Uday Twelve": every Required Detail but Annual Family Income.
+    await pool.query(
+      `UPDATE "user"
+          SET gender = 'Male', date_of_birth = DATE '2008-03-02', phone = '9000065302'
+        WHERE email = 'e2e-test-attendance-12@test.local'`,
+    );
+    await pool.query(
+      `UPDATE student
+          SET category = 'SC', physically_handicapped = FALSE, annual_family_income = NULL,
+              board_stream = 'PCB', g10_board = 'CBSE',
+              percentage_in_grade_10_math = '64', percentage_in_grade_10_science = '100'
+        WHERE student_id = 'E2E-TA-12'`,
+    );
   });
 
   test.afterAll(async () => {
@@ -55,4 +68,42 @@ test.describe("NVS Enrollment tab", () => {
     await expect(fieldValue("Grade 10 % in Science")).toHaveText("Missing");
     await expect(fieldValue("G10 board")).toHaveText("RBSE");
   });
+
+  // A phone as well as the desktop: Schools fill these in on phones.
+  for (const [device, viewport] of [
+    ["desktop", { width: 1280, height: 900 }],
+    ["phone", { width: 375, height: 812 }],
+  ] as const) {
+    test(`Data completeness counts the gaps and a chip narrows the cards (${device})`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await signInAs(page, TEST_ATTENDANCE_PMU);
+      await page.goto(`/school/${TEST_ATTENDANCE_SCHOOL_CODE}`);
+
+      const section = page.getByTestId("data-completeness");
+      const tara = page.getByRole("heading", { name: "Tara Eleven" });
+      const uday = page.getByRole("heading", { name: "Uday Twelve" });
+      await expect(section.getByText("0 of 2 students have every detail (0%)")).toBeVisible();
+      await expect(section.getByRole("button", { name: "1 of 2 students missing Annual Family Income" })).toBeVisible();
+      await expect(section.getByRole("button", { name: "1 of 2 students missing Grade 10 % in Science" })).toBeVisible();
+      await expect(tara).toBeVisible();
+      await expect(uday).toBeVisible();
+
+      const cwsn = section.getByRole("button", { name: "1 of 2 students missing CWSN" });
+      await cwsn.click();
+      await expect(section.getByTestId("completeness-filter-bar")).toContainText("1 of 2 students");
+      await expect(tara).toBeVisible();
+      await expect(uday).toBeHidden();
+
+      if (device === "phone") {
+        // Tappable (44px, the style guide's minimum) and no sideways scroll.
+        for (const button of await section.getByRole("button").all()) {
+          expect((await button.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+        }
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+      }
+
+      await section.getByRole("button", { name: "Clear" }).click();
+      await expect(uday).toBeVisible();
+    });
+  }
 });

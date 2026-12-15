@@ -10,6 +10,12 @@
 // card is a client component.
 
 import type { Student } from "@/components/StudentTable";
+import {
+  groupFilterKey,
+  infoFilterKey,
+  type CompletenessFilterKey,
+  type CompletenessItem,
+} from "@/lib/data-completeness";
 
 export interface RequiredDetail {
   /** Stable key: the Student column behind the detail, where there is one. */
@@ -111,4 +117,117 @@ export function missingRequiredDetails(student: Student): RequiredDetail[] {
   return REQUIRED_DETAILS.filter((detail) => !detail.isFilled(student)).map(
     ({ key, label }) => ({ key, label }),
   );
+}
+
+/** The NVS Data completeness section's numbers, for the Students in view. */
+export interface NvsDataCompleteness {
+  /** Students in view the rule applies to: active, Grade 11 or 12. */
+  total: number;
+  /** Students missing nothing. */
+  completeCount: number;
+  /** `completeCount` of `total`, rounded; 0 when there is nobody to count. */
+  completePct: number;
+  /** Share of (Student × detail) slots filled, rounded; 0 likewise. */
+  infoPct: number;
+  /** Details at least one Student is missing, worst first, ties in list order. */
+  items: CompletenessItem[];
+  /** Labels of the details nobody is missing, in list order. */
+  completeLabels: string[];
+}
+
+/** The filter key behind the Incomplete chip and the Info label. */
+export const INCOMPLETE_FILTER_KEY: CompletenessFilterKey = groupFilterKey("info");
+
+function missingLabel(label: string): string {
+  return `Missing ${label}`;
+}
+
+/**
+ * True when this Student belongs in the list a chip opens: missing that detail,
+ * or missing anything for Incomplete. An unknown key matches nobody.
+ */
+export function studentMatchesRequiredDetailsFilter(
+  student: Student,
+  filterKey: CompletenessFilterKey,
+): boolean {
+  const missing = missingRequiredDetails(student);
+  if (filterKey === INCOMPLETE_FILTER_KEY) return missing.length > 0;
+  return missing.some(({ key }) => infoFilterKey(key) === filterKey);
+}
+
+/**
+ * A filter's wording, or null for a key that is not on the list. Read from the
+ * fixed list rather than the chips on screen, so it still names a detail nobody
+ * in view is missing.
+ */
+export function requiredDetailsFilterLabel(
+  filterKey: CompletenessFilterKey,
+): string | null {
+  if (filterKey === INCOMPLETE_FILTER_KEY) return "Incomplete";
+  const detail = REQUIRED_DETAILS.find(({ key }) => infoFilterKey(key) === filterKey);
+  return detail ? missingLabel(detail.label) : null;
+}
+
+function percent(part: number, whole: number): number {
+  return whole > 0 ? Math.round((part / whole) * 100) : 0;
+}
+
+/** Counts the Students it is given, leaving out those the rule does not cover. */
+export function buildNvsDataCompleteness(students: Student[]): NvsDataCompleteness {
+  const counted = students.filter(requiredDetailsApply);
+  const total = counted.length;
+  if (total === 0) {
+    return {
+      total,
+      completeCount: 0,
+      completePct: 0,
+      infoPct: 0,
+      items: [],
+      completeLabels: [],
+    };
+  }
+
+  const missingByKey = new Map<string, number>();
+  let completeCount = 0;
+  let missingSlots = 0;
+  for (const student of counted) {
+    const missing = missingRequiredDetails(student);
+    if (missing.length === 0) completeCount++;
+    missingSlots += missing.length;
+    for (const { key } of missing) {
+      missingByKey.set(key, (missingByKey.get(key) ?? 0) + 1);
+    }
+  }
+
+  const items: CompletenessItem[] = [];
+  const completeLabels: string[] = [];
+  for (const { key, label } of REQUIRED_DETAILS) {
+    const missing = missingByKey.get(key);
+    if (!missing) {
+      completeLabels.push(label);
+      continue;
+    }
+    items.push({
+      key: infoFilterKey(key),
+      label,
+      missing,
+      expected: total,
+      filterLabel: missingLabel(label),
+      // All 13 are required and editable, so neither mark would say anything.
+      locked: false,
+      required: false,
+    });
+  }
+  // Array.sort is stable, so equal counts keep the list order.
+  items.sort((a, b) => b.missing - a.missing);
+
+  const slots = total * REQUIRED_DETAILS.length;
+  return {
+    total,
+    completeCount,
+    completePct: percent(completeCount, total),
+    infoPct: percent(slots - missingSlots, slots),
+    items,
+    completeLabels,
+  };
 }
