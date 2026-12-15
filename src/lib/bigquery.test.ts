@@ -939,6 +939,13 @@ describe("reads of one session", () => {
     mocks.mockQueryFn.mockResolvedValue([[]]);
   });
 
+  // Spelled out, not compared with itself: it must match the hash the quiz ETL
+  // writes, or every one of these reads comes back empty.
+  it("computes the partition as the quiz ETL does", async () => {
+    const { SESSION_PARTITION } = await import("./bigquery");
+    expect(SESSION_PARTITION).toBe("hashed_session_id = MOD(ABS(FARM_FINGERPRINT(@sessionId)), 4000) + 1");
+  });
+
   // The partition only narrows what is read: sessions share partitions, so
   // without session_id beside it a read would return other sessions' rows.
   it.each([

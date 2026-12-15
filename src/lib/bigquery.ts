@@ -59,7 +59,8 @@ export const FACT_QUESTION_LEVEL_TABLE =
 // computes as below. Every read of one session adds this beside its own
 // `session_id = @sessionId`, so it reads one partition instead of the whole table;
 // session_id alone does not prune. It only narrows what is read: several sessions
-// share a partition, so it never replaces the session_id filter.
+// share a partition, so it never replaces the session_id filter. A wrong formula
+// returns no rows, which hasNvsStudentsInSession (an access check) reads as "none".
 export const SESSION_PARTITION = "hashed_session_id = MOD(ABS(FARM_FINGERPRINT(@sessionId)), 4000) + 1";
 
 // An abandoned attempt still carries an academic_level, which would credit the
