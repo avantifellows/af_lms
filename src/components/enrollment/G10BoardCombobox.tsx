@@ -20,6 +20,7 @@ interface G10BoardComboboxProps {
   onSearch?: () => void;
   className: string;
   "aria-describedby"?: string;
+  "aria-invalid"?: boolean;
 }
 
 /** The open list under the field, or what it says when no board matches. */
@@ -150,6 +151,7 @@ export function G10BoardCombobox({
   onSearch,
   className,
   "aria-describedby": describedBy,
+  "aria-invalid": invalid,
 }: G10BoardComboboxProps) {
   const listId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -205,6 +207,7 @@ export function G10BoardCombobox({
           aria-autocomplete="list"
           aria-activedescendant={activeCode ? optionId(activeCode) : undefined}
           aria-describedby={describedBy}
+          aria-invalid={invalid}
           autoComplete="off"
           placeholder="Type the board's name or short form, e.g. CBSE or Central Board"
           value={search ?? shown}

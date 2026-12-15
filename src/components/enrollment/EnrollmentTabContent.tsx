@@ -803,6 +803,7 @@ export default function EnrollmentTabContent({
         open={addOpen}
         schoolUdise={schoolUdise}
         schoolCode={schoolCode}
+        g10Boards={g10Boards}
         registrationMode={registrationMode}
         onClose={() => setAddOpen(false)}
         onCreated={handleStudentCreated}

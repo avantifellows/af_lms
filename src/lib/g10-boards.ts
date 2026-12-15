@@ -15,6 +15,11 @@ export interface G10Board {
   search_aliases: string[];
 }
 
+/** The short forms that can be picked: the codes of the active boards. */
+export function activeBoardCodes(boards: readonly G10Board[]): string[] {
+  return boards.filter((board) => board.is_active).map(({ code }) => code);
+}
+
 const GROUP_HEADINGS: ReadonlyArray<[G10Board["board_group"], string]> = [
   ["National", "National boards"],
   ["State", "State boards"],

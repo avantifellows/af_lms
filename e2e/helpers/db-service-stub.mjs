@@ -9,8 +9,10 @@
 //   POST   /api/lms-student-document      insert (+ replace-in-slot & history for linked acks)
 //   DELETE /api/lms-student-document/:id  soft delete (+ history for linked acks)
 //   PATCH  /api/lms/students/:id/update-with-enrollments   Edit Student: the profile fields sent
+//   POST   /api/lms/students/bulk-create-with-enrollments  Add Student: answers "created" only
 //
-// Deliberately does NOT mimic: a Grade or exam change moving the Student's
+// Deliberately does NOT mimic: creating the added Student (a spec reads the rows
+// sent from /__requests instead), a Grade or exam change moving the Student's
 // Batch (Edit Student), FOR UPDATE row locking / concurrency races,
 // Ecto changeset validation errors (e.g. refusing student_id changes with live
 // docs or invalid exam_session values), or GET /api/lms-student-document.
@@ -442,6 +444,16 @@ const ROUTES = [
       ? [200, { status: "updated" }]
       : [404, { error: { code: "not_found", message: "Student not found", fields: [] } }],
   ],
+  ["POST", /^\/api\/lms\/students\/bulk-create-with-enrollments$/, async (_params, { rows }) => [
+    200,
+    {
+      results: rows.map(({ row_number, student_id }) => ({
+        row_number,
+        status: "created",
+        generated_student_id: student_id,
+      })),
+    },
+  ]],
 ];
 
 // --- Fake KMS (JSON 1.1 protocol: the operation is in X-Amz-Target) --------

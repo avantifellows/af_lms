@@ -33,7 +33,7 @@ Source context: GitHub issue https://github.com/avantifellows/af_lms/issues/197 
 
 GitHub issue https://github.com/avantifellows/af_lms/issues/296 is the build-ready decision issue. AF LMS slices #297–#303 have implemented the foundation plus the Add Student and Bulk Upload paths, mode-aware template download, scoped existing-Student phone correction, the Approved-mode phone-cohort backfill contract, and activation/regression coverage: a typed code registry with Phone and Approved modes, mode-resolved canonical fields, shared mode-aware validation, an explicit mode/version handshake on NVS DB Service writes, mode-aware Add/Bulk UI and API behavior, the exact HQ Phone workbook, strict Phone bulk schema detection, example-row removal before limits and writes, x14-safe workbook compaction, directly retryable 11-column Phone rejected CSVs, duplicate/conflict result presentation, server-side three-fact phone-cohort inference with current PEN/G10 state, strict NVS correction/backfill authorization, atomic correction/backfill payload and error handling, fill-once identifier locks, and Edit guidance. AF LMS and DB Service now both select Phone mode; their coordinated production deployment completed on September 7. The Approved Add/Bulk/Edit behavior and workbooks remain covered by explicit Approved-mode regression injection for the future post-approval flip. The existing JNV NVS Add Student and Bulk Upload flow uses Phone Registration Mode:
 
-- On Add Student and Bulk Upload, Phone mode accepts the existing fields except PEN, Grade 10 Roll Number, and Annual Family Income (Edit Student collects the income since #645). G10 board remains required.
+- Phone mode never takes PEN or Grade 10 Roll Number. Since #645 Add Student and Edit Student collect Annual Family Income in Phone mode, and Add Student asks for every Required Detail; Bulk Upload still refuses the income and keeps its 11 columns. The two field sets are no longer the same: see "Add Student asks for all 13 Required Details" below. G10 board remains required in both.
 - The exact HQ workbook `NVS_Lakshya_Data_Template_updated_19th_August_2026.xlsx` is the approved static asset (SHA-256 `657f236c35bda1d01375126394091a68ff7a4e3753c8036a030835762739c6e7`). Its dropdowns use Excel `x14:dataValidations`; copy and serve the bytes without regenerating the workbook through ExcelJS/openpyxl.
 - The workbook offers Grade 11 for the primary drive, but AF LMS and DB Service continue accepting both Grade 11 and Grade 12.
 - Parent phone is required, exactly 10 digits, begins with 6 through 9, and is stored as both `user.phone` and `student.student_id`. Portal keeps Student ID plus Date of Birth and already scopes verification by the selected auth group.
@@ -361,6 +361,29 @@ a program branch in the shared pieces.
 - Approved mode: a Grade 10 Roll no sent without a board follows the stored board's rule (CBSE digits, any
   other board letters and digits), whatever that board is, deactivated ones included.
 
+## Add Student asks for all 13 Required Details (#645, slice #661)
+
+| | Add Student (JSON) | Bulk Upload (multipart) |
+|---|---|---|
+| G10 board | an active code from `g10_boards`, no Others | CBSE / Others |
+| Grade 10 % in Maths and Science | required | not a column |
+| Annual Family Income | required in both Registration Modes | Approved mode only, optional |
+| PEN, Grade 10 Roll no | Approved mode only, one of the two | the same |
+
+- `validateStudentAdditionInput` serves both. Add Student's form and route pass
+  `addStudent: { activeG10BoardCodes }`; without it the rules are Bulk Upload's. Never infer the path from
+  the input, and never pass it from `student-addition-bulk.ts`.
+- `getStudentAdditionUploadColumns` is the Bulk Upload contract only (template, parser, rejected-row CSV).
+  The form's own fields and labels are `FIELD_LABELS` in `AddStudentModal.tsx`; what Phone mode leaves out
+  is in `fieldsForRegistrationMode` beside it.
+- The route reads `g10_boards` itself, for a single Student only. The form gets the list from the page.
+- The button stays disabled until everything is valid, and the footer says why: "Fill in or correct: CWSN,
+  Category", the first three fields at fault and how many more. Each field also shows its own error once touched.
+- CWSN comes before Category, which is locked ("Answer CWSN first.") until CWSN is answered. Nothing is
+  saved on its own here: the form submits once.
+- DB Service must accept both Grade 10 % keys and the income in Phone mode (db-service#921), or it rejects
+  every added Student. The Registration Mode handshake and its version did not change.
+
 ## NVS Data completeness section (#645, slice #654)
 
 With the JNV NVS card selected, `EnrollmentTabContent` renders `NvsDataCompleteness` where a physical
@@ -493,7 +516,7 @@ Current v1 fields:
 - Parents Phone Number -> `user.phone`
 - Yearly / Annual Family Income -> `student.annual_family_income`
 
-Father Name and Annual Family Income are optional in v1. Store them when present, validate Annual Family Income against the dropdown if present, and do not block creation when either is blank.
+Father Name is optional. Annual Family Income is optional in Bulk Upload (Approved mode) and required in Add Student since #645; when present it is validated against the dropdown.
 
 Dropdowns come from the template exports. CBSE is the only board with an enforced numeric G10 roll format: exactly 8 digits without a leading zero. Other boards accept normalised alphanumeric Grade 10 rolls between 4 and 10 characters.
 

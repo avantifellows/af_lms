@@ -1191,7 +1191,7 @@ export default async function RosterPage({
     isCentre,
     centreProgramId: centre.programId,
   }).map((id) => buildProgramStats(activeStudents, id));
-  // Only the JNV NVS Edit Student picks a board from the list (#645).
+  // Only JNV NVS picks a board from the list, in Edit Student and Add Student (#645).
   const g10Boards = programStatsList.some(({ id }) => id === PROGRAM_IDS.NVS)
     ? await getG10Boards()
     : undefined;

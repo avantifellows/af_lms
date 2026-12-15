@@ -11,6 +11,7 @@ import {
   ACTIVE_REGISTRATION_MODE,
   APPROVED_REGISTRATION_MODE,
 } from "@/lib/registration-mode";
+import { activeBoardCodes } from "@/lib/g10-boards";
 import { getG10Boards } from "@/lib/g10-boards-read";
 import {
   hasPhoneCohortBackfillInput,
@@ -108,7 +109,7 @@ export async function PATCH(
     }
 
     const activeG10BoardCodes = picksListedG10Board(body, writeAccess.programId)
-      ? (await getG10Boards()).filter((board) => board.is_active).map(({ code }) => code)
+      ? activeBoardCodes(await getG10Boards())
       : undefined;
     const preparation = prepareStudentEditFields({
       body,

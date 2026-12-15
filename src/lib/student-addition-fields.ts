@@ -1,5 +1,6 @@
 import { CURRENT_ACADEMIC_YEAR, PMU_PROGRAM_ID } from "@/lib/constants";
 import {
+  blankedRequiredDetails,
   GRADE_10_PERCENTAGE_ERROR,
   GRADE_10_PERCENTAGE_FIELDS,
   grade10Percentage,
@@ -14,6 +15,7 @@ import {
 
 export const CBSE_BOARD = "CBSE";
 export const G10_BOARD_OPTIONS = [CBSE_BOARD, "Others"] as const;
+const G10_BOARD_NOT_LISTED_ERROR = "G10 board is not on the board list";
 
 // The choice a stored G10 board reads as. The DB Service stores Others as null
 // and older rows hold a full board name, so anything but an exact "CBSE" is
@@ -114,6 +116,9 @@ export interface StudentAdditionInput {
   father_name?: unknown;
   phone?: unknown;
   annual_family_income?: unknown;
+  // Add Student only: not Bulk Upload columns (#645).
+  percentage_in_grade_10_math?: unknown;
+  percentage_in_grade_10_science?: unknown;
 }
 
 interface LmsStudentEditPayload {
@@ -362,6 +367,14 @@ export function digitsOnly(value: string) {
   return value.replace(/\D+/g, "");
 }
 
+/**
+ * A Grade 10 % as it is typed. Every digit is kept, so 101 is refused rather
+ * than cut to 10. Leading zeros are not stored, so they are not shown either.
+ */
+export function typedGrade10Percentage(value: string) {
+  return digitsOnly(value).replace(/^0+(?=\d)/, "");
+}
+
 export function lettersAndSpacesOnly(value: string) {
   return value.replace(/[^A-Za-z ]+/g, "");
 }
@@ -573,6 +586,8 @@ export interface LmsStudentAdditionRow {
   father_name: string;
   phone: string;
   annual_family_income?: string;
+  percentage_in_grade_10_math?: string;
+  percentage_in_grade_10_science?: string;
   student_id?: string;
 }
 
@@ -917,7 +932,7 @@ export function canonicalizeStudentEditPayload(
     return editError(
       "g10_board",
       options.g10BoardCodes
-        ? "G10 board is not on the board list"
+        ? G10_BOARD_NOT_LISTED_ERROR
         : "G10 board must be CBSE or Others",
     );
   }
@@ -1012,11 +1027,19 @@ export function validateStudentAdditionInput(
     academicYear?: string;
     bulkUpload?: boolean;
     mode?: RegistrationMode;
+    /**
+     * Set by Add Student, which asks for all 13 Required Details and picks the
+     * G10 board from the board list (#645). Bulk Upload never sets it: its
+     * rows are CBSE / Others, with no Grade 10 % and no income in Phone mode.
+     */
+    addStudent?: { activeG10BoardCodes: readonly string[] };
   } = {},
 ): StudentAdditionValidationResult {
   const today = options.today ?? new Date();
   const mode = options.mode ?? ACTIVE_REGISTRATION_MODE;
   const phoneMode = mode === PHONE_REGISTRATION_MODE;
+  const { addStudent } = options;
+  const takesIncome = !phoneMode || Boolean(addStudent);
   const fieldErrors: Record<string, string> = {};
   const rowErrors: string[] = [];
   const unsupportedChoiceFields: string[] = [];
@@ -1032,6 +1055,16 @@ export function validateStudentAdditionInput(
     if (!submitted) return addError(fieldErrors, key, `${label} is required`);
     unsupportedChoiceFields.push(key);
     addError(fieldErrors, key, `${label}: “${submitted}” isn’t supported. Allowed values: ${choices.join(", ")}.`);
+  }
+
+  if (addStudent) {
+    // The other Required Details are refused when blank by their own checks below.
+    Object.assign(fieldErrors, blankedRequiredDetails({
+      annual_family_income: input.annual_family_income,
+      g10_board: input.g10_board,
+      percentage_in_grade_10_math: input.percentage_in_grade_10_math,
+      percentage_in_grade_10_science: input.percentage_in_grade_10_science,
+    }));
   }
 
   const grade = parseGrade(input.grade);
@@ -1082,6 +1115,7 @@ export function validateStudentAdditionInput(
   };
   if (phoneMode) {
     for (const key of Object.keys(restrictedFieldErrors) as Array<keyof typeof restrictedFieldErrors>) {
+      if (key === "annual_family_income" && takesIncome) continue;
       if (Object.prototype.hasOwnProperty.call(input, key)) {
         addError(fieldErrors, key, restrictedFieldErrors[key]);
       }
@@ -1094,8 +1128,18 @@ export function validateStudentAdditionInput(
   }
 
   const g10BoardInput = stringValue(input.g10_board);
-  const canonicalG10Board = canonicalOptionValue(g10BoardInput, G10_BOARD_OPTIONS);
-  if (!canonicalG10Board) choiceError("g10_board", "G10 board", G10_BOARD_OPTIONS, "G10 board must be CBSE or Others");
+  const canonicalG10Board = canonicalOptionValue(
+    g10BoardInput,
+    addStudent?.activeG10BoardCodes ?? G10_BOARD_OPTIONS,
+  );
+  if (!canonicalG10Board) {
+    choiceError(
+      "g10_board",
+      "G10 board",
+      G10_BOARD_OPTIONS,
+      addStudent ? G10_BOARD_NOT_LISTED_ERROR : "G10 board must be CBSE or Others",
+    );
+  }
   const g10_board = canonicalG10Board ?? g10BoardInput;
 
   const g10RollInput = phoneMode ? "" : stringValue(input.g10_roll_no);
@@ -1124,13 +1168,23 @@ export function validateStudentAdditionInput(
     addError(fieldErrors, "phone", options.bulkUpload && !phone ? "Parents Phone Number is required" : "Enter a valid phone number");
   }
 
-  const annualFamilyIncomeInput = phoneMode ? "" : stringValue(input.annual_family_income);
-  const canonicalAnnualFamilyIncome = phoneMode
-    ? null
-    : canonicalOptionValue(annualFamilyIncomeInput, ANNUAL_FAMILY_INCOME_OPTIONS);
+  const annualFamilyIncomeInput = takesIncome ? stringValue(input.annual_family_income) : "";
+  const canonicalAnnualFamilyIncome = canonicalOptionValue(
+    annualFamilyIncomeInput,
+    ANNUAL_FAMILY_INCOME_OPTIONS,
+  );
   const annual_family_income = canonicalAnnualFamilyIncome ?? annualFamilyIncomeInput;
-  if (!phoneMode && annual_family_income && !canonicalAnnualFamilyIncome) {
+  if ((annual_family_income || addStudent) && !canonicalAnnualFamilyIncome) {
     choiceError("annual_family_income", "Annual Family Income", ANNUAL_FAMILY_INCOME_OPTIONS, "Annual Family Income is not valid");
+  }
+
+  const grade10Percentages: Pick<LmsStudentAdditionRow, (typeof GRADE_10_PERCENTAGE_FIELDS)[number]> = {};
+  if (addStudent) {
+    for (const field of GRADE_10_PERCENTAGE_FIELDS) {
+      const percentage = grade10Percentage(input[field]);
+      if (percentage === null) addError(fieldErrors, field, GRADE_10_PERCENTAGE_ERROR);
+      else grade10Percentages[field] = percentage;
+    }
   }
 
   const generatedStudentId = phoneMode
@@ -1149,7 +1203,9 @@ export function validateStudentAdditionInput(
     ...(stream ? { stream } : {}),
     father_name,
     phone,
-    ...(phoneMode ? {} : { pen_number, g10_roll_no, annual_family_income }),
+    ...(phoneMode ? {} : { pen_number, g10_roll_no }),
+    ...(takesIncome ? { annual_family_income } : {}),
+    ...grade10Percentages,
     ...(phoneMode && generatedStudentId ? { student_id: generatedStudentId } : {}),
   };
 

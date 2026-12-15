@@ -21,6 +21,7 @@ vi.mock("@/lib/student-addition-access", () => ({
   requireStudentAdditionAccess: mockRequireStudentAdditionAccess,
 }));
 import { GET, POST } from "./route";
+import { G10_BOARD_ROWS } from "@/lib/__test-utils__/g10-boards";
 import { PROGRAM_IDS } from "@/lib/constants";
 import { jsonRequest, routeParams, ADMIN_SESSION } from "../../../__test-utils__/api-test-helpers";
 
@@ -39,11 +40,14 @@ const phoneModeBody = {
   gender: "Female",
   category: "Gen",
   physically_handicapped: "No",
-  g10_board: "Others",
+  g10_board: "CBSE",
+  percentage_in_grade_10_math: "85",
+  percentage_in_grade_10_science: "72",
   board_stream: "PCM",
   stream: "Engineering",
   father_name: "Ravi Kumar",
   phone: " 6876543210 ",
+  annual_family_income: "Less than Rs. 1,00,000",
 };
 
 const phoneUploadHeaders = [
@@ -90,7 +94,9 @@ describe("POST /api/school/[udise]/students in Phone Registration Mode", () => {
     process.env.DB_SERVICE_TOKEN = "token";
     vi.stubGlobal("fetch", vi.fn());
     mockGetServerSession.mockResolvedValue(ADMIN_SESSION);
-    mockQuery.mockResolvedValue([school]);
+    mockQuery.mockImplementation(async (sql: string) =>
+      sql.includes("g10_boards") ? G10_BOARD_ROWS : [school],
+    );
     mockRequireStudentAdditionAccess.mockResolvedValue({
       ok: true,
       programId: PROGRAM_IDS.NVS,
@@ -138,7 +144,6 @@ describe("POST /api/school/[udise]/students in Phone Registration Mode", () => {
     });
     expect(payload.rows[0]).not.toHaveProperty("pen_number");
     expect(payload.rows[0]).not.toHaveProperty("g10_roll_no");
-    expect(payload.rows[0]).not.toHaveProperty("annual_family_income");
   });
 
   it("canonicalizes case-insensitive choice labels in a Phone-mode payload", async () => {
@@ -154,7 +159,8 @@ describe("POST /api/school/[udise]/students in Phone Registration Mode", () => {
           gender: "fEmAlE",
           category: "gEn-EwS",
           physically_handicapped: "nO",
-          g10_board: "oThErS",
+          g10_board: "dGe tN",
+          annual_family_income: "lEsS tHaN rS. 1,00,000",
           board_stream: "pCmB",
           stream: "eNgInEeRiNg",
         },
@@ -168,13 +174,13 @@ describe("POST /api/school/[udise]/students in Phone Registration Mode", () => {
       gender: "Female",
       category: "Gen-EWS",
       physically_handicapped: false,
-      g10_board: "Others",
+      g10_board: "DGE TN",
+      annual_family_income: "Less than Rs. 1,00,000",
       board_stream: "PCMB",
       stream: "engineering",
       phone: "6876543210",
       student_id: "6876543210",
     });
-    expect(payload.rows[0]).not.toHaveProperty("annual_family_income");
   });
 
   it("accepts the HQ 11-column workbook and forwards only Phone-mode fields", async () => {
@@ -462,34 +468,6 @@ describe("POST /api/school/[udise]/students in Phone Registration Mode", () => {
     expect(payload.rows[0]).toMatchObject({ grade: 11, student_id: "6876543210" });
   });
 
-  it("rejects crafted restricted fields before forwarding a Phone-mode request", async () => {
-    const response = await POST(
-      jsonRequest("http://localhost/api/school/12345678901/students", {
-        method: "POST",
-        body: {
-          ...phoneModeBody,
-          pen_number: "01234567890",
-          g10_roll_no: "12345678",
-          annual_family_income: "Less than Rs. 1,00,000",
-        },
-      }) as never,
-      routeParams({ udise: "12345678901" }),
-    );
-
-    expect(response.status).toBe(400);
-    expect(await response.json()).toMatchObject({
-      results: [{
-        status: "rejected",
-        field_errors: {
-          pen_number: "PEN Number is not accepted in Phone Registration Mode",
-          g10_roll_no: "Grade 10 Roll no is not accepted in Phone Registration Mode",
-          annual_family_income: "Annual Family Income is not accepted in Phone Registration Mode",
-        },
-      }],
-    });
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
   it("rejects a phone outside the Phone-mode 6-9 range before forwarding", async () => {
     const response = await POST(
       jsonRequest("http://localhost/api/school/12345678901/students", {
@@ -504,6 +482,227 @@ describe("POST /api/school/[udise]/students in Phone Registration Mode", () => {
       results: [{ status: "rejected", field_errors: { phone: "Enter a valid phone number" } }],
     });
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+// One Student added with the Add Student form: every Required Detail (#645).
+const addStudentBody = {
+  grade: "12",
+  student_name: "asha kumar",
+  date_of_birth: "2010-01-02",
+  gender: "Female",
+  category: "Gen-EWS",
+  physically_handicapped: "Yes",
+  g10_board: "RBSE",
+  percentage_in_grade_10_math: "85",
+  percentage_in_grade_10_science: "0",
+  board_stream: "PCM",
+  stream: "Engineering",
+  father_name: "",
+  phone: "6876543210",
+  annual_family_income: "Rs. 1,00,000-2,00,000",
+};
+
+describe("POST /api/school/[udise]/students asks one added Student for every Required Detail", () => {
+  let boards = G10_BOARD_ROWS;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-07-01T03:00:00Z"));
+    vi.resetAllMocks();
+    process.env.DB_SERVICE_URL = "https://db.example.test/api";
+    process.env.DB_SERVICE_TOKEN = "token";
+    vi.stubGlobal("fetch", vi.fn());
+    boards = G10_BOARD_ROWS;
+    mockGetServerSession.mockResolvedValue(ADMIN_SESSION);
+    mockQuery.mockImplementation(async (sql: string) =>
+      sql.includes("g10_boards") ? boards : [school],
+    );
+    mockRequireStudentAdditionAccess.mockResolvedValue({
+      ok: true,
+      programId: PROGRAM_IDS.NVS,
+      permission: { role: "admin" },
+      actor: { user_id: 501, email: "admin@avantifellows.org", login_type: "google", role: "admin" },
+    });
+    vi.mocked(fetch).mockImplementation(async () =>
+      new Response(JSON.stringify({ results: [{ row_number: 1, status: "created" }] }), { status: 200 }),
+    );
+  });
+
+  const add = (body: Record<string, unknown>) =>
+    POST(
+      jsonRequest("http://localhost/api/school/12345678901/students", { method: "POST", body }) as never,
+      routeParams({ udise: "12345678901" }),
+    );
+  const sentPayload = () => JSON.parse(vi.mocked(fetch).mock.calls[0][1]?.body as string);
+
+  it("forwards a full row with the new details", async () => {
+    const response = await add(addStudentBody);
+
+    expect(response.status).toBe(200);
+    expect(sentPayload()).toMatchObject({
+      registration_mode: "phone",
+      registration_mode_version: "1",
+      rows: [{
+        row_number: 1,
+        grade: 12,
+        student_name: "Asha Kumar",
+        date_of_birth: "2010-01-02",
+        gender: "Female",
+        category: "PWD-EWS",
+        physically_handicapped: true,
+        g10_board: "RBSE",
+        percentage_in_grade_10_math: "85",
+        percentage_in_grade_10_science: "0",
+        board_stream: "PCM",
+        stream: "engineering",
+        father_name: "",
+        phone: "6876543210",
+        annual_family_income: "Rs. 1,00,000-2,00,000",
+        student_id: "6876543210",
+      }],
+    });
+  });
+
+  it.each([
+    "student_name",
+    "grade",
+    "date_of_birth",
+    "gender",
+    "category",
+    "phone",
+    "stream",
+    "physically_handicapped",
+    "annual_family_income",
+    "board_stream",
+    "g10_board",
+    "percentage_in_grade_10_math",
+    "percentage_in_grade_10_science",
+  ])("refuses a body with %s blank or left out, and names only that field", async (field) => {
+    const without = Object.fromEntries(
+      Object.entries(addStudentBody).filter(([key]) => key !== field),
+    );
+    for (const body of [{ ...addStudentBody, [field]: " " }, without]) {
+      const response = await add(body);
+
+      expect(response.status).toBe(400);
+      const [result] = (await response.json()).results;
+      expect(result.status).toBe("rejected");
+      expect(Object.keys(result.field_errors)).toEqual([field]);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["annual_family_income", "Annual Family Income is required"],
+    ["g10_board", "G10 board is required"],
+    ["percentage_in_grade_10_math", "Grade 10 % in Maths is required"],
+    ["percentage_in_grade_10_science", "Grade 10 % in Science is required"],
+  ])("says that a blank %s is required", async (field, message) => {
+    const response = await add({ ...addStudentBody, [field]: "" });
+
+    expect((await response.json()).results[0].field_errors).toEqual({ [field]: message });
+  });
+
+  it.each(["Others", "others", "Rajasthan Board", "BSER"])("refuses %s as a G10 board", async (g10_board) => {
+    const response = await add({ ...addStudentBody, g10_board });
+
+    expect(response.status).toBe(400);
+    expect((await response.json()).results[0].field_errors).toEqual({
+      g10_board: "G10 board is not on the board list",
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("refuses a deactivated G10 board", async () => {
+    boards = G10_BOARD_ROWS.map((board) => ({ ...board, is_active: board.code !== "RBSE" }));
+
+    const response = await add(addStudentBody);
+
+    expect(response.status).toBe(400);
+    expect((await response.json()).results[0].field_errors).toEqual({
+      g10_board: "G10 board is not on the board list",
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(["101", "-1", "85.5", "A1", 101])("refuses %s as a Grade 10 percentage", async (value) => {
+    for (const field of ["percentage_in_grade_10_math", "percentage_in_grade_10_science"]) {
+      const response = await add({ ...addStudentBody, [field]: value });
+
+      expect(response.status).toBe(400);
+      expect((await response.json()).results[0].field_errors).toEqual({
+        [field]: "Enter a whole number from 0 to 100",
+      });
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(["2 lakh", 200000])("refuses %s as Annual Family Income", async (annual_family_income) => {
+    const response = await add({ ...addStudentBody, annual_family_income });
+
+    expect(response.status).toBe(400);
+    expect((await response.json()).results[0].field_errors).toEqual({
+      annual_family_income: "Annual Family Income is not valid",
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("still refuses PEN and Grade 10 Roll no", async () => {
+    const response = await add({ ...addStudentBody, pen_number: "01234567890", g10_roll_no: "12345678" });
+
+    expect(response.status).toBe(400);
+    expect((await response.json()).results[0].field_errors).toEqual({
+      pen_number: "PEN Number is not accepted in Phone Registration Mode",
+      g10_roll_no: "Grade 10 Roll no is not accepted in Phone Registration Mode",
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("asks a Bulk Upload row for none of it", async () => {
+    vi.useRealTimers();
+    const response = await POST(
+      multipartUploadRequest("students.xlsx", await workbookBuffer([
+        phoneUploadHeaders,
+        ["12", "Asha Kumar", "02/01/2010", "Female", "Gen", "No", "CBSE", "PCM", "Engineering", "Ravi Kumar", "6876543210"],
+        ["11", "Ravi Das", "03/01/2010", "Male", "SC", "Yes", "Others", "PCB", "Medical", "", "7876543210"],
+      ])) as never,
+      routeParams({ udise: "12345678901" }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(sentPayload().rows).toEqual([
+      {
+        row_number: 2,
+        grade: 12,
+        student_name: "Asha Kumar",
+        date_of_birth: "2010-01-02",
+        gender: "Female",
+        category: "Gen",
+        physically_handicapped: false,
+        g10_board: "CBSE",
+        board_stream: "PCM",
+        stream: "engineering",
+        father_name: "Ravi Kumar",
+        phone: "6876543210",
+        student_id: "6876543210",
+      },
+      {
+        row_number: 3,
+        grade: 11,
+        student_name: "Ravi Das",
+        date_of_birth: "2010-01-03",
+        gender: "Male",
+        category: "PWD-SC",
+        physically_handicapped: true,
+        g10_board: "Others",
+        board_stream: "PCB",
+        stream: "medical",
+        father_name: "",
+        phone: "7876543210",
+        student_id: "7876543210",
+      },
+    ]);
   });
 });
 

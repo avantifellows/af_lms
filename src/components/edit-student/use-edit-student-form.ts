@@ -9,6 +9,7 @@ import {
   isValidRegistrationPhone,
   parentNameCharactersOnly,
   rollCharactersOnly,
+  typedGrade10Percentage,
   STUDENT_DOB_MAX,
   STUDENT_DOB_MIN,
 } from "@/lib/student-addition-fields";
@@ -150,9 +151,7 @@ export function normalizeTypedValue(name: string, value: string, g10Board: strin
   // save a different, perfectly valid-looking number instead of failing.
   if (CONTACT_PHONE_FIELDS.has(name)) return digitsOnly(value);
   if (name === "pincode") return digitsOnly(value);
-  // Every digit is kept, so 101 is refused rather than cut to 10. Leading zeros
-  // are not stored, so they are not shown either.
-  if (PERCENTAGE_FIELDS.has(name)) return digitsOnly(value).replace(/^0+(?=\d)/, "");
+  if (PERCENTAGE_FIELDS.has(name)) return typedGrade10Percentage(value);
   if (NAME_FIELDS.has(name)) return parentNameCharactersOnly(value);
   return value;
 }

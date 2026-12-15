@@ -8,6 +8,9 @@ import {
   seedTestAttendanceFixture,
 } from "../helpers/test-attendance-fixtures";
 
+// e2e/helpers/db-service-stub.mjs, where a spec reads what the app sent.
+const DB_SERVICE_STUB = "http://localhost:3902";
+
 // NVS Enrollment tab (#645). The e2e dump has no JNV School with a listed NVS
 // Student, so this reuses the Test Attendance fixture (two NVS Students at JNV
 // Bhavnagar, 14042, and a PMU Govt School User there) and fills one Student's
@@ -341,6 +344,101 @@ test.describe("NVS Enrollment tab", () => {
       await page.keyboard.press("Escape");
       await expect(list).toBeHidden();
       await expect(modal.getByRole("status")).toHaveText("Changes save automatically as you fill them in.");
+    });
+  }
+
+  for (const [device, viewport] of [
+    ["desktop", { width: 1280, height: 900 }],
+    ["phone", { width: 375, height: 812 }],
+  ] as const) {
+    test(`Add Student asks for all 13 details and sends them (${device})`, async ({ page }) => {
+      await fetch(`${DB_SERVICE_STUB}/__requests`, { method: "DELETE" });
+      await page.setViewportSize(viewport);
+      await signInAs(page, TEST_ATTENDANCE_PMU);
+      await page.goto(`/school/${TEST_ATTENDANCE_SCHOOL_CODE}`);
+      await page.getByRole("button", { name: "Add Student" }).click();
+
+      const modal = page.getByRole("dialog");
+      const field = (name: string) => modal.getByLabel(name, { exact: true });
+      const submit = modal.getByRole("button", { name: "Add Student", exact: true });
+      const board = modal.getByRole("combobox", { name: "G10 board" });
+      await expect(submit).toBeDisabled();
+      await expect(
+        modal.getByText("Fill in or correct: Student Name, Date of Birth, Grade and 10 more"),
+      ).toBeVisible();
+      await expect(field("Category")).toBeDisabled();
+      await expect(field("Category")).toHaveAccessibleDescription("Answer CWSN first.");
+      await page.screenshot({ path: test.info().outputPath(`add-student-empty-${device}.png`) });
+
+      await field("Student Name").fill("Nisha New");
+      await field("Date of Birth").fill("2010-01-02");
+      await field("Grade").selectOption("11");
+      await field("Gender").selectOption("Female");
+      await field("CWSN").selectOption("Yes");
+      await field("Category").selectOption("Gen-EWS");
+      // By an older short form, from the stored board list.
+      await board.click();
+      await page.keyboard.type("BSER");
+      const rbse = modal.getByRole("option", { name: "Board of Secondary Education, Rajasthan (RBSE)" });
+      await expect(rbse).toBeInViewport({ ratio: 1 });
+      await page.screenshot({ path: test.info().outputPath(`add-student-board-${device}.png`) });
+      await rbse.click();
+      await field("Grade 10 % in Maths").fill("101");
+      await field("Grade 10 % in Science").fill("100");
+      await field("Board Stream").selectOption("PCM");
+      await field("Primary Exam preparing for").selectOption("Engineering");
+      await field("Parents Phone Number").fill("9000065399");
+      await field("Yearly / Annual Family Income").selectOption("Less than Rs. 1,00,000");
+
+      await expect(modal.getByText("Enter a whole number from 0 to 100", { exact: true })).toBeVisible();
+      await expect(modal.getByText("Fill in or correct: Grade 10 % in Maths", { exact: true })).toBeVisible();
+      await expect(submit).toBeDisabled();
+      if (device === "phone") {
+        for (const control of await modal.locator("input, select, button").all()) {
+          const box = await control.boundingBox();
+          expect(box!.x).toBeGreaterThanOrEqual(0);
+          expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width);
+        }
+        for (const control of await modal.locator("input, select").all()) {
+          expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+        }
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+      }
+      await field("Grade 10 % in Maths").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: test.info().outputPath(`add-student-filled-${device}.png`) });
+
+      await field("Grade 10 % in Maths").fill("64");
+      await submit.click();
+      await expect(
+        page.getByRole("heading", { name: "Student successfully added with 9000065399" }),
+      ).toBeVisible();
+
+      const requests: Array<{ path: string; body: { rows: unknown[] } }> = await (
+        await fetch(`${DB_SERVICE_STUB}/__requests`)
+      ).json();
+      const created = requests.filter(({ path }) => path === "/api/lms/students/bulk-create-with-enrollments");
+      expect(created.map(({ body }) => body.rows)).toEqual([
+        [
+          {
+            row_number: 1,
+            grade: 11,
+            student_name: "Nisha New",
+            date_of_birth: "2010-01-02",
+            gender: "Female",
+            category: "PWD-EWS",
+            physically_handicapped: true,
+            g10_board: "RBSE",
+            percentage_in_grade_10_math: "64",
+            percentage_in_grade_10_science: "100",
+            board_stream: "PCM",
+            stream: "engineering",
+            father_name: "",
+            phone: "9000065399",
+            annual_family_income: "Less than Rs. 1,00,000",
+            student_id: "9000065399",
+          },
+        ],
+      ]);
     });
   }
 });

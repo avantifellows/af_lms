@@ -30,6 +30,11 @@ So a column existing on `student`, and even being cast by `Student.changeset`, i
 enough. `Student.changeset` covers `PATCH /student/:id` (Edit Student); it does not cover
 enrolment. Check `lms_student_ingestion.ex` directly, never the schema alone.
 
+**Add Student and Bulk Upload have different fields (#645).** Both reach that endpoint through the same
+LMS route and validator, but Add Student asks for all 13 Required Details: both Grade 10 %, a board from
+`g10_boards`, and Annual Family Income **in Phone Registration Mode too**. Bulk Upload keeps its template:
+CBSE / Others, no Grade 10 %, and no income in Phone mode. Decide which of the two a new field is for.
+
 ## First decide which screen the field belongs on
 Add Student is **not** enabled for physical centres: their Students are captured and edited
 entirely through the Enrollment tab's Edit Student modal. A field put only on Add Student
@@ -62,11 +67,13 @@ therefore reaches the online-centre cohort alone. Ask who fills it in before cho
    `exam-tracks.ts`): codes + type guard + display labels, no server-only imports. If the
    form offers only part of the stored vocabulary, name that subset in the same module.
 3. `src/lib/student-addition-fields.ts`: add the key to `StudentAdditionInput` and
-   `LmsStudentAdditionRow`, then canonicalize it in `validateStudentAdditionInput`. Omit an
+   `LmsStudentAdditionRow`, then canonicalize it in `validateStudentAdditionInput`. **If it is
+   not a bulk-upload column**, check it and put it in the row only under `options.addStudent`,
+   which the form and the single-Student route pass and Bulk Upload never does. Omit an
    optional blank from the row rather than sending `""`.
-4. `src/components/enrollment/AddStudentModal.tsx`: add the key to `initialForm` and render
-   the control. **If the field is not a bulk-upload column**, add it to `FORM_ONLY_FIELDS` —
-   `fieldsForRegistrationMode` otherwise filters it out of the Phone-mode submission.
+4. `src/components/enrollment/AddStudentModal.tsx`: add the key to `FIELD_LABELS` (form order:
+   the footer names fields at fault in it) and render the control. Only a field Phone mode must
+   not send goes in `fieldsForRegistrationMode`.
 5. Only touch `getStudentAdditionUploadColumns` if the field really belongs in bulk upload;
    that list is the template contract and the static workbook must be regenerated with it.
 
@@ -87,6 +94,7 @@ therefore reaches the online-centre cohort alone. Ask who fills it in before cho
 - [ ] Both classify pipelines reject an unsupported value with a named message.
 - [ ] A Phone-mode ingestion test asserts the value persists (not "unknown field").
 - [ ] The LMS row omits the key when the field is blank and optional.
+- [ ] The existing Bulk Upload tests pass unedited, unless the field is meant for the template.
 - [ ] `npm test`, `npm run lint`, `npm run build`, and `mix format --check-formatted` pass.
 
 ## Debug
