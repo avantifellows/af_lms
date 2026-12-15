@@ -308,6 +308,7 @@ describe("getScoreJourney", () => {
       subjects: ["Physics", "Chemistry", "Maths", "Biology"],
       partitions: [7],
     });
+    expect(partitionSql).toHaveBeenCalledWith(expect.anything(), "70705", { grade: 12, program: "JNV CoE" });
     expect(callsTo("WITH subject_marks AS")[0].query).toContain("AND hashed_session_id IN UNNEST(@partitions)");
   });
 
@@ -585,6 +586,7 @@ describe("getStudentReport", () => {
     expect(student.params).toEqual({ udise: "70705", grade: 12, program: "JNV CoE", uid: 101 });
     expect(student.query).toContain("enrollment_user_id = @uid");
     expect(callsTo("WITH results AS")[0].params).toEqual({ udise: "70705", grade: 12, program: "JNV CoE", uid: "101", partitions: [7] });
+    expect(partitionSql).toHaveBeenCalledWith(expect.anything(), "70705", { grade: 12, program: "JNV CoE" });
     expect(callsTo("WITH results AS")[0].query).toContain("AND hashed_session_id IN UNNEST(@partitions)");
 
     const [chapters] = callsTo("WITH answers AS");

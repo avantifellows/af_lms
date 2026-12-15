@@ -22,7 +22,10 @@ const sessionsCache = ttlCache<SchoolSession[] | null>(60 * 1000);
 /**
  * The School's sessions this academic year, or null when the list may be missing
  * some: dbt rebuilds it seconds after the fact, but a manual update or a full
- * refresh of the fact can leave it behind for up to an hour.
+ * refresh of the fact can leave it behind for up to an hour. Not covered: a
+ * second job writing to the fact while the list is being built (a few seconds)
+ * leaves the list newer but short, until the next hourly rebuild. That did not
+ * happen in the 45 days to 15 Dec 2026.
  */
 async function loadSessions(client: BigQuery, udise: string): Promise<SchoolSession[] | null> {
   const [rows] = await client.query({

@@ -99,9 +99,13 @@ function failSessionLookups() {
   });
 }
 
-/** Every BigQuery read, as { query, params }. */
+/**
+ * Every BigQuery read of results or students, as { query, params }. Leaves out
+ * the lookup of which partitions to scan (school-partitions.ts): it returns
+ * nothing to the viewer, and is kept for a minute, so only some tests see it.
+ */
 function bigQueryReads(): { query: string; params: Record<string, unknown> }[] {
-  return h.mockBigQuery.mock.calls.map(([arg]) => arg);
+  return h.mockBigQuery.mock.calls.map(([arg]) => arg).filter((read) => !read.query.includes("fact_school_test_session"));
 }
 
 const roster = [
@@ -400,6 +404,7 @@ describe("viewers with nvs_performance, and Schools that aren't JNVs, are unchan
     await post(route(combinedReportsPOST), "combined-reports", { session_id: COE_SESSION, grade: 12 });
 
     expect((await response.json()).tests).toHaveLength(2);
+    expect(bigQueryReads().length).toBeGreaterThan(0);
     for (const read of bigQueryReads()) expect(read.query).not.toContain("student_program");
     expect(nvsSessionLookups()).toHaveLength(0);
     const sent = h.mockSubmit.mock.calls[0][0].students.map((s: { student_id: string }) => s.student_id);

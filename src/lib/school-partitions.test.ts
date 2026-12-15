@@ -1,5 +1,6 @@
 import type { BigQuery } from "@google-cloud/bigquery";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { CURRENT_ACADEMIC_YEAR } from "@/lib/constants";
 
 const query = vi.fn();
 const client = { query } as unknown as BigQuery;
@@ -65,6 +66,30 @@ describe("schoolPartitionSql", () => {
     expect(query).toHaveBeenCalledTimes(1);
     await schoolPartitionSql(client, "3344");
     expect(query).toHaveBeenCalledTimes(2);
+  });
+
+  it("looks a School up again after a minute, so a new session shows", async () => {
+    vi.useFakeTimers();
+    try {
+      answer(true);
+      await schoolPartitionSql(client, "1122", { grade: 11 });
+      answer(true, [...SESSIONS, { program: "JNV CoE", grade: 11, partition: 99 }]);
+      vi.advanceTimersByTime(59_000);
+      await expect(schoolPartitionSql(client, "1122", { grade: 11 })).resolves.toMatchObject({ params: { partitions: [7] } });
+      vi.advanceTimersByTime(2_000);
+      await expect(schoolPartitionSql(client, "1122", { grade: 11 })).resolves.toMatchObject({ params: { partitions: [7, 99] } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lists the School's own sessions this academic year, with each one's partition", async () => {
+    answer(true);
+    await schoolPartitionSql(client, "1122");
+    const sql = query.mock.calls[0][0].query.replace(/\s+/g, " ");
+    expect(sql).toContain("student_program AS program, student_grade AS grade, hashed_session_id AS `partition`");
+    expect(sql).toContain("fact_school_test_session` WHERE student_school_udise_code = @udise");
+    expect(sql).toContain(`AND academic_year = '${CURRENT_ACADEMIC_YEAR}'`);
   });
 
   it("counts the list as current only when it was written after the results", async () => {
