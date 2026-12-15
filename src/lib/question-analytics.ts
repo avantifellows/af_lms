@@ -5,6 +5,7 @@ import {
   DIM_STUDENT_TABLE,
   FACT_QUESTION_LEVEL_TABLE,
   FACT_TABLE,
+  SESSION_PARTITION,
   SUBMITTED_ONLY,
   getBigQueryClient,
   examStreamSql,
@@ -25,12 +26,6 @@ const DIM_TEST_TABLE = "`avantifellows.production_dbt_final.dim_test`";
 const DIM_CHAPTER_TABLE = "`avantifellows.production_dbt_final.dim_chapter`";
 const DIM_TOPIC_TABLE = "`avantifellows.production_dbt_final.dim_topic`";
 const BRIDGE_QUESTION_TOPIC_TABLE = "`avantifellows.production_dbt_final.bridge_question_topic`";
-
-// The question-level fact is range-partitioned on hashed_session_id, computed by
-// the quiz ETL as below. Filtering on it reads one partition (~10 MB) instead of
-// the whole table (~2.4 GB) — clustering on session_id alone does not prune.
-const SESSION_PARTITION = "hashed_session_id = MOD(ABS(FARM_FINGERPRINT(@sessionId)), 4000) + 1";
-
 
 /** One test session at one School, narrowed like every Performance read. */
 export interface SessionScope {
@@ -217,7 +212,7 @@ async function getSessionSummary(scope: SessionScope): Promise<SessionSummary | 
       MAX(total_questions) AS total_questions,
       MAX(max_marks_possible) AS max_marks
     FROM ${FACT_TABLE}
-    WHERE section = 'overall' AND ${where}
+    WHERE ${SESSION_PARTITION} AND section = 'overall' AND ${where}
     GROUP BY gender
   `;
   const [rows] = await getBigQueryClient().query({ query, params });

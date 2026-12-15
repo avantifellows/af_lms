@@ -932,3 +932,30 @@ describe("getSessionAppeared", () => {
     await expect(getSessionAppeared("11223344", 12, "sess-1", "EMRS CoE")).resolves.toBe(0);
   });
 });
+
+describe("reads of one session", () => {
+  beforeEach(() => {
+    mocks.mockQueryFn.mockReset();
+    mocks.mockQueryFn.mockResolvedValue([[]]);
+  });
+
+  // The partition only narrows what is read: sessions share partitions, so
+  // without session_id beside it a read would return other sessions' rows.
+  it.each([
+    ["getSessionTestGrade", ["1122", "sess-1", "JNV CoE"]],
+    ["getSessionAppeared", ["1122", 12, "sess-1", "JNV CoE"]],
+    ["getTestQuestionLevelData", ["1122", 12, "sess-1"]],
+    ["getStudentQuestionLevelData", ["1122", 12, "sess-1"]],
+    ["getStudentTimeSpentData", ["1122", 12, "sess-1"]],
+    ["isSessionOnlyForProgram", ["1122", "sess-1", "JNV CoE"]],
+    ["hasNvsStudentsInSession", ["1122", "sess-1"]],
+  ])("%s filters on the session's partition and on session_id", async (name, args) => {
+    const bigquery = await import("./bigquery");
+    const read = bigquery[name as keyof typeof bigquery] as unknown as (...a: unknown[]) => Promise<unknown>;
+    await read(...args);
+    const { query, params } = mocks.mockQueryFn.mock.calls[0][0];
+    expect(query).toContain(bigquery.SESSION_PARTITION);
+    expect(query).toMatch(/(WHERE|AND) session_id = @sessionId/);
+    expect(params.sessionId).toBe("sess-1");
+  });
+});

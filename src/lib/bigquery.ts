@@ -55,6 +55,13 @@ export const DIM_STUDENT_TABLE = "`avantifellows.production_dbt_final.dim_studen
 export const FACT_QUESTION_LEVEL_TABLE =
   "`avantifellows.production_dbt_final.fact_student_test_results_question_level`";
 
+// Both fact tables are range-partitioned on hashed_session_id, which the quiz ETL
+// computes as below. Every read of one session adds this beside its own
+// `session_id = @sessionId`, so it reads one partition instead of the whole table;
+// session_id alone does not prune. It only narrows what is read: several sessions
+// share a partition, so it never replaces the session_id filter.
+export const SESSION_PARTITION = "hashed_session_id = MOD(ABS(FARM_FINGERPRINT(@sessionId)), 4000) + 1";
+
 // An abandoned attempt still carries an academic_level, which would credit the
 // student with a level for a test they never submitted. NOT FALSE rather than
 // = TRUE: null means unknown (no test-level row upstream), not unsubmitted.
@@ -448,7 +455,8 @@ export async function getSessionTestGrade(
   const query = `
     SELECT MAX(test_grade) AS test_grade
     FROM ${FACT_TABLE}
-    WHERE session_id = @sessionId
+    WHERE ${SESSION_PARTITION}
+      AND session_id = @sessionId
       AND student_school_udise_code = @udise
       AND student_program = @program
       AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
@@ -687,6 +695,7 @@ function sessionResultsScope(
   const conditions = [
     "student_school_udise_code = @udise",
     "student_grade = @grade",
+    SESSION_PARTITION,
     "session_id = @sessionId",
     `academic_year = '${CURRENT_ACADEMIC_YEAR}'`,
   ];
@@ -929,7 +938,8 @@ export async function isSessionOnlyForProgram(
       COUNTIF(student_program = @program) AS in_program,
       COUNTIF(student_program != @program) AS other_program
     FROM ${FACT_TABLE}
-    WHERE student_school_udise_code = @udise
+    WHERE ${SESSION_PARTITION}
+      AND student_school_udise_code = @udise
       AND session_id = @sessionId
   `;
   const [rows] = await client.query({
@@ -952,7 +962,8 @@ export async function hasNvsStudentsInSession(udise: string, sessionId: string):
     query: `
       SELECT 1 AS has_nvs
         FROM ${FACT_TABLE}
-       WHERE student_school_udise_code = @udise
+       WHERE ${SESSION_PARTITION}
+         AND student_school_udise_code = @udise
          AND session_id = @sessionId
          AND student_program = @program
        LIMIT 1
