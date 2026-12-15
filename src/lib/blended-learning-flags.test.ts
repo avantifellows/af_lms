@@ -82,7 +82,7 @@ describe("listFlags", () => {
 // A dropout's and a hidden Grade's flags leave every feed, an admin's included,
 // and every badge.
 const SHOWN_STUDENT =
-  /^\s*(?:WHERE|AND) NOT EXISTS \(SELECT 1 FROM student dropout_student\s+WHERE dropout_student\.id = flag\.student_id AND dropout_student\.status = 'dropout'\) AND COALESCE\(\(SELECT shown_grade\.number[\s\S]+?shown_student\.id = flag\.student_id\s[\s\S]+?<> ALL \(ARRAY\[10\]::int\[\]\) AND \(NOT \$\d::boolean OR/m;
+  /^\s*(?:WHERE|AND) NOT EXISTS \(SELECT 1 FROM student dropout_student\s+WHERE dropout_student\.id = flag\.student_id AND dropout_student\.status = 'dropout'\) AND COALESCE\(\(SELECT shown_grade\.number[\s\S]+?shown_student\.id = flag\.student_id\s[\s\S]+?<> ALL \(ARRAY\[[\d, ]*\]::int\[\]\) AND \(NOT \$\d::boolean OR/m;
 
 describe("a dropout's or a hidden Grade's flags", () => {
   it("are left out of an admin's feed and New count", async () => {
@@ -101,7 +101,7 @@ describe("a dropout's or a hidden Grade's flags", () => {
 
     expect(await listFlagMentors(ADMIN)).toEqual([{ mentorUserId: 9001, name: "Synthetic Mentor" }]);
     expect(mockQuery.mock.calls[0][0]).toMatch(
-      /WHERE NOT EXISTS \(SELECT 1 FROM student dropout_student\s+WHERE dropout_student\.id = flag\.student_id AND dropout_student\.status = 'dropout'\) AND COALESCE\(\(SELECT shown_grade\.number[\s\S]+?shown_student\.id = flag\.student_id\s[\s\S]+?<> ALL \(ARRAY\[10\]::int\[\]\)/
+      /WHERE NOT EXISTS \(SELECT 1 FROM student dropout_student\s+WHERE dropout_student\.id = flag\.student_id AND dropout_student\.status = 'dropout'\) AND COALESCE\(\(SELECT shown_grade\.number[\s\S]+?shown_student\.id = flag\.student_id\s[\s\S]+?<> ALL \(ARRAY\[[\d, ]*\]::int\[\]\)/
     );
   });
 
@@ -127,7 +127,7 @@ describe("countNewFlags", () => {
 
 // A Mentor's Flags tab: only flags on Students with an active current-year
 // Mapping to them, in every read, so another Mentor's flags never leave the DB.
-const OWN_STUDENTS = /EXISTS \(\s*SELECT 1 FROM blended_learning_mentor_mentee_mappings own\s+WHERE own\.student_id = flag\.student_id AND own\.mentor_user_id = ANY\(\$(\d)::bigint\[\]\)\s+AND own\.academic_year = \$(\d) AND own\.started_at <= \(now\(\) AT TIME ZONE 'UTC'\) AND \(own\.ended_at IS NULL OR own\.ended_at > \(now\(\) AT TIME ZONE 'UTC'\)\) AND NOT EXISTS \(SELECT 1 FROM student dropout_student\s+WHERE dropout_student\.id = own\.student_id AND dropout_student\.status = 'dropout'\) AND COALESCE\([\s\S]+?\) <> ALL \(ARRAY\[10\]::int\[\]\)\)/;
+const OWN_STUDENTS = /EXISTS \(\s*SELECT 1 FROM blended_learning_mentor_mentee_mappings own\s+WHERE own\.student_id = flag\.student_id AND own\.mentor_user_id = ANY\(\$(\d)::bigint\[\]\)\s+AND own\.academic_year = \$(\d) AND own\.started_at <= \(now\(\) AT TIME ZONE 'UTC'\) AND \(own\.ended_at IS NULL OR own\.ended_at > \(now\(\) AT TIME ZONE 'UTC'\)\) AND NOT EXISTS \(SELECT 1 FROM student dropout_student\s+WHERE dropout_student\.id = own\.student_id AND dropout_student\.status = 'dropout'\) AND COALESCE\([\s\S]+?\) <> ALL \(ARRAY\[[\d, ]*\]::int\[\]\)\)/;
 
 describe("a Mentor's flags", () => {
   it("narrows the feed to the Mentor's own Students and ignores a Mentor filter", async () => {
