@@ -292,4 +292,55 @@ test.describe("NVS Enrollment tab", () => {
       await store("87", null);
     });
   }
+
+  for (const [device, viewport] of [
+    ["desktop", { width: 1280, height: 900 }],
+    ["phone", { width: 375, height: 812 }],
+  ] as const) {
+    test(`G10 board is searched in the stored board list (${device})`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await signInAs(page, TEST_ATTENDANCE_PMU);
+      await page.goto(`/school/${TEST_ATTENDANCE_SCHOOL_CODE}`);
+
+      const card = page.locator("div.overflow-hidden").filter({ has: page.getByRole("heading", { name: "Tara Eleven" }) });
+      await card.getByRole("button", { name: "Edit" }).click();
+      const modal = page.getByRole("dialog");
+      const board = modal.getByRole("combobox", { name: "G10 board" });
+      await expect(board).toHaveValue("Board of Secondary Education, Rajasthan (RBSE)");
+
+      await board.click();
+      const list = modal.getByRole("listbox", { name: "G10 boards" });
+      await expect(list.getByRole("option")).toHaveCount(43);
+      // The chosen board is scrolled to, and typing replaces its name.
+      await expect(list.getByRole("option", { selected: true })).toBeInViewport();
+      await page.screenshot({ path: test.info().outputPath(`g10-board-open-${device}.png`) });
+      await page.keyboard.type("ICSE");
+      await expect(board).toHaveValue("ICSE");
+      const cisce = list
+        .getByRole("group", { name: "National boards" })
+        .getByRole("option", { name: "Council for the Indian School Certificate Examinations (CISCE)" });
+      await expect(cisce).toBeInViewport({ ratio: 1 });
+      await expect(list.getByRole("option")).toHaveCount(1);
+      await page.screenshot({ path: test.info().outputPath(`g10-board-search-${device}.png`) });
+
+      const clear = modal.getByRole("button", { name: "Clear search" });
+      if (device === "phone") {
+        // The field is too narrow for the chosen board's name, so it is below too.
+        await expect(modal.getByText("Board of Secondary Education, Rajasthan (RBSE)", { exact: true })).toBeVisible();
+        for (const target of [board, cisce, clear]) {
+          const box = await target.boundingBox();
+          expect(box?.height).toBeGreaterThanOrEqual(44);
+          expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width);
+        }
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+      }
+
+      // Nothing was picked, so nothing is saved.
+      await clear.click();
+      await expect(board).toHaveValue("Board of Secondary Education, Rajasthan (RBSE)");
+      await page.keyboard.press("Escape");
+      await expect(list).toBeHidden();
+      await expect(modal.getByRole("status")).toHaveText("Changes save automatically as you fill them in.");
+    });
+  }
 });

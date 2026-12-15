@@ -85,6 +85,17 @@ function isNvsProgram(programId: number | null | undefined) {
   return programId != null && Number(programId) === PMU_PROGRAM_ID;
 }
 
+/**
+ * Whether an edit picks a G10 Board from the `g10_boards` list, as JNV NVS does
+ * (#645). Every other program offers CBSE / Others.
+ */
+export function picksListedG10Board(
+  body: Record<string, unknown>,
+  programId: number | null | undefined,
+) {
+  return isNvsProgram(programId) && hasOwnField(body, "g10_board");
+}
+
 // HQ approved Annual Family Income for JNV NVS (#645), so an edit under that
 // program may carry it. PEN and Grade 10 Roll no are still not collected, and
 // every other program keeps refusing all three.
@@ -198,58 +209,41 @@ function phoneBackfillPreparationError(
   return backfillRequiredIdentifierError(facts, body);
 }
 
-function prepareCanonicalStudentEditInput(
-  body: Record<string, unknown>,
-  facts: PhoneRegistrationStudentFacts,
-  allowPhoneBackfill: boolean,
-) {
-  const canonicalInput = { ...body };
-  const shouldUseExistingBoard =
-    allowPhoneBackfill &&
-    hasOwnField(body, "g10_roll_no") &&
-    !hasOwnField(body, "g10_board");
-  if (shouldUseExistingBoard) canonicalInput.g10_board = facts.g10_board ?? "Others";
-  return canonicalInput;
-}
-
 function canonicalizePreparedStudentEdit(
   body: Record<string, unknown>,
   facts: PhoneRegistrationStudentFacts,
   isPhoneStudent: boolean,
   allowPhoneBackfill: boolean,
   programId?: number | null,
+  activeG10BoardCodes: readonly string[] = [],
 ) {
-  return canonicalizeStudentEditPayload(
-    prepareCanonicalStudentEditInput(body, facts, allowPhoneBackfill),
-    {
-      mode: isPhoneStudent ? PHONE_REGISTRATION_MODE : APPROVED_REGISTRATION_MODE,
-      allowPhoneBackfill,
-      programId,
-    },
-  );
+  return canonicalizeStudentEditPayload(body, {
+    mode: isPhoneStudent ? PHONE_REGISTRATION_MODE : APPROVED_REGISTRATION_MODE,
+    allowPhoneBackfill,
+    programId,
+    g10BoardCodes: isNvsProgram(programId) ? activeG10BoardCodes : undefined,
+    storedG10Board: facts.g10_board ?? "Others",
+  });
 }
 
 function cleanPreparedBackfillFields(
   fields: Record<string, unknown>,
-  body: Record<string, unknown>,
   allowPhoneBackfill: boolean,
 ) {
   if (!allowPhoneBackfill) return;
 
-  if (!hasOwnField(body, "g10_board")) delete fields.g10_board;
   if (!hasValue(fields.pen_number)) delete fields.pen_number;
   if (!hasValue(fields.g10_roll_no)) delete fields.g10_roll_no;
 }
 
 function finishPreparedStudentEdit(
   canonical: ReturnType<typeof canonicalizeStudentEditPayload>,
-  body: Record<string, unknown>,
   allowPhoneBackfill: boolean,
 ): StudentEditPreparation {
   if (!canonical.ok) return { ok: false, status: 422, body: canonical };
 
   const fields = canonical.fields as Record<string, unknown>;
-  cleanPreparedBackfillFields(fields, body, allowPhoneBackfill);
+  cleanPreparedBackfillFields(fields, allowPhoneBackfill);
   if (Object.keys(fields).length === 0) {
     return {
       ok: false,
@@ -268,6 +262,7 @@ export function prepareStudentEditFields({
   allowPhoneBackfill,
   mode = ACTIVE_REGISTRATION_MODE,
   programId,
+  activeG10BoardCodes,
 }: {
   body: Record<string, unknown>;
   facts: PhoneRegistrationStudentFacts;
@@ -276,10 +271,12 @@ export function prepareStudentEditFields({
   mode?: RegistrationMode;
   /**
    * The program the edit is authorized under; gates the centre-only fields,
-   * Grade 10 %, a phone-registered Student's Annual Family Income and blank
-   * Required Details.
+   * Grade 10 %, a phone-registered Student's Annual Family Income, blank
+   * Required Details and which G10 boards can be picked.
    */
   programId?: number | null;
+  /** Needed when `picksListedG10Board`; without it every board is refused. */
+  activeG10BoardCodes?: readonly string[];
 }): StudentEditPreparation {
   const restrictedError = restrictedPhoneModePreparationError(
     body,
@@ -304,8 +301,9 @@ export function prepareStudentEditFields({
     isPhoneStudent,
     allowPhoneBackfill,
     programId,
+    activeG10BoardCodes,
   );
-  return finishPreparedStudentEdit(canonical, body, allowPhoneBackfill);
+  return finishPreparedStudentEdit(canonical, allowPhoneBackfill);
 }
 
 function safeExistingPhoneMatch(value: unknown) {

@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event";
 import EditStudentModal from "./EditStudentModal";
 import EnrollmentTabContent from "./enrollment/EnrollmentTabContent";
 import StudentTable, { type Grade, type Student } from "./StudentTable";
+import { G10_BOARD_ROWS } from "@/lib/__test-utils__/g10-boards";
+import type { G10Board } from "@/lib/g10-boards";
 import { APPROVED_REGISTRATION_MODE, PHONE_REGISTRATION_MODE, type RegistrationMode } from "@/lib/registration-mode";
 
 const { mockRefresh } = vi.hoisted(() => ({ mockRefresh: vi.fn() }));
@@ -72,6 +74,7 @@ function renderEdit(
     programId?: number;
     isPhoneRegistrationStudent?: boolean;
     registrationMode?: RegistrationMode;
+    g10Boards?: G10Board[];
   } = {},
 ) {
   const onSave = vi.fn();
@@ -85,6 +88,7 @@ function renderEdit(
       grades={grades}
       programId={NVS_PROGRAM_ID}
       registrationMode={PHONE_REGISTRATION_MODE}
+      g10Boards={G10_BOARD_ROWS}
       {...props}
     />,
   );
@@ -634,25 +638,13 @@ describe("Edit Student under JNV NVS saves each detail on its own", () => {
     expect(sentBodies()).toEqual([{ father_name: "Suresh", program_id: 64 }]);
   });
 
-  it("keeps G10 board on Save Changes for now", async () => {
-    const user = userEvent.setup();
-    const { onClose } = renderEdit({ g10_board: "RBSE" });
-
-    await user.selectOptions(screen.getByLabelText("G10 board"), "CBSE");
-    expect(mockFetch).not.toHaveBeenCalled();
-
-    await user.click(screen.getByRole("button", { name: "Save Changes" }));
-    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-    expect(sentBodies()).toEqual([{ g10_board: "CBSE", program_id: 64 }]);
-  });
-
   it("stops offering Select… once a dropdown is answered", async () => {
     const user = userEvent.setup();
     renderEdit({ gender: null });
     const offersBlank = (label: string) =>
       within(screen.getByLabelText(label)).queryByRole("option", { name: "Select..." }) !== null;
 
-    for (const label of ["Category", "Yearly / Annual Family Income", "Grade", "Primary Exam preparing for", "Board Stream", "G10 board"]) {
+    for (const label of ["Category", "Yearly / Annual Family Income", "Grade", "Primary Exam preparing for", "Board Stream"]) {
       expect(offersBlank(label)).toBe(false);
     }
     expect(offersBlank("Gender")).toBe(true);
@@ -1060,6 +1052,267 @@ describe.each([
   });
 });
 
+describe("G10 board under JNV NVS is picked from the board list", () => {
+  const board = () => screen.getByRole<HTMLInputElement>("combobox", { name: "G10 board" });
+  const list = () => screen.queryByRole("listbox", { name: "G10 boards" });
+  const offered = () =>
+    within(list()!)
+      .queryAllByRole("option")
+      .map((option) => option.textContent);
+  const NO_MATCH = "No board matches. Check the spelling or try the short form.";
+  const CISCE = "Council for the Indian School Certificate Examinations (CISCE)";
+  const CBSE = "Central Board of Secondary Education (CBSE)";
+  const RBSE = "Board of Secondary Education, Rajasthan (RBSE)";
+
+  it("lists every board under three headings, in table order, as its full name and short form", async () => {
+    const user = userEvent.setup();
+    renderEdit();
+    expect(list()).not.toBeInTheDocument();
+
+    await user.click(board());
+
+    const groups = within(list()!).getAllByRole("group");
+    const options = groups.map((group) =>
+      within(group)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    );
+    expect(groups.map((group) => document.getElementById(group.getAttribute("aria-labelledby")!)?.textContent)).toEqual([
+      "National boards",
+      "State boards",
+      "Open schooling boards",
+    ]);
+    expect(options.map((group) => group.length)).toEqual([2, 28, 13]);
+    expect(options[0]).toEqual([CBSE, CISCE]);
+    expect(options[1].slice(0, 3)).toEqual([
+      "Assam State School Education Board (ASSEB)",
+      "Bihar School Examination Board (BSEB)",
+      "Board of High School and Intermediate Education, Uttar Pradesh (UPMSP)",
+    ]);
+    expect(options[1].at(-1)).toBe("West Bengal Board of Secondary Education (WBBSE)");
+    expect(options[2].slice(8, 11)).toEqual([
+      "National Institute of Open Schooling (NIOS)",
+      "Punjab Open School",
+      "Rajasthan State Open School (RSOS)",
+    ]);
+    expect(offered()).not.toContain("Others");
+  });
+
+  it("narrows the list as a board is typed, and says when none matches", async () => {
+    const user = userEvent.setup();
+    renderEdit({ g10_board: null });
+    expect(board()).toHaveAttribute(
+      "placeholder",
+      "Type the board's name or short form, e.g. CBSE or Central Board",
+    );
+
+    await user.type(board(), "icse");
+    expect(offered()).toEqual([CISCE]);
+    expect(within(list()!).getByText("National boards")).toBeInTheDocument();
+    expect(within(list()!).queryByText("State boards")).not.toBeInTheDocument();
+    expect(screen.queryByText(NO_MATCH)).not.toBeInTheDocument();
+
+    await user.type(board(), " xyz");
+    expect(offered()).toEqual([]);
+    expect(screen.getByText(NO_MATCH)).toBeInTheDocument();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("sends only the board's short form when it is picked, and shows the board", async () => {
+    const user = userEvent.setup();
+    const { onSave, onClose } = renderEdit({ g10_board: "Others" });
+
+    await user.type(board(), "bser");
+    await user.click(screen.getByRole("option", { name: RBSE }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([{ g10_board: "RBSE", program_id: 64 }]);
+    expect(board()).toHaveValue(RBSE);
+    expect(list()).not.toBeInTheDocument();
+    expect(banner()).toBe(ALL_FILLED);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // The stored board again is no change.
+    await user.click(board());
+    expect(within(list()!).getByRole("option", { selected: true })).toHaveTextContent(RBSE);
+    await user.click(screen.getByRole("option", { name: RBSE }));
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("types over the chosen board rather than after it", async () => {
+    const user = userEvent.setup();
+    renderEdit();
+
+    await user.click(board());
+    await user.keyboard("nios");
+
+    expect(board()).toHaveValue("nios");
+    expect(offered()).toEqual(["National Institute of Open Schooling (NIOS)"]);
+  });
+
+  it("clears only the typed text with the ✕, sends nothing and keeps the saved board", async () => {
+    const user = userEvent.setup();
+    renderEdit();
+    expect(screen.queryByRole("button", { name: "Clear search" })).not.toBeInTheDocument();
+
+    await user.click(board());
+    await user.keyboard("rajasthan");
+    await user.click(screen.getByRole("button", { name: "Clear search" }));
+
+    expect(board()).toHaveValue(CBSE);
+    expect(board()).toHaveFocus();
+    expect(offered()).toHaveLength(43);
+    expect(screen.queryByRole("button", { name: "Clear search" })).not.toBeInTheDocument();
+
+    await user.tab();
+    expect(list()).not.toBeInTheDocument();
+    expect(board()).toHaveValue(CBSE);
+    expect(banner()).toBe(ALL_FILLED);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("goes back to the saved board when a search is left without a pick", async () => {
+    const user = userEvent.setup();
+    const { onClose } = renderEdit();
+
+    await user.click(board());
+    await user.keyboard("{Backspace}");
+    expect(board()).toHaveValue("");
+    await user.click(screen.getByLabelText("Father Name"));
+
+    expect(board()).toHaveValue(CBSE);
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([null, "", "Others"])("shows a stored %j as empty and missing", (stored) => {
+    renderEdit({ g10_board: stored });
+
+    expect(board()).toHaveValue("");
+    expect(board()).toHaveAccessibleDescription("Missing");
+    expect(fieldsWithRedBorder()).toEqual(["G10 board"]);
+  });
+
+  it("shows a deactivated stored board as chosen, with its name, but does not offer it", async () => {
+    const user = userEvent.setup();
+    renderEdit(
+      { g10_board: "GSEB" },
+      {
+        g10Boards: G10_BOARD_ROWS.map((row) =>
+          row.code === "GSEB" ? { ...row, is_active: false } : row,
+        ),
+      },
+    );
+
+    expect(board()).toHaveValue("Gujarat Secondary and Higher Secondary Education Board (GSEB)");
+    expect(banner()).toBe(ALL_FILLED);
+    await user.click(board());
+    expect(offered()).toHaveLength(42);
+    await user.keyboard("gujarat");
+    expect(offered()).toEqual(["Gujarat State Open School (GSOS)"]);
+  });
+
+  it("shows a stored value that is not on the list as it is stored", () => {
+    renderEdit({ g10_board: "RAJASTHAN BOARD" });
+
+    expect(board()).toHaveValue("RAJASTHAN BOARD");
+  });
+
+  it.each(["Others", "RBSE"])("does not send a stored %s with another detail", async (stored) => {
+    const user = userEvent.setup();
+    const { onSave, onClose } = renderEdit({ g10_board: stored });
+
+    await user.selectOptions(screen.getByLabelText("Gender"), "Male");
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    await user.selectOptions(screen.getByLabelText("Grade"), "12");
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+
+    expect(sentBodies()).toEqual([
+      { gender: "Male", program_id: 64 },
+      { grade: 12, program_id: 64 },
+    ]);
+  });
+
+  it.each([
+    ["CBSE", CBSE],
+    [null, ""],
+  ])("shows a refused board's reason under the field and keeps the stored %s", async (stored, shown) => {
+    const user = userEvent.setup();
+    const reason = "Grade 10 Roll no must be 4 to 10 characters";
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ error: reason, field_errors: { g10_board: reason } }),
+    });
+    const { onSave } = renderEdit({ g10_board: stored });
+
+    await user.click(board());
+    await user.keyboard("rbse");
+    await user.click(screen.getByRole("option", { name: RBSE }));
+
+    const field = screen.getByText("G10 board").closest("div.md\\:col-span-full") as HTMLElement;
+    expect(await within(field).findByText(reason)).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(`Not saved: ${reason}`);
+    expect(board()).toHaveValue(shown);
+    expect(onSave).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Save Changes" })).toBeDisabled();
+
+    // A new search starts over, so a refusal never locks the rest of the form.
+    await user.click(board());
+    await user.keyboard("c");
+    expect(within(field).queryByText(reason)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save Changes" })).toBeEnabled();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("is used with the keyboard alone", async () => {
+    const user = userEvent.setup();
+    const { onSave, onClose } = renderEdit({ g10_board: null });
+    const active = () =>
+      document.getElementById(board().getAttribute("aria-activedescendant") ?? "")?.textContent;
+
+    await user.click(screen.getByLabelText("Board Stream"));
+    await user.tab();
+    expect(board()).toHaveFocus();
+    expect(board()).toHaveAttribute("aria-expanded", "false");
+
+    await user.keyboard("{ArrowDown}");
+    expect(board()).toHaveAttribute("aria-expanded", "true");
+    expect(active()).toBe(CBSE);
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(active()).toBe("Assam State School Education Board (ASSEB)");
+    await user.keyboard("{ArrowUp}");
+    expect(active()).toBe(CISCE);
+
+    // Escape leaves the list, not the form.
+    await user.keyboard("{Escape}");
+    expect(list()).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Typing points at the first match, and Enter picks it without submitting.
+    await user.keyboard("bihar open");
+    expect(active()).toBe("Bihar Board of Open Schooling & Examination (BBOSE)");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([{ g10_board: "BBOSE", program_id: 64 }]);
+    expect(board()).toHaveFocus();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("does not submit the form on Enter when no board matches", async () => {
+    const user = userEvent.setup();
+    const { onClose } = renderEdit();
+
+    await user.click(board());
+    await user.keyboard("xyz{Enter}");
+
+    expect(screen.getByText(NO_MATCH)).toBeInTheDocument();
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
 describe("Edit Student over the NVS Enrollment tab", () => {
   it("stays open when a save takes the Student out of the narrowed list", async () => {
     const user = userEvent.setup();
@@ -1114,6 +1367,49 @@ describe("Edit Student over the NVS Enrollment tab", () => {
     await user.click(screen.getByRole("button", { name: "Clear" }));
     expect(cardOf("Asha Devi")).toBeInTheDocument();
     expect(screen.getByText("Missing: Board Stream")).toBeInTheDocument();
+  });
+
+  it("shows a picked G10 board's short form on the card", async () => {
+    const user = userEvent.setup();
+    const asha = { ...completeStudent, g10_board: null };
+    const tab = (student: Student) => (
+      <EnrollmentTabContent
+        programs={[
+          { id: NVS_PROGRAM_ID, label: "JNV NVS", total: 1, byGrade: [], byGender: [], byCategory: [] },
+        ]}
+        activeStudents={[student]}
+        dropoutStudents={[]}
+        canEdit
+        canEditStudent
+        canAddStudent={false}
+        userProgramIds={[NVS_PROGRAM_ID]}
+        isAdmin={false}
+        grades={grades}
+        g10Boards={G10_BOARD_ROWS}
+        batches={[]}
+        nvsStreams={[]}
+        schoolUdise="12345678901"
+        schoolCode="JNV001"
+      />
+    );
+    const { rerender } = render(tab(asha));
+    // What the server sends back once the roster is read again.
+    mockRefresh.mockImplementation(() => rerender(tab({ ...asha, g10_board: "KSEAB" })));
+    expect(screen.getByText("Missing: G10 board")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.type(screen.getByRole("combobox", { name: "G10 board" }), "kseeb");
+    await user.click(
+      screen.getByRole("option", {
+        name: "Karnataka School Examination and Assessment Board (KSEAB)",
+      }),
+    );
+
+    await waitFor(() => expect(banner()).toBe(ALL_FILLED));
+    expect(screen.queryByText("Missing: G10 board")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await user.click(screen.getByRole("button", { name: "Expand" }));
+    expect(screen.getByText("G10 board").nextElementSibling).toHaveTextContent(/^KSEAB$/);
   });
 
   it.each([

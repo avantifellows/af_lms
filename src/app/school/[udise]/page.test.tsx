@@ -2399,6 +2399,27 @@ describe("SchoolPage (server component)", () => {
     expect(screen.queryByText(/data issue/)).not.toBeInTheDocument();
   });
 
+  // --- G10 Board list (#645) ---
+
+  it("reads the G10 Board list for the JNV NVS card, in table order, and passes it down", async () => {
+    setupAdminDefaults();
+    const boards = [
+      { code: "CBSE", name: "Central Board of Secondary Education", board_group: "National", sort_order: 1, is_active: true, search_aliases: [] },
+      { code: "GSEB", name: "Gujarat Secondary and Higher Secondary Education Board", board_group: "State", sort_order: 16, is_active: false, search_aliases: ["GSHSEB"] },
+    ];
+    mockQuery.mockImplementation(async (sql: string) => (sql.includes("g10_boards") ? boards : []));
+
+    await renderPage();
+
+    expect(screen.getByText("JNV NVS Students")).toBeInTheDocument();
+    const props = JSON.parse(screen.getByTestId("student-table").dataset.props || "{}");
+    // The deactivated one too: a Student may still have it stored.
+    expect(props.g10Boards).toEqual(boards);
+    const reads = mockQuery.mock.calls.filter(([sql]) => sql.includes("g10_boards"));
+    expect(reads).toHaveLength(1);
+    expect(reads[0][0]).toMatch(/ORDER BY sort_order/);
+  });
+
   // --- NVS streams from batches ---
 
   it("passes distinct NVS streams to StudentTable", async () => {

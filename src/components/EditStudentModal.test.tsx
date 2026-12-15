@@ -83,7 +83,7 @@ describe("EditStudentModal", () => {
   });
 
   it("renders the PRD edit contract with locked identity fields and no batch selector", () => {
-    renderModal();
+    renderModal({ programId: 1 });
 
     expect(screen.getByText("Edit Student")).toBeInTheDocument();
     expect(getByName("first_name")).toHaveValue("Ravi Kumar");

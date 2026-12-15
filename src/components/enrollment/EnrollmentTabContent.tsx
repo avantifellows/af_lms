@@ -44,6 +44,7 @@ import {
   type RegistrationMode,
 } from "@/lib/registration-mode";
 import { Button, Modal } from "@/components/ui";
+import type { G10Board } from "@/lib/g10-boards";
 import type { InterventionFlag } from "@/lib/intervention-flag-types";
 import AddStudentModal from "./AddStudentModal";
 import InterventionFlagModal from "./InterventionFlagModal";
@@ -158,6 +159,8 @@ interface Props {
   userProgramIds: number[] | null;
   isAdmin: boolean;
   grades: Grade[];
+  /** The G10 Board list, for JNV NVS. */
+  g10Boards?: G10Board[];
   batches: Batch[];
   nvsStreams: string[];
   /** School UDISE used by the student write and export routes. */
@@ -188,6 +191,7 @@ export default function EnrollmentTabContent({
   userProgramIds,
   isAdmin,
   grades,
+  g10Boards,
   batches,
   nvsStreams,
   schoolUdise,
@@ -762,6 +766,7 @@ export default function EnrollmentTabContent({
         userProgramIds={userProgramIds}
         isAdmin={isAdmin}
         grades={grades}
+        g10Boards={g10Boards}
         batches={batches}
         nvsStreams={nvsStreams}
         selectedGrade={selectedGrade}

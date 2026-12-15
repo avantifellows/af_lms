@@ -3,7 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { Student } from "@/components/StudentTable";
 import { ACTIVE_REGISTRATION_MODE, APPROVED_REGISTRATION_MODE } from "@/lib/registration-mode";
-import { blankedRequiredDetails, GRADE_10_PERCENTAGE_FIELDS } from "@/lib/required-details";
+import {
+  blankedRequiredDetails,
+  GRADE_10_PERCENTAGE_FIELDS,
+  storedG10Board,
+} from "@/lib/required-details";
 import { CATEGORY_OPTIONS, storedCategory } from "@/lib/student-addition-fields";
 import {
   editFieldInputId,
@@ -30,6 +34,7 @@ const SAVED_WHEN_PICKED: ReadonlySet<string> = new Set<EditStudentFieldName>([
   "stream",
   "board_stream",
   "annual_family_income",
+  "g10_board",
 ]);
 const SAVED_WHEN_LEFT = [
   "first_name",
@@ -103,12 +108,14 @@ function changesFrom(from: EditStudentFormData, to: EditStudentFormData): Detail
   );
 }
 
-/** The form's values for a Student as stored, with a blank CWSN left blank. */
+/** The form's values for a Student as stored, with nothing filled in for a blank. */
 function nvsFormData(student: Student): EditStudentFormData {
   return {
     ...initialFormData(student),
     // The stored answer only: a `PWD-` Category does not answer CWSN.
     physically_handicapped: student.physically_handicapped ?? null,
+    // The stored short form, not CBSE / Others; "Others" names no board.
+    g10_board: storedG10Board(student.g10_board) ?? "",
   };
 }
 
@@ -188,6 +195,10 @@ export function useNvsEditStudentForm({
       ),
     );
 
+  /** Takes away the error under a field whose refused value is already gone. */
+  const dismissFieldError = (name: EditStudentFieldName) =>
+    setRefusals(refusalsRef.current.filter(({ fieldErrors }) => !(name in fieldErrors)));
+
   const queue = useSaveQueue(
     async (
       { changes, payload }: { changes: DetailChanges; payload: Record<string, unknown> },
@@ -220,6 +231,12 @@ export function useNvsEditStudentForm({
           ),
           reason: result.error,
         });
+      }
+      // The stored board stays chosen. Its Grade 10 Roll no can rule out every
+      // other board, and the list has no way to choose none.
+      if ("g10_board" in result.fieldErrors && formRef.current.g10_board === changes.g10_board) {
+        const { g10_board } = nvsFormData(savedRef.current);
+        setFormData({ ...formRef.current, g10_board });
       }
       return false;
     },
@@ -273,9 +290,7 @@ export function useNvsEditStudentForm({
     if (!refusedFields().includes(name)) saveIfChanged(name);
   };
 
-  const handleChange: EditStudentForm["handleChange"] = (e) => {
-    const { value } = e.target;
-    const name = e.target.name as EditStudentFieldName;
+  const setDetail = (name: EditStudentFieldName, value: string) => {
     const next =
       name === "physically_handicapped"
         ? value === "true"
@@ -284,6 +299,9 @@ export function useNvsEditStudentForm({
     savedTogether(name).forEach(forgetRefusals);
     if (savesWhenPicked(name)) saveIfChanged(name);
   };
+
+  const handleChange: EditStudentForm["handleChange"] = (e) =>
+    setDetail(e.target.name as EditStudentFieldName, e.target.value);
 
   const handleBlur: EditStudentForm["handleBlur"] = (e) => {
     const name = SAVED_WHEN_LEFT.find((field) => field === e.target.name);
@@ -361,6 +379,8 @@ export function useNvsEditStudentForm({
     fieldErrors,
     approvedPhoneBackfill,
     isPhoneRegistrationStudent,
+    setDetail,
+    dismissFieldError,
     handleChange,
     handleBlur,
     handleSubmit,

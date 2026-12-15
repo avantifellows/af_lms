@@ -283,6 +283,15 @@ describe("CentrePage → RosterPage (centre scope)", () => {
     });
   });
 
+  it("does not read the G10 Board list for a physical centre (#645)", async () => {
+    setupCentre();
+
+    await renderCentre();
+
+    expect(screen.getByTestId("tab-enrollment")).toBeInTheDocument();
+    expect(mockQuery.mock.calls.filter(([sql]) => String(sql).includes("g10_boards"))).toEqual([]);
+  });
+
   // The load-bearing case: ~150 CoE subject teachers hold centre seats, which
   // confines them off the school page. If holistic were school-page-only they
   // would have no route to their own workspace at all.

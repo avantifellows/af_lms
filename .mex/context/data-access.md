@@ -62,7 +62,7 @@ identical to Ecto).
 (`20261214123329_create_g10_boards.exs`): 43 boards (`code`, `name`, `board_group` National / State /
 Open schooling, `sort_order` 1–43, `is_active`, `search_aliases` for older short forms), unique
 `code` (`g10_boards_code_unique`); `student.g10_board` stores the `code`. LMS only reads the table,
-through `query()`, and never writes it. E2E mirrors it, rows included, in
+through `getG10Boards` (`src/lib/g10-boards-read.ts`), and never writes it. E2E mirrors it, rows included, in
 `e2e/fixtures/migrations/20261214123329_create_g10_boards.sql` (re-runnable; DDL and `SELECT` rows
 verified identical to Ecto at db-service `8243c51f`); `e2e/tests/g10-boards-fixture.spec.ts` checks
 the 43 rows after a fresh reset against the PRD's board table. The same PR's one-time `PWD-` Category

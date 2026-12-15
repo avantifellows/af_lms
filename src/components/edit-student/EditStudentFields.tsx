@@ -1,7 +1,9 @@
 "use client";
 
 import { Button, FormSection } from "@/components/ui";
+import { G10BoardCombobox } from "@/components/enrollment/G10BoardCombobox";
 import type { Grade } from "@/components/StudentTable";
+import type { G10Board } from "@/lib/g10-boards";
 import { CBSE_BOARD, STUDENT_DOB_MAX, STUDENT_DOB_MIN } from "@/lib/student-addition-fields";
 import {
   editFieldInputId,
@@ -191,6 +193,34 @@ export function SelectField({
           {shownHint}
         </p>
       )}
+    </div>
+  );
+}
+
+/** JNV NVS only: physical centres choose between CBSE and Others (#645). */
+export function G10BoardField({
+  form,
+  missing = false,
+  boards,
+  onPick,
+  onSearch,
+}: Pick<FieldProps, "form" | "missing"> & {
+  boards: readonly G10Board[];
+  onPick: (code: string) => void;
+  onSearch: () => void;
+}) {
+  return (
+    <div>
+      <FieldLabel name="g10_board" label="G10 board" missing={missing} />
+      <G10BoardCombobox
+        id={editFieldInputId("g10_board")}
+        boards={boards}
+        value={form.formData.g10_board}
+        onPick={onPick}
+        onSearch={onSearch}
+        {...missingInputProps("g10_board", missing)}
+      />
+      <FieldError form={form} name="g10_board" />
     </div>
   );
 }

@@ -291,19 +291,16 @@ a program branch in the shared pieces.
 - Annual Family Income is shown for every NVS Student. The edit route accepts it for a phone-registered
   Student only under program 64; other programs still refuse it, and PEN and Grade 10 Roll no stay
   refused for them everywhere.
-- For now it keeps CBSE / Others, so a blank board reads "Others" and is marked Missing. A later #645
-  slice replaces this.
 - Below the `sm` breakpoint its fields are 44px tall; the centre form's are unchanged.
 
 ### Each detail saves on its own (#645, slice #657)
 
 | Detail | Saves |
 |---|---|
-| Gender, Primary Exam preparing for, Board Stream, Annual Family Income | when picked |
+| Gender, Primary Exam preparing for, Board Stream, Annual Family Income, G10 board | when picked |
 | CWSN and Category | when either is picked, both in one request (next section) |
 | Student Name, Date of Birth, Father Name, Grade 10 % in Maths, Grade 10 % in Science | when the field is left, if changed and valid |
 | Parents Phone Number, Grade, and PEN / Grade 10 Roll no backfill | only with Save Changes |
-| G10 board | only with Save Changes, until its own slice |
 
 - `useSaveQueue` sends one request at a time, in order, and knows nothing about fields. To make another
   detail save on its own, add it to `SAVED_WHEN_PICKED` or `SAVED_WHEN_LEFT`; `savedTogether`
@@ -346,6 +343,23 @@ a program branch in the shared pieces.
 - `PATCH /api/student/[id]` takes both keys under program 64 only, as text or a number. Any other program
   gets a 400 for the whole edit, so the value is never silently dropped. The physical-centre form has
   neither field.
+
+### G10 board is picked from the board list (#645, slice #660)
+
+- `src/lib/g10-boards.ts` (client-safe) holds the search, the three headings and "Full name (SHORT)"
+  (`g10BoardLabel`); `getG10Boards` (`src/lib/g10-boards-read.ts`, server-only) is the one read of
+  `g10_boards`, deactivated boards included. `RosterPage` reads it only when the JNV NVS card is shown and
+  passes it down; the edit route reads it itself, only when an NVS edit carries a board.
+- `G10BoardCombobox` (`src/components/enrollment/`) treats typed text as a search and nothing else: the ✕,
+  Escape and leaving the field drop it, and the chosen board stays until another is picked. There is no
+  Others and no way to pick none. A deactivated stored board is shown but not offered.
+- Under program 64 the route accepts only an active code (422 "G10 board is not on the board list").
+  Every other program keeps CBSE / Others, with `g10BoardChoice` reading the stored value.
+- DB Service can refuse a board because of the stored Grade 10 Roll no. The form then goes back to the
+  stored board with the reason under the field, as that roll number may rule out every other board. The
+  reason goes when the next search is typed.
+- Approved mode: a Grade 10 Roll no sent without a board follows the stored board's rule (CBSE digits, any
+  other board letters and digits), whatever that board is, deactivated ones included.
 
 ## NVS Data completeness section (#645, slice #654)
 

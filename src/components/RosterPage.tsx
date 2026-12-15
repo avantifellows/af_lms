@@ -25,6 +25,7 @@ import {
   PMU_PROGRAM_ID,
   PROGRAM_ID_TO_LABEL,
 } from "@/lib/constants";
+import { getG10Boards } from "@/lib/g10-boards-read";
 import { getLmsSupportedProgramIds } from "@/lib/lms-programs";
 import { type Grade } from "@/components/StudentTable";
 import {
@@ -1190,6 +1191,10 @@ export default async function RosterPage({
     isCentre,
     centreProgramId: centre.programId,
   }).map((id) => buildProgramStats(activeStudents, id));
+  // Only the JNV NVS Edit Student picks a board from the list (#645).
+  const g10Boards = programStatsList.some(({ id }) => id === PROGRAM_IDS.NVS)
+    ? await getG10Boards()
+    : undefined;
   const defaultBackHref = defaultRosterBackHref(isCentre, permission);
   const schoolUdise = school.udise_code || school.code;
 
@@ -1211,6 +1216,7 @@ export default async function RosterPage({
         userProgramIds={programContext.programIds}
         isAdmin={permission.role === "admin"}
         grades={grades}
+        g10Boards={g10Boards}
         batches={batches}
         nvsStreams={getDistinctNVSStreams(batches)}
         schoolUdise={schoolUdise}

@@ -15,6 +15,7 @@ import {
   G10_BOARD_OPTIONS,
   STUDENT_ADDITION_GENDER_OPTIONS,
 } from "@/lib/student-addition-fields";
+import type { G10Board } from "@/lib/g10-boards";
 import { ACTIVE_REGISTRATION_MODE, PHONE_REGISTRATION_MODE } from "@/lib/registration-mode";
 import { trackPantSizeOptions, tshirtSizeOptions } from "@/lib/uniform-sizes";
 import { PMU_PROGRAM_ID } from "@/lib/constants";
@@ -53,6 +54,8 @@ export interface Batch {
 interface EditStudentModalProps extends EditStudentFormOptions {
   isOpen: boolean;
   grades: Grade[];
+  /** The G10 Board list, for JNV NVS; physical centres offer CBSE / Others. */
+  g10Boards?: G10Board[];
   batches?: Batch[];
   nvsStreams?: string[];
 }
@@ -68,13 +71,23 @@ export default function EditStudentModal({
   onClose,
   onSave,
   grades,
+  g10Boards,
   programId = null,
   isPhoneRegistrationStudent,
   registrationMode,
 }: EditStudentModalProps) {
   const studentName = fullName(student);
   const isNvs = programId != null && Number(programId) === PMU_PROGRAM_ID;
-  const Form = isNvs ? NvsEditStudentForm : CentreEditStudentForm;
+
+  const formProps = {
+    student,
+    onClose,
+    onSave,
+    grades,
+    programId,
+    isPhoneRegistrationStudent,
+    registrationMode,
+  };
 
   const close = () => {
     // NVS saves a typed detail when its field is left, and Escape closes the
@@ -101,15 +114,11 @@ export default function EditStudentModal({
         </Button>
       </div>
 
-      <Form
-        student={student}
-        onClose={onClose}
-        onSave={onSave}
-        grades={grades}
-        programId={programId}
-        isPhoneRegistrationStudent={isPhoneRegistrationStudent}
-        registrationMode={registrationMode}
-      />
+      {isNvs ? (
+        <NvsEditStudentForm {...formProps} g10Boards={g10Boards} />
+      ) : (
+        <CentreEditStudentForm {...formProps} />
+      )}
     </Modal>
   );
 }

@@ -781,6 +781,10 @@ export function canonicalizeStudentEditPayload(
     allowPhoneBackfill?: boolean;
     /** The program the edit is being made under; NVS gets no centre-only fields. */
     programId?: number | null;
+    /** The G10 Board codes the edit may pick (JNV NVS); CBSE / Others when not given. */
+    g10BoardCodes?: readonly string[];
+    /** The stored board, whose rule a Grade 10 Roll no sent without one follows. */
+    storedG10Board?: string | null;
   } = {},
 ) {
   const mode = options.mode ?? ACTIVE_REGISTRATION_MODE;
@@ -825,14 +829,16 @@ export function canonicalizeStudentEditPayload(
     }
   }
   const canonicalG10Board = typeof fields.g10_board === "string"
-    ? canonicalOptionValue(fields.g10_board.trim(), G10_BOARD_OPTIONS)
+    ? canonicalOptionValue(fields.g10_board.trim(), options.g10BoardCodes ?? G10_BOARD_OPTIONS)
     : null;
   if (canonicalG10Board) fields.g10_board = canonicalG10Board;
   if (fields.g10_roll_no !== undefined) {
     if (typeof fields.g10_roll_no !== "string") {
       return editError("g10_roll_no", "Grade 10 Roll no must be text");
     }
-    const board = typeof fields.g10_board === "string" ? fields.g10_board : "";
+    const board = typeof fields.g10_board === "string"
+      ? fields.g10_board
+      : options.storedG10Board ?? "";
     if (fields.g10_roll_no.trim() && !board) {
       return editError("g10_roll_no", "G10 board is required for Grade 10 Roll no");
     }
@@ -908,7 +914,12 @@ export function canonicalizeStudentEditPayload(
     }
   }
   if (fields.g10_board !== undefined && (typeof fields.g10_board !== "string" || !canonicalG10Board)) {
-    return editError("g10_board", "G10 board must be CBSE or Others");
+    return editError(
+      "g10_board",
+      options.g10BoardCodes
+        ? "G10 board is not on the board list"
+        : "G10 board must be CBSE or Others",
+    );
   }
   for (const field of GRADE_10_PERCENTAGE_FIELDS) {
     if (fields[field] === undefined) continue;

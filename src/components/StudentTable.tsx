@@ -23,6 +23,7 @@ import {
   matchesStreamFilter,
   matchesStudentSearch,
 } from "@/lib/stream-rules";
+import type { G10Board } from "@/lib/g10-boards";
 import { getCategoryColor } from "@/lib/student-utils";
 import { g10BoardChoice } from "@/lib/student-addition-fields";
 import { missingRequiredDetails, storedG10Board } from "@/lib/required-details";
@@ -106,6 +107,8 @@ interface StudentTableProps {
   userProgramIds?: number[] | null; // null = owns all (admin)
   isAdmin?: boolean;
   grades: Grade[];
+  /** The G10 Board list Edit Student offers under JNV NVS. */
+  g10Boards?: G10Board[];
   batches?: Batch[];
   nvsStreams?: string[];
   // Optional controlled grade filter. When provided, the parent owns the
@@ -775,6 +778,7 @@ export default function StudentTable({
   userProgramIds = null,
   isAdmin = false,
   grades,
+  g10Boards,
   batches = [],
   nvsStreams = [],
   selectedGrade: controlledGrade,
@@ -1044,6 +1048,7 @@ export default function StudentTable({
           onClose={() => setEditingStudent(null)}
           onSave={handleSave}
           grades={grades}
+          g10Boards={g10Boards}
           batches={batches}
           nvsStreams={nvsStreams}
           programId={effectiveProgramId}

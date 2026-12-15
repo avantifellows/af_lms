@@ -2,16 +2,17 @@
 
 import { Button, FormSection } from "@/components/ui";
 import type { Grade, Student } from "@/components/StudentTable";
+import type { G10Board } from "@/lib/g10-boards";
 import { missingRequiredDetails, requiredDetailsApply } from "@/lib/required-details";
 import {
   ANNUAL_FAMILY_INCOME_OPTIONS,
   BOARD_STREAM_OPTIONS,
   CATEGORY_OPTIONS,
-  G10_BOARD_OPTIONS,
   STUDENT_ADDITION_GENDER_OPTIONS,
 } from "@/lib/student-addition-fields";
 import {
   DateOfBirthField,
+  G10BoardField,
   gradeOptions,
   IdentifierBackfillSection,
   LastUpdated,
@@ -100,8 +101,9 @@ function SaveFooter({
  */
 export function NvsEditStudentForm({
   grades,
+  g10Boards = [],
   ...options
-}: EditStudentFormOptions & { grades: Grade[] }) {
+}: EditStudentFormOptions & { grades: Grade[]; g10Boards?: G10Board[] }) {
   const { onClose } = options;
   const form = useNvsEditStudentForm(options);
   const { student } = form;
@@ -184,11 +186,12 @@ export function NvsEditStudentForm({
               keepAnswered
             />
             <div className="md:col-span-full">
-              <SelectField
-                {...field("g10_board")}
-                label="G10 board"
-                options={G10_BOARD_OPTIONS}
-                keepAnswered
+              <G10BoardField
+                form={form}
+                missing={missingKeys.has("g10_board")}
+                boards={g10Boards}
+                onPick={(code) => form.setDetail("g10_board", code)}
+                onSearch={() => form.dismissFieldError("g10_board")}
               />
             </div>
             <TextField
