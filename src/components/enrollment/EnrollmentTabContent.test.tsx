@@ -1281,3 +1281,163 @@ describe("EnrollmentTabContent - NVS data completeness", () => {
     expect(inSection().getByText(/have every detail/)).toBeInTheDocument();
   });
 });
+
+describe("EnrollmentTabContent - filter dropdown counts", () => {
+  // Counted by hand. Grade 11: Asha and Bina engineering, Chetan medical.
+  // Grade 12: Dev engineering, Esha with no exam.
+  function rosterFor(programId: number): Student[] {
+    return (
+      [
+        ["1", "Asha", 11, "engineering"],
+        ["2", "Bina", 11, "Engineering "],
+        ["3", "Chetan", 11, "medical"],
+        ["4", "Dev", 12, "engineering"],
+        ["5", "Esha", 12, null],
+      ] as const
+    ).map(
+      ([id, first_name, grade, stream]) =>
+        ({
+          group_user_id: `gu-${id}`,
+          student_pk_id: id,
+          first_name,
+          last_name: "Das",
+          grade,
+          stream,
+          program_id: programId,
+          student_program_ids: [programId],
+        }) as Student,
+    );
+  }
+
+  const nvsProps = { ...baseProps, activeStudents: rosterFor(PROGRAM_IDS.NVS) };
+
+  const gradeFilter = () => screen.getByLabelText("Filter by Grade:");
+  const examFilter = () => screen.getByLabelText("Filter by Exam Preparing For:");
+  const optionTexts = (select: HTMLElement) =>
+    within(select)
+      .getAllByRole("option")
+      .map((option) => option.textContent);
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    urlState.search = "";
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({}) })));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("counts each NVS grade within the chosen exam", async () => {
+    const user = userEvent.setup();
+    render(<EnrollmentTabContent {...nvsProps} />);
+    expect(optionTexts(gradeFilter())).toEqual(["All Grades (5)", "Grade 11 (3)", "Grade 12 (2)"]);
+
+    await user.selectOptions(examFilter(), "engineering");
+    expect(optionTexts(gradeFilter())).toEqual(["All Grades (3)", "Grade 11 (2)", "Grade 12 (1)"]);
+    // The exam dropdown's own choice does not narrow its own counts.
+    expect(optionTexts(examFilter())).toEqual([
+      "All Streams (5)",
+      "Engineering (3)",
+      "Medical (1)",
+      "Not set (1)",
+    ]);
+  });
+
+  it("counts each NVS exam, and Not set, within the chosen grade", async () => {
+    const user = userEvent.setup();
+    render(<EnrollmentTabContent {...nvsProps} />);
+
+    await user.selectOptions(gradeFilter(), "12");
+    // Nobody in Grade 12 prepares for Medical: it stays listed at 0.
+    expect(optionTexts(examFilter())).toEqual([
+      "All Streams (2)",
+      "Engineering (1)",
+      "Medical (0)",
+      "Not set (1)",
+    ]);
+    expect(optionTexts(gradeFilter())).toEqual(["All Grades (5)", "Grade 11 (3)", "Grade 12 (2)"]);
+
+    await user.selectOptions(gradeFilter(), "11");
+    expect(optionTexts(examFilter())).toEqual([
+      "All Streams (3)",
+      "Engineering (2)",
+      "Medical (1)",
+      "Not set (0)",
+    ]);
+  });
+
+  it("narrows both NVS dropdowns' counts to the search, on top of each other's choice", async () => {
+    const user = userEvent.setup();
+    render(<EnrollmentTabContent {...nvsProps} />);
+    const search = screen.getByRole("searchbox", { name: "Search students" });
+
+    // "e" is in Chetan, Dev and Esha.
+    await user.type(search, "e");
+    expect(optionTexts(gradeFilter())).toEqual(["All Grades (3)", "Grade 11 (1)", "Grade 12 (2)"]);
+    expect(optionTexts(examFilter())).toEqual([
+      "All Streams (3)",
+      "Engineering (1)",
+      "Medical (1)",
+      "Not set (1)",
+    ]);
+
+    await user.selectOptions(gradeFilter(), "12");
+    await user.selectOptions(examFilter(), "engineering");
+    expect(optionTexts(gradeFilter())).toEqual(["All Grades (1)", "Grade 11 (0)", "Grade 12 (1)"]);
+    expect(optionTexts(examFilter())).toEqual([
+      "All Streams (2)",
+      "Engineering (1)",
+      "Medical (0)",
+      "Not set (1)",
+    ]);
+  });
+
+  it("keeps an NVS option selected and listed when its count drops to 0", async () => {
+    const user = userEvent.setup();
+    render(<EnrollmentTabContent {...nvsProps} />);
+
+    await user.selectOptions(gradeFilter(), "12");
+    await user.selectOptions(examFilter(), "medical");
+    expect(gradeFilter()).toHaveDisplayValue("Grade 12 (0)");
+    expect(examFilter()).toHaveDisplayValue("Medical (0)");
+    expect(screen.getByText("Showing 0 of 5 students")).toBeInTheDocument();
+
+    await user.type(screen.getByRole("searchbox", { name: "Search students" }), "zzz");
+    expect(optionTexts(gradeFilter())).toEqual(["All Grades (0)", "Grade 11 (0)", "Grade 12 (0)"]);
+    expect(optionTexts(examFilter())).toEqual([
+      "All Streams (0)",
+      "Engineering (0)",
+      "Medical (0)",
+      "Not set (0)",
+    ]);
+    // The summary card follows the dropdowns only, never the search.
+    await user.selectOptions(examFilter(), "engineering");
+    expect(screen.getByTestId("enrollment-stats-total")).toHaveTextContent("1");
+    expect(screen.getByText("Showing 0 of 5 students")).toBeInTheDocument();
+  });
+
+  it("keeps counting every Student in a physical centre's dropdowns", async () => {
+    const user = userEvent.setup();
+    render(
+      <EnrollmentTabContent
+        {...baseProps}
+        programs={[program(PROGRAM_IDS.COE, "JNV CoE")]}
+        userProgramIds={[PROGRAM_IDS.COE]}
+        activeStudents={rosterFor(PROGRAM_IDS.COE)}
+      />,
+    );
+    const streamFilter = screen.getByLabelText("Filter by Stream:");
+
+    await user.selectOptions(gradeFilter(), "12");
+    await user.selectOptions(streamFilter, "engineering");
+    expect(screen.getByText("Showing 1 of 5 students")).toBeInTheDocument();
+    expect(optionTexts(gradeFilter())).toEqual(["All Grades (5)", "Grade 11 (3)", "Grade 12 (2)"]);
+    expect(optionTexts(streamFilter)).toEqual([
+      "All Streams (5)",
+      "engineering (3)",
+      "medical (1)",
+      "No stream (1)",
+    ]);
+  });
+});

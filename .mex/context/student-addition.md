@@ -290,6 +290,10 @@ now makes no completeness request at all.
 - `requiredDetailsFilterLabel` words the filter bar from the fixed list, so it can name a detail
   nobody in view is missing.
 - Counts follow Grade, Exam Preparing For **and search**; the summary card follows Grade and Exam only.
+- The Grade and Exam Preparing For dropdown counts (#645, slice #655) follow each other's choice and the
+  search, "All Grades" and "All Streams" included, but not the missing-detail filter. The options
+  themselves come from the whole Program, so one stays listed, and selected, at 0. Physical-centre
+  dropdowns keep counting every Student of the Program.
 - The filter clears on a Program change, and when a grade or exam change, or refreshed roster data,
   leaves it matching nobody **in view (search included)**. Typing a search never clears it: the bar
   shows 0 instead, so clearing the search brings the list back.

@@ -358,31 +358,71 @@ export default function EnrollmentTabContent({
     );
   }, [dropoutStudents, selectedProgramId]);
 
+  // Roster search is NVS-only; it narrows the table, the filter dropdown counts,
+  // the Data completeness section and "Showing X of Y" but not the program-card
+  // counts or Download List.
+  const rosterSearch = isNvsSelected ? searchQuery : "";
+
+  // JNV NVS: a dropdown counts only the Students its own options can lead to,
+  // those the other filters leave (#645). Other Programs count everyone.
+  const gradeCounted = useMemo(
+    () =>
+      isNvsSelected
+        ? filteredActive.filter(
+            (s) =>
+              matchesStreamFilter(s.stream, selectedStream) &&
+              matchesStudentSearch(s, rosterSearch),
+          )
+        : filteredActive,
+    [filteredActive, isNvsSelected, selectedStream, rosterSearch],
+  );
+  const streamCounted = useMemo(
+    () =>
+      isNvsSelected
+        ? filteredActive.filter(
+            (s) =>
+              (selectedGrade === "all" || s.grade === Number(selectedGrade)) &&
+              matchesStudentSearch(s, rosterSearch),
+          )
+        : filteredActive,
+    [filteredActive, isNvsSelected, selectedGrade, rosterSearch],
+  );
+
   // Grades present in the selected program's active students, for the filter
-  // dropdown. The pills + table both react to the selected grade.
+  // dropdown. The pills + table both react to the selected grade. Every grade
+  // stays listed at a count of 0, so the selected one never disappears.
   const gradeOptions = useMemo(() => {
     const counts = new Map<number, number>();
     for (const s of filteredActive) {
+      if (s.grade != null) counts.set(s.grade, 0);
+    }
+    for (const s of gradeCounted) {
       if (s.grade != null) counts.set(s.grade, (counts.get(s.grade) ?? 0) + 1);
     }
     return [...counts.entries()]
       .map(([grade, count]) => ({ grade, count }))
       .sort((a, b) => a.grade - b.grade);
-  }, [filteredActive]);
+  }, [filteredActive, gradeCounted]);
 
   // NVS speaks "Exam Preparing For": the same stream filter, formatted labels.
-  // Roster search is NVS-only; it narrows the table, the Data completeness
-  // section and "Showing X of Y" but not the program-card counts or Download
-  // List.
-  const rosterSearch = isNvsSelected ? searchQuery : "";
   const streamOptions = useMemo(() => {
-    const built = streamFilterOptions(filteredActive);
-    if (!isNvsSelected) return built;
-    const options = built.options
-      .map((option) => ({ ...option, label: formatExamPreparingFor(option.value) }))
-      .sort((a, b) => a.label.localeCompare(b.label));
-    return { ...built, options };
-  }, [filteredActive, isNvsSelected]);
+    const { options, noStreamCount } = streamFilterOptions(filteredActive);
+    const hasNoStream = noStreamCount > 0;
+    if (!isNvsSelected) return { options, hasNoStream, noStreamCount };
+    const countOf = (value: string) =>
+      streamCounted.filter((s) => matchesStreamFilter(s.stream, value)).length;
+    return {
+      options: options
+        .map(({ value }) => ({
+          value,
+          label: formatExamPreparingFor(value),
+          count: countOf(value),
+        }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+      hasNoStream,
+      noStreamCount: countOf(NO_STREAM),
+    };
+  }, [filteredActive, isNvsSelected, streamCounted]);
 
   // Recompute the program pills scoped to the selected grade so every number
   // (total, gender, category) corresponds to the applied program + grade.
@@ -602,7 +642,7 @@ export default function EnrollmentTabContent({
             onChange={(e) => changeGrade(e.target.value)}
             className="rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 bg-white focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent/20"
           >
-            <option value="all">All Grades ({filteredActive.length})</option>
+            <option value="all">All Grades ({gradeCounted.length})</option>
             {gradeOptions.map(({ grade, count }) => (
               <option key={grade} value={grade}>
                 Grade {grade} ({count})
@@ -621,13 +661,13 @@ export default function EnrollmentTabContent({
             onChange={(event) => changeStream(event.target.value)}
             className="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent/20"
           >
-            <option value="all">All Streams ({filteredActive.length})</option>
+            <option value="all">All Streams ({streamCounted.length})</option>
             {streamOptions.options.map(({ value, label, count }) => (
               <option key={value} value={value}>
                 {label} ({count})
               </option>
             ))}
-            {streamOptions.noStreamCount > 0 && (
+            {streamOptions.hasNoStream && (
               <option value={NO_STREAM}>
                 {isNvsSelected ? "Not set" : "No stream"} ({streamOptions.noStreamCount})
               </option>
