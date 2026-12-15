@@ -1,6 +1,13 @@
+import ExcelJS from "exceljs";
+import type { Locator, Page } from "@playwright/test";
+
 import { test, expect, signInAs } from "../fixtures/auth";
-import { CURRENT_ACADEMIC_YEAR } from "../../src/lib/constants";
 import { getTestPool } from "../helpers/db";
+import {
+  enrolAtNvsSchool,
+  removeNvsEnrollmentFixture,
+  seedNvsEnrollmentFixture,
+} from "../helpers/nvs-enrollment-fixtures";
 import {
   TEST_ATTENDANCE_PMU,
   TEST_ATTENDANCE_SCHOOL_CODE,
@@ -21,16 +28,7 @@ test.describe("NVS Enrollment tab", () => {
 
   test.beforeAll(async () => {
     await seedTestAttendanceFixture(pool);
-    // The edit route finds a Student's School by this record, which every
-    // enrolled Student has and the shared fixture leaves out. The fixture's
-    // clean-up takes it away again.
-    await pool.query(
-      `INSERT INTO enrollment_record (user_id, group_id, group_type, academic_year, is_current, start_date, inserted_at, updated_at)
-       SELECT st.user_id, sc.id, 'school', $2, true, DATE '2026-04-01', (NOW() AT TIME ZONE 'UTC'), (NOW() AT TIME ZONE 'UTC')
-         FROM student st, school sc
-        WHERE st.student_id IN ('E2E-TA-11', 'E2E-TA-12') AND sc.code = $1`,
-      [TEST_ATTENDANCE_SCHOOL_CODE, CURRENT_ACADEMIC_YEAR],
-    );
+    await enrolAtNvsSchool(pool, ["E2E-TA-11", "E2E-TA-12"]);
     // Grade 11 "Tara Eleven": every Required Detail but CWSN and Grade 10 %
     // in Science, with a state-board G10 board and a stored Grade 10 % in Maths.
     await pool.query(
@@ -442,3 +440,274 @@ test.describe("NVS Enrollment tab", () => {
     });
   }
 });
+
+// The whole tab in one sitting (#663), on its own roster
+// (e2e/helpers/nvs-enrollment-fixtures.ts). Expected numbers, counted by hand:
+//
+//   Grade 11  Asha Pillai    Engineering  nothing missing
+//             Bharat Rao     Engineering  CWSN, G10 board, Grade 10 % in Maths
+//             Chitra Rao     Medical      Annual Family Income, G10 board
+//   Grade 12  Dev Rao        Engineering  CWSN, Grade 10 % in Science
+//             Esha Pillai    Medical      Parents Phone Number, CWSN
+//   Grade 10  Farhan Khan    Engineering  everything blank, not counted
+//   Dropout   Gita Sen       Medical      everything blank, not counted
+//
+//   5 counted, 1 complete (20%), 4 incomplete. 5 x 13 = 65 details, 9 missing:
+//   56 filled, 86%. CWSN 3, G10 board 2; Parents Phone Number, Annual Family
+//   Income, Grade 10 % in Maths and in Science 1 each; the other 7 complete.
+//
+//   The journey fills Bharat's three, one at a time:
+//     CWSN                 57 of 65, 88%; CWSN 2
+//     G10 board            58 of 65, 89%; G10 board 1
+//     Grade 10 % in Maths  59 of 65, 91%; 2 complete (40%), 3 incomplete
+//
+//   Then Engineering and "rao" leave Bharat (complete) and Dev: 1 of 2 (50%).
+test.describe("NVS Enrollment journey", () => {
+  const pool = getTestPool();
+
+  // The journey changes Bharat, so each run starts from a fresh roster.
+  test.beforeEach(async () => {
+    await seedNvsEnrollmentFixture(pool);
+  });
+
+  test.afterAll(async () => {
+    await removeNvsEnrollmentFixture(pool);
+  });
+
+  /** Nothing scrolls the page sideways, and every control in `root` is reachable. */
+  const expectFitsScreen = async (page: Page, root: Locator) => {
+    const width = page.viewportSize()!.width;
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    for (const control of await root.locator("button:visible, select:visible, input:visible").all()) {
+      const box = (await control.boundingBox())!;
+      const name = await control.evaluate((el) => el.getAttribute("aria-label") || el.id || el.textContent);
+      expect(box.x, `${name} starts on screen`).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width, `${name} ends on screen`).toBeLessThanOrEqual(width);
+      // On a phone every control is tappable: 44px, the style guide's minimum.
+      if (width < 640) expect(box.height, `${name} is tappable`).toBeGreaterThanOrEqual(44);
+    }
+  };
+
+  for (const [device, viewport] of [
+    ["desktop", { width: 1280, height: 900 }],
+    ["phone", { width: 375, height: 812 }],
+  ] as const) {
+    test(`a School finds, fills and downloads its missing details (${device})`, async ({ page }) => {
+      await fetch(`${DB_SERVICE_STUB}/__requests`, { method: "DELETE" });
+      await page.setViewportSize(viewport);
+      await signInAs(page, TEST_ATTENDANCE_PMU);
+      await page.goto(`/school/${TEST_ATTENDANCE_SCHOOL_CODE}`);
+
+      const main = page.getByRole("main");
+      const section = page.getByTestId("data-completeness");
+      const info = section.getByTestId("completeness-row-info").getByRole("button");
+      const incomplete = section.getByRole("button", { name: /^Incomplete: / });
+      const names = page.locator("div.overflow-hidden h3");
+      const cardOf = (name: string) =>
+        page.locator("div.overflow-hidden").filter({ has: page.getByRole("heading", { name }) });
+      const shot = (name: string) =>
+        page.screenshot({ path: test.info().outputPath(`journey-${name}-${device}.png`), fullPage: true });
+
+      // 1. What is missing, and for whom.
+      await expect(section.getByText("1 of 5 students have every detail (20%)")).toBeVisible();
+      await expect(incomplete).toHaveText("Incomplete4");
+      await expect(info).toHaveText([
+        "Info86%",
+        "CWSN3",
+        "G10 board2",
+        "Parents Phone Number1",
+        "Annual Family Income1",
+        "Grade 10 % in Maths1",
+        "Grade 10 % in Science1",
+      ]);
+      await expect(section.getByText("✓ 7 complete")).toBeVisible();
+      await expect(names).toHaveText([
+        "Farhan Khan",
+        "Asha Pillai",
+        "Bharat Rao",
+        "Chitra Rao",
+        "Dev Rao",
+        "Esha Pillai",
+      ]);
+      await expect(cardOf("Asha Pillai").getByText(/missing/i)).toHaveCount(0);
+      await expect(cardOf("Farhan Khan").getByText(/missing/i)).toHaveCount(0);
+      await expect(cardOf("Esha Pillai").getByText("Missing: Parents Phone Number, CWSN")).toBeVisible();
+      await expectFitsScreen(page, main);
+      await shot("tab");
+
+      await page.getByRole("button", { name: "Dropout (1)" }).click();
+      await expect(names).toHaveText(["Gita Sen"]);
+      await expect(cardOf("Gita Sen").getByText(/missing/i)).toHaveCount(0);
+      await page.getByRole("button", { name: "Active (6)" }).click();
+
+      // 2. A chip narrows the list to the Students it counted.
+      await section.getByRole("button", { name: "3 of 5 students missing CWSN" }).click();
+      const bar = section.getByTestId("completeness-filter-bar");
+      await expect(bar).toContainText("Missing CWSN");
+      await expect(bar).toContainText("3 of 5 students");
+      await expect(names).toHaveText(["Bharat Rao", "Dev Rao", "Esha Pillai"]);
+      await expectFitsScreen(page, main);
+      await bar.getByRole("button", { name: "Clear" }).click();
+      await expect(names).toHaveCount(6);
+
+      // 3. Fill Bharat's three; the card and the counts follow behind the form.
+      const bharat = cardOf("Bharat Rao");
+      await expect(bharat.getByText("3 details missing")).toBeVisible();
+      await bharat.getByRole("button", { name: "Edit" }).click();
+      const modal = page.getByRole("dialog");
+      const note = modal.getByRole("status");
+      await expect(
+        modal.getByText("3 required details are missing: CWSN, G10 board, Grade 10 % in Maths."),
+      ).toBeVisible();
+      await expectFitsScreen(page, modal);
+
+      await modal.getByLabel("Children with Special Needs (CWSN)").selectOption("No");
+      await expect(note).toHaveText("✓ All changes saved");
+      await expect(bharat.getByText("Missing: G10 board, Grade 10 % in Maths")).toBeVisible();
+      await expect(bharat.getByText("2 details missing")).toBeVisible();
+      await expect(info.nth(0)).toHaveText("Info88%");
+      await expect(info.nth(1)).toHaveText("CWSN2");
+
+      // By an older short form: Haryana's board was HBSE.
+      await modal.getByRole("combobox", { name: "G10 board" }).click();
+      await page.keyboard.type("HBSE");
+      await expectFitsScreen(page, modal);
+      await modal.getByRole("option", { name: "Board of School Education Haryana (BSEH)" }).click();
+      await expect(bharat.getByText("Missing: Grade 10 % in Maths")).toBeVisible();
+      await expect(bharat.getByText("1 detail missing")).toBeVisible();
+      await expect(note).toHaveText("✓ All changes saved");
+      await expect(info.nth(0)).toHaveText("Info89%");
+      await expect(section.getByRole("button", { name: "1 of 5 students missing G10 board", includeHidden: true })).toBeVisible();
+
+      await modal.getByLabel("Grade 10 % in Maths").pressSequentially("64");
+      await page.keyboard.press("Tab");
+      await expect(bharat.getByText(/missing/i)).toHaveCount(0);
+      await expect(section.getByText("2 of 5 students have every detail (40%)")).toBeVisible();
+      await expect(info).toHaveText([
+        "Info91%",
+        "CWSN2",
+        "Parents Phone Number1",
+        "Annual Family Income1",
+        "G10 board1",
+        "Grade 10 % in Science1",
+      ]);
+      await expect(section.getByText("✓ 8 complete")).toBeVisible();
+      await expect(modal.getByText("Every required detail is filled.")).toBeVisible();
+      await expect(note).toHaveText("✓ All changes saved");
+      await expectFitsScreen(page, modal);
+      await page.screenshot({ path: test.info().outputPath(`journey-edit-${device}.png`) });
+      await modal.getByRole("button", { name: "Close", exact: true }).click();
+      await expect(modal).toBeHidden();
+
+      const { rows: stored } = await pool.query(
+        `SELECT category, physically_handicapped, g10_board, percentage_in_grade_10_math, percentage_in_grade_10_science
+           FROM student WHERE student_id = 'E2E-NE-2'`,
+      );
+      expect(stored).toEqual([
+        {
+          category: "OBC",
+          physically_handicapped: false,
+          g10_board: "BSEH",
+          percentage_in_grade_10_math: "64",
+          percentage_in_grade_10_science: "78",
+        },
+      ]);
+      const requests: Array<{ method: string; path: string; body: Record<string, unknown> }> = await (
+        await fetch(`${DB_SERVICE_STUB}/__requests`)
+      ).json();
+      // One request per detail, each carrying nothing else of Bharat's; CWSN and
+      // Category always travel as a pair.
+      const envelope = { program_id: 64, school: expect.objectContaining({ code: "14042" }) };
+      const details = [
+        { physically_handicapped: false, category: "OBC" },
+        { g10_board: "BSEH" },
+        { percentage_in_grade_10_math: "64" },
+      ];
+      expect(requests).toEqual(
+        details.map((detail) => ({
+          method: "PATCH",
+          path: expect.stringMatching(/^\/api\/lms\/students\/\d+\/update-with-enrollments$/),
+          body: expect.objectContaining({ ...envelope, ...detail }),
+        })),
+      );
+      const sentDetails = requests.map(({ body }) =>
+        Object.keys(body).filter((key) => details.some((detail) => Object.hasOwn(detail, key))).sort(),
+      );
+      expect(sentDetails).toEqual([
+        ["category", "physically_handicapped"],
+        ["g10_board"],
+        ["percentage_in_grade_10_math"],
+      ]);
+
+      // 4. Download exactly what a filter and a search leave on screen.
+      await page.getByLabel("Filter by Exam Preparing For:").selectOption({ label: "Engineering (4)" });
+      await page.getByRole("searchbox", { name: "Search students" }).fill("rao");
+      await expect(names).toHaveText(["Bharat Rao", "Dev Rao"]);
+      await expect(page.getByTestId("enrollment-filtered-count")).toHaveText("Showing 2 of 6 students");
+      await expect(section.getByText("1 of 2 students have every detail (50%)")).toBeVisible();
+      await expectFitsScreen(page, main);
+      await shot("filtered");
+      const [download] = await Promise.all([
+        page.waitForEvent("download"),
+        page.getByRole("button", { name: "Download List" }).click(),
+      ]);
+      expect(download.suggestedFilename()).toBe("nvs-students-14042.xlsx");
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.readFile((await download.path())!);
+      expect(sheetRows(workbook, "Active")).toEqual([
+        [
+          "Grade", "Student Name", "Date of Birth", "Gender", "Category", "CWSN", "PEN Number", "G10 board",
+          "Grade 10 Roll no", "Board Stream", "Primary Exam preparing for", "Father Name", "Parents Phone Number",
+          "Yearly / Annual Family Income", "APAAR ID", "Student ID", "Grade 10 % in Maths", "Grade 10 % in Science",
+          "Missing details",
+        ],
+        [
+          11, "Bharat Rao", "2010-02-12", "Male", "OBC", "No", "", "Board of School Education Haryana (BSEH)",
+          "", "PCM", "Engineering", "", "9000066302",
+          "Rs. 1,00,000-2,00,000", "", "E2E-NE-2", 64, 78,
+          "",
+        ],
+        [
+          12, "Dev Rao", "2009-04-14", "Male", "OBC", "", "", "Board of Secondary Education, Rajasthan (RBSE)",
+          "", "PCM", "Engineering", "", "9000066304",
+          "Rs. 1,00,000-2,00,000", "", "E2E-NE-4", 72, "",
+          "CWSN, Grade 10 % in Science",
+        ],
+      ]);
+      expect(sheetRows(workbook, "Dropout").slice(1)).toEqual([
+        [12, "Gita Sen", "", "", "", "", "", "", "", "", "Medical", "", "", "", "", "E2E-NE-7", "", "", ""],
+      ]);
+    });
+  }
+
+  // JNV Bundi, with a JNV CoE Centre and its Students in the dump.
+  test("a physical-centre School keeps its Data completeness table and Edit Student form", async ({ adminPage: page }) => {
+    await page.goto("/school/14061");
+    const section = page.getByTestId("data-completeness");
+    await expect(section.getByTestId("completeness-row-info")).toBeVisible();
+    await expect(section.getByTestId("completeness-row-documents")).toBeVisible();
+    await expect(section.getByTestId("completeness-row-exams")).toBeVisible();
+    await expect(section.getByText(/every detail|All 13 details/)).toHaveCount(0);
+
+    const card = page.locator("div.overflow-hidden").filter({ has: page.getByRole("heading", { name: "Aaditya Raj Dhawan" }) });
+    await expect(card.getByText(/missing/i)).toHaveCount(0);
+    await card.getByRole("button", { name: "Edit" }).click();
+    const modal = page.getByRole("dialog");
+    await expect(modal.getByRole("checkbox")).toHaveCount(1);
+    await expect(modal.getByLabel("G10 board").locator("option")).toHaveText(["Select...", "CBSE", "Others"]);
+    await expect(modal.getByText(/required details? (is|are) missing/)).toHaveCount(0);
+    await expect(modal.getByLabel("Grade 10 % in Maths")).toHaveCount(0);
+    await expect(modal.getByRole("button", { name: "Cancel" })).toBeVisible();
+  });
+});
+
+/** A sheet's rows as written, header first; a date as yyyy-mm-dd, blank as "". */
+function sheetRows(workbook: ExcelJS.Workbook, name: string) {
+  const sheet = workbook.getWorksheet(name)!;
+  return Array.from({ length: sheet.rowCount }, (_, row) =>
+    Array.from({ length: sheet.columnCount }, (_, column) => {
+      const { value } = sheet.getRow(row + 1).getCell(column + 1);
+      return value instanceof Date ? value.toISOString().slice(0, 10) : (value ?? "");
+    }),
+  );
+}

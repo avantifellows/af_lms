@@ -368,7 +368,11 @@ function StudentCard({
     missingKeys.has(key) ? <MissingValue /> : value;
 
   return (
-    <Card elevation="md" className="overflow-hidden">
+    <Card
+      elevation="md"
+      // NVS Schools work through these cards on phones: full-size tap targets there.
+      className={`overflow-hidden ${isNvs ? "max-sm:[&_button]:min-h-[44px]" : ""}`.trim()}
+    >
       {/* Main card content - always visible */}
       <div className="p-3 sm:p-4">
         {/* Top row: name + badges (left), expand (right) */}

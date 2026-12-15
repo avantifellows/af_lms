@@ -111,6 +111,25 @@ describe("GET NVS student export", () => {
     expect(active.getRow(2).getCell(6).value).toBe("Yes");
   });
 
+  it("writes the stored Date of Birth on a server that is not on UTC", async () => {
+    // As pg reads a DATE: midnight where the server is (these tests run in IST).
+    vi.mocked(getSchoolRoster).mockResolvedValue({
+      issues: [],
+      students: [student({ date_of_birth: new Date(2010, 1, 12) })] as never,
+      examRecordsFailed: false,
+    });
+    const response = await GET(
+      new NextRequest("http://localhost/api/school/123/students/export"),
+      { params: Promise.resolve({ udise: "123" }) },
+    );
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()));
+
+    expect(workbook.getWorksheet("Active")!.getRow(2).getCell(3).value).toEqual(
+      new Date("2010-02-12T00:00:00Z"),
+    );
+  });
+
   async function exportActive(search: string) {
     const response = await GET(
       new NextRequest(`http://localhost/api/school/123/students/export${search}`),

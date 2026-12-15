@@ -50,6 +50,11 @@ import AddStudentModal from "./AddStudentModal";
 import InterventionFlagModal from "./InterventionFlagModal";
 import BulkStudentUploadModal from "./BulkStudentUploadModal";
 
+// NVS Schools fill details in on phones, so there its filters and actions are
+// 44px tall, the style guide's minimum. Physical centres keep today's sizes.
+const TAPPABLE_ON_PHONE =
+  "max-sm:[&_button]:min-h-[44px] max-sm:[&_input]:min-h-[44px] max-sm:[&_select]:min-h-[44px]";
+
 async function fetchJson<T>(url: string): Promise<T> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`${url} ${res.status}`);
@@ -636,7 +641,9 @@ export default function EnrollmentTabContent({
           line when both don't fit) — placed above the summary so it's clear the
           pills react to them. The count has its own reserved line below, so
           neither filters nor search text can reflow the actions. */}
-      <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+      <div
+        className={`flex flex-wrap items-center gap-3 sm:gap-4 ${isNvsSelected ? TAPPABLE_ON_PHONE : ""}`.trim()}
+      >
         <div className="flex min-w-0 flex-wrap items-center gap-3 sm:gap-4">
           <label
             htmlFor="gradeFilter"

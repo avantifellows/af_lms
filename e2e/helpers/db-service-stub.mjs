@@ -8,8 +8,13 @@
 //   DELETE /api/student-exam-record/:id   retire acknowledgements + delete + history
 //   POST   /api/lms-student-document      insert (+ replace-in-slot & history for linked acks)
 //   DELETE /api/lms-student-document/:id  soft delete (+ history for linked acks)
-//   PATCH  /api/lms/students/:id/update-with-enrollments   Edit Student: the profile fields sent
+//   PATCH  /api/lms/students/:id/update-with-enrollments   Edit Student: stores the profile fields sent
 //   POST   /api/lms/students/bulk-create-with-enrollments  Add Student: answers "created" only
+//
+// Edit Student stores what the LMS sends, as sent. It checks nothing the DB
+// Service checks (db-service#921: an active G10 Board code, a whole-number Grade
+// 10 %, CWSN and Category as a pair), so a spec that passes here does not prove
+// the DB Service would accept the request.
 //
 // Deliberately does NOT mimic: creating the added Student (a spec reads the rows
 // sent from /__requests instead), a Grade or exam change moving the Student's

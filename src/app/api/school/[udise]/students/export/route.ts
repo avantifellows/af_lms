@@ -77,8 +77,14 @@ function valueOrBlank<T>(value: T | null | undefined): T | "" {
   return value ?? "";
 }
 
+/**
+ * The Date of Birth at midnight UTC, the day ExcelJS writes. pg reads a DATE as
+ * midnight where the server is, which east of UTC is still the day before.
+ */
 function displayDob(value: unknown): Date | "" {
-  if (value instanceof Date) return value;
+  if (value instanceof Date) {
+    return new Date(Date.UTC(value.getFullYear(), value.getMonth(), value.getDate()));
+  }
   if (typeof value !== "string" || !value) return "";
   return new Date(`${value.slice(0, 10)}T00:00:00Z`);
 }

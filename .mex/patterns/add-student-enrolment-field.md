@@ -80,7 +80,9 @@ therefore reaches the online-centre cohort alone. Ask who fills it in before cho
 ## Gotchas
 - **The two repos must deploy together.** The LMS change alone breaks Phone-mode enrolment
   for every row; the DB Service change alone is inert. Same shape as the Registration Mode
-  handshake in `src/lib/registration-mode.ts`.
+  handshake in `src/lib/registration-mode.ts`. When DB Service goes first and stays compatible with the old LMS,
+  release it all the way (staging, then `release`) before the LMS PR: #645 does this with db-service#921, as
+  LMS also reads its `g10_boards` table.
 - **Store the code, not the label.** A dropdown whose option text carries extra context (a
   measurement, a full exam name) still submits the bare code the CHECK constraint accepts.
 - An approved-mode test in the DB Service suite must call
@@ -94,6 +96,10 @@ therefore reaches the online-centre cohort alone. Ask who fills it in before cho
 - [ ] Both classify pipelines reject an unsupported value with a named message.
 - [ ] A Phone-mode ingestion test asserts the value persists (not "unknown field").
 - [ ] The LMS row omits the key when the field is blank and optional.
+- [ ] An Edit Student field is in the E2E stub's `EDIT_STUDENT_FIELDS` (or `EDIT_USER_FIELDS`) in
+      `e2e/helpers/db-service-stub.mjs`; a key missing there is dropped without an error. The stub checks nothing
+      DB Service checks, so its rules need their own tests there.
+- [ ] A new NVS Required Detail also needs the hand-counted numbers in `e2e/tests/nvs-enrollment.spec.ts` recounted.
 - [ ] The existing Bulk Upload tests pass unedited, unless the field is meant for the template.
 - [ ] `npm test`, `npm run lint`, `npm run build`, and `mix format --check-formatted` pass.
 

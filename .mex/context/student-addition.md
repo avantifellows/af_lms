@@ -430,7 +430,26 @@ now makes no completeness request at all.
 - The Dropout sheet has the same columns and every NVS dropout, whatever the filters. Its Missing details
   is blanked by the route, not by the rule: a Student dropped from NVS can still be active in another
   Program, and the rule would count them.
+- `displayDob` writes the calendar day the server read. `pg` gives a DATE as midnight **server time** and
+  ExcelJS writes UTC, so passing it through puts the day before in the sheet on a server in IST. On UTC the
+  two agree.
 - Access is unchanged (`requireStudentExportAccess`).
+
+## NVS Enrollment end to end (#645, slice #663)
+
+`e2e/tests/nvs-enrollment.spec.ts` has a short test per slice and one whole journey, "NVS Enrollment
+journey": read the section, narrow by a chip, fill three details in Edit Student while the card and counts
+follow, then download with a filter and a search and read the sheet. It runs at desktop and phone size.
+
+- Its roster is `e2e/helpers/nvs-enrollment-fixtures.ts`: five counted Students, one in Grade 10 and one
+  dropout. The expected numbers are counted by hand in the comment above the journey. Change a Student and
+  recount; never take the numbers from the page or from `required-details.ts`.
+- The E2E DB Service stub stores what LMS sends and checks nothing, so the journey does not prove DB Service
+  accepts it. DB Service's own rules are tested in db-service#921.
+- On a phone every control on the NVS tab is 44px tall and the page never scrolls sideways; the journey
+  checks both. The filters, actions and card buttons get their height from `TAPPABLE_ON_PHONE`
+  (`EnrollmentTabContent`) and the NVS card in `StudentTable`, under JNV NVS only.
+- Release order (db-service#921 first) and the PR's Audience line are in `ROUTER.md`, Current Project State.
 
 ## Data completeness table (Enrollment tab, #468)
 
