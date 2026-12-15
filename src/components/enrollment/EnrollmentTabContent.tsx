@@ -363,8 +363,8 @@ export default function EnrollmentTabContent({
   }, [dropoutStudents, selectedProgramId]);
 
   // Roster search is NVS-only; it narrows the table, the filter dropdown counts,
-  // the Data completeness section and "Showing X of Y" but not the program-card
-  // counts or Download List.
+  // the Data completeness section, "Showing X of Y" and Download List but not the
+  // program-card counts.
   const rosterSearch = isNvsSelected ? searchQuery : "";
 
   // JNV NVS: a dropdown counts only the Students its own options can lead to,
@@ -566,10 +566,14 @@ export default function EnrollmentTabContent({
     flagFilterOn ||
     completenessFilter != null;
 
+  // NVS only. Carries every filter on screen, so the sheet holds the same list.
   const downloadList = () => {
     const params = new URLSearchParams();
     if (selectedGrade !== "all") params.set("grade", selectedGrade);
     if (selectedStream !== "all") params.set("stream", selectedStream);
+    const search = rosterSearch.trim();
+    if (search) params.set("search", search);
+    if (completenessFilter) params.set("missing", completenessFilter);
     window.location.assign(
       `/api/school/${encodeURIComponent(schoolUdise)}/students/export${params.size ? `?${params}` : ""}`,
     );

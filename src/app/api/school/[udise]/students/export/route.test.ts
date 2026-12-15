@@ -12,6 +12,7 @@ import { getServerSession } from "next-auth";
 import { query } from "@/lib/db";
 import { getSchoolRoster } from "@/lib/school-students";
 import { requireStudentExportAccess } from "@/lib/student-addition-access";
+import { G10_BOARD_ROWS } from "@/lib/__test-utils__/g10-boards";
 import { GET } from "./route";
 
 const student = (overrides: Record<string, unknown> = {}) => ({
@@ -104,6 +105,7 @@ describe("GET NVS student export", () => {
       "PEN Number", "G10 board", "Grade 10 Roll no", "Board Stream",
       "Primary Exam preparing for", "Father Name", "Parents Phone Number",
       "Yearly / Annual Family Income", "APAAR ID", "Student ID",
+      "Grade 10 % in Maths", "Grade 10 % in Science", "Missing details",
     ]);
     expect(active.getRow(2).getCell(5).value).toBe("Gen-EWS");
     expect(active.getRow(2).getCell(6).value).toBe("Yes");
@@ -216,5 +218,305 @@ describe("GET NVS student export", () => {
     expect(approvedRow.getCell(7).value).toBe("12345678901");
     expect(approvedRow.getCell(9).value).toBe("12345678");
     expect(approvedRow.getCell(14).value).toBe("Less than Rs. 1,00,000");
+  });
+});
+
+// ─── Download List follows the list on screen (#645) ────────────────────────
+
+describe("GET NVS student export - the list on screen", () => {
+  // Every Required Detail filled; each Student below blanks some out.
+  const complete = (id: string, first_name: string, overrides: Record<string, unknown> = {}) =>
+    student({
+      group_user_id: id,
+      student_pk_id: `10${id}`,
+      first_name,
+      student_id: `20280${id}`,
+      phone: `987654321${id}`,
+      category: "OBC",
+      physically_handicapped: false,
+      percentage_in_grade_10_math: "88",
+      percentage_in_grade_10_science: "91",
+      ...overrides,
+    });
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.mocked(getServerSession).mockResolvedValue({ user: { email: "pm@example.org" } } as never);
+    vi.mocked(query).mockImplementation(async (sql: string) =>
+      (sql.includes("FROM g10_boards")
+        ? G10_BOARD_ROWS
+        : [{ id: "9", code: "JNV001", udise_code: "12345678901", region: "R1", af_school_category: "JNV" }]) as never,
+    );
+    vi.mocked(requireStudentExportAccess).mockResolvedValue({
+      ok: true,
+      programId: 64,
+      permission: {} as never,
+      actor: {} as never,
+    });
+  });
+
+  const roster = (...students: unknown[]) =>
+    vi.mocked(getSchoolRoster).mockResolvedValue({ issues: [], students } as never);
+
+  const request = (params: Record<string, string> = {}) =>
+    GET(
+      new NextRequest(
+        `http://localhost/api/school/123/students/export?${new URLSearchParams(params)}`,
+      ),
+      { params: Promise.resolve({ udise: "123" }) },
+    );
+
+  /** Each sheet's rows as header → value, read back from the real workbook. */
+  async function download(params: Record<string, string> = {}) {
+    const response = await request(params);
+    expect(response.status).toBe(200);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()));
+    const rows = (name: string) => {
+      const sheet = workbook.getWorksheet(name)!;
+      const headers = (sheet.getRow(1).values as string[]).slice(1);
+      return Array.from({ length: sheet.rowCount - 1 }, (_, index) =>
+        Object.fromEntries(
+          headers.map((header, column) => [
+            header,
+            sheet.getRow(index + 2).getCell(column + 1).value ?? "",
+          ]),
+        ),
+      );
+    };
+    return { workbook, active: rows("Active"), dropout: rows("Dropout") };
+  }
+
+  const names = (rows: Array<Record<string, unknown>>) => rows.map((row) => row["Student Name"]);
+
+  it.each([
+    ["a name, ignoring case and outer spaces", "  bina KUM ", ["Bina Kumar"]],
+    ["a Student ID", "202803", ["Chetan Kumar"]],
+    ["a spaced phone number", "98765 43211", ["Asha Kumar"]],
+    ["nobody", "zzz", []],
+  ])("keeps only the Active Students the search finds: %s", async (_label, search, expected) => {
+    roster(complete("1", "Asha"), complete("2", "Bina"), complete("3", "Chetan"));
+
+    expect(names((await download({ search })).active)).toEqual(expected);
+  });
+
+  // Asha is complete; Farid is in Grade 10, where nothing is required.
+  const mixedRoster = () =>
+    roster(
+      complete("1", "Asha"),
+      complete("2", "Bina", { physically_handicapped: null, gender: null }),
+      complete("3", "Chetan", { grade: 12, stream: "medical", physically_handicapped: null }),
+      complete("4", "Dev", { g10_board: "Others" }),
+      complete("5", "Farid", { grade: 10, physically_handicapped: null }),
+    );
+
+  it.each([
+    ["one detail", "info:physically_handicapped", ["Bina Kumar", "Chetan Kumar"]],
+    ["a board stored as Others", "info:g10_board", ["Dev Kumar"]],
+    ["a detail nobody is missing", "info:category", []],
+    ["Incomplete", "group:info", ["Bina Kumar", "Chetan Kumar", "Dev Kumar"]],
+  ])("keeps only the Active Students a missing filter matches: %s", async (_label, missing, expected) => {
+    mixedRoster();
+
+    expect(names((await download({ missing })).active)).toEqual(expected);
+  });
+
+  it("applies grade, exam, search and the missing filter together", async () => {
+    roster(
+      complete("1", "Asha", { gender: null }),
+      complete("2", "Asha", { last_name: "Twelve", gender: null, grade: 12 }),
+      complete("3", "Asha", { last_name: "Medic", gender: null, stream: "medical" }),
+      complete("4", "Asha", { last_name: "Complete" }),
+      complete("5", "Bina", { gender: null }),
+    );
+
+    const { active } = await download({
+      grade: "11",
+      stream: "engineering",
+      search: "asha",
+      missing: "info:gender",
+    });
+    expect(names(active)).toEqual(["Asha Kumar"]);
+  });
+
+  it.each(["info:father_name", "group:documents", "gender"])(
+    "refuses the unknown missing filter %s",
+    async (missing) => {
+      mixedRoster();
+
+      const response = await request({ missing });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: "Unknown missing filter" });
+    },
+  );
+
+  it("still refuses a grade other than 11 or 12", async () => {
+    mixedRoster();
+
+    const response = await request({ grade: "10" });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "Grade must be 11 or 12" });
+  });
+
+  const row = (rows: Array<Record<string, unknown>>, name: string) =>
+    rows.find((candidate) => candidate["Student Name"] === name)!;
+
+  it("names the missing details in list order, blank when nothing is required or missing", async () => {
+    roster(
+      complete("1", "Asha"),
+      complete("2", "Bina", {
+        percentage_in_grade_10_science: null,
+        g10_board: null,
+        physically_handicapped: null,
+        category: null,
+      }),
+      complete("3", "Empty", {
+        last_name: null,
+        first_name: null,
+        date_of_birth: null,
+        gender: null,
+        category: null,
+        phone: null,
+        stream: null,
+        physically_handicapped: null,
+        annual_family_income: null,
+        board_stream: null,
+        g10_board: null,
+        percentage_in_grade_10_math: null,
+        percentage_in_grade_10_science: null,
+      }),
+      complete("4", "Farid", { grade: 10, physically_handicapped: null }),
+    );
+
+    const { active } = await download();
+    expect(row(active, "Asha Kumar")["Missing details"]).toBe("");
+    expect(row(active, "Bina Kumar")["Missing details"]).toBe(
+      "Category, CWSN, G10 board, Grade 10 % in Science",
+    );
+    expect(row(active, "")["Missing details"]).toBe(
+      "Student Name, Date of Birth, Gender, Category, Parents Phone Number, Exam Preparing For, " +
+        "CWSN, Annual Family Income, Board Stream, G10 board, Grade 10 % in Maths, Grade 10 % in Science",
+    );
+    expect(row(active, "Farid Kumar")["Missing details"]).toBe("");
+  });
+
+  it("writes Grade 10 % as a number, blank when it counts as missing", async () => {
+    roster(
+      complete("1", "Asha", { percentage_in_grade_10_math: "0", percentage_in_grade_10_science: "100" }),
+      complete("2", "Bina", { percentage_in_grade_10_math: "87.5", percentage_in_grade_10_science: null }),
+    );
+
+    const { active } = await download();
+    expect(row(active, "Asha Kumar")).toMatchObject({
+      "Grade 10 % in Maths": 0,
+      "Grade 10 % in Science": 100,
+      "Missing details": "",
+    });
+    expect(row(active, "Bina Kumar")).toMatchObject({
+      "Grade 10 % in Maths": "",
+      "Grade 10 % in Science": "",
+      "Missing details": "Grade 10 % in Maths, Grade 10 % in Science",
+    });
+  });
+
+  it.each([
+    ["CBSE", "Central Board of Secondary Education (CBSE)"],
+    ["RBSE", "Board of Secondary Education, Rajasthan (RBSE)"],
+    ["Punjab Open School", "Punjab Open School"],
+    [null, ""],
+    ["  ", ""],
+    ["Others", ""],
+    ["CENTRAL BOARD OF SECONDARY EDUCATION", "CENTRAL BOARD OF SECONDARY EDUCATION"],
+    ["Old State Board", "Old State Board"],
+  ])("writes the stored G10 board %j as %j on both sheets", async (g10_board, expected) => {
+    roster(
+      complete("1", "Asha", { g10_board }),
+      complete("2", "Gone", { g10_board, status: "dropout", student_program_ids: [], dropout_program_ids: [64] }),
+    );
+
+    const { active, dropout } = await download();
+    expect(row(active, "Asha Kumar")["G10 board"]).toBe(expected);
+    expect(row(dropout, "Gone Kumar")["G10 board"]).toBe(expected);
+  });
+
+  it("names a deactivated board a Student still has stored", async () => {
+    vi.mocked(query).mockImplementation(async (sql: string) =>
+      (sql.includes("FROM g10_boards")
+        ? G10_BOARD_ROWS.map((board) => (board.code === "TBSE" ? { ...board, is_active: false } : board))
+        : [{ id: "9", code: "JNV001", udise_code: "12345678901", region: "R1", af_school_category: "JNV" }]) as never,
+    );
+    roster(complete("1", "Asha", { g10_board: "TBSE" }));
+
+    expect(row((await download()).active, "Asha Kumar")["G10 board"]).toBe(
+      "Tripura Board of Secondary Education (TBSE)",
+    );
+  });
+
+  it.each([
+    ["PWD-OBC", null, "OBC", ""],
+    ["PWD-OBC", true, "OBC", "Yes"],
+    ["PWD-OBC", false, "OBC", "No"],
+    ["OBC", null, "OBC", ""],
+    ["OBC", true, "OBC", "Yes"],
+    ["EWS", false, "Gen-EWS", "No"],
+    ["General", false, "Gen", "No"],
+    [null, false, "", "No"],
+  ])(
+    "writes Category %j with stored CWSN %j as %j and %j",
+    async (category, physically_handicapped, expectedCategory, expectedCwsn) => {
+      roster(complete("1", "Asha", { category, physically_handicapped }));
+
+      expect(row((await download()).active, "Asha Kumar")).toMatchObject({
+        Category: expectedCategory,
+        CWSN: expectedCwsn,
+      });
+    },
+  );
+
+  it("lists every NVS dropout whatever the filters, with Missing details blank", async () => {
+    roster(
+      complete("1", "Asha", { gender: null }),
+      complete("2", "Gone", {
+        grade: 12,
+        stream: "medical",
+        gender: null,
+        status: "dropout",
+        student_program_ids: [],
+        dropout_program_ids: [64],
+      }),
+      // Dropped from NVS, still enrolled in another Program.
+      complete("3", "Moved", {
+        gender: null,
+        physically_handicapped: null,
+        program_id: 1,
+        student_program_ids: [1],
+        dropout_program_ids: [64],
+      }),
+    );
+
+    const { workbook, active, dropout } = await download({
+      grade: "11",
+      stream: "engineering",
+      search: "asha",
+      missing: "info:gender",
+    });
+    expect(names(active)).toEqual(["Asha Kumar"]);
+    expect(names(dropout)).toEqual(["Gone Kumar", "Moved Kumar"]);
+    expect(dropout.map((dropped) => dropped["Missing details"])).toEqual(["", ""]);
+    expect(workbook.getWorksheet("Dropout")!.getRow(1).values).toEqual(
+      workbook.getWorksheet("Active")!.getRow(1).values,
+    );
+  });
+
+  it("puts the header filter over every column, the last one included", async () => {
+    roster(complete("1", "Asha"));
+
+    const { workbook } = await download();
+    for (const name of ["Active", "Dropout"]) {
+      const sheet = workbook.getWorksheet(name)!;
+      expect(sheet.autoFilter).toBe("A1:S1");
+      expect(sheet.getCell("S1").value).toBe("Missing details");
+      expect(sheet.getCell("T1").value).toBeNull();
+    }
   });
 });

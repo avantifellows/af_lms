@@ -453,7 +453,7 @@ describe("EnrollmentTabContent", () => {
     expect(screen.getByTestId("student-table")).toHaveAttribute("data-search", "");
   });
 
-  it("counts the roster search in Showing X of Y but not in card counts or Download List", async () => {
+  it("counts the roster search in Showing X of Y and Download List but not in card counts", async () => {
     const assign = vi.fn();
     vi.stubGlobal("location", { ...window.location, assign });
     const user = userEvent.setup();
@@ -475,7 +475,7 @@ describe("EnrollmentTabContent", () => {
     expect(screen.getByTestId("enrollment-stats-total")).toHaveTextContent("2");
 
     await user.click(screen.getByRole("button", { name: "Download List" }));
-    expect(assign).toHaveBeenCalledWith("/api/school/12345678901/students/export?grade=11");
+    expect(assign).toHaveBeenCalledWith("/api/school/12345678901/students/export?grade=11&search=RIYA");
     vi.unstubAllGlobals();
   });
 
@@ -1130,6 +1130,42 @@ describe("EnrollmentTabContent - NVS data completeness", () => {
 
     await user.click(inSection().getByRole("button", { name }));
     expect(restricted()).toBe("none");
+  });
+
+  it("downloads the list on screen: grade, exam, search and the missing filter", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign });
+    const user = userEvent.setup();
+    render(<EnrollmentTabContent {...nvsProps} />);
+    const requested = async () => {
+      await user.click(screen.getByRole("button", { name: "Download List" }));
+      const url = new URL(assign.mock.lastCall![0], "http://localhost");
+      expect(url.pathname).toBe("/api/school/12345678901/students/export");
+      return Object.fromEntries(url.searchParams);
+    };
+
+    await user.selectOptions(screen.getByLabelText("Filter by Grade:"), "11");
+    await user.selectOptions(
+      screen.getByLabelText("Filter by Exam Preparing For:"),
+      "engineering",
+    );
+    await user.type(screen.getByRole("searchbox", { name: "Search students" }), "bina das");
+    await user.click(chip("1 of 1 students missing CWSN"));
+    expect(await requested()).toEqual({
+      grade: "11",
+      stream: "engineering",
+      search: "bina das",
+      missing: "info:physically_handicapped",
+    });
+
+    await user.click(inSection().getByRole("button", { name: /^Incomplete/ }));
+    expect(await requested()).toMatchObject({ missing: "group:info" });
+
+    await user.click(
+      within(screen.getByTestId("completeness-filter-bar")).getByRole("button", { name: "Clear" }),
+    );
+    await user.clear(screen.getByRole("searchbox", { name: "Search students" }));
+    expect(await requested()).toEqual({ grade: "11", stream: "engineering" });
   });
 
   it("keeps a filter a grade change leaves someone in, and clears one it empties", async () => {

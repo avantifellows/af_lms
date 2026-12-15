@@ -6,8 +6,21 @@ import { authOptions } from "@/lib/auth";
 import { PROGRAM_IDS } from "@/lib/constants";
 import { query } from "@/lib/db";
 import { studentDroppedFromProgram, studentHasCurrentProgram } from "@/lib/enrollment-stats";
+import { g10BoardLabel, type G10Board } from "@/lib/g10-boards";
+import { getG10Boards } from "@/lib/g10-boards-read";
+import {
+  grade10Percentage,
+  missingRequiredDetails,
+  requiredDetailsFilterLabel,
+  storedG10Board,
+  studentMatchesRequiredDetailsFilter,
+} from "@/lib/required-details";
 import { getSchoolRoster } from "@/lib/school-students";
-import { formatExamPreparingFor, matchesStreamFilter } from "@/lib/stream-rules";
+import {
+  formatExamPreparingFor,
+  matchesStreamFilter,
+  matchesStudentSearch,
+} from "@/lib/stream-rules";
 import { requireStudentExportAccess } from "@/lib/student-addition-access";
 import type { Student } from "@/components/StudentTable";
 
@@ -36,13 +49,28 @@ const HEADERS = [
   "Yearly / Annual Family Income",
   "APAAR ID",
   "Student ID",
+  "Grade 10 % in Maths",
+  "Grade 10 % in Science",
+  "Missing details",
 ];
 
-function categoryAndCwsn(student: Student) {
-  const pwd = Boolean(student.physically_handicapped || student.category?.startsWith("PWD-"));
-  const raw = student.category?.replace(/^PWD-/, "") ?? "";
-  const category = raw === "EWS" ? "Gen-EWS" : raw === "General" ? "Gen" : raw;
-  return { category, cwsn: pwd ? "Yes" : "No" };
+const COLUMN_WIDTHS: Record<string, number> = {
+  "Student Name": 24,
+  "Date of Birth": 16,
+  "G10 board": 44,
+  "Father Name": 24,
+  "Missing details": 60,
+};
+
+function displayCategory(value: string | null): string {
+  const category = value?.replace(/^PWD-/, "") ?? "";
+  return category === "EWS" ? "Gen-EWS" : category === "General" ? "Gen" : category;
+}
+
+/** The stored answer alone: a `PWD-` Category does not answer CWSN. */
+function displayCwsn(value: boolean | null | undefined): "Yes" | "No" | "" {
+  if (value == null) return "";
+  return value ? "Yes" : "No";
 }
 
 function valueOrBlank<T>(value: T | null | undefined): T | "" {
@@ -55,22 +83,34 @@ function displayDob(value: unknown): Date | "" {
   return new Date(`${value.slice(0, 10)}T00:00:00Z`);
 }
 
-function displayBoard(value: string | null | undefined) {
-  if (value?.includes("CENTRAL BOARD")) return "CBSE";
-  return valueOrBlank(value);
+/** "Full name (SHORT)"; a stored board that is not in the table stays as stored. */
+function displayBoard(value: string | null | undefined, boards: G10Board[]): string {
+  const code = storedG10Board(value);
+  if (code === null) return "";
+  const board = boards.find((candidate) => candidate.code === code);
+  return board ? g10BoardLabel(board) : code;
 }
 
-function rowValues(student: Student) {
-  const { category, cwsn } = categoryAndCwsn(student);
+/** A stored Grade 10 %, blank when it is not one and so counts as missing. */
+function displayPercentage(value: string | null | undefined): number | "" {
+  const percentage = grade10Percentage(value);
+  return percentage === null ? "" : Number(percentage);
+}
+
+function missingDetails(student: Student): string {
+  return missingRequiredDetails(student).map(({ label }) => label).join(", ");
+}
+
+function rowValues(student: Student, boards: G10Board[], missing: string) {
   return [
     valueOrBlank(student.grade),
     [student.first_name, student.last_name].filter(Boolean).join(" "),
     displayDob(student.date_of_birth),
     valueOrBlank(student.gender),
-    category,
-    cwsn,
+    displayCategory(student.category),
+    displayCwsn(student.physically_handicapped),
     valueOrBlank(student.pen_number),
-    displayBoard(student.g10_board),
+    displayBoard(student.g10_board, boards),
     valueOrBlank(student.g10_roll_no),
     valueOrBlank(student.board_stream),
     formatExamPreparingFor(student.stream),
@@ -79,22 +119,32 @@ function rowValues(student: Student) {
     valueOrBlank(student.annual_family_income),
     valueOrBlank(student.apaar_id),
     valueOrBlank(student.student_id),
+    displayPercentage(student.percentage_in_grade_10_math),
+    displayPercentage(student.percentage_in_grade_10_science),
+    missing,
   ];
 }
 
-function addSheet(workbook: ExcelJS.Workbook, name: string, students: Student[]) {
+function addSheet(
+  workbook: ExcelJS.Workbook,
+  name: string,
+  rows: ReturnType<typeof rowValues>[],
+) {
   const sheet = workbook.addWorksheet(name, { views: [{ state: "frozen", ySplit: 1 }] });
   sheet.addRow(HEADERS);
-  students.forEach((student) => sheet.addRow(rowValues(student)));
+  rows.forEach((row) => sheet.addRow(row));
   sheet.getRow(1).eachCell((cell) => {
     cell.font = { bold: true, color: { argb: "FFFFFFFF" } };
     cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1F4E78" } };
   });
   sheet.columns.forEach((column, index) => {
-    column.width = index === 1 || index === 11 ? 24 : index === 2 ? 16 : 14;
+    column.width = COLUMN_WIDTHS[HEADERS[index]] ?? 14;
   });
   sheet.getColumn(3).numFmt = "dd/mm/yyyy";
-  sheet.autoFilter = { from: "A1", to: "P1" };
+  sheet.autoFilter = {
+    from: { row: 1, column: 1 },
+    to: { row: 1, column: HEADERS.length },
+  };
 }
 
 export async function GET(
@@ -121,21 +171,37 @@ export async function GET(
     return NextResponse.json({ error: "Grade must be 11 or 12" }, { status: 400 });
   }
   const stream = request.nextUrl.searchParams.get("stream")?.trim() || "all";
+  const search = request.nextUrl.searchParams.get("search") ?? "";
+  const missing = request.nextUrl.searchParams.get("missing");
+  if (missing && !requiredDetailsFilterLabel(missing)) {
+    return NextResponse.json({ error: "Unknown missing filter" }, { status: 400 });
+  }
 
-  const { students } = await getSchoolRoster(school.id);
+  const [{ students }, boards] = await Promise.all([getSchoolRoster(school.id), getG10Boards()]);
   const active = students.filter((student) =>
     student.status !== "dropout" &&
     studentHasCurrentProgram(student, PROGRAM_IDS.NVS) &&
     (grade == null || student.grade === grade) &&
-    matchesStreamFilter(student.stream, stream),
+    matchesStreamFilter(student.stream, stream) &&
+    matchesStudentSearch(student, search) &&
+    (!missing || studentMatchesRequiredDetailsFilter(student, missing)),
   );
   const dropout = students.filter((student) =>
     studentDroppedFromProgram(student, PROGRAM_IDS.NVS),
   );
 
   const workbook = new ExcelJS.Workbook();
-  addSheet(workbook, "Active", active);
-  addSheet(workbook, "Dropout", dropout);
+  addSheet(
+    workbook,
+    "Active",
+    active.map((student) => rowValues(student, boards, missingDetails(student))),
+  );
+  // Nothing is asked of an NVS dropout, even one still active in another Program.
+  addSheet(
+    workbook,
+    "Dropout",
+    dropout.map((student) => rowValues(student, boards, "")),
+  );
   const data = await workbook.xlsx.writeBuffer();
 
   return new NextResponse(new Uint8Array(data), {
