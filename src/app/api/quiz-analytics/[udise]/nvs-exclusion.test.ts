@@ -57,6 +57,9 @@ const EXCLUSION = "AND (student_program IS NULL OR student_program != @excludePr
 
 const SCHOOLS = {
   mixed: { id: "2", code: "JNV002", udise_code: "27000000002", name: "JNV Mixed", region: "South", af_school_category: "JNV" },
+  // A mixed JNV School whose session list is current (LISTED_SESSIONS); the
+  // others' is not, so their grades and programs are read from the results.
+  listed: { id: "4", code: "JNV004", udise_code: "27000000004", name: "JNV Listed", region: "South", af_school_category: "JNV" },
   "non-jnv": { id: "3", code: "PB001", udise_code: "03000000001", name: "Punjab School", region: "North", af_school_category: "Punjab CoE" },
 } as const;
 type SchoolKind = keyof typeof SCHOOLS;
@@ -67,6 +70,13 @@ type Role = (typeof HIDE_NVS)[number] | "admin" | "pmu_manager";
 // Sessions: the NVS Monthly Test Paper (by the `session` rule) and a CoE test.
 const NVS_SESSION = "nvs-nov-g12-clat";
 const COE_SESSION = "coe-chapter-1";
+
+// Grade 11 has only JNV NVS sessions.
+const LISTED_SESSIONS = [
+  { program: "JNV NVS", grade: 11, partition: 1 },
+  { program: "JNV NVS", grade: 12, partition: 2 },
+  { program: "JNV CoE", grade: 12, partition: 3 },
+];
 
 let school: Record<string, unknown>;
 let permissionRow: Record<string, unknown>;
@@ -101,8 +111,9 @@ function failSessionLookups() {
 
 /**
  * Every BigQuery read of results or students, as { query, params }. Leaves out
- * the lookup of which partitions to scan (school-partitions.ts): it returns
- * nothing to the viewer, and is kept for a minute, so only some tests see it.
+ * the School's session list (school-partitions.ts): it is read unfiltered, kept
+ * for a minute and filtered per caller in JS, so what the caller gets from it is
+ * checked on the response.
  */
 function bigQueryReads(): { query: string; params: Record<string, unknown> }[] {
   return h.mockBigQuery.mock.calls.map(([arg]) => arg).filter((read) => !read.query.includes("fact_school_test_session"));
@@ -129,7 +140,10 @@ beforeEach(() => {
     }
     return [];
   });
-  h.mockBigQuery.mockImplementation(async ({ query }: { query: string }) => {
+  h.mockBigQuery.mockImplementation(async ({ query, params }: { query: string; params?: { udise?: string } }) => {
+    if (query.includes("fact_school_test_session")) {
+      return [params?.udise === SCHOOLS.listed.udise_code ? [{ is_current: true, sessions: LISTED_SESSIONS }] : []];
+    }
     if (query.includes("DISTINCT student_program")) return [[{ student_program: "JNV Enable" }, { student_program: "JNV NVS" }]];
     if (query.includes("DISTINCT student_grade")) return [[{ student_grade: 12 }]];
     if (query.includes("GROUP BY session_id, test_name")) {
@@ -189,6 +203,14 @@ describe.each(HIDE_NVS)("as %s at a mixed JNV School", (role) => {
     const read = bigQueryReads().find((r) => r.query.includes("DISTINCT student_grade"))!;
     expect(read.query).toContain(EXCLUSION);
     expect(read.params).toEqual({ udise: "27000000002", excludeProgram: "JNV NVS" });
+  });
+
+  it("grades from the School's session list leave out JNV NVS too", async () => {
+    signInAs(role, "listed");
+    const response = await grades();
+
+    expect(await response.json()).toEqual({ grades: [12], programs: ["JNV CoE"] });
+    expect(bigQueryReads()).toHaveLength(0);
   });
 
   it("batch-overview without a program leaves out JNV NVS rows and every NVS Monthly Test", async () => {
@@ -395,6 +417,12 @@ describe("viewers with nvs_performance, and Schools that aren't JNVs, are unchan
       expect(read.params).not.toHaveProperty("excludeProgram");
     }
     expect(nvsSessionLookups()).toHaveLength(0);
+  });
+
+  it("admin gets every grade and program from the School's session list", async () => {
+    signInAs("admin", "listed");
+    const response = await grades();
+    expect(await response.json()).toEqual({ grades: [11, 12], programs: ["JNV CoE", "JNV NVS"] });
   });
 
   it.each(HIDE_NVS)("%s at a School that isn't a JNV reads as before, with no session lookup", async (role) => {
