@@ -473,6 +473,8 @@ describe("the Mapping source SQL", () => {
       / AND COALESCE\(\(SELECT shown_grade\.number [\s\S]*WHERE shown_student\.id = own\.student_id\s[\s\S]*ORDER BY shown_enrollment\.updated_at DESC NULLS LAST, shown_enrollment\.id DESC\s+LIMIT 1\), 0\) <> ALL \(ARRAY\[10\]::int\[\]\)$/
     );
     expect(sql).toMatch(/shown_enrollment\.group_type = 'grade' AND shown_enrollment\.is_current IS TRUE/);
+    expect(sql).toContain("enrollment_record shown_enrollment ON shown_enrollment.user_id = shown_student.user_id");
+    expect(sql).toContain("grade shown_grade ON shown_grade.id = shown_enrollment.group_id");
     expect(currentBlendedMappingRowSql("own", "$1")).not.toContain("shown_grade");
   });
 
