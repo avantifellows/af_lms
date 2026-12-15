@@ -9,7 +9,7 @@ import { ttlCache } from "@/lib/ttl-cache";
 
 const DATASET = "avantifellows.production_dbt_final";
 
-interface SchoolSession {
+export interface SchoolSession {
   program: string | null;
   grade: number | null;
   partition: number;
@@ -49,6 +49,19 @@ async function loadSessions(client: BigQuery, udise: string): Promise<SchoolSess
 }
 
 /**
+ * The School's sessions this academic year, or null when the list is behind the
+ * fact or can't be read: the caller then reads the fact itself.
+ */
+export async function schoolSessions(client: BigQuery, udise: string): Promise<SchoolSession[] | null> {
+  try {
+    return await sessionsCache(udise, () => loadSessions(client, udise));
+  } catch (error) {
+    console.error("School session lookup failed; reading the whole results table:", error);
+    return null;
+  }
+}
+
+/**
  * An `AND …` clause (with its params) that narrows a read of the overall fact to
  * the School's partitions. It only narrows what is scanned: partitions are shared
  * between sessions, so the read keeps its own School, year, grade and program
@@ -60,13 +73,7 @@ export async function schoolPartitionSql(
   udise: string,
   scope: { grade?: number; program?: ProgramFilter } = {},
 ): Promise<{ sql: string; params: { partitions?: number[] } }> {
-  let sessions: SchoolSession[] | null;
-  try {
-    sessions = await sessionsCache(udise, () => loadSessions(client, udise));
-  } catch (error) {
-    console.error("School session lookup failed; reading the whole results table:", error);
-    return { sql: "", params: {} };
-  }
+  const sessions = await schoolSessions(client, udise);
   if (!sessions) return { sql: "", params: {} };
   const partitions = new Set(
     sessions

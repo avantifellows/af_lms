@@ -11,8 +11,8 @@ import type {
 import { CURRENT_ACADEMIC_YEAR, PMU_PROGRAM_ID, PROGRAM_ID_TO_LABEL, isNvsProgram } from "@/lib/constants";
 import { alRank } from "@/lib/academic-level";
 import { ENGINEERING_STREAM_VALUES, MEDICAL_STREAM_VALUES } from "@/lib/student-support-rules";
-import { keptProgram, programFilterSql, type ProgramFilter } from "@/lib/program-filter";
-import { schoolPartitionSql } from "@/lib/school-partitions";
+import { keptProgram, matchesProgram, programFilterSql, type ProgramFilter } from "@/lib/program-filter";
+import { schoolPartitionSql, schoolSessions } from "@/lib/school-partitions";
 
 let bigQueryClient: BigQuery | null = null;
 
@@ -161,11 +161,13 @@ export function streamDisplayLabel(canonical: string): string {
 }
 
 /**
- * Get distinct programs that have quiz data for a school.
+ * Get distinct programs that have quiz data for a school: from its session list,
+ * or from the results themselves when that list can't be used (schoolSessions).
  */
 export async function getAvailablePrograms(udise: string): Promise<string[]> {
   const client = getBigQueryClient();
-  const partitions = await schoolPartitionSql(client, udise);
+  const sessions = await schoolSessions(client, udise);
+  if (sessions) return [...new Set(sessions.flatMap((s) => s.program ?? []))].sort();
   const query = `
     SELECT DISTINCT student_program
     FROM ${FACT_TABLE}
@@ -173,20 +175,24 @@ export async function getAvailablePrograms(udise: string): Promise<string[]> {
       AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
       AND LOWER(section) = 'overall'
       AND student_program IS NOT NULL
-      ${partitions.sql}
     ORDER BY student_program
   `;
-  const [rows] = await client.query({ query, params: { udise, ...partitions.params } });
+  const [rows] = await client.query({ query, params: { udise } });
   return rows.map((r: { student_program: string }) => r.student_program);
 }
 
 /**
- * Get distinct grades that have quiz data for a school + program.
+ * Get distinct grades that have quiz data for a school + program, read as
+ * getAvailablePrograms reads programs.
  */
 export async function getAvailableGrades(udise: string, program?: ProgramFilter): Promise<number[]> {
   const client = getBigQueryClient();
+  const sessions = await schoolSessions(client, udise);
+  if (sessions) {
+    const grades = sessions.flatMap((s) => (s.grade != null && matchesProgram(s.program, program) ? Number(s.grade) : []));
+    return [...new Set(grades)].sort((a, b) => a - b);
+  }
   const { sql: programFilter, params: programParams } = programFilterSql(program);
-  const partitions = await schoolPartitionSql(client, udise, { program });
   const query = `
     SELECT DISTINCT student_grade
     FROM ${FACT_TABLE}
@@ -195,10 +201,9 @@ export async function getAvailableGrades(udise: string, program?: ProgramFilter)
       AND LOWER(section) = 'overall'
       AND student_grade IS NOT NULL
       ${programFilter}
-      ${partitions.sql}
     ORDER BY student_grade
   `;
-  const params = { udise, ...programParams, ...partitions.params };
+  const params = { udise, ...programParams };
   const [rows] = await client.query({ query, params });
   return rows.map((r: { student_grade: number }) => r.student_grade);
 }
