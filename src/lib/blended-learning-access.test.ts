@@ -16,6 +16,7 @@ import {
   isTeamLead,
   lockMappingInScope,
   notBlendedDropoutSql,
+  shownBlendedGradeSql,
   supervisedMentor,
   viewableMentorUserIds,
   type BlendedLearningAccess,
@@ -469,10 +470,15 @@ describe("the Mapping source SQL", () => {
   it("leaves out Grade 10 Students by their latest current grade, keeps those with no grade, and not from operator data loads", () => {
     const sql = activeBlendedMappingSql("own", "$1");
     expect(sql).toMatch(
-      / AND COALESCE\(\(SELECT shown_grade\.number [\s\S]*WHERE shown_student\.id = own\.student_id\s[\s\S]*LIMIT 1\), 0\) NOT IN \(10\)$/
+      / AND COALESCE\(\(SELECT shown_grade\.number [\s\S]*WHERE shown_student\.id = own\.student_id\s[\s\S]*ORDER BY shown_enrollment\.updated_at DESC NULLS LAST, shown_enrollment\.id DESC\s+LIMIT 1\), 0\) <> ALL \(ARRAY\[10\]::int\[\]\)$/
     );
     expect(sql).toMatch(/shown_enrollment\.group_type = 'grade' AND shown_enrollment\.is_current IS TRUE/);
     expect(currentBlendedMappingRowSql("own", "$1")).not.toContain("shown_grade");
+  });
+
+  it("stays valid SQL that hides no one once no Grade is hidden", () => {
+    // `NOT IN ()` is a syntax error; `<> ALL` over an empty array is true.
+    expect(shownBlendedGradeSql("own.student_id", [])).toMatch(/LIMIT 1\), 0\) <> ALL \(ARRAY\[\]::int\[\]\)$/);
   });
 
   it("keeps the stored Mapping rows not yet ended, dropouts, later starts and future ends included, for operator data loads", () => {

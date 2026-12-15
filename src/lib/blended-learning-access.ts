@@ -179,24 +179,35 @@ function containsNowBlendedRowSql(alias: string): string {
 // The Student (`studentIdSql`, the SQL for a `student.id`) is not in a Grade
 // Blended Learning hides (BLENDED_HIDDEN_GRADES: constants, never input). The
 // Grade is the one the lists show: the latest current grade enrollment. A
-// Student with none passes.
-function shownBlendedGradeSql(studentIdSql: string): string {
+// Student with none passes, and so does everyone when no Grade is hidden.
+export function shownBlendedGradeSql(
+  studentIdSql: string,
+  hiddenGrades: readonly number[] = BLENDED_HIDDEN_GRADES
+): string {
   return `COALESCE((SELECT shown_grade.number FROM student shown_student
             JOIN enrollment_record shown_enrollment ON shown_enrollment.user_id = shown_student.user_id
             JOIN grade shown_grade ON shown_grade.id = shown_enrollment.group_id
             WHERE shown_student.id = ${studentIdSql}
               AND shown_enrollment.group_type = 'grade' AND shown_enrollment.is_current IS TRUE
             ORDER BY shown_enrollment.updated_at DESC NULLS LAST, shown_enrollment.id DESC
-            LIMIT 1), 0) NOT IN (${BLENDED_HIDDEN_GRADES.join(", ")})`;
+            LIMIT 1), 0) <> ALL (ARRAY[${hiddenGrades.join(", ")}]::int[])`;
+}
+
+// The Student may appear in Blended Learning at all, to anyone: not a dropout
+// and not in a hidden Grade. Reads with no Mapping to check (an admin's Flags)
+// use it directly; the rest get it through activeBlendedMappingSql.
+export function shownBlendedStudentSql(studentIdSql: string): string {
+  return `${notBlendedDropoutSql(studentIdSql)} AND ${shownBlendedGradeSql(studentIdSql)}`;
 }
 
 // The Mapping source: active current-year Mappings (period contains now) of
-// Students not marked a dropout. A dropout leaves Blended Learning everywhere
-// (list, Mentor cards, Flags, Common Action Items, their page) while the
-// Mapping row stays, so they come back if their status changes back. A
-// Student in a hidden Grade (BLENDED_HIDDEN_GRADES) is left out the same way. `yearParam` is the placeholder bound to CURRENT_ACADEMIC_YEAR.
+// Students Blended Learning shows (shownBlendedStudentSql). A dropout or a
+// Student in a hidden Grade leaves Blended Learning everywhere (list, Mentor
+// cards, Flags, Common Action Items, their page) while the Mapping row stays,
+// so they come back if their status or the hidden Grades change back.
+// `yearParam` is the placeholder bound to CURRENT_ACADEMIC_YEAR.
 export function activeBlendedMappingSql(alias: string, yearParam: string): string {
-  return `${alias}.academic_year = ${yearParam} AND ${containsNowBlendedRowSql(alias)} AND ${notBlendedDropoutSql(`${alias}.student_id`)} AND ${shownBlendedGradeSql(`${alias}.student_id`)}`;
+  return `${alias}.academic_year = ${yearParam} AND ${containsNowBlendedRowSql(alias)} AND ${shownBlendedStudentSql(`${alias}.student_id`)}`;
 }
 
 // Active Supervisions (period contains now) for CURRENT_ACADEMIC_YEAR. A
