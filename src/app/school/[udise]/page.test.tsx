@@ -1848,6 +1848,40 @@ describe("SchoolPage (server component)", () => {
         }
       });
     });
+
+    // A Student's Grade 10 marks belong to the JNV NVS card alone (#668).
+    it.each([
+      { viewer: "with the JNV NVS card", programIds: [1, 2, 64], carriesMarks: true },
+      { viewer: "without the JNV NVS card", programIds: [1, 2], carriesMarks: false },
+    ])("sends NVS Students' Grade 10 marks to a viewer $viewer: $carriesMarks", async ({ programIds, carriesMarks }) => {
+      setupAdminDefaults({ centre_program_ids: [1, 2, 64] });
+      mockGetUserPermission.mockResolvedValue(
+        makePermission({ role: "program_manager", program_ids: programIds }),
+      );
+      mockGetProgramContextSync.mockReturnValue({
+        hasAccess: true,
+        programIds,
+        isNVSOnly: false,
+        hasCoEOrNodal: true,
+      });
+      const marks = { percentage_in_grade_10_math: "87", percentage_in_grade_10_science: "91" };
+      mockProcessStudents.mockResolvedValue({
+        students: mixedRoster().students.map((student) =>
+          ["Nisha", "Maya", "Deepa"].includes(student.first_name as string)
+            ? { ...student, ...marks }
+            : student,
+        ),
+        issues: [],
+      });
+
+      const { props } = await resolveEnrollment();
+
+      expect(props.programs.some((program) => program.id === 64)).toBe(carriesMarks);
+      const withMarks = [...props.activeStudents, ...props.dropoutStudents].filter((student) =>
+        Object.keys(student).some((column) => column.startsWith("percentage_in_grade_10")),
+      );
+      expect(names(withMarks)).toEqual(carriesMarks ? ["Deepa", "Maya", "Nisha"] : []);
+    });
   });
 
   // Header actions with the real matrix: Start Visit follows visits edit, and

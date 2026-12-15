@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import EditStudentModal from "./EditStudentModal";
 import EnrollmentTabContent from "./enrollment/EnrollmentTabContent";
 import StudentTable, { type Grade, type Student } from "./StudentTable";
@@ -1477,6 +1478,54 @@ describe("G10 board under JNV NVS is picked from the board list", () => {
     expect(board()).not.toHaveAccessibleDescription(expect.stringContaining(reason));
     expect(screen.getByRole("button", { name: "Save Changes" })).toBeEnabled();
     expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes back to the board saved by then when an earlier and a later pick are refused (#668)", async () => {
+    const user = userEvent.setup();
+    const reason = "Grade 10 Roll no must be up to 8 digits";
+    const refused = {
+      ok: false,
+      json: async () => ({ error: reason, field_errors: { g10_board: reason } }),
+    };
+    const answers: Array<(response: unknown) => void> = [];
+    mockFetch.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const { onSave, onClose } = renderEdit({ g10_board: "RBSE" });
+    const GSEB = "Gujarat Secondary and Higher Secondary Education Board (GSEB)";
+    const pick = async (name: string) => {
+      await user.click(board());
+      await user.click(screen.getByRole("option", { name }));
+    };
+
+    await pick(CBSE);
+    await pick(GSEB);
+    await pick(CBSE);
+
+    await waitFor(() => expect(answers).toHaveLength(1));
+    answers[0](refused);
+    await waitFor(() => expect(answers).toHaveLength(2));
+    // The last pick is still waiting for its own answer, so it stays chosen.
+    expect(board()).toHaveValue(CBSE);
+    answers[1]({ ok: true, json: async () => ({}) });
+    await waitFor(() => expect(answers).toHaveLength(3));
+    answers[2](refused);
+
+    const field = screen.getByText("G10 board").closest("div.md\\:col-span-full") as HTMLElement;
+    expect(await within(field).findByText(reason)).toBeInTheDocument();
+    expect(board()).toHaveValue(GSEB);
+    expect(screen.getByRole("status")).toHaveTextContent(`Not saved: ${reason}`);
+    expect(onSave).toHaveBeenCalledTimes(1);
+
+    // A new search takes the error away; left without a pick, nothing is pending.
+    await user.click(board());
+    await user.keyboard("c");
+    await user.tab();
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([
+      { g10_board: "CBSE", program_id: 64 },
+      { g10_board: "GSEB", program_id: 64 },
+      { g10_board: "CBSE", program_id: 64 },
+    ]);
   });
 
   it("is used with the keyboard alone", async () => {

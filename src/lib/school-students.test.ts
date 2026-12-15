@@ -261,6 +261,64 @@ describe("getCentreStudents", () => {
   });
 });
 
+describe("Grade 10 marks in the roster (#668)", () => {
+  const MARKS = { percentage_in_grade_10_math: "87", percentage_in_grade_10_science: "0" };
+  const COE = PROGRAM_IDS.COE;
+  const NVS = PROGRAM_IDS.NVS;
+
+  /** Who carries which marks, by first name. A column left out of the row is not listed. */
+  const marksOf = (students: Student[]) =>
+    Object.fromEntries(
+      students.map((student) => [
+        student.first_name,
+        Object.entries(student).filter(([column]) => column.startsWith("percentage_in_grade_10")),
+      ]),
+    );
+  const BOTH = [
+    ["percentage_in_grade_10_math", "87"],
+    ["percentage_in_grade_10_science", "0"],
+  ];
+
+  it("carries neither mark on a physical centre's roster, even for a Student also in JNV NVS", async () => {
+    mocks.mockQuery.mockResolvedValueOnce([
+      makeStudent({ user_id: "u-1", first_name: "Coe", program_id: COE, student_program_ids: [COE], ...MARKS }),
+      makeStudent({ user_id: "u-2", first_name: "Dual", program_id: COE, student_program_ids: [COE, NVS], ...MARKS }),
+    ]);
+
+    const { students } = await getCentreStudents("centre-8");
+
+    expect(marksOf(students)).toEqual({ Coe: [], Dual: [] });
+  });
+
+  it("carries both marks on a mixed School's roster only for the Students JNV NVS lists", async () => {
+    mocks.mockQuery.mockResolvedValueOnce([
+      makeStudent({ user_id: "u-1", first_name: "Nvs", program_id: NVS, student_program_ids: [NVS], ...MARKS }),
+      makeStudent({ user_id: "u-2", first_name: "Dual", program_id: COE, student_program_ids: [COE, NVS], ...MARKS }),
+      makeStudent({
+        user_id: "u-3",
+        first_name: "NvsDropout",
+        status: "dropout",
+        program_id: NVS,
+        student_program_ids: [],
+        dropout_program_ids: [NVS],
+        ...MARKS,
+      }),
+      makeStudent({ user_id: "u-4", first_name: "Coe", program_id: COE, student_program_ids: [COE], ...MARKS }),
+      makeStudent({ user_id: "u-5", first_name: "NoProgram", program_id: null, student_program_ids: [], ...MARKS }),
+    ]);
+
+    const { students } = await getSchoolRoster("school-1");
+
+    expect(marksOf(students)).toEqual({
+      Nvs: BOTH,
+      Dual: BOTH,
+      NvsDropout: BOTH,
+      Coe: [],
+      NoProgram: [],
+    });
+  });
+});
+
 describe("filterActiveRosterStudents", () => {
   it("excludes dropout students", () => {
     const students = [

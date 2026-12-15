@@ -37,6 +37,13 @@ export const GRADE_10_PERCENTAGE_FIELDS = [
   "percentage_in_grade_10_science",
 ] as const;
 
+/** A Student without their two Grade 10 % values, which only JNV NVS shows. */
+export function withoutGrade10Percentages(student: Student): Student {
+  const rest = { ...student };
+  for (const field of GRADE_10_PERCENTAGE_FIELDS) delete rest[field];
+  return rest;
+}
+
 export const GRADE_10_PERCENTAGE_ERROR = "Enter a whole number from 0 to 100";
 
 /**

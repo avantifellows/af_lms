@@ -221,12 +221,11 @@ export function useNvsEditStudentForm({
       // Changed again since: the newer value has its own save and its own answer,
       // also for the half of a pair that kept its value.
       const superseding = later();
-      const stillShown = Object.entries(changes).some(
-        ([name, value]) =>
-          formRef.current[name as EditStudentFieldName] === value &&
-          !superseding.some((save) => name in save.changes),
-      );
-      if (stillShown) {
+      const stillStands = (name: string) =>
+        name in changes &&
+        formRef.current[name as EditStudentFieldName] === changes[name as EditStudentFieldName] &&
+        !superseding.some((save) => name in save.changes);
+      if (Object.keys(changes).some(stillStands)) {
         refuse({
           changes,
           fieldErrors: Object.fromEntries(
@@ -239,9 +238,9 @@ export function useNvsEditStudentForm({
           reason: result.unanswered ? null : result.error,
         });
       }
-      // The stored board stays chosen. Its Grade 10 Roll no can rule out every
+      // Back to the board stored by now. Its Grade 10 Roll no can rule out every
       // other board, and the list has no way to choose none.
-      if ("g10_board" in result.fieldErrors && formRef.current.g10_board === changes.g10_board) {
+      if ("g10_board" in result.fieldErrors && stillStands("g10_board")) {
         const { g10_board } = nvsFormData(savedRef.current);
         setFormData({ ...formRef.current, g10_board });
       }

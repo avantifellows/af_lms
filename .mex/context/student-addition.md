@@ -268,9 +268,22 @@ On the card the rule drives a red "n details missing" badge, red "Missing" in pl
 required fields, and a "Missing: a, b" line; a view-only account sees them too. The name heading
 keeps "—" when blank (only the line and the badge name it). Other grades and the Dropout tab keep
 "—" everywhere. The NVS card shows the stored G10 board short form (`storedG10Board`), not
-CBSE / Others. The shared roster columns (`STUDENT_COLUMNS`) now carry
+CBSE / Others. The shared roster columns (`STUDENT_COLUMNS`) now read
 `percentage_in_grade_10_math` and `percentage_in_grade_10_science`, both stored as text;
 `e2e/tests/nvs-enrollment.spec.ts` proves that read against the fixture database.
+
+**The two marks leave the server only for Students shown under JNV NVS (#668).** A roster goes to the
+browser whole, so hiding a column in a component is not enough. `withoutGrade10Percentages`
+(`required-details.ts`) drops both keys in two places:
+
+- the read (`school-students.ts`): `getSchoolRoster` keeps them for `studentInProgram(s, 64)`, the set the
+  NVS card and Download List use; `getCentreStudents` goes by the centre's own Program, so a Student who is
+  also in JNV NVS carries none on a physical-centre page;
+- `RosterPage`: a viewer with no JNV NVS card gets none, as their browser still receives a mixed School's
+  NVS Students.
+
+To check a page's payload, use a production build (`next start`): `next dev` adds the raw query rows to the
+page as debug data, so the marks look as if they leaked.
 
 ## Edit Student under JNV NVS is its own form (#645, slice #656)
 
@@ -368,7 +381,8 @@ a program branch in the shared pieces.
 - Under program 64 the route accepts only an active code (422 "G10 board is not on the board list").
   Every other program keeps CBSE / Others, with `g10BoardChoice` reading the stored value.
 - DB Service can refuse a board because of the stored Grade 10 Roll no. The form then goes back to the
-  stored board with the reason under the field, as that roll number may rule out every other board. The
+  board stored at that moment with the reason under the field, as that roll number may rule out every other
+  board. While a later board pick is still queued, a refusal changes nothing: the later pick answers (#668). The
   reason goes when the next search is typed. It is linked to the field for screen readers
   (`aria-invalid`, `aria-describedby`); the other Edit Student fields' errors are not yet.
 - Approved mode: a Grade 10 Roll no sent without a board follows the stored board's rule (CBSE digits, any

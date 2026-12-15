@@ -49,6 +49,8 @@ therefore reaches the online-centre cohort alone. Ask who fills it in before cho
   key to `LmsStudentEditPayload` and `STUDENT_EDITABLE_FIELDS`, canonicalize it in
   `canonicalizeStudentEditPayload`, add it to `STUDENT_COLUMNS` in `school-students.ts` (which
   covers the school and centre rosters together) and to the `Student` type, then render it.
+  A roster goes to the browser whole: a field for one audience only must also be dropped on the server for
+  everyone else, as `withoutGrade10Percentages` does for the NVS Grade 10 marks (#668).
   Issue #395 / PR #407 is the worked example.
 - **Must be captured at enrolment itself** → the Add Student form, with the coordinated
   DB Service ingestion change below.
