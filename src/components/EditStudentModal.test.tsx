@@ -47,6 +47,8 @@ const defaultProps = {
   grades,
   isPhoneRegistrationStudent: false,
   // The roster's selected program — what the Edit gate authorized against.
+  // JNV NVS, whose form saves each detail on its own since #645: a test about
+  // saving everything at once passes a physical-centre program instead.
   programId: 64 as number | null,
   registrationMode: APPROVED_REGISTRATION_MODE,
 };
@@ -329,7 +331,7 @@ describe("EditStudentModal", () => {
 
   it("submits only PRD-editable fields and refreshes on success", async () => {
     const user = userEvent.setup();
-    const { props } = renderModal();
+    const { props } = renderModal({ programId: 1 });
     mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ status: "updated" }) });
 
     await user.clear(getByName("first_name"));
@@ -360,7 +362,7 @@ describe("EditStudentModal", () => {
       stream: "nda",
       grade: 12,
       // The program the student is edited under, so the API can authorize it.
-      program_id: 64,
+      program_id: 1,
     });
     expect(body).not.toHaveProperty("student_id");
     expect(body).not.toHaveProperty("apaar_id");
@@ -452,7 +454,7 @@ describe("EditStudentModal", () => {
 
   it("does not submit when nothing changed", async () => {
     const user = userEvent.setup();
-    renderModal();
+    renderModal({ programId: 1 });
 
     await user.click(screen.getByText("Save Changes"));
 
@@ -486,7 +488,7 @@ describe("EditStudentModal", () => {
 
   it("shows field-level G10 board errors returned by the route", async () => {
     const user = userEvent.setup();
-    renderModal();
+    renderModal({ programId: 1 });
     mockFetch.mockResolvedValueOnce({
       ok: false,
       json: async () => ({
@@ -507,7 +509,7 @@ describe("EditStudentModal", () => {
 
   it("does not call onSave or onClose on failed submit", async () => {
     const user = userEvent.setup();
-    const { props } = renderModal();
+    const { props } = renderModal({ programId: 1 });
     mockFetch.mockResolvedValueOnce({
       ok: false,
       json: async () => ({ error: "Student not found" }),
@@ -950,7 +952,7 @@ describe("EditStudentModal", () => {
 
   it("blocks submit when the student primary key is missing", async () => {
     const user = userEvent.setup();
-    renderModal({ student: { ...baseStudent, student_pk_id: null } });
+    renderModal({ programId: 1, student: { ...baseStudent, student_pk_id: null } });
 
     await user.click(screen.getByText("Save Changes"));
 

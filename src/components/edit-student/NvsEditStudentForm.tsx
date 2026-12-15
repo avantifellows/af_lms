@@ -1,6 +1,6 @@
 "use client";
 
-import { FormSection } from "@/components/ui";
+import { Button, FormSection } from "@/components/ui";
 import type { Grade, Student } from "@/components/StudentTable";
 import { missingRequiredDetails, requiredDetailsApply } from "@/lib/required-details";
 import {
@@ -13,22 +13,17 @@ import {
 import {
   CwsnCheckbox,
   DateOfBirthField,
-  FormErrorBanner,
   gradeOptions,
   IdentifierBackfillSection,
   LastUpdated,
   LockedIdentitySection,
-  SaveCancelFooter,
   sectionHeadingClassName,
   SelectField,
   PRIMARY_EXAM_OPTIONS,
   TextField,
 } from "./EditStudentFields";
-import {
-  useEditStudentForm,
-  type EditStudentFieldName,
-  type EditStudentFormOptions,
-} from "./use-edit-student-form";
+import type { EditStudentFieldName, EditStudentFormOptions } from "./use-edit-student-form";
+import { useNvsEditStudentForm, type SaveNote } from "./use-nvs-edit-student-form";
 
 // Schools fill these in on phones, so there every field is 44px tall, the style
 // guide's minimum. Set here, not on the shared fields: the centre form's stay.
@@ -55,6 +50,44 @@ function RequiredDetailsBanner({ student }: { student: Student }) {
   );
 }
 
+const SAVE_NOTES = {
+  idle: ["Changes save automatically as you fill them in.", "text-text-muted"],
+  saving: ["Saving…", "text-text-muted"],
+  saved: ["✓ All changes saved", "text-success"],
+  // So the footer never calls it safe to close over a Grade that is not saved.
+  waiting: ["Press Save Changes to save your other changes.", "text-text-muted"],
+} as const;
+
+function SaveFooter({
+  note,
+  blocked,
+  submitting,
+  onClose,
+}: {
+  note: SaveNote;
+  blocked: boolean;
+  submitting: boolean;
+  onClose: () => void;
+}) {
+  const [text, color] =
+    note.kind === "refused" ? [`Not saved: ${note.reason}`, "text-danger"] : SAVE_NOTES[note.kind];
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border px-6 py-4">
+      <p role="status" className={`w-full text-sm sm:mr-auto sm:w-auto ${color}`}>
+        {text}
+      </p>
+      <Button type="button" variant="secondary" onClick={onClose}>
+        Close
+      </Button>
+      {/* Open while a detail is saving: pressing it leaves the field, which
+          starts that save, and it waits for the save before closing. */}
+      <Button type="submit" disabled={blocked || submitting}>
+        {submitting ? "Saving..." : "Save Changes"}
+      </Button>
+    </div>
+  );
+}
+
 /**
  * Edit Student under the JNV NVS Program (#645). Uniform sizes, documents, exam
  * registrations and contact and household details are collected for physical
@@ -64,9 +97,10 @@ export function NvsEditStudentForm({
   grades,
   ...options
 }: EditStudentFormOptions & { grades: Grade[] }) {
-  const { student, onClose } = options;
-  const form = useEditStudentForm(options);
-  // Read from the saved Student, not from what is being typed: the banner and
+  const { onClose } = options;
+  const form = useNvsEditStudentForm(options);
+  const { student } = form;
+  // Read from the last saved Student, not from what is being typed: the banner and
   // the marks say what the card says, and change when a save does.
   const missingKeys = new Set(missingRequiredDetails(student).map(({ key }) => key));
   const field = (name: EditStudentFieldName) => ({
@@ -84,7 +118,6 @@ export function NvsEditStudentForm({
     >
       <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
         <RequiredDetailsBanner student={student} />
-        <FormErrorBanner form={form} />
 
         <FormSection>
           <h3 className={sectionHeadingClassName}>Student Details</h3>
@@ -95,9 +128,15 @@ export function NvsEditStudentForm({
               {...field("gender")}
               label="Gender"
               options={STUDENT_ADDITION_GENDER_OPTIONS}
+              keepAnswered
             />
             <CwsnCheckbox form={form} missing={missingKeys.has("physically_handicapped")} />
-            <SelectField {...field("category")} label="Category" options={CATEGORY_OPTIONS} />
+            <SelectField
+              {...field("category")}
+              label="Category"
+              options={CATEGORY_OPTIONS}
+              keepAnswered
+            />
             <TextField {...field("phone")} label="Parents Phone Number" inputMode="tel" />
             <TextField {...field("father_name")} label="Father Name" />
             {/* Asked of every NVS Student, phone-registered ones included: HQ
@@ -106,6 +145,7 @@ export function NvsEditStudentForm({
               {...field("annual_family_income")}
               label="Yearly / Annual Family Income"
               options={ANNUAL_FAMILY_INCOME_OPTIONS}
+              keepAnswered
             />
           </div>
         </FormSection>
@@ -113,22 +153,30 @@ export function NvsEditStudentForm({
         <FormSection>
           <h3 className={sectionHeadingClassName}>Academic</h3>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <SelectField {...field("grade")} label="Grade" options={gradeOptions(grades)} />
+            <SelectField
+              {...field("grade")}
+              label="Grade"
+              options={gradeOptions(grades)}
+              keepAnswered
+            />
             <SelectField
               {...field("stream")}
               label="Primary Exam preparing for"
               options={PRIMARY_EXAM_OPTIONS}
+              keepAnswered
             />
             <SelectField
               {...field("board_stream")}
               label="Board Stream"
               options={BOARD_STREAM_OPTIONS}
+              keepAnswered
             />
             <div className="md:col-span-full">
               <SelectField
                 {...field("g10_board")}
                 label="G10 board"
                 options={G10_BOARD_OPTIONS}
+                keepAnswered
               />
             </div>
           </div>
@@ -139,7 +187,12 @@ export function NvsEditStudentForm({
         <LastUpdated updatedAt={student.updated_at} />
       </div>
 
-      <SaveCancelFooter form={form} onClose={onClose} />
+      <SaveFooter
+        note={form.saveNote}
+        blocked={Object.keys(form.fieldErrors).length > 0}
+        submitting={form.submitting}
+        onClose={onClose}
+      />
     </form>
   );
 }

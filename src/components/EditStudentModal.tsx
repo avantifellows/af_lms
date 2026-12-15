@@ -73,15 +73,20 @@ export default function EditStudentModal({
   registrationMode,
 }: EditStudentModalProps) {
   const studentName = fullName(student);
-  const Form =
-    programId != null && Number(programId) === PMU_PROGRAM_ID
-      ? NvsEditStudentForm
-      : CentreEditStudentForm;
+  const isNvs = programId != null && Number(programId) === PMU_PROGRAM_ID;
+  const Form = isNvs ? NvsEditStudentForm : CentreEditStudentForm;
+
+  const close = () => {
+    // NVS saves a typed detail when its field is left, and Escape closes the
+    // form without leaving it.
+    if (isNvs && document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    onClose();
+  };
 
   return (
     <Modal
       open={isOpen}
-      onClose={onClose}
+      onClose={close}
       className="flex max-h-[90vh] max-w-4xl flex-col overflow-hidden p-0"
     >
       <div className="flex items-start justify-between border-b border-border px-6 py-4">
@@ -89,7 +94,7 @@ export default function EditStudentModal({
           <h2 className="text-xl font-semibold text-text-primary">Edit Student</h2>
           {studentName && <p className="mt-0.5 text-sm text-text-muted">{studentName}</p>}
         </div>
-        <Button variant="icon" onClick={onClose} aria-label="Close edit modal">
+        <Button variant="icon" onClick={close} aria-label="Close edit modal">
           <svg className="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
           </svg>
@@ -223,7 +228,7 @@ function CentreEditStudentForm({
       ) : (
         <form noValidate onSubmit={form.handleSubmit} className="flex min-h-0 flex-1 flex-col">
           <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
-            <FormErrorBanner form={form} />
+            <FormErrorBanner error={form.error} />
 
             <FormSection>
               <h3 className={sectionHeadingClassName}>Student Details</h3>
@@ -339,7 +344,7 @@ function CentreEditStudentForm({
             <LastUpdated updatedAt={student.updated_at} />
           </div>
 
-          <SaveCancelFooter form={form} onClose={onClose} />
+          <SaveCancelFooter loading={form.loading} onClose={onClose} />
         </form>
       )}
     </>

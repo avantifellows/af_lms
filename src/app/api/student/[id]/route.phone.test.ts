@@ -270,6 +270,55 @@ describe("PATCH /api/student/[id] in Phone Registration Mode", () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
+  // The 13 Required Details (#645), each by the field an edit sends it in.
+  // Category and CWSN travel as a pair, so each is blanked beside a filled one.
+  const blankRequiredDetails = [
+    ["first_name", { first_name: "  ", last_name: "" }, "Student Name is required"],
+    ["grade", { grade: null }, "Grade is required"],
+    ["date_of_birth", { date_of_birth: "" }, "Date of Birth is required"],
+    ["gender", { gender: "" }, "Gender is required"],
+    ["category", { category: "", physically_handicapped: false }, "Category is required"],
+    ["phone", { phone: "" }, "Parents Phone Number is required"],
+    ["stream", { stream: "" }, "Exam Preparing For is required"],
+    ["physically_handicapped", { category: "OBC", physically_handicapped: null }, "CWSN is required"],
+    ["annual_family_income", { annual_family_income: "" }, "Annual Family Income is required"],
+    ["board_stream", { board_stream: "" }, "Board Stream is required"],
+    ["g10_board", { g10_board: "" }, "G10 board is required"],
+    ["percentage_in_grade_10_math", { percentage_in_grade_10_math: "" }, "Grade 10 % in Maths is required"],
+    ["percentage_in_grade_10_science", { percentage_in_grade_10_science: null }, "Grade 10 % in Science is required"],
+  ] as const;
+
+  it.each(blankRequiredDetails)("refuses a blank %s under NVS (#645)", async (field, body, message) => {
+    const response = await PATCH(
+      jsonRequest("http://localhost/api/student/100", {
+        method: "PATCH",
+        body: { program_id: 64, ...body },
+      }) as never,
+      params,
+    );
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: message,
+      field_errors: { [field]: message },
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("lets Father Name be cleared under NVS: it is not a Required Detail", async () => {
+    const response = await PATCH(
+      jsonRequest("http://localhost/api/student/100", {
+        method: "PATCH",
+        body: { program_id: 64, father_name: "" },
+      }) as never,
+      params,
+    );
+
+    expect(response.status).toBe(200);
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body as string)).toMatchObject({ father_name: "" });
+  });
+
   it("fails closed when DB Service reports a Registration Mode mismatch", async () => {
     mockFetch.mockResolvedValueOnce(
       new Response(

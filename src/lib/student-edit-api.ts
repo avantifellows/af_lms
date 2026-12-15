@@ -14,6 +14,7 @@ import {
 } from "@/lib/student-addition-fields";
 import type { PhoneRegistrationStudentFacts } from "@/lib/student-addition-access";
 import { PMU_PROGRAM_ID } from "@/lib/constants";
+import { blankedRequiredDetails } from "@/lib/required-details";
 
 const PHONE_MODE_RESTRICTED_EDIT_FIELDS = {
   pen_number: "PEN Number is not accepted in Phone Registration Mode",
@@ -80,6 +81,10 @@ function backfillLockError(
   return fieldErrors;
 }
 
+function isNvsProgram(programId: number | null | undefined) {
+  return programId != null && Number(programId) === PMU_PROGRAM_ID;
+}
+
 // HQ approved Annual Family Income for JNV NVS (#645), so an edit under that
 // program may carry it. PEN and Grade 10 Roll no are still not collected, and
 // every other program keeps refusing all three.
@@ -87,7 +92,7 @@ function phoneModeRestrictedFieldErrors(
   body: Record<string, unknown>,
   programId: number | null | undefined,
 ) {
-  const incomeApproved = programId != null && Number(programId) === PMU_PROGRAM_ID;
+  const incomeApproved = isNvsProgram(programId);
   return Object.fromEntries(
     Object.entries(PHONE_MODE_RESTRICTED_EDIT_FIELDS).filter(
       ([field]) =>
@@ -116,6 +121,21 @@ function restrictedPhoneModePreparationError(
         field_errors: fieldErrors,
       },
     };
+}
+
+// A JNV NVS Student's Required Detail can be changed but not emptied (#645).
+// The Edit form never sends a blank one; this holds for a direct call too.
+function blankRequiredDetailError(
+  body: Record<string, unknown>,
+  programId: number | null | undefined,
+): StudentEditPreparation | null {
+  if (!isNvsProgram(programId)) return null;
+
+  const fieldErrors = blankedRequiredDetails(body);
+  const [error] = Object.values(fieldErrors);
+  return error
+    ? { ok: false, status: 422, body: { ok: false, error, field_errors: fieldErrors } }
+    : null;
 }
 
 function backfillRequiredIdentifierError(
@@ -240,8 +260,8 @@ export function prepareStudentEditFields({
   allowPhoneBackfill: boolean;
   mode?: RegistrationMode;
   /**
-   * The program the edit is authorized under; gates the centre-only fields and
-   * a phone-registered Student's Annual Family Income.
+   * The program the edit is authorized under; gates the centre-only fields, a
+   * phone-registered Student's Annual Family Income and blank Required Details.
    */
   programId?: number | null;
 }): StudentEditPreparation {
@@ -252,6 +272,9 @@ export function prepareStudentEditFields({
     programId,
   );
   if (restrictedError) return restrictedError;
+
+  const blankError = blankRequiredDetailError(body, programId);
+  if (blankError) return blankError;
 
   const backfillError = phoneBackfillPreparationError(facts, body, allowPhoneBackfill);
   if (backfillError) return backfillError;

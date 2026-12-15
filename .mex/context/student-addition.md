@@ -277,7 +277,8 @@ CBSE / Others. The shared roster columns (`STUDENT_COLUMNS`) now carry
 `EditStudentModal` is now only the shell (title, close): program 64 gets `NvsEditStudentForm`, every
 other program `CentreEditStudentForm` (same file as the shell) with its Documents and Exams tabs. Both
 are built from `src/components/edit-student/`: `EditStudentFields.tsx` (fields and shared sections) and
-`useEditStudentForm` (values, validation, Save Changes). Change what NVS shows in the NVS form, not with
+`use-edit-student-form.ts` (values, checks and the request; its hook is the centre form's Save Changes).
+NVS saving is `use-nvs-edit-student-form.ts`, next section. Change what NVS shows in the NVS form, not with
 a program branch in the shared pieces.
 
 - Order: Student Name, Date of Birth, Gender, CWSN, Category, Parents Phone Number, Father Name, Annual
@@ -289,10 +290,37 @@ a program branch in the shared pieces.
 - Annual Family Income is shown for every NVS Student. The edit route accepts it for a phone-registered
   Student only under program 64; other programs still refuse it, and PEN and Grade 10 Roll no stay
   refused for them everywhere.
-- For now it keeps the CWSN tick box, CBSE / Others and Save Changes / Cancel, so a blank board reads
+- For now it keeps the CWSN tick box and CBSE / Others, so a blank board reads
   "Others" and is marked Missing, and the banner can name a Grade 10 % that has no field yet. Later #645
   slices replace these.
 - Below the `sm` breakpoint its fields are 44px tall; the centre form's are unchanged.
+
+### Each detail saves on its own (#645, slice #657)
+
+| Detail | Saves |
+|---|---|
+| Gender, Primary Exam preparing for, Board Stream, Annual Family Income | when picked |
+| Student Name, Date of Birth, Father Name | when the field is left, if changed and valid |
+| Parents Phone Number, Grade, and PEN / Grade 10 Roll no backfill | only with Save Changes |
+| CWSN, Category, G10 board | only with Save Changes, until their own slices |
+
+- `useSaveQueue` sends one request at a time, in order, and knows nothing about fields. To make another
+  detail save on its own, add it to `SAVED_WHEN_PICKED` or `SAVED_WHEN_LEFT`; for a pair, call
+  `saveDetails` with both. `FIELDS_WITH_ERRORS` lists the fields that can show an error.
+- The form keeps its own copy of the last saved Student (`StudentTable` holds the row it was opened from,
+  which a refresh does not update). The banner, tags and "has this changed?" all read that copy.
+- A wrong value, or a refusal that names a field, shows under that field and blocks Save Changes until the
+  field is edited. A failure that names none (network, 500) is told in the footer only, so Save Changes
+  can send it again.
+- Save Changes first waits for saves under way, sends whatever is still unsaved, and closes. With nothing
+  unsaved it just closes. Close drops a waiting change, but saves already asked for still go out.
+  Escape leaves the field first, so a typed detail is not lost.
+- The footer never says "All changes saved" over a waiting change: it says "Press Save Changes to save
+  your other changes."
+- Approved mode only: income waits for Save Changes until the Student has a PEN or Grade 10 Roll no,
+  because the route refuses it without one.
+- `blankedRequiredDetails` (`src/lib/required-details.ts`) is the one "cannot be emptied" rule, read by the
+  form and, under program 64, by the edit route (422 "<detail> is required"). Father Name can be cleared.
 
 ## NVS Data completeness section (#645, slice #654)
 

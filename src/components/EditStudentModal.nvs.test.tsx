@@ -1,16 +1,18 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import EditStudentModal from "./EditStudentModal";
+import EnrollmentTabContent from "./enrollment/EnrollmentTabContent";
 import StudentTable, { type Grade, type Student } from "./StudentTable";
-import { PHONE_REGISTRATION_MODE } from "@/lib/registration-mode";
+import { APPROVED_REGISTRATION_MODE, PHONE_REGISTRATION_MODE, type RegistrationMode } from "@/lib/registration-mode";
 
+const { mockRefresh } = vi.hoisted(() => ({ mockRefresh: vi.fn() }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn(), refresh: vi.fn(), replace: vi.fn() }),
+  useRouter: () => ({ push: vi.fn(), refresh: mockRefresh, replace: vi.fn() }),
   useSearchParams: () => new URLSearchParams(),
 }));
 
-// Edit Student under the JNV NVS Program (#645, slice #656): its own form,
-// observed through the DOM and the request Save Changes sends.
+// Edit Student under the JNV NVS Program (#645): its own form,
+// observed through the DOM and the requests it sends.
 
 const NVS_PROGRAM_ID = 64;
 const CENTRE_PROGRAM_ID = 1;
@@ -60,12 +62,17 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  mockRefresh.mockReset();
   vi.unstubAllGlobals();
 });
 
 function renderEdit(
   overrides: Partial<Student> = {},
-  props: { programId?: number; isPhoneRegistrationStudent?: boolean } = {},
+  props: {
+    programId?: number;
+    isPhoneRegistrationStudent?: boolean;
+    registrationMode?: RegistrationMode;
+  } = {},
 ) {
   const onSave = vi.fn();
   const onClose = vi.fn();
@@ -155,28 +162,10 @@ describe("Edit Student under JNV NVS", () => {
     ]);
   });
 
-  it("asks a phone-registered Student for Annual Family Income and saves it", async () => {
-    const user = userEvent.setup();
-    const { onSave, onClose } = renderEdit(
-      { annual_family_income: null },
-      { isPhoneRegistrationStudent: true },
-    );
+  it("asks a phone-registered Student for Annual Family Income", () => {
+    renderEdit({ annual_family_income: null }, { isPhoneRegistrationStudent: true });
 
-    await user.selectOptions(
-      screen.getByLabelText("Yearly / Annual Family Income"),
-      "Rs. 1,00,000-2,00,000",
-    );
-    expect(mockFetch).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Save Changes" }));
-
-    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-    expect(onSave).toHaveBeenCalledTimes(1);
-    expect(mockFetch).toHaveBeenCalledTimes(1);
-    expect(mockFetch.mock.calls[0][0]).toBe("/api/student/123");
-    expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toEqual({
-      annual_family_income: "Rs. 1,00,000-2,00,000",
-      program_id: 64,
-    });
+    expect(screen.getByLabelText("Yearly / Annual Family Income")).toBeEnabled();
     // Neither identifier is collected while Phone Registration Mode is active.
     expect(document.querySelector('[name="pen_number"]')).toBeNull();
     expect(document.querySelector('[name="g10_roll_no"]')).toBeNull();
@@ -255,16 +244,6 @@ describe("Edit Student under JNV NVS", () => {
     expect(fieldsWithRedBorder()).toEqual(empty);
   });
 
-  it("keeps the marks until the detail is saved, not while it is being filled", async () => {
-    const user = userEvent.setup();
-    renderEdit({ gender: null });
-
-    await user.selectOptions(screen.getByLabelText("Gender"), "Female");
-
-    expect(banner()).toMatch(/^1 required detail is missing: Gender\./);
-    expect(fieldsTaggedMissing()).toEqual(["Gender"]);
-  });
-
   it("names the same details as the card's Missing line, in the same order", async () => {
     const user = userEvent.setup();
     render(
@@ -295,6 +274,483 @@ describe("Edit Student under JNV NVS", () => {
   });
 });
 
+/** The bodies of the requests sent so far, in order. */
+function sentBodies() {
+  return mockFetch.mock.calls.map(([, init]) => JSON.parse(init.body));
+}
+
+describe("Edit Student under JNV NVS saves each detail on its own", () => {
+  it.each([
+    ["Gender", "Male", { gender: "Male", program_id: 64 }],
+    ["Primary Exam preparing for", "medical", { stream: "medical", program_id: 64 }],
+    ["Board Stream", "PCB", { board_stream: "PCB", program_id: 64 }],
+    [
+      "Yearly / Annual Family Income",
+      "Rs. 1,00,000-2,00,000",
+      { annual_family_income: "Rs. 1,00,000-2,00,000", program_id: 64 },
+    ],
+  ])("sends %s alone when it is picked, and stays open", async (label, choice, body) => {
+    const user = userEvent.setup();
+    const { onSave, onClose } = renderEdit({}, { isPhoneRegistrationStudent: true });
+
+    await user.selectOptions(screen.getByLabelText(label), choice);
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls[0][0]).toBe("/api/student/123");
+    expect(mockFetch.mock.calls[0][1].method).toBe("PATCH");
+    expect(sentBodies()).toEqual([body]);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("clears the marks and updates the banner once the detail is saved, not before", async () => {
+    const user = userEvent.setup();
+    let answer!: (response: unknown) => void;
+    mockFetch.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    renderEdit({ gender: null, board_stream: null });
+
+    await user.selectOptions(screen.getByLabelText("Gender"), "Female");
+    expect(banner()).toMatch(/^2 required details are missing: Gender, Board Stream\./);
+    expect(fieldsTaggedMissing()).toEqual(["Gender", "Board Stream"]);
+
+    answer({ ok: true, json: async () => ({}) });
+    await waitFor(() => expect(banner()).toMatch(/^1 required detail is missing: Board Stream\./));
+    expect(fieldsTaggedMissing()).toEqual(["Board Stream"]);
+    expect(fieldsWithRedBorder()).toEqual(["Board Stream"]);
+
+    await user.selectOptions(screen.getByLabelText("Board Stream"), "PCM");
+    await waitFor(() => expect(banner()).toBe(ALL_FILLED));
+  });
+
+  it.each([
+    ["Student Name", "Asha Rani", { first_name: "Asha Rani", last_name: "", program_id: 64 }],
+    ["Date of Birth", "2009-06-20", { date_of_birth: "2009-06-20", program_id: 64 }],
+    ["Father Name", "K. Suresh", { father_name: "K. Suresh", program_id: 64 }],
+  ])("sends %s alone when its field is left, not while it is typed", async (label, value, body) => {
+    const { onSave, onClose } = renderEdit();
+    const input = screen.getByLabelText(label);
+
+    fireEvent.change(input, { target: { value } });
+    expect(mockFetch).not.toHaveBeenCalled();
+    fireEvent.blur(input);
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([body]);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Passing through it again changes nothing, so nothing is sent.
+    fireEvent.focus(input);
+    fireEvent.blur(input);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends nothing for a typed field that is left as it was", async () => {
+    const user = userEvent.setup();
+    renderEdit();
+
+    for (const label of ["Student Name", "Date of Birth", "Father Name"]) {
+      await user.click(screen.getByLabelText(label));
+    }
+    // A stray space is not a change of name.
+    await user.type(screen.getByLabelText("Student Name"), " ");
+    await user.tab();
+
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("sends two quick changes one after the other, in order", async () => {
+    const user = userEvent.setup();
+    const answers: Array<(response: unknown) => void> = [];
+    mockFetch.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const { onSave } = renderEdit();
+
+    await user.selectOptions(screen.getByLabelText("Gender"), "Male");
+    await user.selectOptions(screen.getByLabelText("Board Stream"), "PCB");
+    expect(sentBodies()).toEqual([{ gender: "Male", program_id: 64 }]);
+
+    answers[0]({ ok: true, json: async () => ({}) });
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2));
+    expect(sentBodies()[1]).toEqual({ board_stream: "PCB", program_id: 64 });
+    expect(onSave).toHaveBeenCalledTimes(1);
+
+    answers[1]({ ok: true, json: async () => ({}) });
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
+  });
+
+  it("sends the change back too when a pick is undone before its save is answered", async () => {
+    const user = userEvent.setup();
+    const answers: Array<(response: unknown) => void> = [];
+    mockFetch.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    renderEdit();
+
+    await user.selectOptions(screen.getByLabelText("Gender"), "Male");
+    await user.selectOptions(screen.getByLabelText("Gender"), "Female");
+    answers[0]({ ok: true, json: async () => ({}) });
+
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2));
+    expect(sentBodies()[1]).toEqual({ gender: "Female", program_id: 64 });
+  });
+
+  it("says in the footer what is saved: at first, while saving, and after", async () => {
+    const user = userEvent.setup();
+    let answer!: (response: unknown) => void;
+    mockFetch.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    renderEdit();
+    const note = screen.getByRole("status");
+    expect(note).toHaveTextContent(/^Changes save automatically as you fill them in\.$/);
+
+    await user.selectOptions(screen.getByLabelText("Gender"), "Male");
+    expect(note).toHaveTextContent(/^Saving…$/);
+
+    answer({ ok: true, json: async () => ({}) });
+    await waitFor(() => expect(note).toHaveTextContent(/^✓ All changes saved$/));
+  });
+
+  it("does not claim everything is saved while a Grade change still needs Save Changes", async () => {
+    const user = userEvent.setup();
+    const { onSave } = renderEdit();
+
+    await user.selectOptions(screen.getByLabelText("Grade"), "12");
+    await user.selectOptions(screen.getByLabelText("Gender"), "Male");
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /^Press Save Changes to save your other changes\.$/,
+    );
+  });
+
+  it.each([
+    ["Student Name", "Asha.Devi", "Student Name should not contain '.'"],
+    ["Date of Birth", "2016-01-01", "Date of Birth must be between 2000 and 2015"],
+    // Emptying a filled Required Detail is a wrong value too.
+    ["Student Name", "  ", "Student Name is required"],
+    ["Date of Birth", "", "Date of Birth is required"],
+  ])("does not send a wrong %s (%j): error under the field, Save Changes blocked", async (label, value, message) => {
+    const { onSave } = renderEdit();
+    const input = screen.getByLabelText(label);
+
+    fireEvent.change(input, { target: { value } });
+    fireEvent.blur(input);
+
+    expect(screen.getByText(message)).toBe(input.nextElementSibling);
+    expect(screen.getByRole("status")).toHaveTextContent(`Not saved: ${message}`);
+    expect(screen.getByRole("status")).toHaveClass("text-danger");
+    expect(screen.getByRole("button", { name: "Save Changes" })).toBeDisabled();
+    // The stored value is still there, so nothing is missing.
+    expect(banner()).toBe(ALL_FILLED);
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+
+    // Typing again takes the error away and unblocks the button.
+    fireEvent.change(input, { target: { value: label === "Student Name" ? "Asha" : "2009-06-20" } });
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save Changes" })).toBeEnabled();
+  });
+
+  it("lets Father Name be cleared", async () => {
+    const { onSave } = renderEdit({ father_name: "Suresh Kumar" });
+    const input = screen.getByLabelText("Father Name");
+
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.blur(input);
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([{ father_name: "", program_id: 64 }]);
+  });
+
+  it("shows a server refusal under the field it names and keeps the detail missing", async () => {
+    const user = userEvent.setup();
+    const reason = "Annual Family Income is not valid";
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ error: reason, field_errors: { annual_family_income: reason } }),
+    });
+    const { onSave, onClose } = renderEdit({ annual_family_income: null });
+    const income = screen.getByLabelText("Yearly / Annual Family Income");
+
+    await user.selectOptions(income, "Rs. 1,00,000-2,00,000");
+
+    await waitFor(() => expect(income.nextElementSibling).toHaveTextContent(reason));
+    expect(screen.getByRole("status")).toHaveTextContent(`Not saved: ${reason}`);
+    expect(screen.getByRole("status")).toHaveClass("text-danger");
+    expect(screen.getByRole("button", { name: "Save Changes" })).toBeDisabled();
+    expect(banner()).toMatch(/^1 required detail is missing: Annual Family Income\./);
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Another answer is tried afresh.
+    await user.selectOptions(income, "Less than Rs. 1,00,000");
+    await waitFor(() => expect(banner()).toBe(ALL_FILLED));
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(/^✓ All changes saved$/);
+    expect(screen.getByRole("button", { name: "Save Changes" })).toBeEnabled();
+  });
+
+  it("keeps saying a change is not saved after a later one is, and Save Changes tries it again", async () => {
+    const user = userEvent.setup();
+    mockFetch.mockRejectedValueOnce(new Error("Failed to fetch"));
+    const { onSave, onClose } = renderEdit();
+
+    await user.selectOptions(screen.getByLabelText("Gender"), "Male");
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("Not saved: Failed to fetch"),
+    );
+    await user.selectOptions(screen.getByLabelText("Board Stream"), "PCB");
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("status")).toHaveTextContent("Not saved: Failed to fetch");
+
+    // No field was named, so nothing blocks trying again.
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([
+      { gender: "Male", program_id: 64 },
+      { board_stream: "PCB", program_id: 64 },
+      { gender: "Male", program_id: 64 },
+    ]);
+  });
+
+  it("holds Parents Phone Number and Grade until Save Changes, then saves them and closes", async () => {
+    const user = userEvent.setup();
+    const { onSave, onClose } = renderEdit({}, { isPhoneRegistrationStudent: true });
+
+    const phone = screen.getByLabelText("Parents Phone Number");
+    await user.clear(phone);
+    await user.type(phone, "9123456780");
+    await user.selectOptions(screen.getByLabelText("Grade"), "12");
+    await user.tab();
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([{ phone: "9123456780", grade: 12, program_id: 64 }]);
+    expect(onSave).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks the phone on Save Changes as today, under the field, and stays open", async () => {
+    const user = userEvent.setup();
+    const { onClose } = renderEdit({}, { isPhoneRegistrationStudent: true });
+
+    const phone = screen.getByLabelText("Parents Phone Number");
+    await user.clear(phone);
+    await user.type(phone, "5876543210");
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    expect(
+      await screen.findByText("Parents Phone Number must be exactly 10 digits and start with 6-9"),
+    ).toBe(phone.nextElementSibling);
+    expect(phone).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Save Changes" })).toBeDisabled();
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("stays open when the server refuses the phone, with the reason under it", async () => {
+    const user = userEvent.setup();
+    const reason = "This phone number is already linked to a Student in this school.";
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ error: reason, field_errors: { phone: reason } }),
+    });
+    const { onSave, onClose } = renderEdit({}, { isPhoneRegistrationStudent: true });
+
+    const phone = screen.getByLabelText("Parents Phone Number");
+    await user.clear(phone);
+    await user.type(phone, "9123456780");
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    expect(await screen.findByText(reason)).toBe(phone.nextElementSibling);
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("just closes on Save Changes when nothing is pending", async () => {
+    const user = userEvent.setup();
+    const { onSave, onClose } = renderEdit();
+
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("saves the detail still being typed before Save Changes closes", async () => {
+    const user = userEvent.setup();
+    const { onClose } = renderEdit();
+
+    // Enter submits the form without leaving the field.
+    await user.type(screen.getByLabelText("Father Name"), "Suresh{Enter}");
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([{ father_name: "Suresh", program_id: 64 }]);
+  });
+
+  it("does not close on Save Changes when a save still under way is refused", async () => {
+    const user = userEvent.setup();
+    let answer!: (response: unknown) => void;
+    mockFetch.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const { onClose } = renderEdit();
+
+    await user.selectOptions(screen.getByLabelText("Board Stream"), "PCB");
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+    const reason = "Board Stream is not valid";
+    answer({ ok: false, json: async () => ({ error: reason, field_errors: { board_stream: reason } }) });
+
+    expect(await screen.findByText(reason)).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops an unsaved phone or Grade change on Close, keeping what was already saved", async () => {
+    const user = userEvent.setup();
+    const { onClose } = renderEdit();
+    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+
+    const phone = screen.getByLabelText("Parents Phone Number");
+    await user.clear(phone);
+    await user.type(phone, "9123456780");
+    await user.selectOptions(screen.getByLabelText("Grade"), "12");
+    await user.type(screen.getByLabelText("Father Name"), "Suresh");
+    await user.click(screen.getByRole("button", { name: "Close" }));
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    // Leaving Father Name for the button saved it; phone and Grade never go out.
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    expect(sentBodies()).toEqual([{ father_name: "Suresh", program_id: 64 }]);
+  });
+
+  it("saves the detail being typed when Escape closes the form", async () => {
+    const user = userEvent.setup();
+    const { onClose } = renderEdit();
+
+    await user.type(screen.getByLabelText("Father Name"), "Suresh{Escape}");
+
+    expect(onClose).toHaveBeenCalled();
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    expect(sentBodies()).toEqual([{ father_name: "Suresh", program_id: 64 }]);
+  });
+
+  it("keeps CWSN, Category and G10 board on Save Changes for now", async () => {
+    const user = userEvent.setup();
+    const { onClose } = renderEdit({ g10_board: "RBSE" });
+
+    await user.click(screen.getByLabelText("Children with Special Needs (CWSN)"));
+    await user.selectOptions(screen.getByLabelText("Category"), "SC");
+    await user.selectOptions(screen.getByLabelText("G10 board"), "CBSE");
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([
+      { category: "SC", physically_handicapped: true, g10_board: "CBSE", program_id: 64 },
+    ]);
+  });
+
+  it("stops offering Select… once a dropdown is answered", async () => {
+    const user = userEvent.setup();
+    renderEdit({ gender: null });
+    const offersBlank = (label: string) =>
+      within(screen.getByLabelText(label)).queryByRole("option", { name: "Select..." }) !== null;
+
+    for (const label of ["Category", "Yearly / Annual Family Income", "Grade", "Primary Exam preparing for", "Board Stream", "G10 board"]) {
+      expect(offersBlank(label)).toBe(false);
+    }
+    expect(offersBlank("Gender")).toBe(true);
+    await user.selectOptions(screen.getByLabelText("Gender"), "Female");
+    expect(offersBlank("Gender")).toBe(false);
+  });
+
+  it("saves income with the first identifier in Approved mode, on Save Changes, as today", async () => {
+    const user = userEvent.setup();
+    const { onClose } = renderEdit(
+      { annual_family_income: null },
+      { isPhoneRegistrationStudent: true, registrationMode: APPROVED_REGISTRATION_MODE },
+    );
+
+    // The server refuses income on its own until a PEN or roll number is stored.
+    await user.selectOptions(
+      screen.getByLabelText("Yearly / Annual Family Income"),
+      "Rs. 1,00,000-2,00,000",
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /^Press Save Changes to save your other changes\.$/,
+    );
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+    expect(
+      await screen.findAllByText("PEN or Grade 10 Roll no is required for phone-cohort backfill"),
+    ).toHaveLength(2);
+
+    await user.type(screen.getByLabelText("PEN"), "01234567890");
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([
+      {
+        annual_family_income: "Rs. 1,00,000-2,00,000",
+        pen_number: "01234567890",
+        program_id: 64,
+      },
+    ]);
+  });
+});
+
+describe("Edit Student over the NVS Enrollment tab", () => {
+  it("stays open when a save takes the Student out of the narrowed list", async () => {
+    const user = userEvent.setup();
+    const asha = { ...completeStudent, gender: null, board_stream: null };
+    const bina = {
+      ...completeStudent,
+      group_user_id: "gu-2",
+      user_id: "u-2",
+      student_pk_id: "124",
+      first_name: "Bina Rao",
+      student_id: "9876543211",
+      gender: null,
+    };
+    const tab = (students: Student[]) => (
+      <EnrollmentTabContent
+        programs={[
+          { id: NVS_PROGRAM_ID, label: "JNV NVS", total: 2, byGrade: [], byGender: [], byCategory: [] },
+        ]}
+        activeStudents={students}
+        dropoutStudents={[]}
+        canEdit
+        canEditStudent
+        canAddStudent={false}
+        userProgramIds={[NVS_PROGRAM_ID]}
+        isAdmin={false}
+        grades={grades}
+        batches={[]}
+        nvsStreams={[]}
+        schoolUdise="12345678901"
+        schoolCode="JNV001"
+      />
+    );
+    const { rerender } = render(tab([asha, bina]));
+    // What the server sends back once the roster is read again.
+    mockRefresh.mockImplementation(() => rerender(tab([{ ...asha, gender: "Female" }, bina])));
+    const cardOf = (name: string) => screen.queryByRole("heading", { name, level: 3 });
+
+    await user.click(screen.getByRole("button", { name: "2 of 2 students missing Gender" }));
+    await user.click(screen.getAllByRole("button", { name: "Edit" })[0]);
+    expect(banner()).toMatch(/^2 required details are missing: Gender, Board Stream\./);
+    await user.selectOptions(screen.getByLabelText("Gender"), "Female");
+
+    await waitFor(() => expect(mockRefresh).toHaveBeenCalledTimes(1));
+    expect(cardOf("Asha Devi")).not.toBeInTheDocument();
+    expect(cardOf("Bina Rao")).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(banner()).toMatch(/^1 required detail is missing: Board Stream\./);
+    expect(screen.getByRole("status")).toHaveTextContent(/^✓ All changes saved$/);
+
+    // Back to the whole list: the card reads as the form does.
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await user.click(screen.getByRole("button", { name: "Clear" }));
+    expect(cardOf("Asha Devi")).toBeInTheDocument();
+    expect(screen.getByText("Missing: Board Stream")).toBeInTheDocument();
+  });
+});
+
 describe("Edit Student under a physical-centre Program", () => {
   it("keeps its own field order, CWSN tick box, CBSE / Others and Cancel", async () => {
     const user = userEvent.setup();
@@ -320,6 +776,35 @@ describe("Edit Student under a physical-centre Program", () => {
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing until Save Changes, then every change at once, and closes", async () => {
+    const user = userEvent.setup();
+    const { onSave, onClose } = renderEdit({}, { programId: CENTRE_PROGRAM_ID });
+
+    await user.selectOptions(screen.getByLabelText("Gender"), "Male");
+    await user.selectOptions(screen.getByLabelText("Board Stream"), "PCB");
+    fireEvent.change(screen.getByLabelText("Date of Birth"), { target: { value: "2009-06-20" } });
+    await user.type(screen.getByLabelText("Father Name"), "Suresh");
+    await user.tab();
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(
+      within(screen.getByLabelText("Gender")).getByRole("option", { name: "Select..." }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([
+      {
+        gender: "Male",
+        board_stream: "PCB",
+        date_of_birth: "2009-06-20",
+        father_name: "Suresh",
+        program_id: 1,
+      },
+    ]);
+    expect(onSave).toHaveBeenCalledTimes(1);
   });
 
   it("shows no banner, tag or red border, whatever is blank", () => {

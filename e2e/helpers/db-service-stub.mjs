@@ -8,8 +8,10 @@
 //   DELETE /api/student-exam-record/:id   retire acknowledgements + delete + history
 //   POST   /api/lms-student-document      insert (+ replace-in-slot & history for linked acks)
 //   DELETE /api/lms-student-document/:id  soft delete (+ history for linked acks)
+//   PATCH  /api/lms/students/:id/update-with-enrollments   Edit Student: the profile fields sent
 //
-// Deliberately does NOT mimic: FOR UPDATE row locking / concurrency races,
+// Deliberately does NOT mimic: a Grade or exam change moving the Student's
+// Batch (Edit Student), FOR UPDATE row locking / concurrency races,
 // Ecto changeset validation errors (e.g. refusing student_id changes with live
 // docs or invalid exam_session values), or GET /api/lms-student-document.
 //
@@ -379,6 +381,38 @@ async function softDeleteDocument(id, meta) {
   }
 }
 
+// Edit Student's profile fields, by the table each is stored in. `grade` is not
+// here: it is an enrollment, which this stub does not move.
+const EDIT_USER_FIELDS = ["first_name", "last_name", "gender", "date_of_birth", "phone"];
+const EDIT_STUDENT_FIELDS = [
+  "category",
+  "physically_handicapped",
+  "stream",
+  "board_stream",
+  "father_name",
+  "annual_family_income",
+  "g10_board",
+];
+
+async function updateSentFields(table, id, body, editable) {
+  const fields = editable.filter((field) => Object.hasOwn(body, field));
+  if (fields.length === 0) return;
+  const sets = fields.map((field, index) => `${field} = $${index + 2}`);
+  // A cleared detail is stored as NULL, as the DB Service does.
+  await pool.query(
+    `UPDATE ${table} SET ${[...sets, "updated_at = now()"].join(", ")} WHERE id = $1`,
+    [id, ...fields.map((field) => (body[field] === "" ? null : body[field]))]
+  );
+}
+
+async function updateStudent(id, body) {
+  const found = await pool.query(`SELECT user_id FROM student WHERE id = $1`, [id]);
+  if (!found.rows[0]) return false;
+  await updateSentFields(`"user"`, found.rows[0].user_id, body, EDIT_USER_FIELDS);
+  await updateSentFields("student", id, body, EDIT_STUDENT_FIELDS);
+  return true;
+}
+
 // [method, path pattern, handler(params, body, searchParams) → [status, body]]
 const ROUTES = [
   ["POST", /^\/api\/student-exam-record$/, async (_params, body, searchParams) => {
@@ -401,6 +435,11 @@ const ROUTES = [
     await softDeleteDocument(Number(id), historyMeta(body, searchParams));
     return [204, undefined];
   }],
+  ["PATCH", /^\/api\/lms\/students\/(\d+)\/update-with-enrollments$/, async ([id], body) =>
+    (await updateStudent(Number(id), body))
+      ? [200, { status: "updated" }]
+      : [404, { error: { code: "not_found", message: "Student not found", fields: [] } }],
+  ],
 ];
 
 // --- Fake KMS (JSON 1.1 protocol: the operation is in X-Amz-Target) --------

@@ -37,7 +37,8 @@ therefore reaches the online-centre cohort alone. Ask who fills it in before cho
 
 - **Needed for every Student, or correctable later** → Edit Student. It is two forms (#645): physical
   centres' in `EditStudentModal.tsx`, JNV NVS's in `edit-student/NvsEditStudentForm.tsx`; the values
-  and Save are shared in `edit-student/use-edit-student-form.ts`. Add the field to the form(s) it is for.
+  and checks are shared in `edit-student/use-edit-student-form.ts`. Add the field to the form(s) it is for.
+  In the NVS form each detail saves on its own: say when in `edit-student/use-nvs-edit-student-form.ts`.
   This is the `PATCH /api/student/[id]` path; it needs only the column and the
   `Student.changeset` cast on the DB Service, so there is **no coordinated release**. Add the
   key to `LmsStudentEditPayload` and `STUDENT_EDITABLE_FIELDS`, canonicalize it in

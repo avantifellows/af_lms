@@ -1,4 +1,5 @@
 import { test, expect, signInAs } from "../fixtures/auth";
+import { CURRENT_ACADEMIC_YEAR } from "../../src/lib/constants";
 import { getTestPool } from "../helpers/db";
 import {
   TEST_ATTENDANCE_PMU,
@@ -17,6 +18,16 @@ test.describe("NVS Enrollment tab", () => {
 
   test.beforeAll(async () => {
     await seedTestAttendanceFixture(pool);
+    // The edit route finds a Student's School by this record, which every
+    // enrolled Student has and the shared fixture leaves out. The fixture's
+    // clean-up takes it away again.
+    await pool.query(
+      `INSERT INTO enrollment_record (user_id, group_id, group_type, academic_year, is_current, start_date, inserted_at, updated_at)
+       SELECT st.user_id, sc.id, 'school', $2, true, DATE '2026-04-01', (NOW() AT TIME ZONE 'UTC'), (NOW() AT TIME ZONE 'UTC')
+         FROM student st, school sc
+        WHERE st.student_id IN ('E2E-TA-11', 'E2E-TA-12') AND sc.code = $1`,
+      [TEST_ATTENDANCE_SCHOOL_CODE, CURRENT_ACADEMIC_YEAR],
+    );
     // Grade 11 "Tara Eleven": every Required Detail but CWSN and Grade 10 %
     // in Science, with a state-board G10 board and a stored Grade 10 % in Maths.
     await pool.query(
@@ -111,7 +122,11 @@ test.describe("NVS Enrollment tab", () => {
     ["desktop", { width: 1280, height: 900 }],
     ["phone", { width: 375, height: 812 }],
   ] as const) {
-    test(`Edit Student lists and marks the details the card is missing (${device})`, async ({ page }) => {
+    test(`Edit Student saves a missing detail as it is filled, and the card follows (${device})`, async ({ page }) => {
+      // Both runs start from the same gap: the test itself fills it.
+      await pool.query(
+        `UPDATE student SET annual_family_income = NULL, father_name = NULL WHERE student_id = 'E2E-TA-12'`,
+      );
       await page.setViewportSize(viewport);
       await signInAs(page, TEST_ATTENDANCE_PMU);
       await page.goto(`/school/${TEST_ATTENDANCE_SCHOOL_CODE}`);
@@ -130,9 +145,30 @@ test.describe("NVS Enrollment tab", () => {
       await expect(income).toHaveAccessibleDescription("Missing");
       await expect(modal.getByText("Missing", { exact: true })).toHaveCount(1);
 
+      const note = modal.getByRole("status");
+      await expect(note).toHaveText("Changes save automatically as you fill them in.");
       await income.selectOption("Rs. 1,00,000-2,00,000");
-      await expect(income).toHaveValue("Rs. 1,00,000-2,00,000");
+      await expect(note).toHaveText("✓ All changes saved");
+      await expect(modal.getByText("Every required detail is filled.")).toBeVisible();
+      await expect(modal.getByText("Missing", { exact: true })).toHaveCount(0);
+      // The card behind the open form is read again from the database.
+      await expect(card.getByText("Missing: Annual Family Income")).toHaveCount(0);
+
+      // A typed detail saves when its field is left.
+      await modal.getByLabel("Father Name").fill("K. Suresh");
+      await modal.getByLabel("Gender").focus();
+      await expect
+        .poll(async () => {
+          const { rows } = await pool.query(
+            `SELECT father_name, annual_family_income FROM student WHERE student_id = 'E2E-TA-12'`,
+          );
+          return rows[0];
+        })
+        .toEqual({ father_name: "K. Suresh", annual_family_income: "Rs. 1,00,000-2,00,000" });
+      await expect(note).toBeInViewport();
+      await expect(modal.getByRole("button", { name: "Close", exact: true })).toBeInViewport();
       await expect(modal.getByRole("button", { name: "Save Changes" })).toBeInViewport();
+      await page.screenshot({ path: test.info().outputPath(`edit-student-${device}.png`) });
 
       if (device === "phone") {
         // Every field is tappable (44px) and fits the screen: no sideways scroll.

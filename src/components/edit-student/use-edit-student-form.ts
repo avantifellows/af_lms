@@ -61,7 +61,8 @@ function editGender(gender: string | null) {
   return gender === "Others" ? "Other" : textValue(gender);
 }
 
-function initialFormData(student: Student) {
+/** The form's values for a Student as stored. */
+export function initialFormData(student: Student) {
   const legacyCategory = legacyPwdCategory(student.category);
   return {
     first_name: fullName(student),
@@ -103,6 +104,9 @@ function initialFormData(student: Student) {
   };
 }
 
+export type EditStudentFormData = ReturnType<typeof initialFormData>;
+export type EditStudentFieldName = keyof EditStudentFormData;
+
 // Typed the same way as the Student's own phone and Father Name, which have
 // filtered as you type since before these fields existed.
 const CONTACT_PHONE_FIELDS = new Set([
@@ -117,7 +121,7 @@ const NAME_FIELDS = new Set(["father_name", "mother_name", "guardian_name"]);
 
 // What each field accepts as it is typed, so a stray space or a +91 never
 // reaches Save. The rules match what the server would refuse anyway.
-function normalizeTypedValue(name: string, value: string, g10Board: string): string {
+export function normalizeTypedValue(name: string, value: string, g10Board: string): string {
   // The Student's own phone keeps its whole digit sequence, so validation can
   // reject a leading-zero or overlong number instead of silently turning it
   // into a different one.
@@ -135,6 +139,139 @@ function normalizeTypedValue(name: string, value: string, g10Board: string): str
   if (name === "pincode") return digitsOnly(value);
   if (NAME_FIELDS.has(name)) return parentNameCharactersOnly(value);
   return value;
+}
+
+interface EditCheckContext {
+  student: Student;
+  isPhoneRegistrationStudent: boolean;
+  approvedPhoneBackfill: boolean;
+}
+
+/**
+ * The first thing wrong with a set of changes, as field → error, or null when
+ * they can be sent. `formData` is the whole form with those changes in it.
+ */
+// fallow-ignore-next-line complexity
+export function findEditProblem(
+  changed: Partial<EditStudentFormData>,
+  formData: EditStudentFormData,
+  { student, isPhoneRegistrationStudent, approvedPhoneBackfill }: EditCheckContext,
+): Record<string, string> | null {
+  if ("first_name" in changed && formData.first_name.includes(".")) {
+    return { first_name: "Student Name should not contain '.'" };
+  }
+
+  if (
+    "phone" in changed &&
+    !isValidRegistrationPhone(
+      formData.phone,
+      isPhoneRegistrationStudent ? "phone" : "approved",
+    )
+  ) {
+    return {
+      phone: isPhoneRegistrationStudent
+        ? "Parents Phone Number must be exactly 10 digits and start with 6-9"
+        : "Parents Phone Number must be exactly 10 digits and cannot start with zero",
+    };
+  }
+
+  if (
+    "date_of_birth" in changed &&
+    (formData.date_of_birth < STUDENT_DOB_MIN || formData.date_of_birth > STUDENT_DOB_MAX)
+  ) {
+    return { date_of_birth: "Date of Birth must be between 2000 and 2015" };
+  }
+
+  if (approvedPhoneBackfill) {
+    if ("pen_number" in changed && student.pen_number) {
+      return { pen_number: "PEN can only be filled once and is already set" };
+    }
+    if ("g10_roll_no" in changed && student.g10_roll_no) {
+      return { g10_roll_no: "Grade 10 Roll no can only be filled once and is already set" };
+    }
+    const backfillSubmitted =
+      "pen_number" in changed ||
+      "g10_roll_no" in changed ||
+      "annual_family_income" in changed;
+    const hasIdentifier =
+      hasStoredIdentifier(student) ||
+      Boolean(formData.pen_number.trim() || formData.g10_roll_no.trim());
+    if (backfillSubmitted && !hasIdentifier) {
+      return {
+        pen_number: "PEN or Grade 10 Roll no is required for phone-cohort backfill",
+        g10_roll_no: "PEN or Grade 10 Roll no is required for phone-cohort backfill",
+      };
+    }
+  }
+
+  if ("grade" in changed && !["11", "12"].includes(formData.grade)) {
+    return { grade: "Grade must be 11 or 12" };
+  }
+  return null;
+}
+
+export function hasStoredIdentifier(student: Student) {
+  return Boolean(student.pen_number?.trim() || student.g10_roll_no?.trim());
+}
+
+/** The PATCH body for a set of changes: only what changed, plus the Program. */
+export function studentEditPayload(
+  changed: Partial<EditStudentFormData>,
+  formData: EditStudentFormData,
+  programId: number | null,
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = { ...changed };
+  if ("first_name" in changed) payload.last_name = "";
+  if ("grade" in changed) payload.grade = formData.grade ? Number(formData.grade) : undefined;
+  if ("category" in changed || "physically_handicapped" in changed) {
+    payload.category = formData.category;
+    payload.physically_handicapped = formData.physically_handicapped;
+  }
+  // The program the student is being edited under — the roster's selected
+  // program, the same one the Edit button was gated on. The API authorizes
+  // the edit against it and passes it to the DB service for enrollment
+  // context. Never send student.program_id here: for mixed-program students
+  // it is the roster's tiebreak pick and may differ from the acting program.
+  if (programId != null) payload.program_id = Number(programId);
+  return payload;
+}
+
+const NO_RECORD_ID_ERROR = "Cannot update student: missing student record ID";
+
+export type StudentEditResult =
+  | { ok: true }
+  | { ok: false; error: string; fieldErrors: Record<string, string> };
+
+/** Sends one edit. Never rejects: a network failure is a refusal like any other. */
+export async function patchStudent(
+  studentPkId: string | null,
+  payload: Record<string, unknown>,
+): Promise<StudentEditResult> {
+  if (!studentPkId) return { ok: false, error: NO_RECORD_ID_ERROR, fieldErrors: {} };
+  try {
+    const response = await fetch(`/api/student/${studentPkId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (response.ok) return { ok: true };
+    const data = await response.json().catch(() => ({}));
+    return {
+      ok: false,
+      error: data.error || "Failed to update student",
+      fieldErrors: data.field_errors ?? {},
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "An error occurred",
+      fieldErrors: {},
+    };
+  }
+}
+
+export function editFieldInputId(name: string) {
+  return `edit-student-${name}`;
 }
 
 export const ERROR_BANNER_ID = "edit-student-error-banner";
@@ -157,9 +294,23 @@ export interface EditStudentFormOptions {
 }
 
 /**
- * Edit Student's values, validation and Save Changes, shared by the
- * physical-centre form and the JNV NVS one (#645). Each form decides which
- * fields it shows; a field it leaves out never changes, so it is never sent.
+ * What the shared fields need from a form: the physical-centre one below, or
+ * the JNV NVS one in `use-nvs-edit-student-form.ts` (#645).
+ */
+export interface EditStudentForm {
+  student: Student;
+  formData: EditStudentFormData;
+  fieldErrors: Record<string, string>;
+  approvedPhoneBackfill: boolean;
+  isPhoneRegistrationStudent: boolean;
+  handleChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => void;
+  /** Set by the NVS form, which saves a typed detail when its field is left. */
+  handleBlur?: (e: React.FocusEvent<HTMLInputElement>) => void;
+}
+
+/**
+ * The physical-centre form's values and its Save Changes: every change is held
+ * until then and sent as one request.
  */
 export function useEditStudentForm({
   student,
@@ -192,139 +343,61 @@ export function useEditStudentForm({
     // A field the form doesn't render (or a locked one the server named) has
     // no input to land on, so the banner speaks for it instead.
     const target =
-      (firstFieldError && document.getElementById(`edit-student-${firstFieldError}`)) ||
+      (firstFieldError && document.getElementById(editFieldInputId(firstFieldError))) ||
       document.getElementById(ERROR_BANNER_ID);
     target?.scrollIntoView?.({ block: "center" });
     target?.focus?.();
   }, [error, fieldErrors]);
 
-  // fallow-ignore-next-line complexity
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     focusErrorAfterSubmitRef.current = true;
     setError("");
     setFieldErrors({});
-    setLoading(true);
 
     if (!student.student_pk_id) {
-      setError("Cannot update student: missing student record ID");
-      setLoading(false);
+      setError(NO_RECORD_ID_ERROR);
       return;
     }
 
-    const changed = Object.fromEntries(
+    const changed: Partial<EditStudentFormData> = Object.fromEntries(
       Object.entries(formData).filter(([field, value]) =>
-        value !== initialData[field as keyof typeof initialData]
+        value !== initialData[field as EditStudentFieldName]
       ),
     );
 
     if (Object.keys(changed).length === 0) {
       setError("No changes to save");
-      setLoading(false);
       return;
     }
 
-    if ("first_name" in changed && formData.first_name.includes(".")) {
-      setFieldErrors({ first_name: "Student Name should not contain '.'" });
-      setLoading(false);
+    const problem = findEditProblem(changed, formData, {
+      student,
+      isPhoneRegistrationStudent,
+      approvedPhoneBackfill,
+    });
+    if (problem?.phone) {
+      setError(problem.phone);
+      return;
+    }
+    if (problem) {
+      setFieldErrors(problem);
       return;
     }
 
-    if (
-      "phone" in changed &&
-      !isValidRegistrationPhone(
-        formData.phone,
-        isPhoneRegistrationStudent ? "phone" : "approved",
-      )
-    ) {
-      setError(
-        isPhoneRegistrationStudent
-          ? "Parents Phone Number must be exactly 10 digits and start with 6-9"
-          : "Parents Phone Number must be exactly 10 digits and cannot start with zero",
-      );
-      setLoading(false);
+    setLoading(true);
+    const result = await patchStudent(
+      student.student_pk_id,
+      studentEditPayload(changed, formData, programId),
+    );
+    setLoading(false);
+    if (!result.ok) {
+      setFieldErrors(result.fieldErrors);
+      setError(result.error);
       return;
     }
-
-    if (
-      "date_of_birth" in changed &&
-      (formData.date_of_birth < STUDENT_DOB_MIN || formData.date_of_birth > STUDENT_DOB_MAX)
-    ) {
-      setFieldErrors({ date_of_birth: "Date of Birth must be between 2000 and 2015" });
-      setLoading(false);
-      return;
-    }
-
-    if (approvedPhoneBackfill) {
-      if ("pen_number" in changed && student.pen_number) {
-        setFieldErrors({ pen_number: "PEN can only be filled once and is already set" });
-        setLoading(false);
-        return;
-      }
-      if ("g10_roll_no" in changed && student.g10_roll_no) {
-        setFieldErrors({
-          g10_roll_no: "Grade 10 Roll no can only be filled once and is already set",
-        });
-        setLoading(false);
-        return;
-      }
-      const backfillSubmitted =
-        "pen_number" in changed ||
-        "g10_roll_no" in changed ||
-        "annual_family_income" in changed;
-      const hasIdentifier =
-        Boolean(student.pen_number?.trim() || student.g10_roll_no?.trim()) ||
-        Boolean(formData.pen_number.trim() || formData.g10_roll_no.trim());
-      if (backfillSubmitted && !hasIdentifier) {
-        setFieldErrors({
-          pen_number: "PEN or Grade 10 Roll no is required for phone-cohort backfill",
-          g10_roll_no: "PEN or Grade 10 Roll no is required for phone-cohort backfill",
-        });
-        setLoading(false);
-        return;
-      }
-    }
-
-    if ("grade" in changed && !["11", "12"].includes(formData.grade)) {
-      setFieldErrors({ grade: "Grade must be 11 or 12" });
-      setLoading(false);
-      return;
-    }
-
-    const payload: Record<string, unknown> = { ...changed };
-    if ("first_name" in changed) payload.last_name = "";
-    if ("grade" in changed) payload.grade = formData.grade ? Number(formData.grade) : undefined;
-    if ("category" in changed || "physically_handicapped" in changed) {
-      payload.category = formData.category;
-      payload.physically_handicapped = formData.physically_handicapped;
-    }
-    // The program the student is being edited under — the roster's selected
-    // program, the same one the Edit button was gated on. The API authorizes
-    // the edit against it and passes it to the DB service for enrollment
-    // context. Never send student.program_id here: for mixed-program students
-    // it is the roster's tiebreak pick and may differ from the acting program.
-    if (programId != null) payload.program_id = Number(programId);
-
-    try {
-      const response = await fetch(`/api/student/${student.student_pk_id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-
-      if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
-        setFieldErrors(data.field_errors ?? {});
-        throw new Error(data.error || "Failed to update student");
-      }
-
-      onSave();
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "An error occurred");
-    } finally {
-      setLoading(false);
-    }
+    onSave();
+    onClose();
   };
 
   const handleChange = (
@@ -363,6 +436,3 @@ export function useEditStudentForm({
     handleSubmit,
   };
 }
-
-export type EditStudentForm = ReturnType<typeof useEditStudentForm>;
-export type EditStudentFieldName = keyof EditStudentForm["formData"];

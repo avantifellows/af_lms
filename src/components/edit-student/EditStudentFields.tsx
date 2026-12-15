@@ -4,6 +4,7 @@ import { Button, FormSection } from "@/components/ui";
 import type { Grade } from "@/components/StudentTable";
 import { CBSE_BOARD, STUDENT_DOB_MAX, STUDENT_DOB_MIN } from "@/lib/student-addition-fields";
 import {
+  editFieldInputId,
   ERROR_BANNER_ID,
   type EditStudentFieldName,
   type EditStudentForm,
@@ -48,15 +49,11 @@ interface FieldProps {
   missing?: boolean;
 }
 
-function inputId(name: EditStudentFieldName) {
-  return `edit-student-${name}`;
-}
-
 // Beside the label rather than inside it, so a field keeps its plain name and
 // is described as missing.
 function MissingTag({ name }: { name: EditStudentFieldName }) {
   return (
-    <span id={`${inputId(name)}-missing`} className="text-xs font-semibold text-danger">
+    <span id={`${editFieldInputId(name)}-missing`} className="text-xs font-semibold text-danger">
       Missing
     </span>
   );
@@ -64,13 +61,13 @@ function MissingTag({ name }: { name: EditStudentFieldName }) {
 
 function missingInputProps(name: EditStudentFieldName, missing: boolean) {
   return missing
-    ? { className: missingInputClassName, "aria-describedby": `${inputId(name)}-missing` }
+    ? { className: missingInputClassName, "aria-describedby": `${editFieldInputId(name)}-missing` }
     : { className: inputClassName };
 }
 
 function FieldLabel({ name, label, missing }: Omit<FieldProps, "form">) {
   const element = (
-    <label className={labelClassName} htmlFor={inputId(name)}>
+    <label className={labelClassName} htmlFor={editFieldInputId(name)}>
       {label}
     </label>
   );
@@ -100,11 +97,12 @@ export function TextField({
       <FieldLabel name={name} label={label} missing={missing} />
       <input
         type="text"
-        id={inputId(name)}
+        id={editFieldInputId(name)}
         name={name}
         inputMode={inputMode}
         value={String(form.formData[name] ?? "")}
         onChange={form.handleChange}
+        onBlur={form.handleBlur}
         {...missingInputProps(name, missing)}
       />
       <FieldError form={form} name={name} />
@@ -123,12 +121,13 @@ export function DateOfBirthField({ form, missing = false }: Pick<FieldProps, "fo
       <FieldLabel name="date_of_birth" label="Date of Birth" missing={missing} />
       <input
         type="date"
-        id={inputId("date_of_birth")}
+        id={editFieldInputId("date_of_birth")}
         name="date_of_birth"
         min={STUDENT_DOB_MIN}
         max={STUDENT_DOB_MAX}
         value={form.formData.date_of_birth}
         onChange={form.handleChange}
+        onBlur={form.handleBlur}
         {...missingInputProps("date_of_birth", missing)}
       />
       <FieldError form={form} name="date_of_birth" />
@@ -142,7 +141,12 @@ export function SelectField({
   label,
   options,
   missing = false,
-}: FieldProps & { options: SelectOptions }) {
+  keepAnswered = false,
+}: FieldProps & {
+  options: SelectOptions;
+  /** An answer can be changed but not taken back: no "Select..." once there is one. */
+  keepAnswered?: boolean;
+}) {
   const current = String(form.formData[name] ?? "");
   const choices = options.map((option) =>
     typeof option === "string" ? { value: option, label: option } : option,
@@ -156,13 +160,13 @@ export function SelectField({
     <div>
       <FieldLabel name={name} label={label} missing={missing} />
       <select
-        id={inputId(name)}
+        id={editFieldInputId(name)}
         name={name}
         value={current}
         onChange={form.handleChange}
         {...missingInputProps(name, missing)}
       >
-        <option value="">Select...</option>
+        {!(keepAnswered && current) && <option value="">Select...</option>}
         {choices.map(({ value, label: text }) => (
           <option key={value} value={value}>
             {text}
@@ -184,7 +188,7 @@ export function CwsnCheckbox({ form, missing = false }: Pick<FieldProps, "form" 
         name="physically_handicapped"
         checked={form.formData.physically_handicapped}
         onChange={form.handleChange}
-        aria-describedby={missing ? `${inputId("physically_handicapped")}-missing` : undefined}
+        aria-describedby={missing ? `${editFieldInputId("physically_handicapped")}-missing` : undefined}
         className="h-4 w-4 rounded border-2 border-border text-accent focus:ring-accent/20"
       />
       <span className={labelClassName}>Children with Special Needs (CWSN)</span>
@@ -201,8 +205,8 @@ export function CwsnCheckbox({ form, missing = false }: Pick<FieldProps, "form" 
   );
 }
 
-export function FormErrorBanner({ form }: { form: EditStudentForm }) {
-  if (!form.error) return null;
+export function FormErrorBanner({ error }: { error: string }) {
+  if (!error) return null;
   return (
     <div
       id={ERROR_BANNER_ID}
@@ -210,7 +214,7 @@ export function FormErrorBanner({ form }: { form: EditStudentForm }) {
       tabIndex={-1}
       className="rounded-lg border border-danger/30 bg-danger-bg p-3 text-sm text-danger"
     >
-      {form.error}
+      {error}
     </div>
   );
 }
@@ -231,7 +235,7 @@ export function IdentifierBackfillSection({ form }: { form: EditStudentForm }) {
           <FieldLabel name="pen_number" label="PEN" />
           <input
             type="text"
-            id={inputId("pen_number")}
+            id={editFieldInputId("pen_number")}
             name="pen_number"
             inputMode="numeric"
             maxLength={11}
@@ -246,7 +250,7 @@ export function IdentifierBackfillSection({ form }: { form: EditStudentForm }) {
           <FieldLabel name="g10_roll_no" label="Grade 10 Roll no" />
           <input
             type="text"
-            id={inputId("g10_roll_no")}
+            id={editFieldInputId("g10_roll_no")}
             name="g10_roll_no"
             inputMode={isCbse ? "numeric" : "text"}
             maxLength={isCbse ? 8 : 10}
@@ -309,10 +313,10 @@ export function LastUpdated({ updatedAt }: { updatedAt: string | null }) {
 }
 
 export function SaveCancelFooter({
-  form,
+  loading,
   onClose,
 }: {
-  form: EditStudentForm;
+  loading: boolean;
   onClose: () => void;
 }) {
   return (
@@ -320,8 +324,8 @@ export function SaveCancelFooter({
       <Button type="button" variant="secondary" onClick={onClose}>
         Cancel
       </Button>
-      <Button type="submit" disabled={form.loading}>
-        {form.loading ? "Saving..." : "Save Changes"}
+      <Button type="submit" disabled={loading}>
+        {loading ? "Saving..." : "Save Changes"}
       </Button>
     </div>
   );

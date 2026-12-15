@@ -119,6 +119,23 @@ export function missingRequiredDetails(student: Student): RequiredDetail[] {
   );
 }
 
+/**
+ * The Required Details an edit would blank, as field → error. Keyed by the
+ * field the edit carries: the whole Student Name travels as `first_name`.
+ * Edit Student and the student edit route both refuse these, so a filled
+ * detail can be changed but not emptied.
+ */
+export function blankedRequiredDetails(edit: Record<string, unknown>): Record<string, string> {
+  const errors: Record<string, string> = {};
+  for (const { key, label } of REQUIRED_DETAILS) {
+    const field = key === "student_name" ? "first_name" : key;
+    if (Object.hasOwn(edit, field) && !notBlank(edit[field])) {
+      errors[field] = `${label} is required`;
+    }
+  }
+  return errors;
+}
+
 /** The NVS Data completeness section's numbers, for the Students in view. */
 export interface NvsDataCompleteness {
   /** Students in view the rule applies to: active, Grade 11 or 12. */

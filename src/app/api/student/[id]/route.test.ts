@@ -314,6 +314,40 @@ describe("PATCH /api/student/[id]", () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
+  // What each blank Required Detail gets under a physical centre: the same
+  // answer as before #645, when only JNV NVS started refusing them all.
+  it.each([
+    [{ first_name: "", last_name: "" }, 422, { first_name: "Student Name is required" }],
+    [{ grade: null }, 422, { grade: "Grade must be 11 or 12" }],
+    [{ date_of_birth: "" }, 422, { date_of_birth: "Date of Birth is not valid" }],
+    [{ gender: "" }, 422, { gender: "Gender must be Female, Male, or Other" }],
+    [{ category: "", physically_handicapped: false }, 422, { category: "Category is not valid" }],
+    [{ phone: "" }, 422, { phone: "Parents Phone Number must be exactly 10 digits and cannot start with zero" }],
+    [{ stream: "" }, 422, { stream: "Primary Exam preparing for is not valid" }],
+    [{ category: "OBC", physically_handicapped: null }, 422, { physically_handicapped: "CWSN must be true or false" }],
+    [{ annual_family_income: "" }, 200, undefined],
+    [{ board_stream: "" }, 422, { board_stream: "Board Stream is not valid" }],
+    [{ g10_board: "" }, 422, { g10_board: "G10 board must be CBSE or Others" }],
+    [{ percentage_in_grade_10_math: "" }, 400, undefined],
+    [{ percentage_in_grade_10_science: "" }, 400, undefined],
+  ])("answers a blank %j as before under a physical-centre Program (#645)", async (blank, status, fieldErrors) => {
+    mockSession.mockResolvedValue(ADMIN_SESSION);
+    authorizeCentreProgram();
+    mockFetch.mockResolvedValue(
+      new Response(JSON.stringify({ status: "updated" }), { status: 200 }),
+    );
+
+    const req = jsonRequest("http://localhost/api/student/100", {
+      method: "PATCH",
+      body: { program_id: 1, ...blank },
+    });
+    const res = await PATCH(req as never, params);
+
+    expect(res.status).toBe(status);
+    expect((await res.json()).field_errors).toEqual(fieldErrors);
+    expect(mockFetch).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+  });
+
   it("canonicalizes case-insensitive choice labels in an Approved-mode edit payload", async () => {
     mockSession.mockResolvedValue(ADMIN_SESSION);
     mockFetch.mockResolvedValue(
