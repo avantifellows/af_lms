@@ -11,7 +11,6 @@ import {
   STUDENT_ADDITION_GENDER_OPTIONS,
 } from "@/lib/student-addition-fields";
 import {
-  CwsnCheckbox,
   DateOfBirthField,
   gradeOptions,
   IdentifierBackfillSection,
@@ -28,7 +27,12 @@ import { useNvsEditStudentForm, type SaveNote } from "./use-nvs-edit-student-for
 // Schools fill these in on phones, so there every field is 44px tall, the style
 // guide's minimum. Set here, not on the shared fields: the centre form's stay.
 const tappableOnPhone =
-  "max-sm:[&_select]:min-h-[44px] max-sm:[&_input:not([type=checkbox])]:min-h-[44px]";
+  "max-sm:[&_select]:min-h-[44px] max-sm:[&_input]:min-h-[44px]";
+
+const CWSN_OPTIONS = [
+  { value: "true", label: "Yes" },
+  { value: "false", label: "No" },
+] as const;
 
 function RequiredDetailsBanner({ student }: { student: Student }) {
   if (!requiredDetailsApply(student)) return null;
@@ -56,6 +60,7 @@ const SAVE_NOTES = {
   saved: ["✓ All changes saved", "text-success"],
   // So the footer never calls it safe to close over a Grade that is not saved.
   waiting: ["Press Save Changes to save your other changes.", "text-text-muted"],
+  held: ["CWSN is not saved yet: choose a Category.", "text-text-muted"],
 } as const;
 
 function SaveFooter({
@@ -130,12 +135,19 @@ export function NvsEditStudentForm({
               options={STUDENT_ADDITION_GENDER_OPTIONS}
               keepAnswered
             />
-            <CwsnCheckbox form={form} missing={missingKeys.has("physically_handicapped")} />
+            <SelectField
+              {...field("physically_handicapped")}
+              label="Children with Special Needs (CWSN)"
+              options={CWSN_OPTIONS}
+              keepAnswered
+            />
             <SelectField
               {...field("category")}
               label="Category"
               options={CATEGORY_OPTIONS}
               keepAnswered
+              disabled={form.formData.physically_handicapped === null}
+              hint={form.categoryHint}
             />
             <TextField {...field("phone")} label="Parents Phone Number" inputMode="tel" />
             <TextField {...field("father_name")} label="Father Name" />

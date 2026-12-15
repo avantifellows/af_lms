@@ -290,9 +290,8 @@ a program branch in the shared pieces.
 - Annual Family Income is shown for every NVS Student. The edit route accepts it for a phone-registered
   Student only under program 64; other programs still refuse it, and PEN and Grade 10 Roll no stay
   refused for them everywhere.
-- For now it keeps the CWSN tick box and CBSE / Others, so a blank board reads
-  "Others" and is marked Missing, and the banner can name a Grade 10 % that has no field yet. Later #645
-  slices replace these.
+- For now it keeps CBSE / Others, so a blank board reads "Others" and is marked Missing, and the banner
+  can name a Grade 10 % that has no field yet. Later #645 slices replace these.
 - Below the `sm` breakpoint its fields are 44px tall; the centre form's are unchanged.
 
 ### Each detail saves on its own (#645, slice #657)
@@ -300,13 +299,14 @@ a program branch in the shared pieces.
 | Detail | Saves |
 |---|---|
 | Gender, Primary Exam preparing for, Board Stream, Annual Family Income | when picked |
+| CWSN and Category | when either is picked, both in one request (next section) |
 | Student Name, Date of Birth, Father Name | when the field is left, if changed and valid |
 | Parents Phone Number, Grade, and PEN / Grade 10 Roll no backfill | only with Save Changes |
-| CWSN, Category, G10 board | only with Save Changes, until their own slices |
+| G10 board | only with Save Changes, until its own slice |
 
 - `useSaveQueue` sends one request at a time, in order, and knows nothing about fields. To make another
-  detail save on its own, add it to `SAVED_WHEN_PICKED` or `SAVED_WHEN_LEFT`; for a pair, call
-  `saveDetails` with both. `FIELDS_WITH_ERRORS` lists the fields that can show an error.
+  detail save on its own, add it to `SAVED_WHEN_PICKED` or `SAVED_WHEN_LEFT`; `savedTogether`
+  says which details travel with it. `FIELDS_WITH_ERRORS` lists the fields that can show an error.
 - The form keeps its own copy of the last saved Student (`StudentTable` holds the row it was opened from,
   which a refresh does not update). The banner, tags and "has this changed?" all read that copy.
 - A wrong value, or a refusal that names a field, shows under that field and blocks Save Changes until the
@@ -321,6 +321,19 @@ a program branch in the shared pieces.
   because the route refuses it without one.
 - `blankedRequiredDetails` (`src/lib/required-details.ts`) is the one "cannot be emptied" rule, read by the
   form and, under program 64, by the edit route (422 "<detail> is required"). Father Name can be cleared.
+
+### CWSN before Category, saved as a pair (#645, slice #658)
+
+- CWSN is a Yes / No select showing the **stored** answer only: the NVS form's value is `null` when it is
+  blank, also under a `PWD-` Category. The centre form still reads `PWD-` as ticked. Category shows without
+  its prefix and is disabled ("Answer CWSN first.") until CWSN has an answer.
+- A change to either sends both, the Category **without** the prefix; `canonicalizeStudentEditPayload` adds
+  it. `storedCategory` (`student-addition-fields.ts`) is the one prefix rule (`Gen-EWS` + Yes = `PWD-EWS`),
+  also read by Add Student, Bulk Upload and the "Saved as PWD-… because CWSN is Yes." hint.
+- DB Service refuses CWSN without a valid Category, so while Category is blank or not one of the five
+  options the CWSN answer is held in the form: a hint under Category and the footer say it is not saved.
+  Save Changes then saves everything else and stays open, with that hint as an error.
+- A refused save of the pair is not reported once a later save carries the same details: that one answers.
 
 ## NVS Data completeness section (#645, slice #654)
 

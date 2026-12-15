@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { Student } from "@/components/StudentTable";
 import { ACTIVE_REGISTRATION_MODE, APPROVED_REGISTRATION_MODE } from "@/lib/registration-mode";
 import { blankedRequiredDetails } from "@/lib/required-details";
+import { CATEGORY_OPTIONS, storedCategory } from "@/lib/student-addition-fields";
 import {
   editFieldInputId,
   findEditProblem,
@@ -23,17 +25,28 @@ import { useSaveQueue } from "./use-save-queue";
 // Student's login and the other their Batch.
 const SAVED_WHEN_PICKED: ReadonlySet<string> = new Set<EditStudentFieldName>([
   "gender",
+  "physically_handicapped",
+  "category",
   "stream",
   "board_stream",
   "annual_family_income",
 ]);
 const SAVED_WHEN_LEFT = ["first_name", "date_of_birth", "father_name"] as const;
 
-// The fields an error can be shown under. CWSN is not one: its tick box has no
-// place for an error, so a refusal naming it is told in the footer alone.
+// Saved together, whichever of the two changed: the `PWD-` prefix of the stored
+// Category follows CWSN, and DB Service refuses one without the other.
+const CWSN_AND_CATEGORY = ["physically_handicapped", "category"] as const;
+
+/** The details a detail is saved with, itself included. */
+function savedTogether(name: EditStudentFieldName): readonly EditStudentFieldName[] {
+  return CWSN_AND_CATEGORY.some((field) => field === name) ? CWSN_AND_CATEGORY : [name];
+}
+
+// The fields an error can be shown under.
 const FIELDS_WITH_ERRORS: ReadonlySet<string> = new Set<EditStudentFieldName>([
   ...SAVED_WHEN_LEFT,
   "gender",
+  "physically_handicapped",
   "category",
   "phone",
   "annual_family_income",
@@ -56,7 +69,7 @@ interface Refusal {
 
 /** What the footer says about saving. */
 export type SaveNote =
-  | { kind: "idle" | "saving" | "saved" | "waiting" }
+  | { kind: "idle" | "saving" | "saved" | "waiting" | "held" }
   | { kind: "refused"; reason: string };
 
 /** State that code running after an `await` can read as it is now. */
@@ -82,6 +95,32 @@ function changesFrom(from: EditStudentFormData, to: EditStudentFormData): Detail
     Object.entries(to).filter(
       ([name, value]) => !sameValue(value, from[name as EditStudentFieldName]),
     ),
+  );
+}
+
+/** The form's values for a Student as stored, with a blank CWSN left blank. */
+function nvsFormData(student: Student): EditStudentFormData {
+  return {
+    ...initialFormData(student),
+    // The stored answer only: a `PWD-` Category does not answer CWSN.
+    physically_handicapped: student.physically_handicapped ?? null,
+  };
+}
+
+function isCategoryOption(category: string) {
+  return CATEGORY_OPTIONS.some((option) => option === category);
+}
+
+const HELD_CWSN = "Choose a Category from the list to save your CWSN answer with it.";
+
+/**
+ * Whether CWSN has an answer that cannot be saved yet: the Category it must be
+ * saved with is blank, or an old value DB Service no longer accepts.
+ */
+function holdsCwsn(saved: Student, form: EditStudentFormData) {
+  return (
+    !isCategoryOption(form.category) &&
+    form.physically_handicapped !== nvsFormData(saved).physically_handicapped
   );
 }
 
@@ -112,7 +151,7 @@ export function useNvsEditStudentForm({
   // The Student as last saved. The roster refreshes behind the modal, but the
   // row this was opened from does not, so the form keeps its own copy.
   const [saved, setSaved, savedRef] = useLatestState(student);
-  const [formData, setFormData, formRef] = useLatestState(() => initialFormData(student));
+  const [formData, setFormData, formRef] = useLatestState(() => nvsFormData(student));
   const [refusals, setRefusals, refusalsRef] = useLatestState<Refusal[]>([]);
   const [anySaved, setAnySaved] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -145,7 +184,10 @@ export function useNvsEditStudentForm({
     );
 
   const queue = useSaveQueue(
-    async ({ changes, payload }: { changes: DetailChanges; payload: Record<string, unknown> }) => {
+    async (
+      { changes, payload }: { changes: DetailChanges; payload: Record<string, unknown> },
+      later,
+    ) => {
       const result = await patchStudent(student.student_pk_id, payload);
       if (result.ok) {
         setSaved({ ...savedRef.current, ...payload });
@@ -153,9 +195,13 @@ export function useNvsEditStudentForm({
         onSave();
         return true;
       }
-      // Changed again since: the newer value has its own save and its own answer.
+      // Changed again since: the newer value has its own save and its own answer,
+      // also for the half of a pair that kept its value.
+      const superseding = later();
       const stillShown = Object.entries(changes).some(
-        ([name, value]) => formRef.current[name as EditStudentFieldName] === value,
+        ([name, value]) =>
+          formRef.current[name as EditStudentFieldName] === value &&
+          !superseding.some((save) => name in save.changes),
       );
       if (stillShown) {
         refuse({
@@ -177,7 +223,7 @@ export function useNvsEditStudentForm({
   /** What is stored once every save asked for so far is accepted. */
   const expectedValues = (): EditStudentFormData =>
     Object.assign(
-      initialFormData(savedRef.current),
+      nvsFormData(savedRef.current),
       ...queue.unanswered().map(({ changes }) => changes),
     );
 
@@ -208,9 +254,13 @@ export function useNvsEditStudentForm({
   };
 
   const saveIfChanged = (name: EditStudentFieldName) => {
-    const value = formRef.current[name];
-    if (sameValue(value, expectedValues()[name])) return;
-    void saveDetails({ [name]: value });
+    const details = savedTogether(name);
+    const form = formRef.current;
+    const expected = expectedValues();
+    if (details.every((detail) => sameValue(form[detail], expected[detail]))) return;
+    // Held in the form until the Category is picked, which sends both.
+    if (details === CWSN_AND_CATEGORY && !isCategoryOption(form.category)) return;
+    void saveDetails(Object.fromEntries(details.map((detail) => [detail, form[detail]])));
   };
 
   const saveTypedDetail = (name: EditStudentFieldName) => {
@@ -219,14 +269,14 @@ export function useNvsEditStudentForm({
   };
 
   const handleChange: EditStudentForm["handleChange"] = (e) => {
-    const { type, value } = e.target;
+    const { value } = e.target;
     const name = e.target.name as EditStudentFieldName;
     const next =
-      type === "checkbox"
-        ? (e.target as HTMLInputElement).checked
+      name === "physically_handicapped"
+        ? value === "true"
         : normalizeTypedValue(name, value, formRef.current.g10_board);
     setFormData({ ...formRef.current, [name]: next });
-    forgetRefusals(name);
+    savedTogether(name).forEach(forgetRefusals);
     if (savesWhenPicked(name)) saveIfChanged(name);
   };
 
@@ -243,10 +293,19 @@ export function useNvsEditStudentForm({
     if (!openRef.current) return;
 
     if (refusedFields().length === 0) {
-      const pending = changesFrom(initialFormData(savedRef.current), formRef.current);
+      const pending = changesFrom(nvsFormData(savedRef.current), formRef.current);
+      const held = holdsCwsn(savedRef.current, formRef.current);
+      if (held) delete pending.physically_handicapped;
       const done = isEmpty(pending) || (await saveDetails(pending));
       if (!openRef.current) return;
-      if (done) {
+      // Closing would lose the answer, so it stays open and asks for the Category.
+      if (held) {
+        refuse({
+          details: [...CWSN_AND_CATEGORY],
+          fieldErrors: { category: HELD_CWSN },
+          reason: HELD_CWSN,
+        });
+      } else if (done) {
         onClose();
         return;
       }
@@ -268,11 +327,21 @@ export function useNvsEditStudentForm({
     ...refusals.map((refusal) => refusal.fieldErrors),
   );
 
+  const categoryHint = (): string | null => {
+    const { category, physically_handicapped: cwsn } = formData;
+    if (cwsn === null) return "Answer CWSN first.";
+    if (holdsCwsn(saved, formData)) return HELD_CWSN;
+    return cwsn && isCategoryOption(category)
+      ? `Saved as ${storedCategory(category, cwsn)} because CWSN is Yes.`
+      : null;
+  };
+
   const saveNote = (): SaveNote => {
     if (queue.saving) return { kind: "saving" };
     const refusal = refusals.at(-1);
     if (refusal) return { kind: "refused", reason: refusal.reason };
-    const waiting = Object.keys(changesFrom(initialFormData(saved), formData)).some(
+    if (holdsCwsn(saved, formData)) return { kind: "held" };
+    const waiting = Object.keys(changesFrom(nvsFormData(saved), formData)).some(
       (name) =>
         !savesWhenPicked(name) && !SAVED_WHEN_LEFT.some((field) => field === name),
     );
@@ -291,6 +360,8 @@ export function useNvsEditStudentForm({
     handleBlur,
     handleSubmit,
     submitting,
+    /** What to say under Category about its tie to CWSN, if anything. */
+    categoryHint: categoryHint(),
     saveNote: saveNote(),
   };
 }

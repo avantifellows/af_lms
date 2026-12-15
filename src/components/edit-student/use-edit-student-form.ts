@@ -70,7 +70,10 @@ export function initialFormData(student: Student) {
     gender: editGender(student.gender),
     date_of_birth: formatDateForInput(student.date_of_birth),
     category: legacyCategory.category,
-    physically_handicapped: Boolean(student.physically_handicapped ?? legacyCategory.pwd),
+    // Null, for "not answered", is only ever set by the JNV NVS form.
+    physically_handicapped: Boolean(
+      student.physically_handicapped ?? legacyCategory.pwd,
+    ) as boolean | null,
     stream: textValue(student.stream),
     board_stream: textValue(student.board_stream),
     father_name: textValue(student.father_name),

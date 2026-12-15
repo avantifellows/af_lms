@@ -181,4 +181,54 @@ test.describe("NVS Enrollment tab", () => {
       }
     });
   }
+
+  for (const [device, viewport] of [
+    ["desktop", { width: 1280, height: 900 }],
+    ["phone", { width: 375, height: 812 }],
+  ] as const) {
+    test(`CWSN is answered before Category and the two are stored as a pair (${device})`, async ({ page }) => {
+      const store = (category: string, cwsn: boolean | null) =>
+        pool.query(
+          `UPDATE student SET category = $1, physically_handicapped = $2 WHERE student_id = 'E2E-TA-11'`,
+          [category, cwsn],
+        );
+      const stored = async () => {
+        const { rows } = await pool.query(
+          `SELECT category, physically_handicapped FROM student WHERE student_id = 'E2E-TA-11'`,
+        );
+        return rows[0];
+      };
+      await store("PWD-EWS", null);
+      await page.setViewportSize(viewport);
+      await signInAs(page, TEST_ATTENDANCE_PMU);
+      await page.goto(`/school/${TEST_ATTENDANCE_SCHOOL_CODE}`);
+
+      const card = page.locator("div.overflow-hidden").filter({ has: page.getByRole("heading", { name: "Tara Eleven" }) });
+      await card.getByRole("button", { name: "Edit" }).click();
+      const modal = page.getByRole("dialog");
+      const cwsn = modal.getByLabel("Children with Special Needs (CWSN)");
+      const category = modal.getByLabel("Category");
+      await expect(cwsn).toHaveValue("");
+      await expect(category).toBeDisabled();
+      await expect(category).toHaveAccessibleDescription("Answer CWSN first.");
+      await category.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: test.info().outputPath(`cwsn-unanswered-${device}.png`) });
+
+      await cwsn.selectOption("No");
+      await expect(modal.getByRole("status")).toHaveText("✓ All changes saved");
+      expect(await stored()).toEqual({ category: "Gen-EWS", physically_handicapped: false });
+      // The card behind the open form is read again from the database.
+      await expect(card.getByText("Missing: Grade 10 % in Science")).toBeVisible();
+
+      await cwsn.selectOption("Yes");
+      await expect.poll(stored).toEqual({ category: "PWD-EWS", physically_handicapped: true });
+      await category.selectOption("SC");
+      await expect.poll(stored).toEqual({ category: "PWD-SC", physically_handicapped: true });
+      await expect(modal.getByText("Saved as PWD-SC because CWSN is Yes.")).toBeVisible();
+      await page.screenshot({ path: test.info().outputPath(`cwsn-answered-${device}.png`) });
+
+      // As the other tests expect to find Tara.
+      await store("OBC", null);
+    });
+  }
 });

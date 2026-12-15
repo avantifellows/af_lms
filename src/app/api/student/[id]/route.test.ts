@@ -348,6 +348,55 @@ describe("PATCH /api/student/[id]", () => {
     expect(mockFetch).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
   });
 
+  // The prefix follows CWSN and the rest of the Category is kept (#645).
+  it.each([
+    ["Gen-EWS", true, "PWD-EWS"],
+    ["Gen", true, "PWD-Gen"],
+    ["OBC", true, "PWD-OBC"],
+    ["SC", true, "PWD-SC"],
+    ["ST", true, "PWD-ST"],
+    ["Gen-EWS", false, "Gen-EWS"],
+    ["OBC", false, "OBC"],
+  ])("stores Category %s with CWSN %s as %s under NVS", async (category, cwsn, stored) => {
+    mockSession.mockResolvedValue(ADMIN_SESSION);
+    mockFetch.mockResolvedValue(
+      new Response(JSON.stringify({ status: "updated" }), { status: 200 }),
+    );
+
+    const req = jsonRequest("http://localhost/api/student/100", {
+      method: "PATCH",
+      body: { program_id: 64, category, physically_handicapped: cwsn },
+    });
+    const res = await PATCH(req as never, params);
+
+    expect(res.status).toBe(200);
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toMatchObject({
+      category: stored,
+      physically_handicapped: cwsn,
+    });
+  });
+
+  it.each([[{ category: "OBC" }], [{ physically_handicapped: true }]])(
+    "refuses %j without its partner under NVS",
+    async (half) => {
+      mockSession.mockResolvedValue(ADMIN_SESSION);
+      const req = jsonRequest("http://localhost/api/student/100", {
+        method: "PATCH",
+        body: { program_id: 64, ...half },
+      });
+      const res = await PATCH(req as never, params);
+
+      const message = "CWSN and Category must be updated together";
+      expect(res.status).toBe(422);
+      expect(await res.json()).toEqual({
+        ok: false,
+        error: message,
+        field_errors: { physically_handicapped: message, category: message },
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+    },
+  );
+
   it("canonicalizes case-insensitive choice labels in an Approved-mode edit payload", async () => {
     mockSession.mockResolvedValue(ADMIN_SESSION);
     mockFetch.mockResolvedValue(

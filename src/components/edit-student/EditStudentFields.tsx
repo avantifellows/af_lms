@@ -59,10 +59,15 @@ function MissingTag({ name }: { name: EditStudentFieldName }) {
   );
 }
 
-function missingInputProps(name: EditStudentFieldName, missing: boolean) {
-  return missing
-    ? { className: missingInputClassName, "aria-describedby": `${editFieldInputId(name)}-missing` }
-    : { className: inputClassName };
+function missingInputProps(name: EditStudentFieldName, missing: boolean, hinted = false) {
+  const describedBy = [
+    ...(missing ? [`${editFieldInputId(name)}-missing`] : []),
+    ...(hinted ? [`${editFieldInputId(name)}-hint`] : []),
+  ];
+  return {
+    className: missing ? missingInputClassName : inputClassName,
+    "aria-describedby": describedBy.join(" ") || undefined,
+  };
 }
 
 function FieldLabel({ name, label, missing }: Omit<FieldProps, "form">) {
@@ -142,11 +147,17 @@ export function SelectField({
   options,
   missing = false,
   keepAnswered = false,
+  disabled = false,
+  hint,
 }: FieldProps & {
   options: SelectOptions;
   /** An answer can be changed but not taken back: no "Select..." once there is one. */
   keepAnswered?: boolean;
+  disabled?: boolean;
+  /** Shown under the field, unless it has an error to show there. */
+  hint?: string | null;
 }) {
+  const shownHint = form.fieldErrors[name] ? null : hint;
   const current = String(form.formData[name] ?? "");
   const choices = options.map((option) =>
     typeof option === "string" ? { value: option, label: option } : option,
@@ -163,8 +174,9 @@ export function SelectField({
         id={editFieldInputId(name)}
         name={name}
         value={current}
+        disabled={disabled}
         onChange={form.handleChange}
-        {...missingInputProps(name, missing)}
+        {...missingInputProps(name, missing, Boolean(shownHint))}
       >
         {!(keepAnswered && current) && <option value="">Select...</option>}
         {choices.map(({ value, label: text }) => (
@@ -174,34 +186,28 @@ export function SelectField({
         ))}
       </select>
       <FieldError form={form} name={name} />
+      {shownHint && (
+        <p id={`${editFieldInputId(name)}-hint`} className="mt-1 text-xs text-text-muted">
+          {shownHint}
+        </p>
+      )}
     </div>
   );
 }
 
-export function CwsnCheckbox({ form, missing = false }: Pick<FieldProps, "form" | "missing">) {
-  const checkbox = (
-    <label
-      className={`flex w-fit cursor-pointer items-center gap-2 ${missing ? "" : "mt-6"}`}
-    >
+/** Physical centres only: JNV NVS asks CWSN as a Yes / No choice (#645). */
+export function CwsnCheckbox({ form }: Pick<FieldProps, "form">) {
+  return (
+    <label className="flex w-fit cursor-pointer items-center gap-2 mt-6">
       <input
         type="checkbox"
         name="physically_handicapped"
-        checked={form.formData.physically_handicapped}
+        checked={form.formData.physically_handicapped === true}
         onChange={form.handleChange}
-        aria-describedby={missing ? `${editFieldInputId("physically_handicapped")}-missing` : undefined}
         className="h-4 w-4 rounded border-2 border-border text-accent focus:ring-accent/20"
       />
       <span className={labelClassName}>Children with Special Needs (CWSN)</span>
     </label>
-  );
-  if (!missing) return checkbox;
-  // The browser draws the tick box itself and ignores a border colour on it,
-  // so the red border goes around the whole answer.
-  return (
-    <div className="flex flex-wrap items-center gap-x-2 rounded-lg border-2 border-danger px-3 py-2 md:mt-6">
-      {checkbox}
-      <MissingTag name="physically_handicapped" />
-    </div>
   );
 }
 

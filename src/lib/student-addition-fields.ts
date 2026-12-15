@@ -20,6 +20,13 @@ export function g10BoardChoice(value: string | null | undefined) {
 
 export const STUDENT_ADDITION_GENDER_OPTIONS = ["Female", "Male", "Other"] as const;
 export const CATEGORY_OPTIONS = ["Gen", "Gen-EWS", "OBC", "SC", "ST"] as const;
+
+/** The Category as stored: CWSN Yes is carried in it as the `PWD-` prefix. */
+export function storedCategory(category: string, cwsn: boolean): string {
+  if (!cwsn) return category;
+  return category === "Gen-EWS" ? "PWD-EWS" : `PWD-${category}`;
+}
+
 export const BOARD_STREAM_OPTIONS = [
   "PCM",
   "PCB",
@@ -964,7 +971,7 @@ export function canonicalizeStudentEditPayload(
     }
   }
   if (fields.physically_handicapped && fields.category) {
-    fields.category = fields.category === "Gen-EWS" ? "PWD-EWS" : `PWD-${fields.category}`;
+    fields.category = storedCategory(fields.category, true);
   }
 
   return { ok: true as const, fields };
@@ -1040,9 +1047,7 @@ export function validateStudentAdditionInput(
     choiceError("physically_handicapped", "CWSN", ["Yes", "No"], "CWSN must be Yes or No");
   }
   const categoryValue = canonicalCategory ?? categoryInput;
-  const category = physically_handicapped
-    ? categoryValue === "Gen-EWS" ? "PWD-EWS" : `PWD-${categoryValue}`
-    : categoryValue;
+  const category = storedCategory(categoryValue, physically_handicapped === true);
 
   const restrictedFieldErrors: Record<string, string> = {
     pen_number: "PEN Number is not accepted in Phone Registration Mode",

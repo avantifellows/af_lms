@@ -116,12 +116,12 @@ const REQUIRED_FIELD_LABELS = [
 /** Labels of the fields a screen reader hears as "Missing". */
 function fieldsTaggedMissing() {
   return REQUIRED_FIELD_LABELS.filter((label) => {
-    const id = screen.getByLabelText(label).getAttribute("aria-describedby");
-    return id !== null && document.getElementById(id)?.textContent === "Missing";
+    const ids = screen.getByLabelText(label).getAttribute("aria-describedby")?.split(" ") ?? [];
+    return ids.some((id) => document.getElementById(id)?.textContent === "Missing");
   });
 }
 
-/** Labels of the fields with a red border, on the input or around the tick box. */
+/** Labels of the fields with a red border. */
 function fieldsWithRedBorder() {
   return REQUIRED_FIELD_LABELS.filter(
     (label) => screen.getByLabelText(label).closest(".border-danger") !== null,
@@ -630,20 +630,16 @@ describe("Edit Student under JNV NVS saves each detail on its own", () => {
     expect(sentBodies()).toEqual([{ father_name: "Suresh", program_id: 64 }]);
   });
 
-  it("keeps CWSN, Category and G10 board on Save Changes for now", async () => {
+  it("keeps G10 board on Save Changes for now", async () => {
     const user = userEvent.setup();
     const { onClose } = renderEdit({ g10_board: "RBSE" });
 
-    await user.click(screen.getByLabelText("Children with Special Needs (CWSN)"));
-    await user.selectOptions(screen.getByLabelText("Category"), "SC");
     await user.selectOptions(screen.getByLabelText("G10 board"), "CBSE");
     expect(mockFetch).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-    expect(sentBodies()).toEqual([
-      { category: "SC", physically_handicapped: true, g10_board: "CBSE", program_id: 64 },
-    ]);
+    expect(sentBodies()).toEqual([{ g10_board: "CBSE", program_id: 64 }]);
   });
 
   it("stops offering Select… once a dropdown is answered", async () => {
@@ -691,6 +687,208 @@ describe("Edit Student under JNV NVS saves each detail on its own", () => {
         program_id: 64,
       },
     ]);
+  });
+});
+
+describe("Edit Student under JNV NVS asks CWSN before Category", () => {
+  const cwsn = () => screen.getByLabelText<HTMLSelectElement>("Children with Special Needs (CWSN)");
+  const category = () => screen.getByLabelText<HTMLSelectElement>("Category");
+  const choices = (select: HTMLElement) =>
+    within(select).getAllByRole("option").map((option) => option.textContent);
+
+  it.each(["OBC", "PWD-OBC"])(
+    "starts CWSN empty and missing when it is blank, with Category %s",
+    (category) => {
+      renderEdit({ category, physically_handicapped: null });
+
+      expect(cwsn()).toHaveDisplayValue("Select...");
+      expect(choices(cwsn())).toEqual(["Select...", "Yes", "No"]);
+      expect(fieldsTaggedMissing()).toEqual(["Children with Special Needs (CWSN)"]);
+      expect(banner()).toMatch(/^1 required detail is missing: CWSN\./);
+    },
+  );
+
+  it("locks Category until CWSN is answered, and says why", async () => {
+    const user = userEvent.setup();
+    renderEdit({ category: "PWD-SC", physically_handicapped: null });
+    expect(category()).toBeDisabled();
+    expect(category()).toHaveAccessibleDescription("Answer CWSN first.");
+    // The stored Category shows without its prefix, locked or not.
+    expect(category()).toHaveDisplayValue("SC");
+
+    await user.selectOptions(cwsn(), "No");
+    expect(category()).toBeEnabled();
+    expect(screen.queryByText("Answer CWSN first.")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["answered Yes", "PWD-EWS", null, "Yes", { category: "Gen-EWS", physically_handicapped: true }],
+    ["answered No", "PWD-OBC", null, "No", { category: "OBC", physically_handicapped: false }],
+    ["changed to Yes", "Gen-EWS", false, "Yes", { category: "Gen-EWS", physically_handicapped: true }],
+    ["changed to No", "PWD-EWS", true, "No", { category: "Gen-EWS", physically_handicapped: false }],
+  ])("sends CWSN %s with the Category kept, in one request", async (_, stored, was, answer, pair) => {
+    const user = userEvent.setup();
+    const { onSave, onClose } = renderEdit({ category: stored, physically_handicapped: was });
+
+    await user.selectOptions(cwsn(), answer);
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([{ ...pair, program_id: 64 }]);
+    expect(cwsn()).toHaveDisplayValue(answer);
+    expect(banner()).toBe(ALL_FILLED);
+    expect(screen.getByRole("status")).toHaveTextContent(/^✓ All changes saved$/);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["Yes", "PWD-OBC", true],
+    ["No", "OBC", false],
+  ])("sends a Category change with CWSN %s unchanged", async (answer, stored, value) => {
+    const user = userEvent.setup();
+    const { onSave } = renderEdit({ category: stored, physically_handicapped: value });
+
+    await user.selectOptions(category(), "ST");
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([
+      { category: "ST", physically_handicapped: value, program_id: 64 },
+    ]);
+    expect(cwsn()).toHaveDisplayValue(answer);
+  });
+
+  it.each([
+    ["PWD-OBC", "Saved as PWD-OBC because CWSN is Yes."],
+    ["PWD-General", "Saved as PWD-Gen because CWSN is Yes."],
+    // The stored spelling of Gen-EWS with CWSN Yes.
+    ["PWD-EWS", "Saved as PWD-EWS because CWSN is Yes."],
+  ])("says how Category %s is saved while CWSN is Yes", async (stored, hint) => {
+    const user = userEvent.setup();
+    renderEdit({ category: stored, physically_handicapped: true });
+    expect(category()).toHaveAccessibleDescription(hint);
+
+    await user.selectOptions(cwsn(), "No");
+    expect(screen.queryByText(/^Saved as/)).not.toBeInTheDocument();
+  });
+
+  const HELD = "Choose a Category from the list to save your CWSN answer with it.";
+
+  it.each([
+    ["blank", null, ["Select...", "Gen", "Gen-EWS", "OBC", "SC", "ST"]],
+    ["not one of the five", "Minority", ["Minority", "Gen", "Gen-EWS", "OBC", "SC", "ST"]],
+  ])("holds the CWSN answer while Category is %s, and sends both with the pick", async (_, stored, offered) => {
+    const user = userEvent.setup();
+    const { onSave } = renderEdit({ category: stored, physically_handicapped: null });
+
+    await user.selectOptions(cwsn(), "Yes");
+    expect(choices(category())).toEqual(offered);
+    expect(screen.getByText(HELD)).toBeInTheDocument();
+    expect(category()).toHaveAccessibleDescription(expect.stringContaining(HELD));
+    // Not saved, so still missing, and the footer must not call it safe to close.
+    expect(banner()).toContain("CWSN");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /^CWSN is not saved yet: choose a Category\.$/,
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    await user.selectOptions(category(), "Gen");
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([
+      { category: "Gen", physically_handicapped: true, program_id: 64 },
+    ]);
+    expect(screen.queryByText(HELD)).not.toBeInTheDocument();
+    expect(banner()).toBe(ALL_FILLED);
+  });
+
+  it("saves a Grade change on Save Changes but stays open for a held CWSN answer", async () => {
+    const user = userEvent.setup();
+    const { onSave, onClose } = renderEdit({ category: null, physically_handicapped: null });
+
+    await user.selectOptions(cwsn(), "No");
+    await user.selectOptions(screen.getByLabelText("Grade"), "12");
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([{ grade: 12, program_id: 64 }]);
+    await waitFor(() => expect(category()).toHaveFocus());
+    expect(screen.getByText(HELD)).toHaveClass("text-danger");
+    expect(screen.getByRole("status")).toHaveTextContent(`Not saved: ${HELD}`);
+    expect(onClose).not.toHaveBeenCalled();
+
+    await user.selectOptions(category(), "SC");
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(sentBodies()[1]).toEqual({
+      category: "SC",
+      physically_handicapped: false,
+      program_id: 64,
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("has nothing left to hold once CWSN is back to its stored answer", async () => {
+    const user = userEvent.setup();
+    const { onClose } = renderEdit({ category: "Minority", physically_handicapped: false });
+
+    await user.selectOptions(cwsn(), "Yes");
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+    expect(await screen.findByText(HELD)).toHaveClass("text-danger");
+    await user.selectOptions(cwsn(), "No");
+
+    expect(screen.queryByText(HELD)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("stops offering an empty option for either once it is answered", async () => {
+    const user = userEvent.setup();
+    renderEdit({ category: null, physically_handicapped: null });
+
+    await user.selectOptions(cwsn(), "No");
+    expect(choices(cwsn())).toEqual(["Yes", "No"]);
+    await user.selectOptions(category(), "OBC");
+    expect(choices(category())).toEqual(["Gen", "Gen-EWS", "OBC", "SC", "ST"]);
+  });
+
+  it("shows a refusal of the pair under the field named, until either is changed", async () => {
+    const user = userEvent.setup();
+    const reason = "Category is not valid";
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ error: reason, field_errors: { category: reason } }),
+    });
+    renderEdit({ category: "OBC", physically_handicapped: false });
+
+    await user.selectOptions(cwsn(), "Yes");
+    await waitFor(() => expect(category().nextElementSibling).toHaveTextContent(reason));
+    // Nothing was saved, so nothing is said to be.
+    expect(screen.queryByText(/^Saved as/)).not.toBeInTheDocument();
+
+    // Back to the stored answer: nothing to send, and nothing wrong any more.
+    await user.selectOptions(cwsn(), "No");
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save Changes" })).toBeEnabled();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a later save of the pair answer for an earlier one that was refused", async () => {
+    const user = userEvent.setup();
+    const answers: Array<(response: unknown) => void> = [];
+    mockFetch.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const { onSave } = renderEdit({ category: "OBC", physically_handicapped: false });
+
+    await user.selectOptions(cwsn(), "Yes");
+    await user.selectOptions(category(), "SC");
+    answers[0]({ ok: false, json: async () => ({ error: "Failed to update student" }) });
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2));
+    answers[1]({ ok: true, json: async () => ({}) });
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([
+      { category: "OBC", physically_handicapped: true, program_id: 64 },
+      { category: "SC", physically_handicapped: true, program_id: 64 },
+    ]);
+    expect(screen.getByRole("status")).toHaveTextContent(/^✓ All changes saved$/);
   });
 });
 
@@ -748,6 +946,38 @@ describe("Edit Student over the NVS Enrollment tab", () => {
     await user.click(screen.getByRole("button", { name: "Clear" }));
     expect(cardOf("Asha Devi")).toBeInTheDocument();
     expect(screen.getByText("Missing: Board Stream")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["Yes", true, "PWD-OBC"],
+    ["No", false, "OBC"],
+  ])("shows CWSN %s on the card once it is saved", async (answer, value, stored) => {
+    const user = userEvent.setup();
+    const asha = { ...completeStudent, category: "PWD-OBC", physically_handicapped: null };
+    const table = (student: Student) => (
+      <StudentTable students={[student]} grades={grades} isAdmin selectedProgramId={NVS_PROGRAM_ID} />
+    );
+    const { rerender } = render(table(asha));
+    // What the server sends back once the roster is read again.
+    mockRefresh.mockImplementation(() =>
+      rerender(table({ ...asha, physically_handicapped: value, category: stored })),
+    );
+    expect(screen.getByText("Missing: CWSN")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    expect(banner()).toMatch(/^1 required detail is missing: CWSN\./);
+    await user.selectOptions(
+      screen.getByLabelText("Children with Special Needs (CWSN)"),
+      answer,
+    );
+
+    await waitFor(() => expect(banner()).toBe(ALL_FILLED));
+    expect(screen.queryByText("Missing: CWSN")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await user.click(screen.getByRole("button", { name: "Expand" }));
+    expect(screen.getByText("Children with Special Needs (CWSN)").nextElementSibling).toHaveTextContent(
+      new RegExp(`^${answer}$`),
+    );
   });
 });
 

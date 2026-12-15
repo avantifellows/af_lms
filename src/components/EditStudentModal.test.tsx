@@ -299,6 +299,7 @@ describe("EditStudentModal", () => {
 
   it("reverse-maps a stored PWD category for editing", () => {
     renderModal({
+      programId: 1,
       student: { ...baseStudent, category: "PWD-EWS", physically_handicapped: true },
     });
 
