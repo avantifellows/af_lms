@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useImperativeHandle, useState, type Ref } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import EditStudentModal, { Batch } from "./EditStudentModal";
 import {
@@ -96,7 +96,14 @@ export interface Grade {
   group_id: string;
 }
 
+/** What a parent can ask of the table. */
+export interface StudentTableHandle {
+  /** Opens the Active list, as pressing its tab does. */
+  showActive: () => void;
+}
+
 interface StudentTableProps {
+  ref?: Ref<StudentTableHandle>;
   students: Student[];
   dropoutStudents?: Student[];
   canEdit?: boolean; // feature-level edit (from matrix)
@@ -122,8 +129,8 @@ interface StudentTableProps {
   searchQuery?: string;
   hideGradeFilterUI?: boolean;
   // Called after a save/upload (in addition to the internal router.refresh) so
-  // the parent can refetch data it owns — e.g. the consent map behind the
-  // admission summary.
+  // the parent can refetch data it owns: the documents behind a physical
+  // centre's Data completeness table.
   onDataChanged?: () => void;
   // Intervention flags (parent-owned). `onOpenInterventionFlag` is passed only
   // when the viewer may use flags; `flaggedOnly` narrows active students to
@@ -772,6 +779,7 @@ function UndoDropoutModal({
 
 // fallow-ignore-next-line complexity
 export default function StudentTable({
+  ref,
   students,
   dropoutStudents = [],
   canEdit = true,
@@ -922,12 +930,17 @@ export default function StudentTable({
     }
   };
 
+  useImperativeHandle(ref, () => ({
+    showActive: () => {
+      if (activeTab !== "active") handleTabChange("active");
+    },
+  }));
+
   const handleSave = () => {
     router.refresh();
     setDocumentsRefresh((n) => n + 1);
-    // Lets the parent refetch data it owns (e.g. the consent map behind the
-    // admission summary) so an uploaded consent doc reflects without a full
-    // page reload.
+    // Lets the parent refetch the documents behind a physical centre's Data
+    // completeness table, so an upload shows there without a full page reload.
     onDataChanged?.();
   };
 

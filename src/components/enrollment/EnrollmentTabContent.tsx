@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Download, Plus, Upload } from "lucide-react";
 import StudentTable, {
   type Grade,
   type Student,
+  type StudentTableHandle,
 } from "@/components/StudentTable";
 import EnrollmentStatsCards, {
   type ProgramStats,
@@ -552,6 +553,14 @@ export default function EnrollmentTabContent({
     );
   };
 
+  const studentTable = useRef<StudentTableHandle>(null);
+  // The chips count the active roster, so a JNV NVS chip opens the list it
+  // narrows. The physical-centre table leaves the Dropout list open.
+  const changeNvsFilter = (filter: CompletenessFilterKey | null) => {
+    setCompletenessFilter(filter);
+    if (filter) studentTable.current?.showActive();
+  };
+
   const visibleActiveCount = gradeStreamActive.filter(
     (student) =>
       (!flagFilterOn ||
@@ -760,13 +769,14 @@ export default function EnrollmentTabContent({
         <NvsDataCompleteness
           completeness={nvsCompleteness}
           activeFilter={completenessFilter}
-          onFilterChange={setCompletenessFilter}
+          onFilterChange={changeNvsFilter}
           filteredCount={completenessCount}
           scopeNoun={scopeNoun}
         />
       )}
 
       <StudentTable
+        ref={studentTable}
         students={filteredActive}
         dropoutStudents={filteredDropouts}
         canEdit={canEdit}

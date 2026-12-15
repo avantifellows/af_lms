@@ -261,7 +261,13 @@ const NO_RECORD_ID_ERROR = "Cannot update student: missing student record ID";
 
 export type StudentEditResult =
   | { ok: true }
-  | { ok: false; error: string; fieldErrors: Record<string, string> };
+  | {
+      ok: false;
+      error: string;
+      fieldErrors: Record<string, string>;
+      /** Set when the request got no answer; `error` is then the browser's wording. */
+      unanswered?: true;
+    };
 
 /** Sends one edit. Never rejects: a network failure is a refusal like any other. */
 export async function patchStudent(
@@ -287,6 +293,7 @@ export async function patchStudent(
       ok: false,
       error: err instanceof Error ? err.message : "An error occurred",
       fieldErrors: {},
+      unanswered: true,
     };
   }
 }

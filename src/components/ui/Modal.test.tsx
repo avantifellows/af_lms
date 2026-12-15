@@ -143,5 +143,25 @@ describe("Modal", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
       expect(opener).toHaveFocus();
     });
+
+    it.each([
+      ["scrolls to the opener by default", false, []],
+      ["leaves the page where it is with keepScrollOnClose", true, [{ preventScroll: true }]],
+    ])("%s", async (_what, keepScrollOnClose, focusArguments) => {
+      const opener = document.createElement("button");
+      document.body.append(opener);
+      opener.focus();
+      const { rerender } = render(
+        <Modal open keepScrollOnClose={keepScrollOnClose}>
+          <button type="button">Inside</button>
+        </Modal>,
+      );
+      const focus = vi.spyOn(opener, "focus");
+
+      rerender(<Modal open={false} keepScrollOnClose={keepScrollOnClose} />);
+      expect(opener).toHaveFocus();
+      expect(focus.mock.calls).toEqual([focusArguments]);
+      opener.remove();
+    });
   });
 });

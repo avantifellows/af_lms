@@ -130,6 +130,27 @@ describe("GET NVS student export", () => {
     );
   });
 
+  it("gives every column of both sheets room for its whole heading", async () => {
+    const response = await GET(
+      new NextRequest("http://localhost/api/school/123/students/export"),
+      { params: Promise.resolve({ udise: "123" }) },
+    );
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()));
+
+    for (const name of ["Active", "Dropout"]) {
+      const sheet = workbook.getWorksheet(name)!;
+      const cutOff: string[] = [];
+      sheet.getRow(1).eachCell((cell, column) => {
+        const heading = String(cell.value);
+        // A column's width is in characters; the filter arrow covers about three.
+        if ((sheet.getColumn(column).width ?? 0) < heading.length + 3) cutOff.push(heading);
+      });
+      expect(cutOff, `${name} sheet`).toEqual([]);
+      expect(sheet.columnCount).toBe(19);
+    }
+  });
+
   async function exportActive(search: string) {
     const response = await GET(
       new NextRequest(`http://localhost/api/school/123/students/export${search}`),

@@ -1,5 +1,6 @@
 "use client";
 
+import { useImperativeHandle, type Ref } from "react";
 import { Button, FormSection } from "@/components/ui";
 import type { Grade, Student } from "@/components/StudentTable";
 import type { G10Board } from "@/lib/g10-boards";
@@ -62,17 +63,18 @@ const SAVE_NOTES = {
   // So the footer never calls it safe to close over a Grade that is not saved.
   waiting: ["Press Save Changes to save your other changes.", "text-text-muted"],
   held: ["CWSN is not saved yet: choose a Category.", "text-text-muted"],
+  unanswered: ["Not saved. Check your connection and try again.", "text-danger"],
 } as const;
 
 function SaveFooter({
   note,
   blocked,
-  submitting,
+  closing,
   onClose,
 }: {
   note: SaveNote;
   blocked: boolean;
-  submitting: boolean;
+  closing: boolean;
   onClose: () => void;
 }) {
   const [text, color] =
@@ -87,11 +89,17 @@ function SaveFooter({
       </Button>
       {/* Open while a detail is saving: pressing it leaves the field, which
           starts that save, and it waits for the save before closing. */}
-      <Button type="submit" disabled={blocked || submitting}>
-        {submitting ? "Saving..." : "Save Changes"}
+      <Button type="submit" disabled={blocked || closing}>
+        {closing ? "Saving..." : "Save Changes"}
       </Button>
     </div>
   );
+}
+
+/** What the modal around the form can ask of it. */
+export interface NvsEditStudentFormHandle {
+  /** Closes the form, unless a save under way fails: then it stays open and says so. */
+  requestClose: () => void;
 }
 
 /**
@@ -102,10 +110,15 @@ function SaveFooter({
 export function NvsEditStudentForm({
   grades,
   g10Boards = [],
+  ref,
   ...options
-}: EditStudentFormOptions & { grades: Grade[]; g10Boards?: G10Board[] }) {
-  const { onClose } = options;
+}: EditStudentFormOptions & {
+  grades: Grade[];
+  g10Boards?: G10Board[];
+  ref?: Ref<NvsEditStudentFormHandle>;
+}) {
   const form = useNvsEditStudentForm(options);
+  useImperativeHandle(ref, () => ({ requestClose: form.requestClose }));
   const { student } = form;
   // Read from the last saved Student, not from what is being typed: the banner and
   // the marks say what the card says, and change when a save does.
@@ -121,102 +134,108 @@ export function NvsEditStudentForm({
     <form
       noValidate
       onSubmit={form.handleSubmit}
+      onKeyDown={(event) => {
+        // Enter on a dropdown would submit the form, which closes it.
+        if (event.key === "Enter" && event.target instanceof HTMLSelectElement) event.preventDefault();
+      }}
       className={`flex min-h-0 flex-1 flex-col ${tappableOnPhone}`}
     >
-      <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
-        <RequiredDetailsBanner student={student} />
+      <div className="flex-1 overflow-y-auto px-6 py-5">
+        <fieldset disabled={form.closing} className="min-w-0 space-y-5">
+          <RequiredDetailsBanner student={student} />
 
-        <FormSection>
-          <h3 className={sectionHeadingClassName}>Student Details</h3>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <TextField {...field("first_name")} label="Student Name" />
-            <DateOfBirthField form={form} missing={missingKeys.has("date_of_birth")} />
-            <SelectField
-              {...field("gender")}
-              label="Gender"
-              options={STUDENT_ADDITION_GENDER_OPTIONS}
-              keepAnswered
-            />
-            <SelectField
-              {...field("physically_handicapped")}
-              label="Children with Special Needs (CWSN)"
-              options={CWSN_OPTIONS}
-              keepAnswered
-            />
-            <SelectField
-              {...field("category")}
-              label="Category"
-              options={CATEGORY_OPTIONS}
-              keepAnswered
-              disabled={form.formData.physically_handicapped === null}
-              hint={form.categoryHint}
-            />
-            <TextField {...field("phone")} label="Parents Phone Number" inputMode="tel" />
-            <TextField {...field("father_name")} label="Father Name" />
-            {/* Asked of every NVS Student, phone-registered ones included: HQ
-                approved it on its own, ahead of PEN and Grade 10 Roll no. */}
-            <SelectField
-              {...field("annual_family_income")}
-              label="Yearly / Annual Family Income"
-              options={ANNUAL_FAMILY_INCOME_OPTIONS}
-              keepAnswered
-            />
-          </div>
-        </FormSection>
-
-        <FormSection>
-          <h3 className={sectionHeadingClassName}>Academic</h3>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <SelectField
-              {...field("grade")}
-              label="Grade"
-              options={gradeOptions(grades)}
-              keepAnswered
-            />
-            <SelectField
-              {...field("stream")}
-              label="Primary Exam preparing for"
-              options={PRIMARY_EXAM_OPTIONS}
-              keepAnswered
-            />
-            <SelectField
-              {...field("board_stream")}
-              label="Board Stream"
-              options={BOARD_STREAM_OPTIONS}
-              keepAnswered
-            />
-            <div className="md:col-span-full">
-              <G10BoardField
-                form={form}
-                missing={missingKeys.has("g10_board")}
-                boards={g10Boards}
-                onPick={(code) => form.setDetail("g10_board", code)}
-                onSearch={() => form.dismissFieldError("g10_board")}
+          <FormSection>
+            <h3 className={sectionHeadingClassName}>Student Details</h3>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+              <TextField {...field("first_name")} label="Student Name" />
+              <DateOfBirthField form={form} missing={missingKeys.has("date_of_birth")} />
+              <SelectField
+                {...field("gender")}
+                label="Gender"
+                options={STUDENT_ADDITION_GENDER_OPTIONS}
+                keepAnswered
+              />
+              <SelectField
+                {...field("physically_handicapped")}
+                label="Children with Special Needs (CWSN)"
+                options={CWSN_OPTIONS}
+                keepAnswered
+              />
+              <SelectField
+                {...field("category")}
+                label="Category"
+                options={CATEGORY_OPTIONS}
+                keepAnswered
+                disabled={form.formData.physically_handicapped === null}
+                hint={form.categoryHint}
+              />
+              <TextField {...field("phone")} label="Parents Phone Number" inputMode="tel" />
+              <TextField {...field("father_name")} label="Father Name" />
+              {/* Asked of every NVS Student, phone-registered ones included: HQ
+                  approved it on its own, ahead of PEN and Grade 10 Roll no. */}
+              <SelectField
+                {...field("annual_family_income")}
+                label="Yearly / Annual Family Income"
+                options={ANNUAL_FAMILY_INCOME_OPTIONS}
+                keepAnswered
               />
             </div>
-            <TextField
-              {...field("percentage_in_grade_10_math")}
-              label="Grade 10 % in Maths"
-              inputMode="numeric"
-            />
-            <TextField
-              {...field("percentage_in_grade_10_science")}
-              label="Grade 10 % in Science"
-              inputMode="numeric"
-            />
-          </div>
-        </FormSection>
+          </FormSection>
 
-        <IdentifierBackfillSection form={form} />
-        <LockedIdentitySection form={form} />
-        <LastUpdated updatedAt={student.updated_at} />
+          <FormSection>
+            <h3 className={sectionHeadingClassName}>Academic</h3>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+              <SelectField
+                {...field("grade")}
+                label="Grade"
+                options={gradeOptions(grades)}
+                keepAnswered
+              />
+              <SelectField
+                {...field("stream")}
+                label="Primary Exam preparing for"
+                options={PRIMARY_EXAM_OPTIONS}
+                keepAnswered
+              />
+              <SelectField
+                {...field("board_stream")}
+                label="Board Stream"
+                options={BOARD_STREAM_OPTIONS}
+                keepAnswered
+              />
+              <div className="md:col-span-full">
+                <G10BoardField
+                  form={form}
+                  missing={missingKeys.has("g10_board")}
+                  boards={g10Boards}
+                  onPick={(code) => form.setDetail("g10_board", code)}
+                  onSearch={() => form.dismissFieldError("g10_board")}
+                />
+              </div>
+              <TextField
+                {...field("percentage_in_grade_10_math")}
+                label="Grade 10 % in Maths"
+                inputMode="numeric"
+              />
+              <TextField
+                {...field("percentage_in_grade_10_science")}
+                label="Grade 10 % in Science"
+                inputMode="numeric"
+              />
+            </div>
+          </FormSection>
+
+          <IdentifierBackfillSection form={form} />
+          <LockedIdentitySection form={form} />
+          <LastUpdated updatedAt={student.updated_at} />
+        </fieldset>
       </div>
 
       <SaveFooter
         note={form.saveNote}
         blocked={Object.keys(form.fieldErrors).length > 0}
-        submitting={form.submitting}
-        onClose={onClose}
+        closing={form.closing}
+        onClose={form.requestClose}
       />
     </form>
   );

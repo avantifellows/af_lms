@@ -54,9 +54,9 @@ const HEADERS = [
   "Missing details",
 ];
 
+// Wider than the heading needs, for what the column holds.
 const COLUMN_WIDTHS: Record<string, number> = {
   "Student Name": 24,
-  "Date of Birth": 16,
   "G10 board": 44,
   "Father Name": 24,
   "Missing details": 60,
@@ -144,7 +144,9 @@ function addSheet(
     cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1F4E78" } };
   });
   sheet.columns.forEach((column, index) => {
-    column.width = COLUMN_WIDTHS[HEADERS[index]] ?? 14;
+    const heading = HEADERS[index];
+    // Room for the whole heading, in bold, beside its filter arrow.
+    column.width = Math.max(COLUMN_WIDTHS[heading] ?? 14, heading.length + 5);
   });
   sheet.getColumn(3).numFmt = "dd/mm/yyyy";
   sheet.autoFilter = {

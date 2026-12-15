@@ -96,6 +96,8 @@ function renderEdit(
 }
 
 const ALL_FILLED = "Every required detail is filled.";
+/** The whole footer note when a save gets no answer: never the browser's own words. */
+const NO_CONNECTION = /^Not saved\. Check your connection and try again\.$/;
 
 /** The banner's text, or null when the form shows none. */
 function banner() {
@@ -427,6 +429,21 @@ describe("Edit Student under JNV NVS saves each detail on its own", () => {
     );
   });
 
+  it("does not claim everything is saved while a typed value is not", async () => {
+    const user = userEvent.setup();
+    renderEdit();
+    const note = screen.getByRole("status");
+    await user.selectOptions(screen.getByLabelText("Gender"), "Male");
+    await waitFor(() => expect(note).toHaveTextContent(/^✓ All changes saved$/));
+
+    const father = screen.getByLabelText("Father Name");
+    await user.type(father, "Suresh");
+    expect(note).toHaveTextContent(/^Changes save automatically as you fill them in\.$/);
+
+    await user.tab();
+    await waitFor(() => expect(note).toHaveTextContent(/^✓ All changes saved$/));
+  });
+
   it.each([
     ["Student Name", "Asha.Devi", "Student Name should not contain '.'"],
     ["Date of Birth", "2016-01-01", "Date of Birth must be between 2000 and 2015"],
@@ -496,16 +513,16 @@ describe("Edit Student under JNV NVS saves each detail on its own", () => {
 
   it("keeps saying a change is not saved after a later one is, and Save Changes tries it again", async () => {
     const user = userEvent.setup();
-    mockFetch.mockRejectedValueOnce(new Error("Failed to fetch"));
+    mockFetch.mockRejectedValueOnce(new TypeError("Failed to fetch"));
     const { onSave, onClose } = renderEdit();
 
     await user.selectOptions(screen.getByLabelText("Gender"), "Male");
     await waitFor(() =>
-      expect(screen.getByRole("status")).toHaveTextContent("Not saved: Failed to fetch"),
+      expect(screen.getByRole("status")).toHaveTextContent(NO_CONNECTION),
     );
     await user.selectOptions(screen.getByLabelText("Board Stream"), "PCB");
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
-    expect(screen.getByRole("status")).toHaveTextContent("Not saved: Failed to fetch");
+    expect(screen.getByRole("status")).toHaveTextContent(NO_CONNECTION);
 
     // No field was named, so nothing blocks trying again.
     await user.click(screen.getByRole("button", { name: "Save Changes" }));
@@ -636,6 +653,198 @@ describe("Edit Student under JNV NVS saves each detail on its own", () => {
     expect(onClose).toHaveBeenCalled();
     await waitFor(() => expect(mockFetch).toHaveBeenCalled());
     expect(sentBodies()).toEqual([{ father_name: "Suresh", program_id: 64 }]);
+  });
+
+  /** Leaves the requests unanswered until the test answers them, oldest first. */
+  function holdAnswers() {
+    const held: Array<{ resolve: (response: unknown) => void; reject: (error: Error) => void }> = [];
+    mockFetch.mockImplementation(
+      () => new Promise((resolve, reject) => held.push({ resolve, reject })),
+    );
+    return {
+      accept: () => held.shift()!.resolve({ ok: true, json: async () => ({}) }),
+      refuse: (field: string, reason: string) =>
+        held.shift()!.resolve({
+          ok: false,
+          json: async () => ({ error: reason, field_errors: { [field]: reason } }),
+        }),
+      drop: () => held.shift()!.reject(new TypeError("Failed to fetch")),
+    };
+  }
+
+  it("locks every field while Save Changes runs, so nothing typed late is sent or lost", async () => {
+    const user = userEvent.setup();
+    const answers = holdAnswers();
+    const { onClose } = renderEdit();
+    await user.selectOptions(screen.getByLabelText("Gender"), "Male");
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    for (const label of [...REQUIRED_FIELD_LABELS, "Father Name"]) {
+      expect(screen.getByLabelText(label)).toBeDisabled();
+    }
+    const phone = screen.getByLabelText("Parents Phone Number");
+    await user.type(phone, "1");
+    expect(phone).toHaveValue("9876543210");
+
+    answers.accept();
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([{ gender: "Male", program_id: 64 }]);
+  });
+
+  it("unlocks the fields and goes to the one the server refused", async () => {
+    const user = userEvent.setup();
+    const answers = holdAnswers();
+    const { onClose } = renderEdit();
+    const phone = screen.getByLabelText("Parents Phone Number");
+    await user.clear(phone);
+    await user.type(phone, "9123456780");
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+    expect(phone).toBeDisabled();
+
+    answers.refuse("phone", "Already linked to another Student");
+    await waitFor(() => expect(phone).toHaveFocus());
+    expect(screen.getByLabelText("Father Name")).toBeEnabled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  const WAYS_TO_CLOSE: Array<[string, (user: ReturnType<typeof userEvent.setup>) => Promise<void>]> = [
+    ["Close", (user) => user.click(screen.getByRole("button", { name: "Close" }))],
+    ["the ✕", (user) => user.click(screen.getByRole("button", { name: "Close edit modal" }))],
+    ["Escape", (user) => user.keyboard("{Escape}")],
+    ["a click outside", (user) => user.click(screen.getByRole("dialog").firstElementChild!)],
+  ];
+
+  it.each(WAYS_TO_CLOSE)("waits for a save under way before %s closes the form", async (_way, close) => {
+    const user = userEvent.setup();
+    const answers = holdAnswers();
+    const { onClose } = renderEdit();
+    await user.clear(screen.getByLabelText("Student Name"));
+    await user.type(screen.getByLabelText("Student Name"), "Asha Rani");
+
+    await close(user);
+    expect(screen.getByRole("status")).toHaveTextContent(/^Saving…$/);
+    expect(screen.getByLabelText("Father Name")).toBeDisabled();
+    // Pressing again does not skip the wait.
+    await close(user);
+    expect(onClose).not.toHaveBeenCalled();
+
+    answers.accept();
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([{ first_name: "Asha Rani", last_name: "", program_id: 64 }]);
+  });
+
+  it.each(WAYS_TO_CLOSE)("stays open when a save fails after %s, and closes the next time", async (_way, close) => {
+    const user = userEvent.setup();
+    const answers = holdAnswers();
+    const { onSave, onClose } = renderEdit();
+    const name = screen.getByLabelText("Student Name");
+    await user.clear(name);
+    await user.type(name, "Asha Rani");
+
+    await close(user);
+    answers.drop();
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(NO_CONNECTION));
+    expect(name).toBeEnabled();
+    expect(name).toHaveValue("Asha Rani");
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Told once, so a School with no connection is not kept in the form.
+    mockFetch.mockRejectedValue(new TypeError("Failed to fetch"));
+    await close(user);
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it.each(WAYS_TO_CLOSE)("stays open when the save fails before %s is even finished", async (_way, close) => {
+    const user = userEvent.setup();
+    // With no connection the answer comes at once: pressing a button leaves the
+    // field, and the save has failed by the time the press is a click.
+    mockFetch.mockRejectedValue(new TypeError("Failed to fetch"));
+    const { onClose } = renderEdit();
+    await user.type(screen.getByLabelText("Father Name"), "Suresh");
+
+    await close(user);
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(NO_CONNECTION));
+    expect(onClose).not.toHaveBeenCalled();
+
+    await close(user);
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it.each(WAYS_TO_CLOSE)("shows a wrong value's error before %s closes over it", async (_way, close) => {
+    const user = userEvent.setup();
+    const { onClose } = renderEdit({ percentage_in_grade_10_math: null });
+    const maths = screen.getByLabelText("Grade 10 % in Maths");
+    await user.type(maths, "850");
+
+    await close(user);
+    expect(await screen.findByText("Enter a whole number from 0 to 100")).toBe(maths.nextElementSibling);
+    await waitFor(() => expect(maths).toHaveFocus());
+    expect(onClose).not.toHaveBeenCalled();
+
+    await close(user);
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("tells of an earlier failure that the footer was still hiding behind Saving… when Close was pressed", async () => {
+    const user = userEvent.setup();
+    const answers = holdAnswers();
+    const { onSave, onClose } = renderEdit();
+    await user.selectOptions(screen.getByLabelText("Gender"), "Male");
+    await user.selectOptions(screen.getByLabelText("Board Stream"), "PCB");
+    answers.drop();
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("status")).toHaveTextContent(/^Saving…$/);
+
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    answers.accept();
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(NO_CONNECTION));
+    expect(screen.getByLabelText("Gender")).toHaveValue("Male");
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("goes to the field a save is refused for after Close", async () => {
+    const user = userEvent.setup();
+    const answers = holdAnswers();
+    const { onClose } = renderEdit();
+    await user.selectOptions(screen.getByLabelText("Board Stream"), "PCB");
+    await user.click(screen.getByRole("button", { name: "Close" }));
+
+    answers.refuse("board_stream", "Board Stream is not valid");
+    await waitFor(() => expect(screen.getByLabelText("Board Stream")).toHaveFocus());
+    expect(screen.getByText("Board Stream is not valid")).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("closes at once over a failure that was already on screen", async () => {
+    const user = userEvent.setup();
+    mockFetch.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const { onClose } = renderEdit();
+    await user.selectOptions(screen.getByLabelText("Gender"), "Male");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(NO_CONNECTION));
+
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays open when a newer value fails the same way as one already on screen", async () => {
+    const user = userEvent.setup();
+    mockFetch.mockRejectedValue(new TypeError("Failed to fetch"));
+    const { onClose } = renderEdit();
+    const father = screen.getByLabelText("Father Name");
+    await user.type(father, "Suresh");
+    await user.tab();
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(NO_CONNECTION));
+
+    await user.type(father, " Rao");
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(NO_CONNECTION));
+    expect(father).toBeEnabled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("stops offering Select… once a dropdown is answered", async () => {
@@ -1253,6 +1462,8 @@ describe("G10 board under JNV NVS is picked from the board list", () => {
 
     const field = screen.getByText("G10 board").closest("div.md\\:col-span-full") as HTMLElement;
     expect(await within(field).findByText(reason)).toBeInTheDocument();
+    expect(board()).toBeInvalid();
+    expect(board()).toHaveAccessibleDescription(expect.stringContaining(reason));
     expect(screen.getByRole("status")).toHaveTextContent(`Not saved: ${reason}`);
     expect(board()).toHaveValue(shown);
     expect(onSave).not.toHaveBeenCalled();
@@ -1262,6 +1473,8 @@ describe("G10 board under JNV NVS is picked from the board list", () => {
     await user.click(board());
     await user.keyboard("c");
     expect(within(field).queryByText(reason)).not.toBeInTheDocument();
+    expect(board()).toBeValid();
+    expect(board()).not.toHaveAccessibleDescription(expect.stringContaining(reason));
     expect(screen.getByRole("button", { name: "Save Changes" })).toBeEnabled();
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });

@@ -61,11 +61,15 @@ function MissingTag({ name }: { name: EditStudentFieldName }) {
   );
 }
 
-function missingInputProps(name: EditStudentFieldName, missing: boolean, hinted = false) {
-  const describedBy = [
-    ...(missing ? [`${editFieldInputId(name)}-missing`] : []),
-    ...(hinted ? [`${editFieldInputId(name)}-hint`] : []),
-  ];
+function missingInputProps(
+  name: EditStudentFieldName,
+  missing: boolean,
+  /** What else under the field describes it, by the end of that element's id. */
+  alsoDescribedBy: "hint" | "error" | false = false,
+) {
+  const describedBy = [missing && "missing", alsoDescribedBy]
+    .filter(Boolean)
+    .map((suffix) => `${editFieldInputId(name)}-${suffix}`);
   return {
     className: missing ? missingInputClassName : inputClassName,
     "aria-describedby": describedBy.join(" ") || undefined,
@@ -87,9 +91,13 @@ function FieldLabel({ name, label, missing }: Omit<FieldProps, "form">) {
   );
 }
 
-function FieldError({ form, name }: Pick<FieldProps, "form" | "name">) {
+function FieldError({ form, name, id }: Pick<FieldProps, "form" | "name"> & { id?: string }) {
   const message = form.fieldErrors[name];
-  return message ? <p className={errorClassName}>{message}</p> : null;
+  return message ? (
+    <p id={id} className={errorClassName}>
+      {message}
+    </p>
+  ) : null;
 }
 
 export function TextField({
@@ -178,7 +186,7 @@ export function SelectField({
         value={current}
         disabled={disabled}
         onChange={form.handleChange}
-        {...missingInputProps(name, missing, Boolean(shownHint))}
+        {...missingInputProps(name, missing, shownHint ? "hint" : false)}
       >
         {!(keepAnswered && current) && <option value="">Select...</option>}
         {choices.map(({ value, label: text }) => (
@@ -209,6 +217,7 @@ export function G10BoardField({
   onPick: (code: string) => void;
   onSearch: () => void;
 }) {
+  const refused = Boolean(form.fieldErrors.g10_board);
   return (
     <div>
       <FieldLabel name="g10_board" label="G10 board" missing={missing} />
@@ -218,9 +227,10 @@ export function G10BoardField({
         value={form.formData.g10_board}
         onPick={onPick}
         onSearch={onSearch}
-        {...missingInputProps("g10_board", missing)}
+        {...missingInputProps("g10_board", missing, refused && "error")}
+        aria-invalid={refused || undefined}
       />
-      <FieldError form={form} name="g10_board" />
+      <FieldError form={form} name="g10_board" id={`${editFieldInputId("g10_board")}-error`} />
     </div>
   );
 }

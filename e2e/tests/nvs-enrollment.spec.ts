@@ -680,6 +680,84 @@ test.describe("NVS Enrollment journey", () => {
     });
   }
 
+  for (const [device, viewport] of [
+    ["desktop", { width: 1280, height: 900 }],
+    ["phone", { width: 375, height: 812 }],
+  ] as const) {
+    test(`closing Edit Student after the last missing detail keeps the page in place (${device})`, async ({ page }) => {
+      // Esha, the last card of the whole list, is the only one missing CWSN.
+      await pool.query(
+        `UPDATE student SET physically_handicapped = FALSE WHERE student_id IN ('E2E-NE-2', 'E2E-NE-4')`,
+      );
+      await page.setViewportSize(viewport);
+      await signInAs(page, TEST_ATTENDANCE_PMU);
+      await page.goto(`/school/${TEST_ATTENDANCE_SCHOOL_CODE}`);
+      const section = page.getByTestId("data-completeness");
+      const edit = page.getByRole("button", { name: "Edit", exact: true, includeHidden: true });
+      await section.getByRole("button", { name: "1 of 5 students missing CWSN" }).click();
+      await expect(page.locator("div.overflow-hidden h3")).toHaveText(["Esha Pillai"]);
+
+      await edit.click();
+      const modal = page.getByRole("dialog");
+      await modal.getByLabel("Children with Special Needs (CWSN)").selectOption("No");
+      await expect(modal.getByRole("status")).toHaveText("✓ All changes saved");
+      // Nobody is missing it now, so the whole list is back behind the form.
+      await expect(edit).toHaveCount(6);
+      const scrolledTo = () => page.evaluate(() => Math.round(window.scrollY));
+      const before = await scrolledTo();
+
+      await modal.getByRole("button", { name: "Close", exact: true }).click();
+      await expect(modal).toBeHidden();
+      await expect(edit.last()).toBeFocused();
+      expect(await scrolledTo()).toBe(before);
+      // On a phone the section is a screen above the cards either way.
+      if (device === "desktop") {
+        await expect(section.getByText("1 of 5 students have every detail (20%)")).toBeInViewport();
+      }
+    });
+
+    test(`Enter on a dropdown keeps Edit Student open, and a lost connection loses nothing (${device})`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await signInAs(page, TEST_ATTENDANCE_PMU);
+      await page.goto(`/school/${TEST_ATTENDANCE_SCHOOL_CODE}`);
+      const card = page.locator("div.overflow-hidden").filter({ has: page.getByRole("heading", { name: "Bharat Rao" }) });
+      await card.getByRole("button", { name: "Edit" }).click();
+      const modal = page.getByRole("dialog");
+      const note = modal.getByRole("status");
+      const father = modal.getByLabel("Father Name");
+
+      await modal.getByLabel("Gender").focus();
+      await page.keyboard.press("Enter");
+      // Time to close, if it were going to.
+      await page.waitForTimeout(500);
+      await expect(modal).toBeVisible();
+
+      // The connection drops while the save is under way.
+      let drop!: () => void;
+      const dropped = new Promise<void>((resolve) => (drop = resolve));
+      await page.route("**/api/student/*", async (route) => {
+        await dropped;
+        await route.abort();
+      });
+      await father.fill("K. Suresh");
+      await father.press("Enter");
+      await expect(note).toHaveText("Saving…");
+      await expect(father).toBeDisabled();
+      await expect(modal.getByRole("combobox", { name: "G10 board" })).toBeDisabled();
+      drop();
+      await expect(note).toHaveText("Not saved. Check your connection and try again.");
+      await expect(father).toBeFocused();
+      await expect(father).toHaveValue("K. Suresh");
+
+      // Back again: leaving the form saves it, and waits for the answer.
+      await page.unroute("**/api/student/*");
+      await page.keyboard.press("Escape");
+      await expect(modal).toBeHidden();
+      const { rows } = await pool.query(`SELECT father_name FROM student WHERE student_id = 'E2E-NE-2'`);
+      expect(rows).toEqual([{ father_name: "K. Suresh" }]);
+    });
+  }
+
   // JNV Bundi, with a JNV CoE Centre and its Students in the dump.
   test("a physical-centre School keeps its Data completeness table and Edit Student form", async ({ adminPage: page }) => {
     await page.goto("/school/14061");

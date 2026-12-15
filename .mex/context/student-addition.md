@@ -309,12 +309,24 @@ a program branch in the shared pieces.
   which a refresh does not update). The banner, tags and "has this changed?" all read that copy.
 - A wrong value, or a refusal that names a field, shows under that field and blocks Save Changes until the
   field is edited. A failure that names none (network, 500) is told in the footer only, so Save Changes
-  can send it again.
+  can send it again. A request that got no answer reads "Not saved. Check your connection and try again."
+  (`unanswered` on the `patchStudent` result); the physical-centre form still shows the browser's words.
 - Save Changes first waits for saves under way, sends whatever is still unsaved, and closes. With nothing
-  unsaved it just closes. Close drops a waiting change, but saves already asked for still go out.
-  Escape leaves the field first, so a typed detail is not lost.
-- The footer never says "All changes saved" over a waiting change: it says "Press Save Changes to save
-  your other changes."
+  unsaved it just closes.
+- Close, the ✕, Escape and a click outside are one path, `requestClose` (#667; the shell calls it through
+  the form's ref). It leaves the field being typed in, waits for the saves under way, then closes. If that
+  brings up a refusal, or a wrong value's error, that was not on screen when the press began, it stays open
+  and shows it; pressed again, it closes. So a School with no connection is told once, not kept in the
+  form. A Parents Phone Number or Grade change waiting for Save Changes is dropped, as before.
+- While Save Changes or a close is waiting, a disabled `<fieldset>` locks every field, so nothing can be
+  typed that misses the save. Unlock before moving focus (`flushSync`): a disabled field takes none.
+- The footer says "All changes saved" only when no field differs from the saved Student. Over a waiting
+  change it says "Press Save Changes to save your other changes."; over a typed value whose field has not
+  been left, the opening "Changes save automatically as you fill them in."
+- Enter in a text field is Save Changes. Enter on a dropdown does nothing (#667): browsers would submit the
+  form, which closes it. jsdom does not, so `e2e/tests/nvs-enrollment.spec.ts` covers it.
+- Closing leaves the page where it was (`keepScrollOnClose` on `ui/Modal`, NVS only), so the updated Data
+  completeness numbers stay in view.
 - Approved mode only: income waits for Save Changes until the Student has a PEN or Grade 10 Roll no,
   because the route refuses it without one.
 - `blankedRequiredDetails` (`src/lib/required-details.ts`) is the one "cannot be emptied" rule, read by the
@@ -357,7 +369,8 @@ a program branch in the shared pieces.
   Every other program keeps CBSE / Others, with `g10BoardChoice` reading the stored value.
 - DB Service can refuse a board because of the stored Grade 10 Roll no. The form then goes back to the
   stored board with the reason under the field, as that roll number may rule out every other board. The
-  reason goes when the next search is typed.
+  reason goes when the next search is typed. It is linked to the field for screen readers
+  (`aria-invalid`, `aria-describedby`); the other Edit Student fields' errors are not yet.
 - Approved mode: a Grade 10 Roll no sent without a board follows the stored board's rule (CBSE digits, any
   other board letters and digits), whatever that board is, deactivated ones included.
 
@@ -408,6 +421,9 @@ now makes no completeness request at all.
 - The filter clears on a Program change, and when a grade or exam change, or refreshed roster data,
   leaves it matching nobody **in view (search included)**. Typing a search never clears it: the bar
   shows 0 instead, so clearing the search brings the list back.
+- A chip, Incomplete or the Info label pressed on the Dropout tab opens the Active tab, the list it
+  narrows (#667, `showActive` on `StudentTable`'s ref). Clear does not. The physical-centre table leaves
+  the Dropout list open.
 - With no Grade 11 or 12 Student in view it says "0 of 0 students have every detail" (never "Grade 10
   students"), with no percentage and no chips.
 - Its buttons are 44px tall below the `sm` breakpoint; the physical-centre table's are unchanged.
@@ -433,6 +449,8 @@ now makes no completeness request at all.
 - `displayDob` writes the calendar day the server read. `pg` gives a DATE as midnight **server time** and
   ExcelJS writes UTC, so passing it through puts the day before in the sheet on a server in IST. On UTC the
   two agree.
+- Every column is at least as wide as its own heading plus the filter arrow (#667), so a new heading needs
+  no width of its own. `COLUMN_WIDTHS` is for columns whose values need more.
 - Access is unchanged (`requireStudentExportAccess`).
 
 ## NVS Enrollment end to end (#645, slice #663)

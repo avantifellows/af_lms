@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { type Grade } from "./StudentTable";
 import { Modal, Button, FormSection } from "@/components/ui";
 import { UploadDocumentForm } from "@/components/documents/UploadDocumentForm";
@@ -34,7 +34,7 @@ import {
   TextField,
   type SelectOptions,
 } from "./edit-student/EditStudentFields";
-import { NvsEditStudentForm } from "./edit-student/NvsEditStudentForm";
+import { NvsEditStudentForm, type NvsEditStudentFormHandle } from "./edit-student/NvsEditStudentForm";
 import {
   fullName,
   useEditStudentForm,
@@ -89,17 +89,16 @@ export default function EditStudentModal({
     registrationMode,
   };
 
-  const close = () => {
-    // NVS saves a typed detail when its field is left, and Escape closes the
-    // form without leaving it.
-    if (isNvs && document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    onClose();
-  };
+  // The NVS form saves on its own, so it decides when closing loses nothing.
+  const nvsForm = useRef<NvsEditStudentFormHandle>(null);
+  const close = isNvs ? () => nvsForm.current?.requestClose() : onClose;
 
   return (
     <Modal
       open={isOpen}
       onClose={close}
+      // So the Data completeness numbers a School just changed stay in view.
+      keepScrollOnClose={isNvs}
       className="flex max-h-[90vh] max-w-4xl flex-col overflow-hidden p-0"
     >
       <div className="flex items-start justify-between border-b border-border px-6 py-4">
@@ -115,7 +114,7 @@ export default function EditStudentModal({
       </div>
 
       {isNvs ? (
-        <NvsEditStudentForm {...formProps} g10Boards={g10Boards} />
+        <NvsEditStudentForm ref={nvsForm} {...formProps} g10Boards={g10Boards} />
       ) : (
         <CentreEditStudentForm {...formProps} />
       )}

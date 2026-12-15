@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type { Student } from "@/components/StudentTable";
 import { ACTIVE_REGISTRATION_MODE, APPROVED_REGISTRATION_MODE } from "@/lib/registration-mode";
 import {
@@ -71,15 +72,20 @@ type DetailChanges = Partial<EditStudentFormData>;
 
 /** Changes that were not saved: refused by a check here or by the server. */
 interface Refusal {
-  details: string[];
+  changes: DetailChanges;
   /** What to show under which field; empty when no field was named. */
   fieldErrors: Record<string, string>;
-  reason: string;
+  /** Null when the server never answered. */
+  reason: string | null;
+}
+
+function sameRefusal(a: Refusal, b: Refusal) {
+  return a.reason === b.reason && JSON.stringify(a.changes) === JSON.stringify(b.changes);
 }
 
 /** What the footer says about saving. */
 export type SaveNote =
-  | { kind: "idle" | "saving" | "saved" | "waiting" | "held" }
+  | { kind: "idle" | "saving" | "saved" | "waiting" | "held" | "unanswered" }
   | { kind: "refused"; reason: string };
 
 /** State that code running after an `await` can read as it is now. */
@@ -166,7 +172,8 @@ export function useNvsEditStudentForm({
   const [formData, setFormData, formRef] = useLatestState(() => nvsFormData(student));
   const [refusals, setRefusals, refusalsRef] = useLatestState<Refusal[]>([]);
   const [anySaved, setAnySaved] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  // Waiting to close, with every field locked.
+  const [closing, setClosing, closingRef] = useLatestState(false);
   const openRef = useRef(true);
   useEffect(() => {
     openRef.current = true;
@@ -190,8 +197,8 @@ export function useNvsEditStudentForm({
   /** An edited detail is no longer the refused value, so its error goes. */
   const forgetRefusals = (name: string) =>
     setRefusals(
-      refusalsRef.current.filter(({ details, fieldErrors }) =>
-        isEmpty(fieldErrors) ? !details.includes(name) : !(name in fieldErrors),
+      refusalsRef.current.filter(({ changes, fieldErrors }) =>
+        isEmpty(fieldErrors) ? !(name in changes) : !(name in fieldErrors),
       ),
     );
 
@@ -221,7 +228,7 @@ export function useNvsEditStudentForm({
       );
       if (stillShown) {
         refuse({
-          details: Object.keys(changes),
+          changes,
           fieldErrors: Object.fromEntries(
             Object.entries(result.fieldErrors).filter(
               ([name]) =>
@@ -229,7 +236,7 @@ export function useNvsEditStudentForm({
                 (approvedPhoneBackfill && ["pen_number", "g10_roll_no"].includes(name)),
             ),
           ),
-          reason: result.error,
+          reason: result.unanswered ? null : result.error,
         });
       }
       // The stored board stays chosen. Its Grade 10 Roll no can rule out every
@@ -241,6 +248,25 @@ export function useNvsEditStudentForm({
       return false;
     },
   );
+
+  // The refusals on screen when the latest press or key began. Pressing a button
+  // leaves the field being typed in, and with no connection that save can fail
+  // before the press is a click: too late to have been read. Nor has one been read
+  // while the footer still says "Saving…".
+  const seenRef = useRef<Refusal[]>([]);
+  const { saving } = queue;
+  useEffect(() => {
+    if (saving) return;
+    const noteSeen = () => {
+      seenRef.current = refusalsRef.current;
+    };
+    document.addEventListener("pointerdown", noteSeen, true);
+    document.addEventListener("keydown", noteSeen, true);
+    return () => {
+      document.removeEventListener("pointerdown", noteSeen, true);
+      document.removeEventListener("keydown", noteSeen, true);
+    };
+  }, [saving, refusalsRef]);
 
   /** What is stored once every save asked for so far is accepted. */
   const expectedValues = (): EditStudentFormData =>
@@ -266,7 +292,7 @@ export function useNvsEditStudentForm({
       : blanked;
     if (problem) {
       refuse({
-        details: Object.keys(changes),
+        changes,
         fieldErrors: problem,
         reason: Object.values(problem)[0],
       });
@@ -308,41 +334,68 @@ export function useNvsEditStudentForm({
     if (name) saveTypedDetail(name);
   };
 
-  /** Save Changes: sends whatever is still unsaved, then closes. */
-  const saveChangesAndClose = async () => {
-    // Enter gets here without the field being left.
-    SAVED_WHEN_LEFT.forEach(saveTypedDetail);
-    await queue.idle();
+  /**
+   * Closes the form once `canClose` says so. The fields are locked until then: a
+   * value typed meanwhile would miss these saves and be lost. When the form stays
+   * open, the focus goes to a refused field, or back to where it was.
+   */
+  const closeWhen = async (canClose: () => Promise<boolean>) => {
+    if (closingRef.current) return;
+    const focused = document.activeElement;
+    setClosing(true);
+    const close = await canClose();
     if (!openRef.current) return;
-
-    if (refusedFields().length === 0) {
-      const pending = changesFrom(nvsFormData(savedRef.current), formRef.current);
-      const held = holdsCwsn(savedRef.current, formRef.current);
-      if (held) delete pending.physically_handicapped;
-      const done = isEmpty(pending) || (await saveDetails(pending));
-      if (!openRef.current) return;
-      // Closing would lose the answer, so it stays open and asks for the Category.
-      if (held) {
-        refuse({
-          details: [...CWSN_AND_CATEGORY],
-          fieldErrors: { category: HELD_CWSN },
-          reason: HELD_CWSN,
-        });
-      } else if (done) {
-        onClose();
-        return;
-      }
+    // Drawn at once, as a locked field takes no focus.
+    flushSync(() => setClosing(false));
+    if (close) {
+      onClose();
+      return;
     }
     const [firstRefused] = refusedFields();
     if (firstRefused) focusField(firstRefused);
+    else if (focused instanceof HTMLElement) focused.focus();
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  /** Save Changes: sends whatever is still unsaved. Answers whether all of it was saved. */
+  const saveEverything = async (): Promise<boolean> => {
+    // Enter gets here without the field being left.
+    SAVED_WHEN_LEFT.forEach(saveTypedDetail);
+    await queue.idle();
+    if (!openRef.current || refusedFields().length > 0) return false;
+
+    const pending = changesFrom(nvsFormData(savedRef.current), formRef.current);
+    const held = holdsCwsn(savedRef.current, formRef.current);
+    if (held) delete pending.physically_handicapped;
+    const done = isEmpty(pending) || (await saveDetails(pending));
+    if (!held) return done;
+    // Closing would lose the answer, so it stays open and asks for the Category.
+    const { physically_handicapped, category } = formRef.current;
+    refuse({
+      changes: { physically_handicapped, category },
+      fieldErrors: { category: HELD_CWSN },
+      reason: HELD_CWSN,
+    });
+    return false;
+  };
+
+  /**
+   * Close, the ✕, Escape and a click outside: waits for the saves under way, and
+   * stays open when that brings up a refusal the user has not seen. Pressed
+   * again, it closes: they have been told.
+   */
+  const requestClose = () =>
+    closeWhen(async () => {
+      const seen = seenRef.current;
+      // Escape gets here without the field being left.
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      await queue.idle();
+      seenRef.current = refusalsRef.current;
+      return refusalsRef.current.every((refusal) => seen.some((s) => sameRefusal(s, refusal)));
+    });
+
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
-    setSubmitting(true);
-    await saveChangesAndClose();
-    setSubmitting(false);
+    void closeWhen(saveEverything);
   };
 
   const fieldErrors: Record<string, string> = Object.assign(
@@ -360,16 +413,22 @@ export function useNvsEditStudentForm({
   };
 
   const saveNote = (): SaveNote => {
-    if (queue.saving) return { kind: "saving" };
+    if (saving) return { kind: "saving" };
     const refusal = refusals.at(-1);
-    if (refusal) return { kind: "refused", reason: refusal.reason };
+    if (refusal) {
+      return refusal.reason === null
+        ? { kind: "unanswered" }
+        : { kind: "refused", reason: refusal.reason };
+    }
     if (holdsCwsn(saved, formData)) return { kind: "held" };
-    const waiting = Object.keys(changesFrom(nvsFormData(saved), formData)).some(
+    const unsaved = Object.keys(changesFrom(nvsFormData(saved), formData));
+    const waiting = unsaved.some(
       (name) =>
         !savesWhenPicked(name) && !SAVED_WHEN_LEFT.some((field) => field === name),
     );
     if (waiting) return { kind: "waiting" };
-    return { kind: anySaved ? "saved" : "idle" };
+    // Anything else unsaved is still being typed, and saves when its field is left.
+    return { kind: anySaved && unsaved.length === 0 ? "saved" : "idle" };
   };
 
   return {
@@ -384,7 +443,8 @@ export function useNvsEditStudentForm({
     handleChange,
     handleBlur,
     handleSubmit,
-    submitting,
+    requestClose,
+    closing,
     /** What to say under Category about its tie to CWSN, if anything. */
     categoryHint: categoryHint(),
     saveNote: saveNote(),
