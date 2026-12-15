@@ -13,6 +13,7 @@ import {
   canonicalizeStudentEditPayload,
 } from "@/lib/student-addition-fields";
 import type { PhoneRegistrationStudentFacts } from "@/lib/student-addition-access";
+import { PMU_PROGRAM_ID } from "@/lib/constants";
 
 const PHONE_MODE_RESTRICTED_EDIT_FIELDS = {
   pen_number: "PEN Number is not accepted in Phone Registration Mode",
@@ -79,10 +80,19 @@ function backfillLockError(
   return fieldErrors;
 }
 
-function phoneModeRestrictedFieldErrors(body: Record<string, unknown>) {
+// HQ approved Annual Family Income for JNV NVS (#645), so an edit under that
+// program may carry it. PEN and Grade 10 Roll no are still not collected, and
+// every other program keeps refusing all three.
+function phoneModeRestrictedFieldErrors(
+  body: Record<string, unknown>,
+  programId: number | null | undefined,
+) {
+  const incomeApproved = programId != null && Number(programId) === PMU_PROGRAM_ID;
   return Object.fromEntries(
-    Object.entries(PHONE_MODE_RESTRICTED_EDIT_FIELDS)
-      .filter(([field]) => hasOwnField(body, field)),
+    Object.entries(PHONE_MODE_RESTRICTED_EDIT_FIELDS).filter(
+      ([field]) =>
+        hasOwnField(body, field) && !(incomeApproved && field === "annual_family_income"),
+    ),
   );
 }
 
@@ -90,10 +100,11 @@ function restrictedPhoneModePreparationError(
   body: Record<string, unknown>,
   mode: RegistrationMode,
   isPhoneStudent: boolean,
+  programId: number | null | undefined,
 ): StudentEditPreparation | null {
   if (mode !== PHONE_REGISTRATION_MODE || !isPhoneStudent) return null;
 
-  const fieldErrors = phoneModeRestrictedFieldErrors(body);
+  const fieldErrors = phoneModeRestrictedFieldErrors(body, programId);
   return Object.keys(fieldErrors).length === 0
     ? null
     : {
@@ -228,10 +239,18 @@ export function prepareStudentEditFields({
   isPhoneStudent: boolean;
   allowPhoneBackfill: boolean;
   mode?: RegistrationMode;
-  /** The program the edit is authorized under; gates the centre-only fields. */
+  /**
+   * The program the edit is authorized under; gates the centre-only fields and
+   * a phone-registered Student's Annual Family Income.
+   */
   programId?: number | null;
 }): StudentEditPreparation {
-  const restrictedError = restrictedPhoneModePreparationError(body, mode, isPhoneStudent);
+  const restrictedError = restrictedPhoneModePreparationError(
+    body,
+    mode,
+    isPhoneStudent,
+    programId,
+  );
   if (restrictedError) return restrictedError;
 
   const backfillError = phoneBackfillPreparationError(facts, body, allowPhoneBackfill);

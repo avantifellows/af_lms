@@ -198,7 +198,7 @@ describe("EditStudentModal", () => {
     expect(props.onSave).toHaveBeenCalledTimes(1);
   });
 
-  it("hides all backfill inputs for the phone cohort while Phone mode is active", () => {
+  it("hides the identifier backfill for the phone cohort while Phone mode is active, but asks for income", () => {
     renderModal({
       isPhoneRegistrationStudent: true,
       registrationMode: "phone",
@@ -207,7 +207,7 @@ describe("EditStudentModal", () => {
     expect(screen.queryByText("Post-approval identifier backfill")).not.toBeInTheDocument();
     expect(document.querySelector('[name="pen_number"]')).toBeNull();
     expect(document.querySelector('[name="g10_roll_no"]')).toBeNull();
-    expect(document.querySelector('[name="annual_family_income"]')).toBeNull();
+    expect(getByName("annual_family_income")).toBeInTheDocument();
   });
 
   it("does not show Phone Registration Mode guidance for other Students", () => {

@@ -202,7 +202,27 @@ describe("PATCH /api/student/[id] in Phone Registration Mode", () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  it("rejects restricted fields for an inferred Phone Registration Mode Student", async () => {
+  it("accepts Annual Family Income for a phone-registered Student under NVS (#645)", async () => {
+    const response = await PATCH(
+      jsonRequest("http://localhost/api/student/100", {
+        method: "PATCH",
+        body: { program_id: 64, annual_family_income: "Less than Rs. 1,00,000" },
+      }) as never,
+      params,
+    );
+
+    expect(response.status).toBe(200);
+    const payload = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+    expect(payload).toMatchObject({
+      program_id: 64,
+      annual_family_income: "Less than Rs. 1,00,000",
+      registration_mode: "phone",
+    });
+    expect(payload).not.toHaveProperty("pen_number");
+    expect(payload).not.toHaveProperty("g10_roll_no");
+  });
+
+  it("still refuses PEN and Grade 10 Roll no sent with income for a phone-registered Student", async () => {
     const response = await PATCH(
       jsonRequest("http://localhost/api/student/100", {
         method: "PATCH",
@@ -221,9 +241,30 @@ describe("PATCH /api/student/[id] in Phone Registration Mode", () => {
       ok: false,
       error: "Restricted fields are not accepted for Phone Registration Mode Students",
       field_errors: {
-        annual_family_income: "Annual Family Income is not accepted in Phone Registration Mode",
         pen_number: "PEN Number is not accepted in Phone Registration Mode",
         g10_roll_no: "Grade 10 Roll no is not accepted in Phone Registration Mode",
+      },
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("still refuses Annual Family Income for a phone-registered Student under another Program", async () => {
+    mockRequireStudentEdit.mockResolvedValueOnce({ ...genericEditAccess, programId: 1 });
+
+    const response = await PATCH(
+      jsonRequest("http://localhost/api/student/100", {
+        method: "PATCH",
+        body: { program_id: 1, annual_family_income: "Less than Rs. 1,00,000" },
+      }) as never,
+      params,
+    );
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: "Restricted fields are not accepted for Phone Registration Mode Students",
+      field_errors: {
+        annual_family_income: "Annual Family Income is not accepted in Phone Registration Mode",
       },
     });
     expect(mockFetch).not.toHaveBeenCalled();

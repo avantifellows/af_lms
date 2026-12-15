@@ -33,7 +33,7 @@ Source context: GitHub issue https://github.com/avantifellows/af_lms/issues/197 
 
 GitHub issue https://github.com/avantifellows/af_lms/issues/296 is the build-ready decision issue. AF LMS slices #297–#303 have implemented the foundation plus the Add Student and Bulk Upload paths, mode-aware template download, scoped existing-Student phone correction, the Approved-mode phone-cohort backfill contract, and activation/regression coverage: a typed code registry with Phone and Approved modes, mode-resolved canonical fields, shared mode-aware validation, an explicit mode/version handshake on NVS DB Service writes, mode-aware Add/Bulk UI and API behavior, the exact HQ Phone workbook, strict Phone bulk schema detection, example-row removal before limits and writes, x14-safe workbook compaction, directly retryable 11-column Phone rejected CSVs, duplicate/conflict result presentation, server-side three-fact phone-cohort inference with current PEN/G10 state, strict NVS correction/backfill authorization, atomic correction/backfill payload and error handling, fill-once identifier locks, and Edit guidance. AF LMS and DB Service now both select Phone mode; their coordinated production deployment completed on September 7. The Approved Add/Bulk/Edit behavior and workbooks remain covered by explicit Approved-mode regression injection for the future post-approval flip. The existing JNV NVS Add Student and Bulk Upload flow uses Phone Registration Mode:
 
-- Phone mode accepts the existing fields except PEN, Grade 10 Roll Number, and Annual Family Income. G10 board remains required.
+- On Add Student and Bulk Upload, Phone mode accepts the existing fields except PEN, Grade 10 Roll Number, and Annual Family Income (Edit Student collects the income since #645). G10 board remains required.
 - The exact HQ workbook `NVS_Lakshya_Data_Template_updated_19th_August_2026.xlsx` is the approved static asset (SHA-256 `657f236c35bda1d01375126394091a68ff7a4e3753c8036a030835762739c6e7`). Its dropdowns use Excel `x14:dataValidations`; copy and serve the bytes without regenerating the workbook through ExcelJS/openpyxl.
 - The workbook offers Grade 11 for the primary drive, but AF LMS and DB Service continue accepting both Grade 11 and Grade 12.
 - Parent phone is required, exactly 10 digits, begins with 6 through 9, and is stored as both `user.phone` and `student.student_id`. Portal keeps Student ID plus Date of Birth and already scopes verification by the selected auth group.
@@ -45,7 +45,7 @@ GitHub issue https://github.com/avantifellows/af_lms/issues/296 is the build-rea
 - The active mode is a code constant changed by coordinated AF LMS and DB Service PRs/deployments. No database mode configuration or School selector is added.
 - Every Add/Bulk write carries `registration_mode` and `registration_mode_version`; the expected DB Service mismatch response is `{ error: { code: "registration_mode_mismatch", message: string } }`, which AF LMS surfaces as a fail-closed temporary-unavailability response without row results.
 - Existing phone-mode Students keep their phone Student ID after approval. Scoped Admins, Program Managers, Program Admins, PMU Managers, and PMU Govt School Users can atomically correct phone plus Student ID with audit, and later fill a blank PEN or G10 Roll Number once. Annual Family Income remains optional.
-- Mode provenance is inferred from current JNV NVS membership, current `EnableStudents` membership, and equality of Student ID and normalized phone; no mode column is added. The existing-Student Edit route uses that same server-side inference: Phone-mode phone changes require the scoped NVS actor gate, send the mode/version correction contract to DB Service, and map same-school/other-school duplicate responses plus coordinated-mode failures without writing in LMS. The roster forwards the inferred flag to EditStudentModal, which explains that changing the phone changes Student ID and immediate Portal login; restricted PEN, Grade 10 Roll Number, and Annual Family Income submissions are refused at the LMS boundary while Phone mode is active.
+- Mode provenance is inferred from current JNV NVS membership, current `EnableStudents` membership, and equality of Student ID and normalized phone; no mode column is added. The existing-Student Edit route uses that same server-side inference: Phone-mode phone changes require the scoped NVS actor gate, send the mode/version correction contract to DB Service, and map same-school/other-school duplicate responses plus coordinated-mode failures without writing in LMS. The roster forwards the inferred flag to EditStudentModal, which explains that changing the phone changes Student ID and immediate Portal login; restricted PEN and Grade 10 Roll Number submissions are refused at the LMS boundary while Phone mode is active. Annual Family Income is accepted there under JNV NVS since #645 and refused under any other program.
 - DB Service lookup checks provide duplicate safety, while the small concurrent-create race without a cross-table database constraint is accepted. `avantifellows/db-service#648` is not a blocker.
 - Non-LMS phone correction for this cohort is unsupported until the generic import lookup is fixed in `avantifellows/db-service#703`; that follow-up is separate and assigned to Aman.
 
@@ -109,9 +109,8 @@ never showed. Teachers do most of these edits, so they could see data they had n
 correct and save data they could not see afterwards.
 
 **Physical centres only.** JNV NVS PMU did not ask for the contact and household details
-(checked with Dhyanesh on PR #437), #431 was raised for the centres, and HQ has not
-approved collecting family income for the Phone-mode cohort (#296) — every member of which
-is an NVS Student. So under `PMU_PROGRAM_ID` the Edit form hides the new sections, the card
+(checked with Dhyanesh on PR #437) and #431 was raised for the centres. (HQ has since approved
+Annual Family Income alone for the Phone-mode cohort, #645.) So under `PMU_PROGRAM_ID` the Edit form hides the new sections, the card
 keeps the `NvsDetailGroups` shape #433 gave it, and both services refuse the fields:
 `canonicalizeStudentEditPayload` takes the authorized `programId` from the route and answers
 a field error for `CENTRE_ONLY_EDIT_FIELDS`, and the DB Service answers 422
@@ -272,6 +271,28 @@ keeps "—" when blank (only the line and the badge name it). Other grades and t
 CBSE / Others. The shared roster columns (`STUDENT_COLUMNS`) now carry
 `percentage_in_grade_10_math` and `percentage_in_grade_10_science`, both stored as text;
 `e2e/tests/nvs-enrollment.spec.ts` proves that read against the fixture database.
+
+## Edit Student under JNV NVS is its own form (#645, slice #656)
+
+`EditStudentModal` is now only the shell (title, close): program 64 gets `NvsEditStudentForm`, every
+other program `CentreEditStudentForm` (same file as the shell) with its Documents and Exams tabs. Both
+are built from `src/components/edit-student/`: `EditStudentFields.tsx` (fields and shared sections) and
+`useEditStudentForm` (values, validation, Save Changes). Change what NVS shows in the NVS form, not with
+a program branch in the shared pieces.
+
+- Order: Student Name, Date of Birth, Gender, CWSN, Category, Parents Phone Number, Father Name, Annual
+  Family Income; then Grade, Primary Exam preparing for, Board Stream, G10 board on its own row.
+- The banner and the red "Missing" tags and borders come from `missingRequiredDetails` on the **saved**
+  Student, not on what is being typed, so they always match the card. None for another grade.
+- The tag sits beside the `<label>` and describes the input (`aria-describedby`), so a field's
+  accessible name never changes.
+- Annual Family Income is shown for every NVS Student. The edit route accepts it for a phone-registered
+  Student only under program 64; other programs still refuse it, and PEN and Grade 10 Roll no stay
+  refused for them everywhere.
+- For now it keeps the CWSN tick box, CBSE / Others and Save Changes / Cancel, so a blank board reads
+  "Others" and is marked Missing, and the banner can name a Grade 10 % that has no field yet. Later #645
+  slices replace these.
+- Below the `sm` breakpoint its fields are 44px tall; the centre form's are unchanged.
 
 ## NVS Data completeness section (#645, slice #654)
 

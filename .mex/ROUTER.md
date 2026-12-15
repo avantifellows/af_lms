@@ -38,6 +38,7 @@ Then read this file fully before doing anything else in this session.
 ## Current Project State
 
 **Working:**
+- Issue #645 slice #656 (feature branch, 15 Dec 2026; Audience: JNV NVS Schools only): Edit Student under JNV NVS is its own form (`src/components/edit-student/NvsEditStudentForm.tsx`) in the shared `EditStudentModal` shell. A banner lists the same missing Required Details as the card, empty ones carry a red "Missing" tag and border, and Annual Family Income is asked of every NVS Student: `PATCH /api/student/[id]` now accepts it for phone-registered ones under NVS (PEN and Grade 10 Roll no stay refused). It still saves with Save Changes / Cancel; auto-save, the CWSN choice, the board list and the Grade 10 % fields are later slices. The physical-centre form is unchanged. See `context/student-addition.md`.
 - Issue #645 slice #653 (feature branch, 15 Dec 2026; Audience: JNV NVS Schools only): an active Grade 11 or 12 Student's NVS card shows a red "n details missing" badge, red "Missing" in empty Required Details and a "Missing: …" line, all from one client-safe rule, `src/lib/required-details.ts`; the opened NVS card adds Grade 10 % in Maths and Science (new in the shared roster read) and shows the G10 board's stored short form. Other grades, dropouts and physical-centre cards are unmarked. See `context/student-addition.md`.
 - Issue #645 slice #655 (feature branch, 15 Dec 2026; Audience: JNV NVS Schools only): with JNV NVS selected, the Enrollment tab's Grade and Exam Preparing For dropdown counts follow each other's choice and the search; an option stays listed at 0. Physical-centre dropdowns still count every Student. See `context/student-addition.md`.
 - Issue #645 slice #654 (feature branch, 15 Dec 2026; Audience: JNV NVS Schools only): with JNV NVS selected the Enrollment tab shows a **Data completeness** section over the 13 Required Details ("x of y students have every detail (z%)", an Incomplete chip, one chip per missing detail) whose chips narrow the Student list, in place of the Admission row. The Admission row, `src/lib/enrollment-readiness.ts` and `GET /api/schools/[code]/consent-status` are gone. Physical centres keep the #468 table unchanged. See `context/student-addition.md`.
@@ -184,7 +185,7 @@ Then read this file fully before doing anything else in this session.
   Edit Student gained Contact & Address, Father, Mother, Guardian and Socio-economic
   sections — the twenty contact and household details the card already displayed — and the
   card gained CWSN, G10 board and the uniform sizes. JNV NVS is excluded (PMU did not ask
-  for these, and #296 blocks family income for the Phone-mode cohort): the sections are
+  for these; HQ has since approved Annual Family Income alone for NVS, #645): the sections are
   hidden, the card keeps its `NvsDetailGroups` shape from #433, and both the LMS
   canonicaliser and the DB Service refuse the fields under program 64. CWSN reads "Children
   with Special Needs (CWSN)" everywhere, the Locked Identity hint says why its fields are

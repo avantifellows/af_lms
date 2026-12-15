@@ -13,7 +13,7 @@ edges:
     condition: when the field also needs to be editable after enrolment
   - target: context/conventions.md
     condition: for the closed-code-set rule a dropdown field must follow
-last_updated: 2026-10-13
+last_updated: 2026-12-15
 ---
 
 # Add a field to the Student Enrolment form
@@ -35,7 +35,9 @@ Add Student is **not** enabled for physical centres: their Students are captured
 entirely through the Enrollment tab's Edit Student modal. A field put only on Add Student
 therefore reaches the online-centre cohort alone. Ask who fills it in before choosing:
 
-- **Needed for every Student, or correctable later** → Edit Student (`EditStudentModal.tsx`).
+- **Needed for every Student, or correctable later** → Edit Student. It is two forms (#645): physical
+  centres' in `EditStudentModal.tsx`, JNV NVS's in `edit-student/NvsEditStudentForm.tsx`; the values
+  and Save are shared in `edit-student/use-edit-student-form.ts`. Add the field to the form(s) it is for.
   This is the `PATCH /api/student/[id]` path; it needs only the column and the
   `Student.changeset` cast on the DB Service, so there is **no coordinated release**. Add the
   key to `LmsStudentEditPayload` and `STUDENT_EDITABLE_FIELDS`, canonicalize it in

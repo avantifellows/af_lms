@@ -106,4 +106,43 @@ test.describe("NVS Enrollment tab", () => {
       await expect(uday).toBeVisible();
     });
   }
+
+  for (const [device, viewport] of [
+    ["desktop", { width: 1280, height: 900 }],
+    ["phone", { width: 375, height: 812 }],
+  ] as const) {
+    test(`Edit Student lists and marks the details the card is missing (${device})`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await signInAs(page, TEST_ATTENDANCE_PMU);
+      await page.goto(`/school/${TEST_ATTENDANCE_SCHOOL_CODE}`);
+
+      const card = page.locator("div.overflow-hidden").filter({ has: page.getByRole("heading", { name: "Uday Twelve" }) });
+      await expect(card.getByText("Missing: Annual Family Income")).toBeVisible();
+      await card.getByRole("button", { name: "Edit" }).click();
+
+      const modal = page.getByRole("dialog");
+      await expect(
+        modal.getByText(
+          "1 required detail is missing: Annual Family Income. Fill it in here; each change saves on its own.",
+        ),
+      ).toBeVisible();
+      const income = modal.getByLabel("Yearly / Annual Family Income");
+      await expect(income).toHaveAccessibleDescription("Missing");
+      await expect(modal.getByText("Missing", { exact: true })).toHaveCount(1);
+
+      await income.selectOption("Rs. 1,00,000-2,00,000");
+      await expect(income).toHaveValue("Rs. 1,00,000-2,00,000");
+      await expect(modal.getByRole("button", { name: "Save Changes" })).toBeInViewport();
+
+      if (device === "phone") {
+        // Every field is tappable (44px) and fits the screen: no sideways scroll.
+        for (const field of await modal.locator("select, input:enabled:not([type=checkbox])").all()) {
+          const box = await field.boundingBox();
+          expect(box?.height).toBeGreaterThanOrEqual(44);
+          expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width);
+        }
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+      }
+    });
+  }
 });
