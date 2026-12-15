@@ -12,6 +12,7 @@ import { CURRENT_ACADEMIC_YEAR, PMU_PROGRAM_ID, PROGRAM_ID_TO_LABEL, isNvsProgra
 import { alRank } from "@/lib/academic-level";
 import { ENGINEERING_STREAM_VALUES, MEDICAL_STREAM_VALUES } from "@/lib/student-support-rules";
 import { keptProgram, programFilterSql, type ProgramFilter } from "@/lib/program-filter";
+import { schoolPartitionSql } from "@/lib/school-partitions";
 
 let bigQueryClient: BigQuery | null = null;
 
@@ -164,6 +165,7 @@ export function streamDisplayLabel(canonical: string): string {
  */
 export async function getAvailablePrograms(udise: string): Promise<string[]> {
   const client = getBigQueryClient();
+  const partitions = await schoolPartitionSql(client, udise);
   const query = `
     SELECT DISTINCT student_program
     FROM ${FACT_TABLE}
@@ -171,9 +173,10 @@ export async function getAvailablePrograms(udise: string): Promise<string[]> {
       AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
       AND LOWER(section) = 'overall'
       AND student_program IS NOT NULL
+      ${partitions.sql}
     ORDER BY student_program
   `;
-  const [rows] = await client.query({ query, params: { udise } });
+  const [rows] = await client.query({ query, params: { udise, ...partitions.params } });
   return rows.map((r: { student_program: string }) => r.student_program);
 }
 
@@ -183,6 +186,7 @@ export async function getAvailablePrograms(udise: string): Promise<string[]> {
 export async function getAvailableGrades(udise: string, program?: ProgramFilter): Promise<number[]> {
   const client = getBigQueryClient();
   const { sql: programFilter, params: programParams } = programFilterSql(program);
+  const partitions = await schoolPartitionSql(client, udise, { program });
   const query = `
     SELECT DISTINCT student_grade
     FROM ${FACT_TABLE}
@@ -191,10 +195,10 @@ export async function getAvailableGrades(udise: string, program?: ProgramFilter)
       AND LOWER(section) = 'overall'
       AND student_grade IS NOT NULL
       ${programFilter}
+      ${partitions.sql}
     ORDER BY student_grade
   `;
-  const params: Record<string, string | number> = { udise };
-  Object.assign(params, programParams);
+  const params = { udise, ...programParams, ...partitions.params };
   const [rows] = await client.query({ query, params });
   return rows.map((r: { student_grade: number }) => r.student_grade);
 }
@@ -259,6 +263,7 @@ export async function getBatchOverviewData(
   Object.assign(params, programParams);
   if (stream) params.stream = stream;
   const cardCohort = `section = 'overall' ${SUBMITTED_ONLY} AND ${testCohort(program)}`;
+  const partitions = await schoolPartitionSql(client, udise, { grade, program });
 
   // Count students by enrollment_user_id, not fk_student_id / pk_student_id.
   // Those are NULL for a student who has only an APAAR ID, and COUNT(DISTINCT)
@@ -291,6 +296,7 @@ export async function getBatchOverviewData(
       ${programFilter}
       ${streamFilter}
       ${purposeFilter}
+      ${partitions.sql}
     GROUP BY session_id, test_name
     ORDER BY start_date ASC
   `;
@@ -312,7 +318,7 @@ export async function getBatchOverviewData(
   delete enrolledParams.stream;
 
   const [testRows, enrolledRows] = await Promise.all([
-    client.query({ query: testListQuery, params }),
+    client.query({ query: testListQuery, params: { ...params, ...partitions.params } }),
     client.query({ query: enrolledQuery, params: enrolledParams }),
   ]);
 
@@ -439,8 +445,10 @@ export async function getCumulativeALData(
   stream?: string,
   testGrade?: number
 ): Promise<CumulativeALData> {
-  const { sql, params } = cumulativeALQuery(udise, grade, program, stream, testGrade);
-  const [rows] = await getBigQueryClient().query({ query: sql, params });
+  const client = getBigQueryClient();
+  const partitions = await schoolPartitionSql(client, udise, { grade, program });
+  const { sql, params } = cumulativeALQuery(udise, grade, partitions.sql, program, stream, testGrade);
+  const [rows] = await client.query({ query: sql, params: { ...params, ...partitions.params } });
   const { students, tests } = groupByStudent(rows as CumulativeALAggRow[]);
   return { students: students.sort(byLevelThenTests), tests };
 }
@@ -495,6 +503,7 @@ export async function getSessionAppeared(
 function cumulativeALQuery(
   udise: string,
   grade: number,
+  partitionFilter: string,
   program?: string,
   stream?: string,
   testGrade?: number
@@ -555,6 +564,7 @@ function cumulativeALQuery(
       ${programFilter}
       ${streamFilter}
       ${testGradeFilter}
+      ${partitionFilter}
     GROUP BY f.enrollment_user_id, f.session_id
     ORDER BY start_date ASC
   `;

@@ -10,6 +10,10 @@ vi.mock("@google-cloud/bigquery", () => ({
   }),
 }));
 
+// The School's partitions, looked up first (tested in school-partitions.test.ts).
+const partitionSql = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/school-partitions", () => ({ schoolPartitionSql: partitionSql }));
+
 import { BigQuery } from "@google-cloud/bigquery";
 const MockBigQuery = vi.mocked(BigQuery);
 
@@ -17,6 +21,7 @@ beforeEach(() => {
   vi.resetModules();
   MockBigQuery.mockClear();
   mocks.mockQueryFn.mockReset();
+  partitionSql.mockReset().mockResolvedValue({ sql: "", params: {} });
 
   delete process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
   delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
@@ -964,5 +969,27 @@ describe("reads of one session", () => {
     expect(query).toContain(bigquery.SESSION_PARTITION);
     expect(query).toMatch(/(WHERE|AND) session_id = @sessionId/);
     expect(params.sessionId).toBe("sess-1");
+  });
+});
+
+describe("reads of a School", () => {
+  it.each([
+    ["getAvailablePrograms", ["1122"], {}],
+    ["getAvailableGrades", ["1122", "JNV CoE"], { program: "JNV CoE" }],
+    ["getBatchOverviewData", ["1122", 12, "JNV CoE"], { grade: 12, program: "JNV CoE" }],
+    ["getCumulativeALData", ["1122", 12, "JNV CoE"], { grade: 12, program: "JNV CoE" }],
+  ])("%s reads only the School's partitions, and keeps its own filters", async (name, args, scope) => {
+    partitionSql.mockResolvedValue({ sql: "AND hashed_session_id IN UNNEST(@partitions)", params: { partitions: [7, 8] } });
+    mocks.mockQueryFn.mockResolvedValue([[]]);
+    const bigquery = await import("./bigquery");
+    const read = bigquery[name as keyof typeof bigquery] as unknown as (...a: unknown[]) => Promise<unknown>;
+    await read(...args);
+
+    const [, udise, asked = {}] = partitionSql.mock.calls[0];
+    expect([udise, asked]).toEqual(["1122", scope]);
+    const { query, params } = mocks.mockQueryFn.mock.calls.map(([c]) => c).find((c) => c.query.includes("results_overall"));
+    expect(query).toContain("AND hashed_session_id IN UNNEST(@partitions)");
+    expect(query).toContain("student_school_udise_code = @udise");
+    expect(params).toMatchObject({ udise: "1122", partitions: [7, 8] });
   });
 });
