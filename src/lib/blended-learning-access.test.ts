@@ -466,6 +466,15 @@ describe("the Mapping source SQL", () => {
     expect(notBlendedDropoutSql("own.student_id")).not.toMatch(/<>|!=|IS DISTINCT/);
   });
 
+  it("leaves out Grade 10 Students by their latest current grade, keeps those with no grade, and not from operator data loads", () => {
+    const sql = activeBlendedMappingSql("own", "$1");
+    expect(sql).toMatch(
+      / AND COALESCE\(\(SELECT shown_grade\.number [\s\S]*WHERE shown_student\.id = own\.student_id\s[\s\S]*LIMIT 1\), 0\) NOT IN \(10\)$/
+    );
+    expect(sql).toMatch(/shown_enrollment\.group_type = 'grade' AND shown_enrollment\.is_current IS TRUE/);
+    expect(currentBlendedMappingRowSql("own", "$1")).not.toContain("shown_grade");
+  });
+
   it("keeps the stored Mapping rows not yet ended, dropouts, later starts and future ends included, for operator data loads", () => {
     expect(currentBlendedMappingRowSql("mapping", "$1")).toBe(
       "mapping.academic_year = $1 AND (mapping.ended_at IS NULL OR mapping.ended_at > (now() AT TIME ZONE 'UTC'))"

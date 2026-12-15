@@ -49,6 +49,11 @@ export function isBlendedRole(role: unknown): role is BlendedRole {
   return typeof role === "string" && BLENDED_ROLES.includes(role as BlendedRole);
 }
 
+// The Grades whose Students stay out of Blended Learning for now: Grade 10 is
+// a separate programme (PM decision, 15 Dec 2026). Their Mapping rows stay as
+// they are: take a Grade out to bring its Students back.
+export const BLENDED_HIDDEN_GRADES = [10] as const;
+
 // Alumni Manager role (ADR 0008). Alumni are not Students: this role reaches
 // alumni records only, through canAccessAlumni. Every Student, School, centre
 // and admin gate treats it as having no permission at all.
