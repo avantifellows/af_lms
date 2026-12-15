@@ -55,6 +55,8 @@ const STUDENT_COLUMNS = `
       s.physically_handicapped,
       s.g10_board,
       s.g10_roll_no,
+      s.percentage_in_grade_10_math,
+      s.percentage_in_grade_10_science,
       s.stream,
       s.board_stream,
       s.school_medium,

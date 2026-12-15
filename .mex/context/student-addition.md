@@ -18,7 +18,7 @@ edges:
     condition: when adding LMS API routes for create or bulk upload
   - target: patterns/db-service-write.md
     condition: when proxying student writes to the DB Service
-last_updated: 2026-12-01
+last_updated: 2026-12-15
 ---
 
 # Student Addition
@@ -92,9 +92,9 @@ registrations (#434) are physical-centre only for the same reason, so NVS has **
 at all** — Details is the whole form, and the card carries neither the exam tags nor the
 Exam Registrations table. The NVS roster card's expanded view is limited to the Edit Student
 fields its summary doesn't already show (`NvsDetailGroups` in `StudentTable.tsx`: CWSN,
-Father Name, Annual Family Income, Board Stream, G10 board, Grade 10 Roll no), so the card
-never shows fields the Edit form can't change. Keep the two in sync when an Edit Student
-field is added or removed for NVS.
+Father Name, Annual Family Income, Board Stream, G10 board, Grade 10 Roll no), plus Grade 10 %
+in Maths and Science (#653), which the NVS Edit form gains in a later #645 slice. Keep the two
+in sync when an Edit Student field is added or removed for NVS.
 
 Uniform sizes (#395), the Edit Student field parity work (#431) and exam registrations
 (#434) were each raised by the physical-centre team and each shipped to NVS first, then had
@@ -255,6 +255,23 @@ a hint instead. Physical centres only, like the tab.
 - Lost-response safety (`storeExamAcknowledgement`): S3 bytes are deleted immediately on a `DbServiceConfigError` (thrown before any request is sent) or a definite 4xx DB Service refusal. On 502/503/504 or a network/timeout error, S3 bytes are kept and logged (db-service may still commit after a row-lock wait). On an unparseable 2xx body or another 5xx (e.g. 500), Postgres is checked by S3 key first and S3 is cleaned up only if no row exists. If the response lacks the expected exam link, the route logs and answers 502 without soft-deleting or deleting S3 (db-service#889's CHECK prevents live unlinked acknowledgements, and soft-deleting after a replace would empty the slot).
 - History: the Exams tab shows a collapsed **History** section (`ExamRecordHistorySection`) piggy-backed on `GET`/`PUT /api/students/[id]/exam-records`, reading `student_exam_record_history` directly via `src/lib/exam-record-history.ts` (newest first, fetching `LIMIT + 1` to cap at 50 and set `history_truncated` accurately, filtering `changes` to the shared allowlist server-side via `sanitizeExamHistoryChanges`, including deleted registrations) and formatting via shared client-safe `src/lib/exam-record-history-format.ts` (IST time, actor email or "Unknown", screen label, known fields only, password redacted as "Password changed", and a cap notice only when `history_truncated` is true).
 - The upload page reading/validation is shared with the Documents upload in `src/lib/document-upload.ts`.
+
+## Required Details on the NVS Student card (#645, slice #653)
+
+JNV NVS only; physical-centre cards are unchanged. `src/lib/required-details.ts` (client-safe) is
+the one rule for the 13 Required Details: `requiredDetailsApply` (active, Grade 11 or 12) and
+`missingRequiredDetails` (ordered `{ key, label }`, empty when the rule does not apply). Anything
+that shows a missing detail must call it, never decide "missing" itself. It is separate from the
+physical-centre `INFO_ITEMS`. CWSN No is an answer; blank CWSN is missing even under a `PWD-`
+Category; G10 board blank or "Others" is missing; a Grade 10 % must be a whole number from 0 to 100.
+
+On the card the rule drives a red "n details missing" badge, red "Missing" in place of "—" in the
+required fields, and a "Missing: a, b" line; a view-only account sees them too. The name heading
+keeps "—" when blank (only the line and the badge name it). Other grades and the Dropout tab keep
+"—" everywhere. The NVS card shows the stored G10 board short form (`storedG10Board`), not
+CBSE / Others. The shared roster columns (`STUDENT_COLUMNS`) now carry
+`percentage_in_grade_10_math` and `percentage_in_grade_10_science`, both stored as text;
+`e2e/tests/nvs-enrollment.spec.ts` proves that read against the fixture database.
 
 ## Data completeness table (Enrollment tab, #468)
 
