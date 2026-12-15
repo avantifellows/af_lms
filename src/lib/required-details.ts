@@ -31,11 +31,23 @@ function notBlank(value: unknown): boolean {
   return value != null && String(value).trim() !== "";
 }
 
-/** Stored text that is a whole number from 0 to 100; anything else is missing. */
-function isGrade10Percentage(value: unknown): boolean {
-  if (value == null) return false;
+/** The fields a Grade 10 % is stored in, as text. */
+export const GRADE_10_PERCENTAGE_FIELDS = [
+  "percentage_in_grade_10_math",
+  "percentage_in_grade_10_science",
+] as const;
+
+export const GRADE_10_PERCENTAGE_ERROR = "Enter a whole number from 0 to 100";
+
+/**
+ * A Grade 10 % as it is stored, without leading zeros, or null when the value
+ * is not a whole number from 0 to 100. The one check: what counts as missing,
+ * what Edit Student shows and sends, and what the edit route accepts.
+ */
+export function grade10Percentage(value: unknown): string | null {
+  if (typeof value !== "string" && typeof value !== "number") return null;
   const text = String(value).trim();
-  return /^\d{1,3}$/.test(text) && Number(text) <= 100;
+  return /^\d{1,3}$/.test(text) && Number(text) <= 100 ? String(Number(text)) : null;
 }
 
 /**
@@ -91,12 +103,12 @@ const REQUIRED_DETAILS: readonly RequiredDetailDefinition[] = [
   {
     key: "percentage_in_grade_10_math",
     label: "Grade 10 % in Maths",
-    isFilled: (s) => isGrade10Percentage(s.percentage_in_grade_10_math),
+    isFilled: (s) => grade10Percentage(s.percentage_in_grade_10_math) !== null,
   },
   {
     key: "percentage_in_grade_10_science",
     label: "Grade 10 % in Science",
-    isFilled: (s) => isGrade10Percentage(s.percentage_in_grade_10_science),
+    isFilled: (s) => grade10Percentage(s.percentage_in_grade_10_science) !== null,
   },
 ];
 

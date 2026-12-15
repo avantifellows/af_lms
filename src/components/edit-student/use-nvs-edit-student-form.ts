@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Student } from "@/components/StudentTable";
 import { ACTIVE_REGISTRATION_MODE, APPROVED_REGISTRATION_MODE } from "@/lib/registration-mode";
-import { blankedRequiredDetails } from "@/lib/required-details";
+import { blankedRequiredDetails, GRADE_10_PERCENTAGE_FIELDS } from "@/lib/required-details";
 import { CATEGORY_OPTIONS, storedCategory } from "@/lib/student-addition-fields";
 import {
   editFieldInputId,
@@ -31,7 +31,12 @@ const SAVED_WHEN_PICKED: ReadonlySet<string> = new Set<EditStudentFieldName>([
   "board_stream",
   "annual_family_income",
 ]);
-const SAVED_WHEN_LEFT = ["first_name", "date_of_birth", "father_name"] as const;
+const SAVED_WHEN_LEFT = [
+  "first_name",
+  "date_of_birth",
+  "father_name",
+  ...GRADE_10_PERCENTAGE_FIELDS,
+] as const;
 
 // Saved together, whichever of the two changed: the `PWD-` prefix of the stored
 // Category follows CWSN, and DB Service refuses one without the other.

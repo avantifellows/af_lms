@@ -14,7 +14,7 @@ import {
 } from "@/lib/student-addition-fields";
 import type { PhoneRegistrationStudentFacts } from "@/lib/student-addition-access";
 import { PMU_PROGRAM_ID } from "@/lib/constants";
-import { blankedRequiredDetails } from "@/lib/required-details";
+import { blankedRequiredDetails, GRADE_10_PERCENTAGE_FIELDS } from "@/lib/required-details";
 
 const PHONE_MODE_RESTRICTED_EDIT_FIELDS = {
   pen_number: "PEN Number is not accepted in Phone Registration Mode",
@@ -136,6 +136,21 @@ function blankRequiredDetailError(
   return error
     ? { ok: false, status: 422, body: { ok: false, error, field_errors: fieldErrors } }
     : null;
+}
+
+// Grade 10 % in Maths and Science are collected for JNV NVS only (#645). Refused
+// elsewhere rather than dropped, so a caller never thinks they were saved.
+function grade10PercentageProgramError(
+  body: Record<string, unknown>,
+  programId: number | null | undefined,
+): StudentEditPreparation | null {
+  if (isNvsProgram(programId)) return null;
+  if (!GRADE_10_PERCENTAGE_FIELDS.some((field) => hasOwnField(body, field))) return null;
+  return {
+    ok: false,
+    status: 400,
+    body: { error: "Grade 10 % in Maths and Science are collected for JNV NVS Students only" },
+  };
 }
 
 function backfillRequiredIdentifierError(
@@ -260,8 +275,9 @@ export function prepareStudentEditFields({
   allowPhoneBackfill: boolean;
   mode?: RegistrationMode;
   /**
-   * The program the edit is authorized under; gates the centre-only fields, a
-   * phone-registered Student's Annual Family Income and blank Required Details.
+   * The program the edit is authorized under; gates the centre-only fields,
+   * Grade 10 %, a phone-registered Student's Annual Family Income and blank
+   * Required Details.
    */
   programId?: number | null;
 }): StudentEditPreparation {
@@ -272,6 +288,9 @@ export function prepareStudentEditFields({
     programId,
   );
   if (restrictedError) return restrictedError;
+
+  const percentageError = grade10PercentageProgramError(body, programId);
+  if (percentageError) return percentageError;
 
   const blankError = blankRequiredDetailError(body, programId);
   if (blankError) return blankError;

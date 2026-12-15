@@ -306,6 +306,28 @@ describe("PATCH /api/student/[id] in Phone Registration Mode", () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
+  it("stores Grade 10 % for a phone-registered Student under NVS (#645)", async () => {
+    const response = await PATCH(
+      jsonRequest("http://localhost/api/student/100", {
+        method: "PATCH",
+        body: {
+          program_id: 64,
+          percentage_in_grade_10_math: "085",
+          percentage_in_grade_10_science: 100,
+        },
+      }) as never,
+      params,
+    );
+
+    expect(response.status).toBe(200);
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body as string)).toMatchObject({
+      program_id: 64,
+      registration_mode: "phone",
+      percentage_in_grade_10_math: "85",
+      percentage_in_grade_10_science: "100",
+    });
+  });
+
   it("lets Father Name be cleared under NVS: it is not a Required Detail", async () => {
     const response = await PATCH(
       jsonRequest("http://localhost/api/student/100", {

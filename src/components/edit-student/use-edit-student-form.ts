@@ -17,6 +17,11 @@ import {
   APPROVED_REGISTRATION_MODE,
   type RegistrationMode,
 } from "@/lib/registration-mode";
+import {
+  GRADE_10_PERCENTAGE_ERROR,
+  GRADE_10_PERCENTAGE_FIELDS,
+  grade10Percentage,
+} from "@/lib/required-details";
 
 function formatDateForInput(dateString: string | null): string {
   if (!dateString) return "";
@@ -81,6 +86,10 @@ export function initialFormData(student: Student) {
     g10_board: g10BoardChoice(student.g10_board),
     pen_number: textValue(student.pen_number),
     g10_roll_no: textValue(student.g10_roll_no),
+    // Edited on the JNV NVS form only. A stored value that is not a whole number
+    // from 0 to 100 counts as missing, so it shows as empty.
+    percentage_in_grade_10_math: grade10Percentage(student.percentage_in_grade_10_math) ?? "",
+    percentage_in_grade_10_science: grade10Percentage(student.percentage_in_grade_10_science) ?? "",
     grade: textValue(student.grade?.toString()),
     tshirt_size: textValue(student.tshirt_size),
     track_pant_size: textValue(student.track_pant_size),
@@ -121,6 +130,7 @@ const CONTACT_PHONE_FIELDS = new Set([
 // Any script and the dots, apostrophes and hyphens real names carry, so
 // editing a stored "सीता" or "K. Geetha" never strips it.
 const NAME_FIELDS = new Set(["father_name", "mother_name", "guardian_name"]);
+const PERCENTAGE_FIELDS: ReadonlySet<string> = new Set(GRADE_10_PERCENTAGE_FIELDS);
 
 // What each field accepts as it is typed, so a stray space or a +91 never
 // reaches Save. The rules match what the server would refuse anyway.
@@ -140,6 +150,9 @@ export function normalizeTypedValue(name: string, value: string, g10Board: strin
   // save a different, perfectly valid-looking number instead of failing.
   if (CONTACT_PHONE_FIELDS.has(name)) return digitsOnly(value);
   if (name === "pincode") return digitsOnly(value);
+  // Every digit is kept, so 101 is refused rather than cut to 10. Leading zeros
+  // are not stored, so they are not shown either.
+  if (PERCENTAGE_FIELDS.has(name)) return digitsOnly(value).replace(/^0+(?=\d)/, "");
   if (NAME_FIELDS.has(name)) return parentNameCharactersOnly(value);
   return value;
 }
@@ -204,6 +217,12 @@ export function findEditProblem(
         pen_number: "PEN or Grade 10 Roll no is required for phone-cohort backfill",
         g10_roll_no: "PEN or Grade 10 Roll no is required for phone-cohort backfill",
       };
+    }
+  }
+
+  for (const field of GRADE_10_PERCENTAGE_FIELDS) {
+    if (field in changed && grade10Percentage(formData[field]) === null) {
+      return { [field]: GRADE_10_PERCENTAGE_ERROR };
     }
   }
 

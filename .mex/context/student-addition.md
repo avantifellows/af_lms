@@ -93,7 +93,7 @@ at all** — Details is the whole form, and the card carries neither the exam ta
 Exam Registrations table. The NVS roster card's expanded view is limited to the Edit Student
 fields its summary doesn't already show (`NvsDetailGroups` in `StudentTable.tsx`: CWSN,
 Father Name, Annual Family Income, Board Stream, G10 board, Grade 10 Roll no), plus Grade 10 %
-in Maths and Science (#653), which the NVS Edit form gains in a later #645 slice. Keep the two
+in Maths and Science (#653, editable since #659). Keep the two
 in sync when an Edit Student field is added or removed for NVS.
 
 Uniform sizes (#395), the Edit Student field parity work (#431) and exam registrations
@@ -282,7 +282,8 @@ NVS saving is `use-nvs-edit-student-form.ts`, next section. Change what NVS show
 a program branch in the shared pieces.
 
 - Order: Student Name, Date of Birth, Gender, CWSN, Category, Parents Phone Number, Father Name, Annual
-  Family Income; then Grade, Primary Exam preparing for, Board Stream, G10 board on its own row.
+  Family Income; then Grade, Primary Exam preparing for, Board Stream, G10 board on its own row,
+  Grade 10 % in Maths, Grade 10 % in Science.
 - The banner and the red "Missing" tags and borders come from `missingRequiredDetails` on the **saved**
   Student, not on what is being typed, so they always match the card. None for another grade.
 - The tag sits beside the `<label>` and describes the input (`aria-describedby`), so a field's
@@ -290,8 +291,8 @@ a program branch in the shared pieces.
 - Annual Family Income is shown for every NVS Student. The edit route accepts it for a phone-registered
   Student only under program 64; other programs still refuse it, and PEN and Grade 10 Roll no stay
   refused for them everywhere.
-- For now it keeps CBSE / Others, so a blank board reads "Others" and is marked Missing, and the banner
-  can name a Grade 10 % that has no field yet. Later #645 slices replace these.
+- For now it keeps CBSE / Others, so a blank board reads "Others" and is marked Missing. A later #645
+  slice replaces this.
 - Below the `sm` breakpoint its fields are 44px tall; the centre form's are unchanged.
 
 ### Each detail saves on its own (#645, slice #657)
@@ -300,7 +301,7 @@ a program branch in the shared pieces.
 |---|---|
 | Gender, Primary Exam preparing for, Board Stream, Annual Family Income | when picked |
 | CWSN and Category | when either is picked, both in one request (next section) |
-| Student Name, Date of Birth, Father Name | when the field is left, if changed and valid |
+| Student Name, Date of Birth, Father Name, Grade 10 % in Maths, Grade 10 % in Science | when the field is left, if changed and valid |
 | Parents Phone Number, Grade, and PEN / Grade 10 Roll no backfill | only with Save Changes |
 | G10 board | only with Save Changes, until its own slice |
 
@@ -334,6 +335,17 @@ a program branch in the shared pieces.
   options the CWSN answer is held in the form: a hint under Category and the footer say it is not saved.
   Save Changes then saves everything else and stays open, with that hint as an error.
 - A refused save of the pair is not reported once a later save carries the same details: that one answers.
+
+### Grade 10 % in Maths and Science (#645, slice #659)
+
+- `grade10Percentage` (`src/lib/required-details.ts`) is the one "whole number from 0 to 100" check: it
+  returns the stored form (no leading zeros) or `null`. The Required Details rule, the form and the edit
+  route all call it, with `GRADE_10_PERCENTAGE_ERROR` as the wording. Do not write a second copy.
+- The fields take digits only and drop leading zeros as they are typed; every other digit is kept, so 101
+  is refused, not cut to 10. A stored value that fails the check ("85.5") shows empty and Missing.
+- `PATCH /api/student/[id]` takes both keys under program 64 only, as text or a number. Any other program
+  gets a 400 for the whole edit, so the value is never silently dropped. The physical-centre form has
+  neither field.
 
 ## NVS Data completeness section (#645, slice #654)
 

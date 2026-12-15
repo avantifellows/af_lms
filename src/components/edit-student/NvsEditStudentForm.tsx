@@ -191,6 +191,16 @@ export function NvsEditStudentForm({
                 keepAnswered
               />
             </div>
+            <TextField
+              {...field("percentage_in_grade_10_math")}
+              label="Grade 10 % in Maths"
+              inputMode="numeric"
+            />
+            <TextField
+              {...field("percentage_in_grade_10_science")}
+              label="Grade 10 % in Science"
+              inputMode="numeric"
+            />
           </div>
         </FormSection>
 

@@ -111,6 +111,8 @@ const REQUIRED_FIELD_LABELS = [
   "Primary Exam preparing for",
   "Board Stream",
   "G10 board",
+  "Grade 10 % in Maths",
+  "Grade 10 % in Science",
 ];
 
 /** Labels of the fields a screen reader hears as "Missing". */
@@ -152,6 +154,8 @@ describe("Edit Student under JNV NVS", () => {
       "Primary Exam preparing for",
       "Board Stream",
       "G10 board",
+      "Grade 10 % in Maths",
+      "Grade 10 % in Science",
     ]);
     expect(sectionLabels("Locked Identity")).toEqual([
       "Student ID",
@@ -211,7 +215,7 @@ describe("Edit Student under JNV NVS", () => {
     expect(fieldsWithRedBorder()).toEqual([]);
   });
 
-  it("tags every empty Required Detail that has a field, and gives it a red border", () => {
+  it("tags every empty Required Detail, and gives it a red border", () => {
     renderEdit({
       first_name: null,
       date_of_birth: null,
@@ -232,7 +236,7 @@ describe("Edit Student under JNV NVS", () => {
     expect(fieldsTaggedMissing()).toEqual(empty);
     expect(fieldsWithRedBorder()).toEqual(empty);
     // Father Name, PEN and the rest are not required, so nothing else is marked.
-    expect(screen.getAllByText("Missing")).toHaveLength(10);
+    expect(screen.getAllByText("Missing")).toHaveLength(12);
   });
 
   it("marks only the empty ones: a filled field shows neither", () => {
@@ -889,6 +893,170 @@ describe("Edit Student under JNV NVS asks CWSN before Category", () => {
       { category: "SC", physically_handicapped: true, program_id: 64 },
     ]);
     expect(screen.getByRole("status")).toHaveTextContent(/^✓ All changes saved$/);
+  });
+});
+
+describe.each([
+  ["Grade 10 % in Maths", "percentage_in_grade_10_math"],
+  ["Grade 10 % in Science", "percentage_in_grade_10_science"],
+] as const)("Edit Student under JNV NVS asks %s", (label, field) => {
+  const input = () => screen.getByLabelText<HTMLInputElement>(label);
+  const WRONG = "Enter a whole number from 0 to 100";
+
+  it("takes digits only", async () => {
+    const user = userEvent.setup();
+    renderEdit({ [field]: null });
+
+    await user.type(input(), "a-b.%e ");
+    expect(input()).toHaveValue("");
+    await user.type(input(), "x7-2.");
+    expect(input()).toHaveValue("72");
+  });
+
+  it.each(["0", "64", "100"])("sends %s alone when the field is left, and is no longer missing", async (value) => {
+    const user = userEvent.setup();
+    const { onSave, onClose } = renderEdit({ [field]: null });
+    expect(banner()).toBe(
+      `1 required detail is missing: ${label}. Fill it in here; each change saves on its own.`,
+    );
+    expect(fieldsTaggedMissing()).toEqual([label]);
+
+    await user.type(input(), value);
+    expect(mockFetch).not.toHaveBeenCalled();
+    await user.tab();
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([{ [field]: value, program_id: 64 }]);
+    expect(banner()).toBe(ALL_FILLED);
+    expect(fieldsTaggedMissing()).toEqual([]);
+    expect(screen.getByRole("status")).toHaveTextContent(/^✓ All changes saved$/);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("drops leading zeros, so 085 is 85", async () => {
+    const user = userEvent.setup();
+    const { onSave } = renderEdit({ [field]: null });
+
+    await user.type(input(), "085");
+    await user.tab();
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([{ [field]: "85", program_id: 64 }]);
+    expect(input()).toHaveValue("85");
+  });
+
+  it.each(["101", "1000"])("does not send %s: the error shows, Save Changes is blocked, it stays missing", async (value) => {
+    const user = userEvent.setup();
+    const { onSave } = renderEdit({ [field]: null });
+
+    await user.type(input(), value);
+    await user.tab();
+
+    expect(screen.getByText(WRONG)).toBe(input().nextElementSibling);
+    expect(screen.getByRole("status")).toHaveTextContent(`Not saved: ${WRONG}`);
+    expect(screen.getByRole("button", { name: "Save Changes" })).toBeDisabled();
+    expect(banner()).toContain(`missing: ${label}.`);
+    expect(fieldsTaggedMissing()).toEqual([label]);
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+
+    await user.clear(input());
+    await user.type(input(), "91");
+    expect(screen.queryByText(WRONG)).not.toBeInTheDocument();
+    await user.tab();
+    await waitFor(() => expect(banner()).toBe(ALL_FILLED));
+    expect(sentBodies()).toEqual([{ [field]: "91", program_id: 64 }]);
+  });
+
+  it("does not close over a wrong value still being typed when Enter is pressed", async () => {
+    const user = userEvent.setup();
+    const { onClose } = renderEdit({ [field]: null });
+
+    await user.type(input(), "101{Enter}");
+
+    expect(await screen.findByText(WRONG)).toBeInTheDocument();
+    expect(input()).toHaveFocus();
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it.each(["85.5", "101", "-5", "eighty", "A1"])("shows a stored %j as empty and missing", async (stored) => {
+    const user = userEvent.setup();
+    renderEdit({ [field]: stored });
+
+    expect(input()).toHaveValue("");
+    expect(fieldsTaggedMissing()).toEqual([label]);
+    expect(fieldsWithRedBorder()).toEqual([label]);
+
+    // Passing through it is not a change.
+    await user.click(input());
+    await user.tab();
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Save Changes" })).toBeEnabled();
+  });
+
+  it("lets a filled value be changed but not emptied", async () => {
+    const user = userEvent.setup();
+    const { onSave } = renderEdit({ [field]: "72" });
+    expect(input()).toHaveValue("72");
+
+    await user.clear(input());
+    await user.tab();
+    expect(screen.getByText(`${label} is required`)).toBe(input().nextElementSibling);
+    expect(screen.getByRole("button", { name: "Save Changes" })).toBeDisabled();
+    expect(banner()).toBe(ALL_FILLED);
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    await user.type(input(), "73");
+    await user.tab();
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([{ [field]: "73", program_id: 64 }]);
+  });
+
+  it("shows a server refusal under the field", async () => {
+    const user = userEvent.setup();
+    const reason = `${label} must be a whole number from 0 to 100`;
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ error: reason, field_errors: { [field]: reason } }),
+    });
+    renderEdit({ [field]: null });
+
+    await user.type(input(), "64");
+    await user.tab();
+
+    await waitFor(() => expect(input().nextElementSibling).toHaveTextContent(reason));
+    expect(fieldsTaggedMissing()).toEqual([label]);
+  });
+
+  it("shows the saved value on the card and takes the detail off its Missing line", async () => {
+    const user = userEvent.setup();
+    const asha = { ...completeStudent, [field]: "85.5" };
+    const table = (student: Student) => (
+      <StudentTable students={[student]} grades={grades} isAdmin selectedProgramId={NVS_PROGRAM_ID} />
+    );
+    const { rerender } = render(table(asha));
+    // What the server sends back once the roster is read again.
+    mockRefresh.mockImplementation(() => rerender(table({ ...asha, [field]: "64" })));
+    expect(screen.getByText(`Missing: ${label}`)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.type(input(), "64");
+    await user.tab();
+
+    await waitFor(() => expect(banner()).toBe(ALL_FILLED));
+    expect(screen.queryByText(`Missing: ${label}`)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await user.click(screen.getByRole("button", { name: "Expand" }));
+    expect(screen.getByText(label).nextElementSibling).toHaveTextContent(/^64$/);
+  });
+
+  it("is not on the physical-centre form", () => {
+    renderEdit({ [field]: "72" }, { programId: CENTRE_PROGRAM_ID });
+
+    expect(screen.getByLabelText("G10 board")).toBeInTheDocument();
+    expect(screen.queryByText(/Grade 10 %/)).not.toBeInTheDocument();
+    expect(document.querySelector(`[name="${field}"]`)).toBeNull();
   });
 });
 

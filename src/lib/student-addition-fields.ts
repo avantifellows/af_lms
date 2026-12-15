@@ -1,4 +1,9 @@
 import { CURRENT_ACADEMIC_YEAR, PMU_PROGRAM_ID } from "@/lib/constants";
+import {
+  GRADE_10_PERCENTAGE_ERROR,
+  GRADE_10_PERCENTAGE_FIELDS,
+  grade10Percentage,
+} from "@/lib/required-details";
 import { UNIFORM_SIZES } from "@/lib/uniform-sizes";
 
 import {
@@ -126,6 +131,9 @@ interface LmsStudentEditPayload {
   g10_board?: string | null;
   pen_number?: string;
   g10_roll_no?: string;
+  // JNV NVS only: `prepareStudentEditFields` refuses both elsewhere (#645).
+  percentage_in_grade_10_math?: string;
+  percentage_in_grade_10_science?: string;
   grade?: 11 | 12;
   tshirt_size?: string;
   track_pant_size?: string;
@@ -232,6 +240,7 @@ const STUDENT_EDITABLE_FIELDS: ReadonlyArray<keyof LmsStudentEditPayload> = [
   "father_name",
   "annual_family_income",
   "g10_board",
+  ...GRADE_10_PERCENTAGE_FIELDS,
   "grade",
   "tshirt_size",
   "track_pant_size",
@@ -900,6 +909,12 @@ export function canonicalizeStudentEditPayload(
   }
   if (fields.g10_board !== undefined && (typeof fields.g10_board !== "string" || !canonicalG10Board)) {
     return editError("g10_board", "G10 board must be CBSE or Others");
+  }
+  for (const field of GRADE_10_PERCENTAGE_FIELDS) {
+    if (fields[field] === undefined) continue;
+    const percentage = grade10Percentage(fields[field]);
+    if (percentage === null) return editError(field, GRADE_10_PERCENTAGE_ERROR);
+    fields[field] = percentage;
   }
   if (fields.grade !== undefined && fields.grade !== 11 && fields.grade !== 12) {
     return editError("grade", "Grade must be 11 or 12");

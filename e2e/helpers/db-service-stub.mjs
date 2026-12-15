@@ -392,6 +392,8 @@ const EDIT_STUDENT_FIELDS = [
   "father_name",
   "annual_family_income",
   "g10_board",
+  "percentage_in_grade_10_math",
+  "percentage_in_grade_10_science",
 ];
 
 async function updateSentFields(table, id, body, editable) {

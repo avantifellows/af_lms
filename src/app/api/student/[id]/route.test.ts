@@ -348,6 +348,73 @@ describe("PATCH /api/student/[id]", () => {
     expect(mockFetch).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
   });
 
+  const PERCENTAGE_FIELDS = ["percentage_in_grade_10_math", "percentage_in_grade_10_science"] as const;
+
+  describe.each(PERCENTAGE_FIELDS)("%s (#645)", (field) => {
+    it.each([
+      ["0", "0"],
+      ["100", "100"],
+      [" 64 ", "64"],
+      ["085", "85"],
+      ["000", "0"],
+      [85, "85"],
+      [0, "0"],
+    ])("stores %j as %j under NVS", async (value, stored) => {
+      mockSession.mockResolvedValue(ADMIN_SESSION);
+      mockFetch.mockResolvedValue(
+        new Response(JSON.stringify({ status: "updated" }), { status: 200 }),
+      );
+
+      const req = jsonRequest("http://localhost/api/student/100", {
+        method: "PATCH",
+        body: { program_id: 64, [field]: value },
+      });
+      const res = await PATCH(req as never, params);
+
+      expect(res.status).toBe(200);
+      expect(JSON.parse(mockFetch.mock.calls[0][1].body)[field]).toBe(stored);
+    });
+
+    it.each(["101", 101, "85.5", 85.5, "-5", -5, "eighty", "85%", true, [["85"]]])(
+      "refuses %j under NVS",
+      async (value) => {
+        mockSession.mockResolvedValue(ADMIN_SESSION);
+        const req = jsonRequest("http://localhost/api/student/100", {
+          method: "PATCH",
+          body: { program_id: 64, [field]: value },
+        });
+        const res = await PATCH(req as never, params);
+
+        const message = "Enter a whole number from 0 to 100";
+        expect(res.status).toBe(422);
+        expect(await res.json()).toEqual({
+          ok: false,
+          error: message,
+          field_errors: { [field]: message },
+        });
+        expect(mockFetch).not.toHaveBeenCalled();
+      },
+    );
+
+    it("is refused under a physical-centre Program, even beside an editable field", async () => {
+      mockSession.mockResolvedValue(ADMIN_SESSION);
+      authorizeCentreProgram();
+      for (const body of [{ [field]: "85" }, { gender: "Male", [field]: "85" }]) {
+        const req = jsonRequest("http://localhost/api/student/100", {
+          method: "PATCH",
+          body: { program_id: 1, ...body },
+        });
+        const res = await PATCH(req as never, params);
+
+        expect(res.status).toBe(400);
+        expect(await res.json()).toEqual({
+          error: "Grade 10 % in Maths and Science are collected for JNV NVS Students only",
+        });
+      }
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+  });
+
   // The prefix follows CWSN and the rest of the Category is kept (#645).
   it.each([
     ["Gen-EWS", true, "PWD-EWS"],
