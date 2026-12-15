@@ -21,7 +21,7 @@ edges:
     condition: when adding a write that must proxy to the DB Service
   - target: patterns/add-api-route.md
     condition: when adding a route that reads or writes
-last_updated: 2026-12-11
+last_updated: 2026-12-15
 ---
 
 # Data Access
@@ -555,6 +555,12 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   links stay loaded. It reads Students through `EXISTS`, so one mid-handover (old row ending as its
   successor starts) is matched once.
   Already-materialised Common Action Items on a dropout keep counting in the item's Open/Done.
+  **Hidden Grades (15 Dec 2026, PM decision):** Students whose latest current grade enrollment is in
+  `BLENDED_HIDDEN_GRADES` (`src/lib/constants.ts`; today only 10, a separate programme) are left out the way
+  a dropout is. `shownBlendedStudentSql` holds both rules: `activeBlendedMappingSql` includes it, and admins'
+  Flags and their Mentor filter, which need no Mapping, apply it directly. A Student with no grade stays in.
+  The rows stay; taking the Grade out brings them back (the list may be empty). As with a dropout, Common
+  Action Items already given to them keep counting.
 - **Read model:** `listMentees({ access, mentorUserId?, studentId?, today })` in
   `src/lib/blended-learning-mentees.ts`. One query per list: grade from the current grade
   enrollment (`enrollment_record`, `group_type = 'grade'`, `is_current`), program from the
