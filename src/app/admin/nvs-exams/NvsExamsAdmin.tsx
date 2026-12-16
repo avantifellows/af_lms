@@ -350,7 +350,13 @@ function ExamRow({
       <td className={CELL}>
         <div className="flex items-center gap-2">
           <span className="text-text-primary">{exam.visible ? "Visible" : "Hidden"}</span>
-          <Button variant="secondary" size="sm" disabled={locked} onClick={() => void save({ visible: !exam.visible })}>
+          <Button
+            variant="secondary"
+            size="sm"
+            className="w-28 whitespace-nowrap"
+            disabled={locked}
+            onClick={() => void save({ visible: !exam.visible })}
+          >
             {exam.visible ? "Hide" : "Make visible"}
           </Button>
         </div>

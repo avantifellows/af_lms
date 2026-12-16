@@ -101,6 +101,7 @@ const examRecord = (id: number, studentId: number, examId: number, overrides: Re
   not_applied_reason: null as string | null,
   sessions_applied: null as number[] | null,
   session_not_applied: null,
+  has_other_data: false,
   ...overrides,
 });
 
@@ -1459,5 +1460,123 @@ describe("POST /api/school/[udise]/exam-data/applications — JEE Mains, one ses
     expect(overlaps).toEqual([]);
     // The sweep did reach the DB Service.
     expect(patches).toBeGreaterThan(30);
+  });
+});
+
+const PROTECTED_MESSAGE = "This entry has extra exam details from another screen and can't be cleared here";
+
+describe("POST /api/school/[udise]/exam-data/applications — protected exam records (other screen data)", () => {
+  it.each([
+    ["Clear (not_recorded) on an applied row", examRecord(501, 101, 12, { application_number: "NEET-111", has_other_data: true }), { status: "not_recorded" }],
+    ["Not applied on an applied row", examRecord(501, 101, 12, { application_number: "NEET-111", has_other_data: true }), { status: "not_applied", reason: "Withdrew" }],
+    ["Clear (not_recorded) on a not_applied row", examRecord(501, 101, 12, { application_status: "not_applied", has_other_data: true }), { status: "not_recorded" }],
+  ])("refuses %s with 409 protected_exam_record and makes zero DB Service calls", async (_label, stored, intent) => {
+    examRecordRows = [stored];
+
+    const response = await post({ studentId: 101, examId: 3, ...intent });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: PROTECTED_MESSAGE, code: "protected_exam_record" });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("still allows editing the application number as Applied when has_other_data is true", async () => {
+    examRecordRows = [examRecord(501, 101, 12, { application_number: "NEET-111", has_other_data: true })];
+
+    const response = await post({ studentId: 101, examId: 3, status: "applied", applicationNumber: "NEET-222" });
+
+    expect(response.status).toBe(200);
+    expect(dbServiceRequests()).toEqual([
+      {
+        method: "PATCH",
+        url: "https://db.test/api/student-exam-record/501",
+        body: { application_status: "applied", application_number: "NEET-222", ...HISTORY },
+      },
+    ]);
+  });
+
+  it.each([
+    [
+      "Clear on Session 2 while Session 1 stays applied",
+      { examId: 2, status: "not_recorded" },
+      { application_status: "applied", sessions_applied: [1], session_not_applied: null },
+    ],
+    [
+      "Not applied on Session 2 while Session 1 stays applied",
+      { examId: 2, status: "not_applied", reason: "Fee not paid" },
+      { application_status: "applied", sessions_applied: [1], session_not_applied: { "2": { reason: "Fee not paid" } } },
+    ],
+  ])("JEE Mains with has_other_data: %s still succeeds because the row stays applied", async (_label, sent, expectedBody) => {
+    examRecordRows = [jeeRow({ application_number: "JEE-1", sessions_applied: [1, 2], has_other_data: true })];
+
+    const response = await post({ studentId: 101, ...sent });
+
+    expect(response.status).toBe(200);
+    expect(dbServiceRequests()).toEqual([patchJeeRow(expectedBody)]);
+  });
+
+  it.each([
+    [
+      "Clear on the last applied session (would delete the row)",
+      jeeRow({ application_number: "JEE-1", sessions_applied: [1], has_other_data: true }),
+      { examId: 1, status: "not_recorded" },
+    ],
+    [
+      "Not applied on the last applied session (would flip the row to not_applied)",
+      jeeRow({ application_number: "JEE-1", sessions_applied: [1], has_other_data: true }),
+      { examId: 1, status: "not_applied", reason: "Withdrew" },
+    ],
+    [
+      "Clear on the last applied session when the other session is not_applied (would flip the row to not_applied)",
+      jeeRow({ application_number: "JEE-1", sessions_applied: [1], session_not_applied: { "2": { reason: "Fee" } }, has_other_data: true }),
+      { examId: 1, status: "not_recorded" },
+    ],
+  ])("JEE Mains with has_other_data refuses %s with 409 protected_exam_record", async (_label, stored, sent) => {
+    examRecordRows = [stored];
+
+    const response = await post({ studentId: 101, ...sent });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: PROTECTED_MESSAGE, code: "protected_exam_record" });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("normal rows with has_other_data false still clear and flip to not_applied normally", async () => {
+    examRecordRows = [examRecord(501, 101, 12, { application_number: "NEET-111", has_other_data: false })];
+
+    const flipResponse = await post({ studentId: 101, examId: 3, status: "not_applied", reason: "Changed mind" });
+    expect(flipResponse.status).toBe(200);
+
+    const clearResponse = await post({ studentId: 101, examId: 3, status: "not_recorded" });
+    expect(clearResponse.status).toBe(200);
+    expect(dbServiceRequests().map(({ method }) => method)).toEqual(["PATCH", "DELETE"]);
+  });
+
+  it("checks other-screen columns and active lms_student_documents via boolean has_other_data inside the transaction", async () => {
+    const capturedSql: string[] = [];
+    const origQuery = transactionClient.query;
+    const spy = vi.spyOn(transactionClient, "query").mockImplementation(async (sql: string, params?: unknown[]) => {
+      capturedSql.push(sql);
+      return origQuery(sql, params);
+    });
+    examRecordRows = [examRecord(501, 101, 12, { application_number: "NEET-111", has_other_data: true })];
+
+    try {
+      await post({ studentId: 101, examId: 3, status: "not_recorded" });
+    } finally {
+      spy.mockRestore();
+    }
+
+    const readSql = capturedSql.find((sql) => sql.includes("has_other_data")) ?? "";
+    expect(readSql).toContain("ser.application_password_ciphertext IS NOT NULL");
+    expect(readSql).toContain("ser.application_password IS NOT NULL");
+    expect(readSql).toContain("ser.exam_roll_no IS NOT NULL");
+    expect(readSql).toContain("ser.score IS NOT NULL");
+    expect(readSql).toContain("ser.percentile IS NOT NULL");
+    expect(readSql).toContain("ser.all_india_rank IS NOT NULL");
+    expect(readSql).toContain("ser.category_rank IS NOT NULL");
+    expect(readSql).toContain("FROM lms_student_documents d");
+    expect(readSql).toContain("d.deleted_at IS NULL");
+    expect(readSql).toContain("AS has_other_data");
   });
 });

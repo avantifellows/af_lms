@@ -31,8 +31,8 @@ export interface ExamDraft {
 export interface RowState {
   draft?: ExamDraft;
   saving?: boolean;
-  /** The last save of a Not applied, reason or clear failed. */
-  failed?: boolean;
+  /** Error shown in the Status cell when a Not applied, reason or clear save fails or is refused. */
+  error?: string;
 }
 
 /** One row's state and the saves its controls make. */
@@ -59,7 +59,12 @@ export interface ExamRecordingState {
   forRow: (examId: number, student: ExamDataStudent) => RowRecording;
 }
 
-type SaveOutcome = { ok: true } | { ok: false; duplicate?: DuplicateProblem };
+const GENERIC_SAVE_ERROR = "Couldn't save. Please try again.";
+const PROTECTED_RECORD_ERROR = "This entry has extra exam details from another screen and can't be cleared here";
+
+type SaveOutcome =
+  | { ok: true }
+  | { ok: false; duplicate?: DuplicateProblem; protectedMessage?: string };
 
 const rowKey = (examId: number, studentId: number) => `${examId}:${studentId}`;
 
@@ -93,6 +98,7 @@ export function useExamRecording({
         if (response.status === 409) {
           const refusal = (await response.json().catch(() => null)) as {
             code?: string;
+            error?: string;
             usedFor?: string;
             usedBy?: string;
           } | null;
@@ -101,6 +107,9 @@ export function useExamRecording({
               ? { usedBy: refusal.usedBy }
               : { usedFor: refusal.usedFor || "another exam" };
             return { ok: false, duplicate };
+          }
+          if (refusal?.code === "protected_exam_record") {
+            return { ok: false, protectedMessage: refusal.error || PROTECTED_RECORD_ERROR };
           }
         }
         return { ok: false };
@@ -117,19 +126,19 @@ export function useExamRecording({
     const entry = student.applications[examId];
     const set = (next: RowState) => setRows((previous) => ({ ...previous, [key]: next }));
 
-    /** One save. A refusal leaves the row as `onRefused` says; anything but a duplicate also reloads the Student. */
+    /** One save. A refusal leaves the row as `onRefused` says; anything but a known 409 refusal also reloads the Student. */
     const save = async (
       request: Omit<ExamApplicationSaveRequest, "studentId" | "examId">,
-      onRefused: (duplicate: DuplicateProblem | undefined) => RowState,
+      onRefused: (outcome: Extract<SaveOutcome, { ok: false }>) => RowState,
     ) => {
-      set({ ...state, saving: true, failed: false });
+      set({ ...state, saving: true, error: undefined });
       const outcome = await send({ studentId: student.id, examId, ...request });
       if (outcome.ok) {
         set({});
         return;
       }
-      set(onRefused(outcome.duplicate));
-      if (outcome.duplicate == null) reloadStudent(student.id);
+      set(onRefused(outcome));
+      if (outcome.duplicate == null && outcome.protectedMessage == null) reloadStudent(student.id);
     };
 
     return {
@@ -140,7 +149,7 @@ export function useExamRecording({
         // Applied saves at once. No number is sent: the server uses the row's.
         const shared = student.sharedNumbers[examId];
         if (shared) {
-          void save({ status: "applied" }, (duplicate) => ({
+          void save({ status: "applied" }, ({ duplicate }) => ({
             draft: { number: shared, problem: duplicate ?? "failed" },
           }));
           return;
@@ -150,11 +159,13 @@ export function useExamRecording({
       },
       chooseNotApplied: () => {
         if (entry?.status === "not_applied") {
-          // Already what the server holds: only the draft, if any, goes.
-          if (state.draft) set({});
+          // Already what the server holds: only the draft or prior error, if any, goes.
+          if (state.draft || state.error) set({});
           return;
         }
-        void save({ status: "not_applied" }, () => ({ failed: true }));
+        void save({ status: "not_applied" }, ({ protectedMessage }) => ({
+          error: protectedMessage ?? GENERIC_SAVE_ERROR,
+        }));
       },
       saveNumber: (text) => {
         const number = text.trim();
@@ -165,14 +176,16 @@ export function useExamRecording({
         if (!state.draft && entry?.status === "applied" && entry.applicationNumber === number) return;
         // A number already refused as a duplicate is not sent again unchanged.
         if (state.draft && typeof state.draft.problem === "object" && state.draft.number === number) return;
-        void save({ status: "applied", applicationNumber: number }, (duplicate) => ({
+        void save({ status: "applied", applicationNumber: number }, ({ duplicate }) => ({
           draft: { number, problem: duplicate ?? "failed" },
         }));
       },
       saveReason: (text) => {
         const reason = text.trim() || null;
         if (entry?.status !== "not_applied" || (entry.reason ?? null) === reason) return;
-        void save({ status: "not_applied", reason }, () => ({ failed: true }));
+        void save({ status: "not_applied", reason }, ({ protectedMessage }) => ({
+          error: protectedMessage ?? GENERIC_SAVE_ERROR,
+        }));
       },
       clear: () => {
         if (!entry) {
@@ -180,7 +193,10 @@ export function useExamRecording({
           set({});
           return;
         }
-        void save({ status: "not_recorded" }, () => ({ ...state, failed: true }));
+        void save({ status: "not_recorded" }, ({ protectedMessage }) => ({
+          draft: state.draft,
+          error: protectedMessage ?? GENERIC_SAVE_ERROR,
+        }));
       },
     };
   };

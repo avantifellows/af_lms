@@ -1,5 +1,5 @@
--- Mirrors db-service 20261210085625_add_registration_window_to_exam_occurrence
--- from avantifellows/db-service#915 at e921a9ce725a76234124f1d6c597aef26fb964b3
+-- Mirrors db-service 20261214124702_add_registration_window_to_exam_occurrence
+-- from avantifellows/db-service#915
 -- (pg_dump-identical; see patterns/mirror-db-service-schema-in-e2e.md), which
 -- db-dump.sql predates: an NVS Exam's registration window is two real dates
 -- (registration_end_date was free text), and there is one occurrence per exam,

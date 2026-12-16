@@ -871,6 +871,26 @@ describe("ExamDataTab", () => {
     expect(tileCounts()).toEqual(["4", "0", "2", "2"]);
   });
 
+  it.each([
+    ["Clear (×)", "Clear entry for Asha Patel", { status: "not_recorded" }],
+    ["Not applied", "Not applied", { status: "not_applied" }],
+  ])("shows the protected-record refusal in the Status cell on 409 protected_exam_record (%s) without wiping the row", async (_label, buttonName, expectedBody) => {
+    const message = "This entry has extra exam details from another screen and can't be cleared here";
+    const user = await record([() => refusedSave(409, { error: message, code: "protected_exam_record" })]);
+
+    await user.click(within(studentRow("Asha Patel")).getByRole("button", { name: buttonName }));
+
+    expect(await within(cells("Asha Patel")[2]).findByRole("alert")).toHaveTextContent(message);
+    expect(saves()).toEqual([{ url: SAVE_URL, body: { studentId: 1, examId: 8, ...expectedBody } }]);
+    expect(studentRow("Asha Patel")).toHaveAttribute("data-status", "applied");
+    expect(studentRow("Asha Patel")).not.toHaveAttribute("data-draft");
+    expect(pressed("Asha Patel")).toEqual(["Applied"]);
+    expect(within(cells("Asha Patel")[3]).getByRole("textbox")).toHaveValue("NEET-1");
+    expect(tileCounts()).toEqual(["4", "1", "2", "1"]);
+    // Deterministic 409 refusal: no reload needed.
+    expect(loads()).toBe(1);
+  });
+
   it("drops a draft with × without sending anything when nothing is saved", async () => {
     const user = await record([]);
 

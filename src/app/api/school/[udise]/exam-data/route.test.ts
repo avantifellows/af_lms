@@ -15,6 +15,7 @@ vi.mock("@/lib/db", () => ({ query: mockQuery }));
 
 import { GET } from "./route";
 import { ALL_EXAM_STUDENTS, EXAM_PREPARING_FOR_NOT_SET, filterExamStudents } from "@/lib/nvs-exam-rules";
+import type { ExamDataStudent } from "@/types/exam-data";
 
 const email = "viewer@avantifellows.org";
 
@@ -417,8 +418,11 @@ describe("GET /api/school/[udise]/exam-data — the School's listed Students", (
       null,
       "NDA",
     ]);
-    const notSet = filterExamStudents(body.students, 3, { ...ALL_EXAM_STUDENTS, examPreparingFor: EXAM_PREPARING_FOR_NOT_SET });
-    expect(notSet.map((student: { id: number }) => student.id)).toEqual([101]);
+    const notSet = filterExamStudents<ExamDataStudent>(body.students, 3, {
+      ...ALL_EXAM_STUDENTS,
+      examPreparingFor: EXAM_PREPARING_FOR_NOT_SET,
+    });
+    expect(notSet.map((student) => student.id)).toEqual([101]);
     expect(JSON.stringify(body)).not.toContain("PCM");
   });
 

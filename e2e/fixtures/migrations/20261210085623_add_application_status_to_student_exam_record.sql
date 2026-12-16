@@ -1,5 +1,5 @@
--- Mirrors db-service 20261210085623_add_application_status_to_student_exam_record
--- from avantifellows/db-service#915 at e921a9ce725a76234124f1d6c597aef26fb964b3
+-- Mirrors db-service 20261214124701_add_application_status_to_student_exam_record
+-- from avantifellows/db-service#915
 -- (pg_dump-identical; see patterns/mirror-db-service-schema-in-e2e.md), which
 -- db-dump.sql predates: an Exam Application is Applied or Not applied, with an
 -- optional reason, and JEE Mains can be not applied per session

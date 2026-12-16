@@ -84,15 +84,18 @@ function parseRequest(body: unknown): SaveRequest | null {
   return null;
 }
 
-/** One `student_exam_record` row of the Student, any exam and any year. Never a password column. */
+/** One `student_exam_record` row of the Student, any exam and any year. Never selects password values. */
 interface StudentRecord extends ExamRecordRow {
   examName: string;
   examYear: number | null;
+  /** Whether the row carries fields or active documents written by another screen (server-only, never returned). */
+  hasOtherData: boolean;
 }
 
 interface StudentRecordDbRow extends ExamRecordDbFields {
   exam_name: string;
   exam_year: number | null;
+  has_other_data?: boolean;
 }
 
 /** Every row of the Student, oldest first, read inside the save's transaction. */
@@ -106,7 +109,24 @@ async function readStudentRecords(client: PoolClient, studentId: number): Promis
             ser.application_number,
             ser.not_applied_reason,
             ser.sessions_applied,
-            ser.session_not_applied
+            ser.session_not_applied,
+            (
+              ser.application_password_ciphertext IS NOT NULL
+              OR (ser.application_password IS NOT NULL AND ser.application_password <> '')
+              OR ser.exam_roll_no IS NOT NULL
+              OR ser.exam_email IS NOT NULL
+              OR ser.exam_phone IS NOT NULL
+              OR ser.score IS NOT NULL
+              OR ser.percentile IS NOT NULL
+              OR ser.all_india_rank IS NOT NULL
+              OR ser.category_rank IS NOT NULL
+              OR EXISTS (
+                SELECT 1
+                  FROM lms_student_documents d
+                 WHERE d.student_exam_record_id = ser.id
+                   AND d.deleted_at IS NULL
+              )
+            ) AS has_other_data
        FROM student_exam_record ser
        JOIN exam e ON e.id = ser.exam_id
       WHERE ser.student_id = $1
@@ -117,6 +137,7 @@ async function readStudentRecords(client: PoolClient, studentId: number): Promis
     ...normalizeExamRecordRow(row),
     examName: row.exam_name,
     examYear: row.exam_year == null ? null : Number(row.exam_year),
+    hasOtherData: Boolean(row.has_other_data),
   }));
 }
 
@@ -345,9 +366,20 @@ function isLockedBySession1(
   return existing != null && intent.applicationNumber !== existing;
 }
 
+/**
+ * Whether `call` would delete a row or flip an applied row to `not_applied`
+ * when it carries extra fields or active documents from another screen.
+ */
+function wouldDestroyOtherData(target: StudentRecord | undefined, call: ExamRecordCall): boolean {
+  if (!target?.hasOtherData) return false;
+  if (call.call === "delete") return true;
+  return target.status === "applied" && call.call === "patch" && call.fields.application_status === "not_applied";
+}
+
 type TransactionRefusal =
   | { kind: "number_missing" }
   | { kind: "session1_locked" }
+  | { kind: "protected_exam_record" }
   | { kind: "used_for"; record: StudentRecord }
   | { kind: "used_by"; studentId: number };
 
@@ -387,6 +419,11 @@ function refusalResponse(
 ): RecordExamApplicationResult {
   if (refusal.kind === "number_missing") return refused(422, NUMBER_MISSING);
   if (refusal.kind === "session1_locked") return refused(409, "Application number is set by Session 1 — edit it there");
+  if (refusal.kind === "protected_exam_record") {
+    return refused(409, "This entry has extra exam details from another screen and can't be cleared here", {
+      code: "protected_exam_record",
+    });
+  }
   if (refusal.kind === "used_for") {
     const usedFor = usedForName(refusal.record);
     return refused(409, `This application number is already used for ${usedFor}`, {
@@ -463,6 +500,7 @@ export async function recordExamApplication({
       }
       const call = exam.session == null ? wholeExamCall(intent, target) : sessionCall(intent, target, exam.session);
       if (!call) return undefined;
+      if (wouldDestroyOtherData(target, call)) return { kind: "protected_exam_record" as const };
       try {
         await sendCall(call, studentId, exam, history);
       } catch (error) {

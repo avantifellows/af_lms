@@ -216,7 +216,7 @@ const TOGGLE_BUTTON =
 
 /** The `Applied` / `Not applied` toggle and, once the row has an entry or a draft, `×` to clear it. */
 function StatusToggle({ student, status, recording }: { student: ExamDataStudent; status: RowStatus; recording: RowRecording }) {
-  const { saving, failed } = recording.state;
+  const { saving, error } = recording.state;
   const choices: Array<{ value: RowStatus; label: string; onClick: () => void; active: string }> = [
     { value: "applied", label: "Applied", onClick: recording.chooseApplied, active: "bg-success text-white" },
     { value: "not_applied", label: "Not applied", onClick: recording.chooseNotApplied, active: "bg-text-secondary text-white" },
@@ -251,9 +251,9 @@ function StatusToggle({ student, status, recording }: { student: ExamDataStudent
           </button>
         )}
       </div>
-      {failed && (
-        <p role="alert" className={`${NOTE} text-danger`}>
-          Couldn&apos;t save. Please try again.
+      {error && (
+        <p role="alert" className={`${NOTE} max-w-60 whitespace-normal text-danger`}>
+          {error}
         </p>
       )}
     </>

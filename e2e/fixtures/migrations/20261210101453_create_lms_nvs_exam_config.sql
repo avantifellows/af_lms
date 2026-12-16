@@ -1,5 +1,5 @@
--- Mirrors db-service 20261210101453_create_lms_nvs_exam_config
--- from avantifellows/db-service#915 at e921a9ce725a76234124f1d6c597aef26fb964b3
+-- Mirrors db-service 20261214124703_create_lms_nvs_exam_config
+-- from avantifellows/db-service#915
 -- (af_lms#629; pg_dump-identical, and the seed gives the same rows; see
 -- patterns/mirror-db-service-schema-in-e2e.md), which db-dump.sql predates.
 -- lms_nvs_exam_config is LMS-owned (af_lms writes it directly): one row per
