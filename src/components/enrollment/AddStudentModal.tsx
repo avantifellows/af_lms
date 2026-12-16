@@ -219,10 +219,12 @@ export default function AddStudentModal({
     required = false,
     inputProps: InputHTMLAttributes<HTMLInputElement> = {},
     conditional = false,
+    helpText?: string,
   ) => {
     const label = FIELD_LABELS[name];
     const errorText = fieldError(name);
     const errorId = `${name}-error`;
+    const helpId = `${name}-help`;
     return (
       <div>
         <label htmlFor={name} className={labelClassName}>
@@ -238,10 +240,15 @@ export default function AddStudentModal({
           onChange={(event) => setField(name, event.target.value)}
           onBlur={() => touchField(name)}
           aria-invalid={errorText ? true : undefined}
-          aria-describedby={errorText ? errorId : undefined}
+          aria-describedby={[helpText && helpId, errorText && errorId].filter(Boolean).join(" ") || undefined}
           className={errorText ? errorClassName : ""}
           {...inputProps}
         />
+        {helpText && (
+          <p id={helpId} className="mt-1 text-xs text-text-muted">
+            {helpText}
+          </p>
+        )}
         {errorText && (
           <p id={errorId} className="mt-1 text-xs text-danger">
             {errorText}
@@ -364,12 +371,12 @@ export default function AddStudentModal({
     );
   };
 
+  const phoneAsStudentId = form.phone.trim()
+    ? `Parent phone number will be the Student ID: ${form.phone.trim()}`
+    : "Parent phone number will be the Student ID.";
+
+  // Outside Phone Registration Mode, where PEN and Grade 10 Roll no decide it.
   const identityMessage = (() => {
-    if (phoneMode) {
-      return form.phone.trim()
-        ? `Parent phone number will be the Student ID: ${form.phone.trim()}`
-        : "Parent phone number will be the Student ID.";
-    }
     if (validation.generatedStudentId) {
       return `Student ID will be ${validation.generatedStudentId}`;
     }
@@ -497,9 +504,11 @@ export default function AddStudentModal({
               {inputField("percentage_in_grade_10_math", "text", "numeric", true)}
               {inputField("percentage_in_grade_10_science", "text", "numeric", true)}
               {!phoneMode && g10RollField()}
-              <div className="rounded-md border border-accent/30 bg-accent/10 px-3 py-2 text-sm font-medium text-text-primary">
-                {identityMessage}
-              </div>
+              {!phoneMode && (
+                <div className="rounded-md border border-accent/30 bg-accent/10 px-3 py-2 text-sm font-medium text-text-primary">
+                  {identityMessage}
+                </div>
+              )}
             </div>
             {identityError && (
               <p className="text-xs text-danger">
@@ -520,7 +529,7 @@ export default function AddStudentModal({
             <h3 className="text-sm font-semibold text-text-primary">Family Details</h3>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
               {inputField("father_name")}
-              {inputField("phone", "text", "tel", true)}
+              {inputField("phone", "text", "tel", true, {}, false, phoneMode ? phoneAsStudentId : undefined)}
               {selectField("annual_family_income", ANNUAL_FAMILY_INCOME_OPTIONS)}
             </div>
           </FormSection>

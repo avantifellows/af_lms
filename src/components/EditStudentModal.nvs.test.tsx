@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import EditStudentModal from "./EditStudentModal";
 import EnrollmentTabContent from "./enrollment/EnrollmentTabContent";
@@ -293,7 +293,6 @@ function sentBodies() {
 describe("Edit Student under JNV NVS saves each detail on its own", () => {
   it.each([
     ["Gender", "Male", { gender: "Male", program_id: 64 }],
-    ["Primary Exam preparing for", "medical", { stream: "medical", program_id: 64 }],
     ["Board Stream", "PCB", { board_stream: "PCB", program_id: 64 }],
     [
       "Yearly / Annual Family Income",
@@ -550,6 +549,61 @@ describe("Edit Student under JNV NVS saves each detail on its own", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(sentBodies()).toEqual([{ phone: "9123456780", grade: 12, program_id: 64 }]);
     expect(onSave).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds Primary Exam preparing for until Save Changes, then saves it and closes (#671)", async () => {
+    const user = userEvent.setup();
+    const { onSave, onClose } = renderEdit({ stream: null });
+    const missing = "1 required detail is missing: Exam Preparing For.";
+    expect(banner()).toContain(missing);
+
+    await user.selectOptions(screen.getByLabelText("Primary Exam preparing for"), "medical");
+    await user.tab();
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /^Press Save Changes to save your other changes\.$/,
+    );
+    // Still missing: what is picked is not saved yet.
+    expect(banner()).toContain(missing);
+
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([{ stream: "medical", program_id: 64 }]);
+    expect(onSave).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves a pending phone, Grade and Primary Exam preparing for in one request (#671)", async () => {
+    const user = userEvent.setup();
+    const { onSave, onClose } = renderEdit({}, { isPhoneRegistrationStudent: true });
+
+    const phone = screen.getByLabelText("Parents Phone Number");
+    await user.clear(phone);
+    await user.type(phone, "9123456780");
+    await user.selectOptions(screen.getByLabelText("Grade"), "12");
+    await user.selectOptions(screen.getByLabelText("Primary Exam preparing for"), "medical");
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(sentBodies()).toEqual([
+      { phone: "9123456780", grade: 12, stream: "medical", program_id: 64 },
+    ]);
+    expect(onSave).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["Close", (user: UserEvent) => user.click(screen.getByRole("button", { name: "Close" }))],
+    ["Escape", (user: UserEvent) => user.keyboard("{Escape}")],
+  ])("drops an unsaved Primary Exam preparing for on %s (#671)", async (_, close) => {
+    const user = userEvent.setup();
+    const { onSave, onClose } = renderEdit();
+
+    await user.selectOptions(screen.getByLabelText("Primary Exam preparing for"), "medical");
+    await close(user);
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
   });
 
   it("checks the phone on Save Changes as today, under the field, and stays open", async () => {

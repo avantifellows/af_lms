@@ -26,13 +26,12 @@ import {
 import { useSaveQueue } from "./use-save-queue";
 
 // How each detail saves (#645). A detail in neither list waits for Save
-// Changes: Parents Phone Number and Grade by design, because one changes the
-// Student's login and the other their Batch.
+// Changes: Parents Phone Number, Grade and Primary Exam preparing for by design,
+// because the first changes the Student's login and the other two their Batch.
 const SAVED_WHEN_PICKED: ReadonlySet<string> = new Set<EditStudentFieldName>([
   "gender",
   "physically_handicapped",
   "category",
-  "stream",
   "board_stream",
   "annual_family_income",
   "g10_board",

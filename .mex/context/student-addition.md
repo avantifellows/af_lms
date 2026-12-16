@@ -18,7 +18,7 @@ edges:
     condition: when adding LMS API routes for create or bulk upload
   - target: patterns/db-service-write.md
     condition: when proxying student writes to the DB Service
-last_updated: 2026-12-15
+last_updated: 2026-12-16
 ---
 
 # Student Addition
@@ -310,10 +310,13 @@ a program branch in the shared pieces.
 
 | Detail | Saves |
 |---|---|
-| Gender, Primary Exam preparing for, Board Stream, Annual Family Income, G10 board | when picked |
+| Gender, Board Stream, Annual Family Income, G10 board | when picked |
 | CWSN and Category | when either is picked, both in one request (next section) |
 | Student Name, Date of Birth, Father Name, Grade 10 % in Maths, Grade 10 % in Science | when the field is left, if changed and valid |
-| Parents Phone Number, Grade, and PEN / Grade 10 Roll no backfill | only with Save Changes |
+| Parents Phone Number, Grade, Primary Exam preparing for, and PEN / Grade 10 Roll no backfill | only with Save Changes |
+
+Why those wait: the phone is the Student's login, and DB Service replaces the Batch at once on a Grade or
+stream change. Primary Exam preparing for saved when picked until #671 (product owner, 16 Dec 2026).
 
 - `useSaveQueue` sends one request at a time, in order, and knows nothing about fields. To make another
   detail save on its own, add it to `SAVED_WHEN_PICKED` or `SAVED_WHEN_LEFT`; `savedTogether`
@@ -330,7 +333,8 @@ a program branch in the shared pieces.
   the form's ref). It leaves the field being typed in, waits for the saves under way, then closes. If that
   brings up a refusal, or a wrong value's error, that was not on screen when the press began, it stays open
   and shows it; pressed again, it closes. So a School with no connection is told once, not kept in the
-  form. A Parents Phone Number or Grade change waiting for Save Changes is dropped, as before.
+  form. A Parents Phone Number, Grade or Primary Exam preparing for change waiting for Save Changes is
+  dropped.
 - While Save Changes or a close is waiting, a disabled `<fieldset>` locks every field, so nothing can be
   typed that misses the save. Unlock before moving focus (`flushSync`): a disabled field takes none.
 - The footer says "All changes saved" only when no field differs from the saved Student. Over a waiting
@@ -408,6 +412,8 @@ a program branch in the shared pieces.
   Category", the first three fields at fault and how many more. Each field also shows its own error once touched.
 - CWSN comes before Category, which is locked ("Answer CWSN first.") until CWSN is answered. Nothing is
   saved on its own here: the form submits once.
+- In Phone mode "Parent phone number will be the Student ID…" is the help text of Parents Phone Number, in
+  Family Details (#671). The Approved-mode Student ID messages stay in Grade 10 Info, beside the roll number.
 - DB Service must accept both Grade 10 % keys and the income in Phone mode (db-service#921), or it rejects
   every added Student. The Registration Mode handshake and its version did not change.
 

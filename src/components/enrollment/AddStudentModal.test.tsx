@@ -113,6 +113,41 @@ describe("AddStudentModal", () => {
     expect(screen.getByText("Parent phone number will be the Student ID.")).toBeInTheDocument();
   });
 
+  /** The section of the form under this heading. */
+  const section = (name: string) =>
+    within(screen.getByRole("heading", { name }).parentElement as HTMLElement);
+
+  it("says under Parents Phone Number that it will be the Student ID, in Phone mode (#671)", async () => {
+    render(<AddStudentModal {...baseProps} registrationMode={PHONE_REGISTRATION_MODE} />);
+    const user = userEvent.setup();
+    const phone = section("Family Details").getByLabelText("Parents Phone Number");
+
+    expect(section("Family Details").getByText("Parent phone number will be the Student ID.")).toBe(
+      phone.nextElementSibling,
+    );
+    expect(phone).toHaveAccessibleDescription("Parent phone number will be the Student ID.");
+    expect(section("Grade 10 Info").queryByText(/Student ID/)).not.toBeInTheDocument();
+
+    await user.type(phone, "98765");
+    await user.tab();
+
+    // The error joins the note; it does not replace it.
+    expect(phone).toHaveAccessibleDescription(
+      "Parent phone number will be the Student ID: 98765 Enter a valid phone number",
+    );
+    expect(section("Grade 10 Info").queryByText(/Student ID/)).not.toBeInTheDocument();
+  });
+
+  it("keeps the Student ID message in Grade 10 Info outside Phone mode (#671)", () => {
+    render(<AddStudentModal {...baseProps} />);
+
+    expect(
+      section("Grade 10 Info").getByText("Student ID is generated as G12 passing year + Grade 10 Roll no."),
+    ).toBeInTheDocument();
+    expect(section("Family Details").queryByText(/Student ID/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Parents Phone Number")).not.toHaveAccessibleDescription();
+  });
+
   it("submits every Required Detail in Phone mode, with the board's short form and no PEN or roll", async () => {
     answerCreated("6876543210");
     render(<AddStudentModal {...baseProps} registrationMode={PHONE_REGISTRATION_MODE} />);
