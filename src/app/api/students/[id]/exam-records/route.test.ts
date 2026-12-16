@@ -15,12 +15,16 @@ vi.mock("@/lib/db", () => ({ query: vi.fn() }));
 vi.mock("@/lib/student-exam-records", () => ({
   listExamOptions: vi.fn(),
   listStudentExamRecords: vi.fn(),
+  listExamRecordWriteStates: vi.fn(),
   attachAcknowledgements: vi.fn(),
 }));
 vi.mock("@/lib/exam-record-history", () => ({
   tryListExamRecordHistory: vi.fn(),
 }));
-vi.mock("@/lib/db-service-exam-records", () => ({
+vi.mock("@/lib/db-service-exam-records", async (importOriginal) => ({
+  // Pure: builds the keys a session change sends, so the real one is kept.
+  appliedSessionKeys: (await importOriginal<typeof import("@/lib/db-service-exam-records")>())
+    .appliedSessionKeys,
   createExamRecord: vi.fn(),
   updateExamRecord: vi.fn(),
   deleteExamRecord: vi.fn(),
@@ -32,6 +36,7 @@ import { query } from "@/lib/db";
 import {
   attachAcknowledgements,
   listExamOptions,
+  listExamRecordWriteStates,
   listStudentExamRecords,
 } from "@/lib/student-exam-records";
 import { tryListExamRecordHistory } from "@/lib/exam-record-history";
@@ -47,6 +52,7 @@ const mockSession = vi.mocked(getServerSession);
 const mockQuery = vi.mocked(query);
 const mockListExams = vi.mocked(listExamOptions);
 const mockListRecords = vi.mocked(listStudentExamRecords);
+const mockWriteStates = vi.mocked(listExamRecordWriteStates);
 const mockAttach = vi.mocked(attachAcknowledgements);
 const mockHistory = vi.mocked(tryListExamRecordHistory);
 const mockCreate = vi.mocked(createExamRecord);
@@ -71,6 +77,8 @@ beforeEach(() => {
   mockDelete.mockReset();
   mockListExams.mockResolvedValue([JEE, NEET]);
   mockListRecords.mockResolvedValue([]);
+  // No not-applied rows and no sessions not applied, unless a test says so.
+  mockWriteStates.mockResolvedValue([]);
   mockAttach.mockImplementation(async (_studentId, records) => ({
     records: records.map((record) => ({ ...record, acknowledgements: [] })),
     acknowledgementsAvailable: true,
@@ -600,6 +608,9 @@ describe("PUT /api/students/[id]/exam-records", () => {
         exam_year: 2027,
         application_number: "JEE123",
         sessions_applied: [1, 2],
+        // A session change also sends these (db-service#915); no password key.
+        application_status: "applied",
+        session_not_applied: null,
       },
       EXAMS_TAB_HISTORY,
     );

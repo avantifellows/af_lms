@@ -44,6 +44,8 @@ const CIPHERTEXT = "ZmFrZS1jaXBoZXJ0ZXh0";
 const PASSWORD = "fake-portal-pass-1";
 
 let ciphertexts: Record<number, string>;
+// Students whose JEE Mains 2027 row the Exam Data Tab marked not applied.
+let notApplied: Set<number>;
 let sql: string[];
 let events: string[];
 let reveals: unknown[][];
@@ -67,7 +69,10 @@ async function fakeQuery(text: string, params: unknown[] = []) {
   if (text.includes("FROM student s")) return [{ nvs: NVS_ONLY.has(Number(params[0])), other: false }];
   if (text.includes("FROM exam WHERE name")) return [{ id: 1 }];
   if (text.includes("FROM student_exam_record")) {
-    const ciphertext = ciphertexts[Number(params[0])];
+    const studentId = Number(params[0]);
+    const ciphertext = ciphertexts[studentId];
+    // A read that keeps applied rows only never gets a not-applied one back.
+    if (notApplied.has(studentId) && /application_status = 'applied'/.test(text)) return [];
     return ciphertext ? [{ id: 77, exam_id: 1, application_password_ciphertext: ciphertext }] : [];
   }
   if (text.includes("INSERT INTO lms_exam_password_reveals")) {
@@ -98,6 +103,7 @@ function expectNothingRevealed() {
 beforeEach(() => {
   vi.clearAllMocks();
   ciphertexts = { 501: CIPHERTEXT, 601: CIPHERTEXT, 502: CIPHERTEXT, 701: CIPHERTEXT };
+  notApplied = new Set();
   sql = [];
   events = [];
   reveals = [];
@@ -209,6 +215,19 @@ describe("POST /api/blended-learning/students/[id]/jee-form/password: what is re
     expect(res.body).toEqual({ error: "No password saved" });
     expectNothingRevealed();
     for (const text of sql) expect(text).not.toMatch(/application_password(?!_ciphertext)/);
+  });
+
+  // #632: a JEE Mains 2027 row the Exam Data Tab marked not applied is not an
+  // application, even if a ciphertext was left on it from before.
+  it("answers 'No password saved' for a not-applied JEE Mains 2027 row", async () => {
+    notApplied = new Set([501]);
+    signedInAs(MENTOR_A);
+    const res = await reveal("501");
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "No password saved" });
+    expect(res.text).not.toContain(PASSWORD);
+    expectNothingRevealed();
   });
 
   it("reveals nothing (500) when the reveal can't be logged", async () => {
