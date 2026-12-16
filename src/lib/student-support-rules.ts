@@ -9,7 +9,13 @@ import type {
   TestChange,
   ToNextLevel,
 } from "@/types/student-support";
-import { crossOverStream } from "@/lib/constants";
+import { PHYSICAL_CENTRE_PROGRAM_IDS, crossOverStream, programIdForLabel } from "@/lib/constants";
+
+/** Cumulative student reports are for grades 11 and 12 of the physical-centre programs. */
+export function hasCumulativeReport(program: string, grade: number): boolean {
+  const id = programIdForLabel(program);
+  return id !== undefined && PHYSICAL_CENTRE_PROGRAM_IDS.includes(id) && (grade === 11 || grade === 12);
+}
 
 /** The trimmed, lower-cased stream labels that mean JEE (engineering). Also
  *  the AI Test Insights listed-Student rule, which has no blank default. */

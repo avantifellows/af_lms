@@ -12,6 +12,7 @@ vi.mock("./ScoreJourney", () => ({
     </div>
   ),
 }));
+vi.mock("./CumulativeReportCard", () => ({ default: () => <p>Cumulative report card</p> }));
 vi.mock("./StudentReport", () => ({
   default: ({ uid, onBack }: { uid: string; onBack: () => void }) => (
     <div>
@@ -56,6 +57,18 @@ describe("StudentSupport help", () => {
     await openHelp();
     expect(screen.queryByText(/median of the last 3/)).not.toBeInTheDocument();
     expect(screen.queryByText(/predictions will come later/)).not.toBeInTheDocument();
+  });
+});
+
+describe("StudentSupport cumulative report card", () => {
+  it("sits above the Score journey heading, and is hidden while a student's report is open", async () => {
+    await openReport();
+    const card = screen.getByText("Cumulative report card");
+    expect(card).not.toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(card).toBeVisible();
+    const heading = screen.getByRole("heading", { name: "Score journey" });
+    expect(card.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
 

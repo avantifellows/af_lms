@@ -93,7 +93,7 @@ export interface JobLike {
   status: string;
 }
 
-const ACTIVE_STATUSES = new Set(["queued", "started", "processing"]);
+export const ACTIVE_STATUSES = new Set(["queued", "started", "processing"]);
 
 /**
  * Decide whether a new job may be submitted, given the session window and the

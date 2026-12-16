@@ -3,6 +3,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Modal } from "@/components/ui/Modal";
 import AlScoreTable from "./AlScoreTable";
+import CumulativeReportCard from "./CumulativeReportCard";
 import ScoreJourney from "./ScoreJourney";
 import StudentReport from "./StudentReport";
 
@@ -96,6 +97,9 @@ function StudentSupportView({ schoolUdise, grade, program, stream, testGrade }: 
 
   return (
     <div className="space-y-3">
+      <div hidden={student !== null} className="empty:hidden">
+        <CumulativeReportCard {...scope} stream={stream} />
+      </div>
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-bold uppercase tracking-wide text-text-muted">
           {student ? "Student report" : "Score journey"}

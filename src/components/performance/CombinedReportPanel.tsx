@@ -1,6 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import type { ReportJob } from "@/types/cumulative-report";
+import { ReportJobList, formatTime, useJobPolling } from "./ReportJobs";
 
 interface Props {
   schoolUdise: string;
@@ -11,62 +13,6 @@ interface Props {
   stream?: string;
 }
 
-type JobStatus = "queued" | "started" | "processing" | "done" | "errored";
-
-export interface Job {
-  job_id: string;
-  status: JobStatus;
-  student_count: number | null;
-  matched_count: number | null;
-  missing_count: number | null;
-  error: string | null;
-  download_url: string | null;
-  created_at: string;
-  updated_at: string;
-  retry_count: number;
-}
-
-const ACTIVE: JobStatus[] = ["queued", "started", "processing"];
-const POLL_MS = 4000;
-
-const STATUS_STYLE: Record<JobStatus, string> = {
-  queued: "bg-bg-card-alt text-text-muted border-border",
-  started: "bg-accent/10 text-accent border-accent/30",
-  processing: "bg-accent/10 text-accent border-accent/30",
-  done: "bg-success-bg text-success border-success",
-  errored: "bg-danger-bg text-danger border-danger",
-};
-
-const STATUS_LABEL: Record<JobStatus, string> = {
-  queued: "Queued",
-  started: "Started",
-  processing: "Processing",
-  done: "Ready",
-  errored: "Failed",
-};
-
-function formatTime(iso: string): string {
-  const d = new Date(iso);
-  return isNaN(d.getTime()) ? iso : d.toLocaleString();
-}
-
-function createdAtMs(job: Job): number {
-  const t = new Date(job.created_at).getTime();
-  return isNaN(t) ? 0 : t;
-}
-
-// Each regenerate fully replaces the PDF, so show only the newest run — plus
-// the newest finished one while a rebuild is in flight or failed, so the last
-// good download doesn't vanish.
-export function visibleJobs(jobs: Job[]): Job[] {
-  const sorted = [...jobs].sort((a, b) => createdAtMs(b) - createdAtMs(a));
-  const latest = sorted[0];
-  if (!latest) return [];
-  if (latest.status === "done") return [latest];
-  const latestDone = sorted.find((job) => job.status === "done");
-  return latestDone ? [latest, latestDone] : [latest];
-}
-
 export default function CombinedReportPanel({
   schoolUdise,
   sessionId,
@@ -75,7 +21,7 @@ export default function CombinedReportPanel({
   program,
   stream,
 }: Props) {
-  const [jobs, setJobs] = useState<Job[]>([]);
+  const [jobs, setJobs] = useState<ReportJob[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -85,7 +31,6 @@ export default function CombinedReportPanel({
   const [blockedMessage, setBlockedMessage] = useState<string | null>(null);
   const [blockedReason, setBlockedReason] = useState<string | null>(null);
   const [sessionEndTime, setSessionEndTime] = useState<string | null>(null);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const base = `/api/quiz-analytics/${schoolUdise}/combined-reports`;
 
@@ -135,22 +80,7 @@ export default function CombinedReportPanel({
     refresh();
   }, [refresh]);
 
-  // Poll while any job is still in flight.
-  useEffect(() => {
-    const hasActive = jobs.some((j) => ACTIVE.includes(j.status));
-    if (hasActive && !pollRef.current) {
-      pollRef.current = setInterval(refresh, POLL_MS);
-    } else if (!hasActive && pollRef.current) {
-      clearInterval(pollRef.current);
-      pollRef.current = null;
-    }
-    return () => {
-      if (pollRef.current) {
-        clearInterval(pollRef.current);
-        pollRef.current = null;
-      }
-    };
-  }, [jobs, refresh]);
+  useJobPolling(jobs, refresh);
 
   const generate = async (regenerate = false) => {
     setSubmitting(true);
@@ -241,15 +171,11 @@ export default function CombinedReportPanel({
         </button>
       </div>
 
-      {/* Not an error — the ordinary state of a test that is still open, or one
-          whose report has already been produced. */}
-      {!loading && blockedMessage && !alreadyGenerated && (
-        <div className="p-2 bg-bg-card border border-border text-text-muted rounded text-xs">
-          {blockedMessage}
-          {blockedReason === "session_not_ended" && sessionEndTime && (
-            <> Session ends {formatTime(sessionEndTime)}.</>
-          )}
-        </div>
+      {!loading && !alreadyGenerated && (
+        <BlockedNotice
+          message={blockedMessage}
+          endTime={blockedReason === "session_not_ended" ? sessionEndTime : null}
+        />
       )}
 
       {error && (
@@ -265,75 +191,20 @@ export default function CombinedReportPanel({
           No reports generated yet for this test.
         </p>
       ) : (
-        <ul className="divide-y divide-border">
-          {visibleJobs(jobs).map((job) => (
-            <li
-              key={job.job_id}
-              className="py-2 flex items-center justify-between gap-3 flex-wrap"
-            >
-              <JobSummary job={job} />
-              <JobActions job={job} canRetry={!readOnly} onRetry={retry} />
-            </li>
-          ))}
-        </ul>
+        <ReportJobList jobs={jobs} canRetry={!readOnly} onRetry={retry} />
       )}
     </div>
   );
 }
 
-function JobSummary({ job }: { job: Job }) {
+/** Not an error — the ordinary state of a test that is still open, or of a
+ *  caller who can't generate. */
+function BlockedNotice({ message, endTime }: { message: string | null; endTime: string | null }) {
+  if (!message) return null;
   return (
-    <div className="flex items-center gap-2 flex-wrap">
-      <span
-        className={`px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide rounded border ${STATUS_STYLE[job.status]}`}
-      >
-        {STATUS_LABEL[job.status]}
-      </span>
-      <span className="text-xs text-text-muted">{formatTime(job.created_at)}</span>
-      {job.status === "done" && job.matched_count != null && (
-        <span className="text-xs text-text-muted">
-          {job.matched_count} of {job.student_count} students
-          {job.missing_count ? ` · ${job.missing_count} missing` : ""}
-        </span>
-      )}
-      {job.status === "errored" && job.error && (
-        <span className="text-xs text-danger">{job.error}</span>
-      )}
-    </div>
-  );
-}
-
-// `canRetry` is false for read-only callers: the retry route 403s them, so the
-// button is withheld rather than offered as a click that fails.
-function JobActions({
-  job,
-  canRetry,
-  onRetry,
-}: {
-  job: Job;
-  canRetry: boolean;
-  onRetry: (jobId: string) => void;
-}) {
-  return (
-    <div className="flex items-center gap-2">
-      {job.status === "done" && job.download_url && (
-        <a
-          href={job.download_url}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center justify-center px-3 py-1.5 min-h-[36px] text-xs font-bold uppercase tracking-wide rounded-lg bg-accent text-text-on-accent hover:opacity-90"
-        >
-          Download
-        </a>
-      )}
-      {job.status === "errored" && canRetry && (
-        <button
-          onClick={() => onRetry(job.job_id)}
-          className="px-3 py-1.5 min-h-[36px] text-xs font-bold uppercase tracking-wide rounded-lg bg-bg-card-alt text-text-primary border border-border hover:border-accent/50"
-        >
-          Retry
-        </button>
-      )}
+    <div className="p-2 bg-bg-card border border-border text-text-muted rounded text-xs">
+      {message}
+      {endTime && <> Session ends {formatTime(endTime)}.</>}
     </div>
   );
 }

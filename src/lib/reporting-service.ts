@@ -4,6 +4,10 @@
 // the calling API route (authorizeSchoolAccess); reporting trusts this key.
 // Wire contract: reporting/docs/combined-reports-contract.md.
 
+import { CURRENT_ACADEMIC_YEAR } from "./constants";
+import type { CumulativeStudent } from "./cumulative-report";
+import type { CumulativeDesign, CumulativeReportJob, CumulativeTest } from "@/types/cumulative-report";
+
 export interface ReportStudentRef {
   user_id?: string | null;
   student_id?: string | null;
@@ -132,4 +136,83 @@ export async function retryCombinedReportJob(
     { method: "POST", headers: headers(), cache: "no-store" },
   );
   return parseOrThrow(res, "retry");
+}
+
+// --- Cumulative student report: the same job API under /reports/cumulative ---
+
+export interface CumulativeScope {
+  schoolCode: string;
+  program: string;
+  grade: number;
+  design: CumulativeDesign;
+}
+
+async function cumulativeRequest(path: string, action: string, init: RequestInit = {}) {
+  const res = await fetch(`${reportingUrl()}/reports/cumulative${path}`, {
+    method: "GET",
+    ...init,
+    headers: headers(),
+    cache: "no-store",
+  });
+  return parseOrThrow(res, action);
+}
+
+const cumulativeJobPath = (jobId: string) => `/${encodeURIComponent(jobId)}`;
+
+export async function submitCumulativeReport(
+  scope: CumulativeScope,
+  input: {
+    school: SchoolRef;
+    tests: CumulativeTest[];
+    chapterScope: string;
+    students: CumulativeStudent[];
+    requestedBy: string | null;
+  },
+): Promise<{ job_id: string; status: string }> {
+  return cumulativeRequest("", "cumulative submit", {
+    method: "POST",
+    body: JSON.stringify({
+      anchor_session_id: input.tests.at(-1)?.session_ids.at(-1) ?? null,
+      tests: input.tests,
+      design: scope.design,
+      grade: scope.grade,
+      program: scope.program,
+      academic_year: CURRENT_ACADEMIC_YEAR,
+      chapter_scope: input.chapterScope,
+      school: input.school,
+      students: input.students,
+      requested_by: input.requestedBy,
+    }),
+  });
+}
+
+/**
+ * Newest first. Listed by cohort, not by session: the report spans many tests,
+ * and two programs can share a School and a session. This academic year's only,
+ * so a new grade 12 never sees the last one's PDF. Null while the engine has
+ * no cumulative endpoint yet (404), so this app can be deployed before it.
+ */
+export async function listCumulativeReportJobs(scope: CumulativeScope): Promise<CumulativeReportJob[] | null> {
+  const params = new URLSearchParams({
+    school_code: scope.schoolCode,
+    program: scope.program,
+    grade: String(scope.grade),
+    design: scope.design,
+    academic_year: CURRENT_ACADEMIC_YEAR,
+  });
+  try {
+    const data = await cumulativeRequest(`?${params}`, "cumulative list");
+    return data.jobs ?? [];
+  } catch (error) {
+    if (error instanceof ReportingServiceError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+export async function getCumulativeReportJob(jobId: string): Promise<CumulativeReportJob> {
+  return cumulativeRequest(cumulativeJobPath(jobId), "cumulative status");
+}
+
+export async function retryCumulativeReportJob(jobId: string): Promise<CumulativeReportJob> {
+  return cumulativeRequest(`${cumulativeJobPath(jobId)}/retry`, "cumulative retry", { method: "POST" });
 }
