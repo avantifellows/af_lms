@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { examStream } from "@/lib/student-support-rules";
+import { examStream, hasCumulativeReport } from "@/lib/student-support-rules";
 import type {
   CumulativeDesign,
   CumulativeReport,
@@ -59,6 +59,7 @@ async function post(url: string, body: object | null, fallback: string): Promise
  */
 export default function CumulativeReportCard({ schoolUdise, grade, program, stream }: Props) {
   const [reports, setReports] = useState<CumulativeReport[]>([]);
+  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const base = `/api/quiz-analytics/${schoolUdise}/cumulative-reports`;
@@ -73,6 +74,8 @@ export default function CumulativeReportCard({ schoolUdise, grade, program, stre
       setLoadError(null);
     } catch {
       setLoadError("Failed to load the cumulative report");
+    } finally {
+      setLoading(false);
     }
   }, [base, scope]);
 
@@ -88,7 +91,9 @@ export default function CumulativeReportCard({ schoolUdise, grade, program, stre
 
   const exam = examStream(stream);
   const shown = exam ? reports.filter((r) => r.design === DESIGN_FOR[exam]) : reports;
-  if (shown.length === 0 && !loadError) return null;
+  // Holds the card's place while it loads, where a report is likely, so the page doesn't jump.
+  const placeholder = loading && hasCumulativeReport(program, grade);
+  if (shown.length === 0 && !loadError && !placeholder) return null;
 
   return (
     <section className="bg-bg-card-alt border border-border rounded-lg p-4 space-y-3">
@@ -99,6 +104,7 @@ export default function CumulativeReportCard({ schoolUdise, grade, program, stre
           tests that under 20% of students wrote, are left out.
         </p>
       </div>
+      {placeholder && <p className="border-t border-border pt-3 min-h-14 text-xs text-text-muted">Loading…</p>}
       {loadError && <ErrorNotice message={loadError} />}
       {shown.map((report) => (
         <ExamReport
@@ -186,6 +192,7 @@ function ExamReport({
           canRetry={reason !== "read_only" && !submitting}
           onRetry={(jobId) => run(onRetry(jobId))}
           describe={coverage}
+          missingLabel="with no result in these tests"
         />
       )}
     </div>

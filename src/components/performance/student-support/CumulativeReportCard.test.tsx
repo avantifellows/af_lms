@@ -80,8 +80,16 @@ describe("CumulativeReportCard", () => {
   it("shows nothing when there is no report to offer", async () => {
     const fetchMock = stub([]);
     const { container } = renderCard();
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    await waitFor(() => expect(container).toBeEmptyDOMElement());
+  });
+
+  it("holds no place for a cohort that never has this report", async () => {
+    stub([]);
+    const { container } = render(<CumulativeReportCard schoolUdise="273" grade={10} program="EMRS CoE" />);
     expect(container).toBeEmptyDOMElement();
+    await act(async () => {});
   });
 
   it("generates for the exam clicked, then reads the jobs again", async () => {
@@ -106,6 +114,7 @@ describe("CumulativeReportCard", () => {
     renderCard();
     expect(await screen.findByRole("link", { name: "Download" })).toHaveAttribute("href", "https://example.com/r.pdf");
     expect(screen.getByText("2 tests, up to Mock Test-01 (7 Dec)")).toBeInTheDocument();
+    expect(screen.getByText("49 of 50 students · 1 with no result in these tests")).toBeInTheDocument();
     expect(screen.queryByText("exists")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Regenerate: JEE Main" }));
     expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toMatchObject({ regenerate: true });

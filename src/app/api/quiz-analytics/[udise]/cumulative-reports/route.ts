@@ -6,11 +6,11 @@ import {
   chapterScope,
   cumulativeEligibility,
   cumulativeStudents,
-  hasCumulativeReport,
   isCumulativeDesign,
 } from "@/lib/cumulative-report";
 import { getCumulativeTests } from "@/lib/cumulative-report-tests";
 import { type CumulativeScope, listCumulativeReportJobs, submitCumulativeReport } from "@/lib/reporting-service";
+import { hasCumulativeReport } from "@/lib/student-support-rules";
 import { authorizeStudentSupport, withStudentSupportRead } from "@/lib/student-support-request";
 import type { CumulativeReport, CumulativeTest } from "@/types/cumulative-report";
 
@@ -80,7 +80,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ udi
   try {
     const scope = { schoolCode: school.code, program, grade, design };
     const [tests, jobs] = await Promise.all([
-      getCumulativeTests(schoolUdise, grade, program).then((all) => all[design]),
+      getCumulativeTests(schoolUdise, grade, program, { fresh: true }).then((all) => all[design]),
       listCumulativeReportJobs(scope),
     ]);
     const { reason, sessionEndTime } = await cumulativeEligibility(tests, jobs ?? [], {

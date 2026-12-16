@@ -138,6 +138,7 @@ describe("POST cumulative-reports", () => {
     const res = await post();
     expect(res.status).toBe(202);
     expect(authorizeSchoolAccess).toHaveBeenCalledWith("27361106702", { requireEdit: true, feature: "performance" });
+    expect(getCumulativeTests).toHaveBeenCalledWith("27361106702", 12, "EMRS CoE", { fresh: true });
     expect(cumulativeStudents).toHaveBeenCalledWith("1", 12, "EMRS CoE", "jee");
     const submit = fetchMock.mock.calls.find(([, init]) => init?.method === "POST")!;
     expect(submit[0]).toBe("http://engine/reports/cumulative");

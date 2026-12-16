@@ -109,8 +109,9 @@ export function cumulativeTests(
 
 const cache = ttlCache<Record<CumulativeDesign, CumulativeTest[]>>(15 * 60 * 1000);
 
-export function getCumulativeTests(udise: string, grade: number, program: string) {
-  return cache(JSON.stringify([udise, grade, program]), () => loadCumulativeTests(udise, grade, program));
+/** `fresh` skips the cache, so a report being generated never misses a test that just came in. */
+export function getCumulativeTests(udise: string, grade: number, program: string, { fresh = false } = {}) {
+  return cache(JSON.stringify([udise, grade, program]), () => loadCumulativeTests(udise, grade, program), { fresh });
 }
 
 async function loadCumulativeTests(udise: string, grade: number, program: string) {

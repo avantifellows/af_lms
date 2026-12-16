@@ -64,14 +64,16 @@ interface ListProps<T extends ReportJob> {
   onRetry: (jobId: string) => void;
   /** Extra text on a job's line, such as the tests it covers. */
   describe?: (job: T) => ReactNode;
+  /** What a roster student with no report is called. */
+  missingLabel?: string;
 }
 
-export function ReportJobList<T extends ReportJob>({ jobs, canRetry, onRetry, describe }: ListProps<T>) {
+export function ReportJobList<T extends ReportJob>({ jobs, canRetry, onRetry, describe, missingLabel = "missing" }: ListProps<T>) {
   return (
     <ul className="divide-y divide-border">
       {visibleJobs(jobs).map((job) => (
         <li key={job.job_id} className="py-2 flex items-center justify-between gap-3 flex-wrap">
-          <JobSummary job={job} detail={describe?.(job)} />
+          <JobSummary job={job} detail={describe?.(job)} missingLabel={missingLabel} />
           <JobActions job={job} canRetry={canRetry} onRetry={onRetry} />
         </li>
       ))}
@@ -79,7 +81,7 @@ export function ReportJobList<T extends ReportJob>({ jobs, canRetry, onRetry, de
   );
 }
 
-function JobSummary({ job, detail }: { job: ReportJob; detail?: ReactNode }) {
+function JobSummary({ job, detail, missingLabel }: { job: ReportJob; detail?: ReactNode; missingLabel: string }) {
   return (
     <div className="flex items-center gap-2 flex-wrap">
       <span
@@ -92,7 +94,7 @@ function JobSummary({ job, detail }: { job: ReportJob; detail?: ReactNode }) {
       {job.status === "done" && job.matched_count != null && (
         <span className="text-xs text-text-muted">
           {job.matched_count} of {job.student_count} students
-          {job.missing_count ? ` · ${job.missing_count} missing` : ""}
+          {job.missing_count ? ` · ${job.missing_count} ${missingLabel}` : ""}
         </span>
       )}
       {job.status === "errored" && job.error && (

@@ -6,9 +6,10 @@ vi.mock("./school-students", async (importOriginal) => ({
   getSchoolRoster: vi.fn(),
 }));
 
-import { chapterScope, cumulativeEligibility, cumulativeStudents, hasCumulativeReport } from "./cumulative-report";
+import { chapterScope, cumulativeEligibility, cumulativeStudents } from "./cumulative-report";
 import { query } from "./db";
 import { getSchoolRoster } from "./school-students";
+import { hasCumulativeReport } from "./student-support-rules";
 import type { CumulativeReportJob, CumulativeTest } from "@/types/cumulative-report";
 
 const mockQuery = vi.mocked(query);
@@ -81,6 +82,7 @@ describe("cumulativeEligibility", () => {
 
   it("blocks while any report is being built, even regenerating", async () => {
     expect(await reason([...TESTS, test("3")], [job("processing", TESTS)], { regenerate: true })).toBe("job_in_progress");
+    expect(mockQuery).not.toHaveBeenCalled(); // polled, so no session lookups
   });
 });
 

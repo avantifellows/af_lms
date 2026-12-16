@@ -142,5 +142,12 @@ describe("getCumulativeTests", () => {
       courses: ["JEE Mains", "NEET"],
       formats: ["major_test", "part_test", "full_syllabus_test", "mock_test", "previous_year_test"],
     });
+
+    // Cached for the card, read again when a report is generated; the card then sees the new list.
+    query.mockResolvedValue([[session("5"), session("7")]]);
+    expect((await getCumulativeTests("27361106702", 12, "JNV CoE")).jee).toHaveLength(1);
+    expect((await getCumulativeTests("27361106702", 12, "JNV CoE", { fresh: true })).jee).toHaveLength(2);
+    expect((await getCumulativeTests("27361106702", 12, "JNV CoE")).jee).toHaveLength(2);
+    expect(query).toHaveBeenCalledTimes(2);
   });
 });

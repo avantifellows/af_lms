@@ -1,6 +1,7 @@
 // The cumulative student report: whether it can be built now, and the roster
 // (with each student's mentor) the reporting engine builds it from.
 import {
+  ACTIVE_STATUSES,
   type GenerationBlockedReason,
   type SessionWindow,
   evaluateGenerationEligibility,
@@ -8,7 +9,6 @@ import {
 } from "./combined-report-eligibility";
 import {
   CURRENT_ACADEMIC_YEAR,
-  PHYSICAL_CENTRE_PROGRAM_IDS,
   isHolisticMentorshipProgramId,
   programIdForLabel,
 } from "./constants";
@@ -24,16 +24,9 @@ import type {
 
 /** Below this, the single-test report says the same thing. */
 const MIN_TESTS = 2;
-const REPORT_GRADES = [11, 12];
 const TEST_STREAM: Record<CumulativeDesign, string> = { jee: "engineering", neet: "medical" };
 
 export const isCumulativeDesign = (value: unknown): value is CumulativeDesign => value === "jee" || value === "neet";
-
-/** The report is for grades 11 and 12 of the physical-centre programs. */
-export function hasCumulativeReport(program: string, grade: number): boolean {
-  const id = programIdForLabel(program);
-  return id !== undefined && PHYSICAL_CENTRE_PROGRAM_IDS.includes(id) && REPORT_GRADES.includes(grade);
-}
 
 export const CUMULATIVE_BLOCKED_MESSAGE: Record<CumulativeBlockedReason, string> = {
   session_not_ended:
@@ -72,6 +65,8 @@ export async function cumulativeEligibility(
 ): Promise<{ reason: CumulativeBlockedReason | null; sessionEndTime: string | null }> {
   if (readOnly) return { reason: "read_only", sessionEndTime: null };
   if (tests.length < MIN_TESTS) return { reason: "not_enough_tests", sessionEndTime: null };
+  // Checked first: the card polls while a report is being built, and this answer needs no session lookups.
+  if (jobs.some((j) => ACTIVE_STATUSES.has(j.status))) return { reason: "job_in_progress", sessionEndTime: null };
   const window = await latestTestWindow(tests);
   const verdict: { reason?: GenerationBlockedReason } = evaluateGenerationEligibility(window, relevantJobs(tests, jobs), {
     regenerate,
