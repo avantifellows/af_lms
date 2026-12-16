@@ -437,13 +437,13 @@ describe("SchoolPage (server component)", () => {
     mockNotFound.mockImplementation(() => {
       throw new Error("NOT_FOUND");
     });
-    // EnrollmentTabContent fetches grade-11 consent status on mount; stub it so
-    // the post-render state update doesn't trigger act() warnings here.
+    // EnrollmentTabContent fetches document status and flags on mount for a
+    // physical centre; stub fetch so those reads never leave the test.
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
         ok: true,
-        json: async () => ({ consent: {} }),
+        json: async () => ({}),
       }),
     );
     mockListHolisticAssignmentRoster.mockResolvedValue([]);
@@ -1955,6 +1955,40 @@ describe("SchoolPage (server component)", () => {
         }
       });
     });
+
+    // A Student's Grade 10 marks belong to the JNV NVS card alone (#668).
+    it.each([
+      { viewer: "with the JNV NVS card", programIds: [1, 2, 64], carriesMarks: true },
+      { viewer: "without the JNV NVS card", programIds: [1, 2], carriesMarks: false },
+    ])("sends NVS Students' Grade 10 marks to a viewer $viewer: $carriesMarks", async ({ programIds, carriesMarks }) => {
+      setupAdminDefaults({ centre_program_ids: [1, 2, 64] });
+      mockGetUserPermission.mockResolvedValue(
+        makePermission({ role: "program_manager", program_ids: programIds }),
+      );
+      mockGetProgramContextSync.mockReturnValue({
+        hasAccess: true,
+        programIds,
+        isNVSOnly: false,
+        hasCoEOrNodal: true,
+      });
+      const marks = { percentage_in_grade_10_math: "87", percentage_in_grade_10_science: "91" };
+      mockProcessStudents.mockResolvedValue({
+        students: mixedRoster().students.map((student) =>
+          ["Nisha", "Maya", "Deepa"].includes(student.first_name as string)
+            ? { ...student, ...marks }
+            : student,
+        ),
+        issues: [],
+      });
+
+      const { props } = await resolveEnrollment();
+
+      expect(props.programs.some((program) => program.id === 64)).toBe(carriesMarks);
+      const withMarks = [...props.activeStudents, ...props.dropoutStudents].filter((student) =>
+        Object.keys(student).some((column) => column.startsWith("percentage_in_grade_10")),
+      );
+      expect(names(withMarks)).toEqual(carriesMarks ? ["Deepa", "Maya", "Nisha"] : []);
+    });
   });
 
   // Header actions with the real matrix: Start Visit follows visits edit, and
@@ -2504,6 +2538,27 @@ describe("SchoolPage (server component)", () => {
     await renderPage();
 
     expect(screen.queryByText(/data issue/)).not.toBeInTheDocument();
+  });
+
+  // --- G10 Board list (#645) ---
+
+  it("reads the G10 Board list for the JNV NVS card, in table order, and passes it down", async () => {
+    setupAdminDefaults();
+    const boards = [
+      { code: "CBSE", name: "Central Board of Secondary Education", board_group: "National", sort_order: 1, is_active: true, search_aliases: [] },
+      { code: "GSEB", name: "Gujarat Secondary and Higher Secondary Education Board", board_group: "State", sort_order: 16, is_active: false, search_aliases: ["GSHSEB"] },
+    ];
+    mockQuery.mockImplementation(async (sql: string) => (sql.includes("g10_boards") ? boards : []));
+
+    await renderPage();
+
+    expect(screen.getByText("JNV NVS Students")).toBeInTheDocument();
+    const props = JSON.parse(screen.getByTestId("student-table").dataset.props || "{}");
+    // The deactivated one too: a Student may still have it stored.
+    expect(props.g10Boards).toEqual(boards);
+    const reads = mockQuery.mock.calls.filter(([sql]) => sql.includes("g10_boards"));
+    expect(reads).toHaveLength(1);
+    expect(reads[0][0]).toMatch(/ORDER BY sort_order/);
   });
 
   // --- NVS streams from batches ---

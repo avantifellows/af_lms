@@ -16,18 +16,35 @@ export const TEST_ATTENDANCE_PMU = {
   email: "e2e-test-attendance-pmu@test.local",
 };
 
-const STUDENTS = [
+/** A Student at the School on the current-year roster, in a JNV NVS batch. */
+export interface NvsFixtureStudent {
+  email: string;
+  first: string;
+  last: string;
+  studentId: string;
+  grade: number;
+  /** The grade of their NVS batch, when it is not their own. */
+  batchGrade?: 11 | 12;
+  stream: string;
+}
+
+const STUDENTS: readonly NvsFixtureStudent[] = [
   { email: "e2e-test-attendance-11@test.local", first: "Tara", last: "Eleven", studentId: "E2E-TA-11", grade: 11, stream: "Engineering" },
   { email: "e2e-test-attendance-12@test.local", first: "Uday", last: "Twelve", studentId: "E2E-TA-12", grade: 12, stream: "Medical" },
-] as const;
-
-const FIXTURE_EMAILS = [TEST_ATTENDANCE_PMU.email, ...STUDENTS.map((student) => student.email)];
+];
 
 const { oneId, insertUser } = fixtureSql("Test Attendance");
 
-/** Seed the School's listed NVS Students and its PMU Govt School User. */
-export async function seedTestAttendanceFixture(pool: Pool): Promise<void> {
-  await removeTestAttendanceFixture(pool);
+/**
+ * Seed the School's listed NVS Students and its PMU Govt School User. Another
+ * NVS spec may pass its own Students, and passes the same ones to
+ * {@link removeTestAttendanceFixture}.
+ */
+export async function seedTestAttendanceFixture(
+  pool: Pool,
+  students: readonly NvsFixtureStudent[] = STUDENTS,
+): Promise<void> {
+  await removeTestAttendanceFixture(pool, students);
   const schoolId = await oneId(pool, `SELECT id FROM school WHERE code = $1`, [TEST_ATTENDANCE_SCHOOL_CODE], "School");
   const schoolGroupId = await oneId(
     pool,
@@ -36,13 +53,14 @@ export async function seedTestAttendanceFixture(pool: Pool): Promise<void> {
     "School group",
   );
 
-  for (const student of STUDENTS) {
+  for (const student of students) {
+    const batchGrade = student.batchGrade ?? student.grade;
     const gradeId = await oneId(pool, `SELECT id FROM grade WHERE number = $1`, [student.grade], `grade ${student.grade}`);
     const batchId = await oneId(
       pool,
       `SELECT id FROM batch WHERE program_id = $1 AND name = $2`,
-      [PMU_PROGRAM_ID, `JNV NVS G${student.grade} All Region`],
-      `grade ${student.grade} NVS batch`,
+      [PMU_PROGRAM_ID, `JNV NVS G${batchGrade} All Region`],
+      `grade ${batchGrade} NVS batch`,
     );
     const userId = await insertUser(pool, student.email, "student", student.first, student.last);
     await pool.query(
@@ -72,10 +90,14 @@ export async function seedTestAttendanceFixture(pool: Pool): Promise<void> {
 }
 
 /** Remove everything {@link seedTestAttendanceFixture} added. */
-export async function removeTestAttendanceFixture(pool: Pool): Promise<void> {
-  const users = await pool.query<{ id: number }>(`SELECT id FROM "user" WHERE email = ANY($1)`, [FIXTURE_EMAILS]);
+export async function removeTestAttendanceFixture(
+  pool: Pool,
+  students: readonly NvsFixtureStudent[] = STUDENTS,
+): Promise<void> {
+  const emails = [TEST_ATTENDANCE_PMU.email, ...students.map((student) => student.email)];
+  const users = await pool.query<{ id: number }>(`SELECT id FROM "user" WHERE email = ANY($1)`, [emails]);
   const userIds = users.rows.map((row) => Number(row.id));
-  await pool.query(`DELETE FROM user_permission WHERE email = ANY($1)`, [FIXTURE_EMAILS]);
+  await pool.query(`DELETE FROM user_permission WHERE email = ANY($1)`, [emails]);
   if (userIds.length === 0) return;
   await pool.query(`DELETE FROM enrollment_record WHERE user_id = ANY($1)`, [userIds]);
   await pool.query(`DELETE FROM group_user WHERE user_id = ANY($1)`, [userIds]);

@@ -50,6 +50,7 @@ import {
   NO_SESSION,
   ADMIN_SESSION,
 } from "../../__test-utils__/api-test-helpers";
+import { G10_BOARD_ROWS } from "@/lib/__test-utils__/g10-boards";
 
 const mockSession = vi.mocked(getServerSession);
 const mockRequireStudentEditAccess = vi.mocked(requireStudentEditAccess);
@@ -57,16 +58,25 @@ const mockRequireStudentAdditionStudentAccess = vi.mocked(requireStudentAddition
 const mockDeriveLmsEnrollmentPeriod = vi.mocked(deriveLmsEnrollmentPeriod);
 const mockFetch = vi.fn();
 
+// The board table, with Gujarat's board deactivated.
+const boardRows = G10_BOARD_ROWS.map((row) =>
+  row.code === "GSEB" ? { ...row, is_active: false } : row,
+);
+
 beforeEach(() => {
   vi.resetAllMocks();
   process.env.DB_SERVICE_URL = "https://db.example.test/api";
   process.env.DB_SERVICE_TOKEN = "test-token";
   vi.stubGlobal("fetch", mockFetch);
-  mockQuery.mockResolvedValue([{
-    has_jnv_nvs_membership: false,
-    has_enable_students_membership: false,
-    student_id_matches_phone: false,
-  }]);
+  mockQuery.mockImplementation(async (sql: string) =>
+    sql.includes("g10_boards")
+      ? boardRows
+      : [{
+          has_jnv_nvs_membership: false,
+          has_enable_students_membership: false,
+          student_id_matches_phone: false,
+        }],
+  );
   mockRequireStudentEditAccess.mockResolvedValue({
     ok: true,
     programId: 64,
@@ -137,7 +147,7 @@ describe("PATCH /api/student/[id]", () => {
         physically_handicapped: true,
         grade: 12,
         stream: "nda",
-        g10_board: "Others",
+        g10_board: "RBSE",
         batch_group_id: "locked-client-value",
         student_id: "locked-client-value",
         pen_number: "locked-client-value",
@@ -184,7 +194,7 @@ describe("PATCH /api/student/[id]", () => {
       physically_handicapped: true,
       grade: 12,
       stream: "nda",
-      g10_board: "Others",
+      g10_board: "RBSE",
     });
   });
 
@@ -313,6 +323,259 @@ describe("PATCH /api/student/[id]", () => {
     });
     expect(mockFetch).not.toHaveBeenCalled();
   });
+
+  // What each blank Required Detail gets under a physical centre: the same
+  // answer as before #645, when only JNV NVS started refusing them all.
+  it.each([
+    [{ first_name: "", last_name: "" }, 422, { first_name: "Student Name is required" }],
+    [{ grade: null }, 422, { grade: "Grade must be 11 or 12" }],
+    [{ date_of_birth: "" }, 422, { date_of_birth: "Date of Birth is not valid" }],
+    [{ gender: "" }, 422, { gender: "Gender must be Female, Male, or Other" }],
+    [{ category: "", physically_handicapped: false }, 422, { category: "Category is not valid" }],
+    [{ phone: "" }, 422, { phone: "Parents Phone Number must be exactly 10 digits and cannot start with zero" }],
+    [{ stream: "" }, 422, { stream: "Primary Exam preparing for is not valid" }],
+    [{ category: "OBC", physically_handicapped: null }, 422, { physically_handicapped: "CWSN must be true or false" }],
+    [{ annual_family_income: "" }, 200, undefined],
+    [{ board_stream: "" }, 422, { board_stream: "Board Stream is not valid" }],
+    [{ g10_board: "" }, 422, { g10_board: "G10 board must be CBSE or Others" }],
+    [{ percentage_in_grade_10_math: "" }, 400, undefined],
+    [{ percentage_in_grade_10_science: "" }, 400, undefined],
+  ])("answers a blank %j as before under a physical-centre Program (#645)", async (blank, status, fieldErrors) => {
+    mockSession.mockResolvedValue(ADMIN_SESSION);
+    authorizeCentreProgram();
+    mockFetch.mockResolvedValue(
+      new Response(JSON.stringify({ status: "updated" }), { status: 200 }),
+    );
+
+    const req = jsonRequest("http://localhost/api/student/100", {
+      method: "PATCH",
+      body: { program_id: 1, ...blank },
+    });
+    const res = await PATCH(req as never, params);
+
+    expect(res.status).toBe(status);
+    expect((await res.json()).field_errors).toEqual(fieldErrors);
+    expect(mockFetch).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+  });
+
+  const PERCENTAGE_FIELDS = ["percentage_in_grade_10_math", "percentage_in_grade_10_science"] as const;
+
+  describe.each(PERCENTAGE_FIELDS)("%s (#645)", (field) => {
+    it.each([
+      ["0", "0"],
+      ["100", "100"],
+      [" 64 ", "64"],
+      ["085", "85"],
+      ["000", "0"],
+      [85, "85"],
+      [0, "0"],
+    ])("stores %j as %j under NVS", async (value, stored) => {
+      mockSession.mockResolvedValue(ADMIN_SESSION);
+      mockFetch.mockResolvedValue(
+        new Response(JSON.stringify({ status: "updated" }), { status: 200 }),
+      );
+
+      const req = jsonRequest("http://localhost/api/student/100", {
+        method: "PATCH",
+        body: { program_id: 64, [field]: value },
+      });
+      const res = await PATCH(req as never, params);
+
+      expect(res.status).toBe(200);
+      expect(JSON.parse(mockFetch.mock.calls[0][1].body)[field]).toBe(stored);
+    });
+
+    it.each(["101", 101, "85.5", 85.5, "-5", -5, "eighty", "85%", true, [["85"]]])(
+      "refuses %j under NVS",
+      async (value) => {
+        mockSession.mockResolvedValue(ADMIN_SESSION);
+        const req = jsonRequest("http://localhost/api/student/100", {
+          method: "PATCH",
+          body: { program_id: 64, [field]: value },
+        });
+        const res = await PATCH(req as never, params);
+
+        const message = "Enter a whole number from 0 to 100";
+        expect(res.status).toBe(422);
+        expect(await res.json()).toEqual({
+          ok: false,
+          error: message,
+          field_errors: { [field]: message },
+        });
+        expect(mockFetch).not.toHaveBeenCalled();
+      },
+    );
+
+    it("is refused under a physical-centre Program, even beside an editable field", async () => {
+      mockSession.mockResolvedValue(ADMIN_SESSION);
+      authorizeCentreProgram();
+      for (const body of [{ [field]: "85" }, { gender: "Male", [field]: "85" }]) {
+        const req = jsonRequest("http://localhost/api/student/100", {
+          method: "PATCH",
+          body: { program_id: 1, ...body },
+        });
+        const res = await PATCH(req as never, params);
+
+        expect(res.status).toBe(400);
+        expect(await res.json()).toEqual({
+          error: "Grade 10 % in Maths and Science are collected for JNV NVS Students only",
+        });
+      }
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+  });
+
+  // The prefix follows CWSN and the rest of the Category is kept (#645).
+  it.each([
+    ["Gen-EWS", true, "PWD-EWS"],
+    ["Gen", true, "PWD-Gen"],
+    ["OBC", true, "PWD-OBC"],
+    ["SC", true, "PWD-SC"],
+    ["ST", true, "PWD-ST"],
+    ["Gen-EWS", false, "Gen-EWS"],
+    ["OBC", false, "OBC"],
+  ])("stores Category %s with CWSN %s as %s under NVS", async (category, cwsn, stored) => {
+    mockSession.mockResolvedValue(ADMIN_SESSION);
+    mockFetch.mockResolvedValue(
+      new Response(JSON.stringify({ status: "updated" }), { status: 200 }),
+    );
+
+    const req = jsonRequest("http://localhost/api/student/100", {
+      method: "PATCH",
+      body: { program_id: 64, category, physically_handicapped: cwsn },
+    });
+    const res = await PATCH(req as never, params);
+
+    expect(res.status).toBe(200);
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toMatchObject({
+      category: stored,
+      physically_handicapped: cwsn,
+    });
+  });
+
+  describe("G10 board (#645)", () => {
+    const editBoard = (g10_board: unknown, program_id: number) => {
+      mockSession.mockResolvedValue(ADMIN_SESSION);
+      mockFetch.mockResolvedValue(
+        new Response(JSON.stringify({ status: "updated" }), { status: 200 }),
+      );
+      const req = jsonRequest("http://localhost/api/student/100", {
+        method: "PATCH",
+        body: { program_id, g10_board },
+      });
+      return PATCH(req as never, params);
+    };
+    const sentBoard = () => JSON.parse(mockFetch.mock.calls[0][1].body).g10_board;
+
+    it.each(["CBSE", "CISCE", "BSE Odisha", "Punjab Open School", "WBCROS"])(
+      "accepts the active board %s under NVS",
+      async (code) => {
+        const res = await editBoard(code, 64);
+
+        expect(res.status).toBe(200);
+        expect(sentBoard()).toBe(code);
+      },
+    );
+
+    it.each([
+      ["Others", "Others"],
+      ["an unknown code", "XYZ"],
+      ["an older short form", "ICSE"],
+      ["a full name", "Board of Secondary Education, Rajasthan"],
+      ["a deactivated board", "GSEB"],
+      ["a value that is not text", 7],
+    ])("refuses %s under NVS", async (_label, value) => {
+      const res = await editBoard(value, 64);
+
+      expect(res.status).toBe(422);
+      expect(await res.json()).toEqual({
+        ok: false,
+        error: "G10 board is not on the board list",
+        field_errors: { g10_board: "G10 board is not on the board list" },
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["CBSE", "CBSE"],
+      ["oThErS", "Others"],
+    ])("still accepts %s under a physical-centre Program", async (value, sent) => {
+      authorizeCentreProgram();
+      const res = await editBoard(value, 1);
+
+      expect(res.status).toBe(200);
+      expect(sentBoard()).toBe(sent);
+    });
+
+    it("still refuses any other board under a physical-centre Program", async () => {
+      authorizeCentreProgram();
+      const res = await editBoard("RBSE", 1);
+
+      expect(res.status).toBe(422);
+      expect((await res.json()).field_errors).toEqual({
+        g10_board: "G10 board must be CBSE or Others",
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    const backfillRoll = (g10_board: string | null, g10_roll_no: string) => {
+      mockSession.mockResolvedValue(ADMIN_SESSION);
+      mockQuery.mockResolvedValueOnce([{ ...phoneCohortWithBlankIdentifiers, g10_board }]);
+      mockFetch.mockResolvedValue(
+        new Response(JSON.stringify({ status: "updated" }), { status: 200 }),
+      );
+      const req = jsonRequest("http://localhost/api/student/100", {
+        method: "PATCH",
+        body: { program_id: 64, g10_roll_no },
+      });
+      return PATCH(req as never, params);
+    };
+
+    // A board picked from the list, and one deactivated since.
+    it.each(["RBSE", "GSEB"])(
+      "backfills a Grade 10 Roll no of letters and digits when the stored board is %s",
+      async (stored) => {
+        const res = await backfillRoll(stored, "RB-24");
+
+        expect(res.status).toBe(200);
+        const payload = JSON.parse(mockFetch.mock.calls[0][1].body);
+        expect(payload.g10_roll_no).toBe("RB24");
+        expect(payload).not.toHaveProperty("g10_board");
+      },
+    );
+
+    it.each([
+      ["CBSE", "RB24", "CBSE Grade 10 Roll no must be exactly 8 digits and cannot start with zero"],
+      ["RBSE", "ABCDE123456", "Grade 10 Roll no must be 4 to 10 characters"],
+    ])("refuses a Grade 10 Roll no that breaks the rule for a stored %s", async (stored, roll, message) => {
+      const res = await backfillRoll(stored, roll);
+
+      expect(res.status).toBe(422);
+      expect((await res.json()).field_errors).toEqual({ g10_roll_no: message });
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([[{ category: "OBC" }], [{ physically_handicapped: true }]])(
+    "refuses %j without its partner under NVS",
+    async (half) => {
+      mockSession.mockResolvedValue(ADMIN_SESSION);
+      const req = jsonRequest("http://localhost/api/student/100", {
+        method: "PATCH",
+        body: { program_id: 64, ...half },
+      });
+      const res = await PATCH(req as never, params);
+
+      const message = "CWSN and Category must be updated together";
+      expect(res.status).toBe(422);
+      expect(await res.json()).toEqual({
+        ok: false,
+        error: message,
+        field_errors: { physically_handicapped: message, category: message },
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+    },
+  );
 
   it("canonicalizes case-insensitive choice labels in an Approved-mode edit payload", async () => {
     mockSession.mockResolvedValue(ADMIN_SESSION);
@@ -707,7 +970,7 @@ describe("PATCH /api/student/[id]", () => {
     [{ date_of_birth: "2008-02-31" }, "Date of Birth is not valid"],
     [{ grade: 10 }, "Grade must be 11 or 12"],
     [{ gender: "Unknown" }, "Gender must be Female, Male, or Other"],
-    [{ g10_board: "State Board" }, "G10 board must be CBSE or Others"],
+    [{ g10_board: "State Board" }, "G10 board is not on the board list"],
     [{ stream: "space" }, "Primary Exam preparing for is not valid"],
     [{ board_stream: "Science" }, "Board Stream is not valid"],
     [{ category: "Invalid", physically_handicapped: false }, "Category is not valid"],

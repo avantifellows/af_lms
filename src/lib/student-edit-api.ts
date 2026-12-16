@@ -13,6 +13,8 @@ import {
   canonicalizeStudentEditPayload,
 } from "@/lib/student-addition-fields";
 import type { PhoneRegistrationStudentFacts } from "@/lib/student-addition-access";
+import { PMU_PROGRAM_ID } from "@/lib/constants";
+import { blankedRequiredDetails, GRADE_10_PERCENTAGE_FIELDS } from "@/lib/required-details";
 
 const PHONE_MODE_RESTRICTED_EDIT_FIELDS = {
   pen_number: "PEN Number is not accepted in Phone Registration Mode",
@@ -79,10 +81,34 @@ function backfillLockError(
   return fieldErrors;
 }
 
-function phoneModeRestrictedFieldErrors(body: Record<string, unknown>) {
+function isNvsProgram(programId: number | null | undefined) {
+  return programId != null && Number(programId) === PMU_PROGRAM_ID;
+}
+
+/**
+ * Whether an edit picks a G10 Board from the `g10_boards` list, as JNV NVS does
+ * (#645). Every other program offers CBSE / Others.
+ */
+export function picksListedG10Board(
+  body: Record<string, unknown>,
+  programId: number | null | undefined,
+) {
+  return isNvsProgram(programId) && hasOwnField(body, "g10_board");
+}
+
+// HQ approved Annual Family Income for JNV NVS (#645), so an edit under that
+// program may carry it. PEN and Grade 10 Roll no are still not collected, and
+// every other program keeps refusing all three.
+function phoneModeRestrictedFieldErrors(
+  body: Record<string, unknown>,
+  programId: number | null | undefined,
+) {
+  const incomeApproved = isNvsProgram(programId);
   return Object.fromEntries(
-    Object.entries(PHONE_MODE_RESTRICTED_EDIT_FIELDS)
-      .filter(([field]) => hasOwnField(body, field)),
+    Object.entries(PHONE_MODE_RESTRICTED_EDIT_FIELDS).filter(
+      ([field]) =>
+        hasOwnField(body, field) && !(incomeApproved && field === "annual_family_income"),
+    ),
   );
 }
 
@@ -90,10 +116,11 @@ function restrictedPhoneModePreparationError(
   body: Record<string, unknown>,
   mode: RegistrationMode,
   isPhoneStudent: boolean,
+  programId: number | null | undefined,
 ): StudentEditPreparation | null {
   if (mode !== PHONE_REGISTRATION_MODE || !isPhoneStudent) return null;
 
-  const fieldErrors = phoneModeRestrictedFieldErrors(body);
+  const fieldErrors = phoneModeRestrictedFieldErrors(body, programId);
   return Object.keys(fieldErrors).length === 0
     ? null
     : {
@@ -105,6 +132,36 @@ function restrictedPhoneModePreparationError(
         field_errors: fieldErrors,
       },
     };
+}
+
+// A JNV NVS Student's Required Detail can be changed but not emptied (#645).
+// The Edit form never sends a blank one; this holds for a direct call too.
+function blankRequiredDetailError(
+  body: Record<string, unknown>,
+  programId: number | null | undefined,
+): StudentEditPreparation | null {
+  if (!isNvsProgram(programId)) return null;
+
+  const fieldErrors = blankedRequiredDetails(body);
+  const [error] = Object.values(fieldErrors);
+  return error
+    ? { ok: false, status: 422, body: { ok: false, error, field_errors: fieldErrors } }
+    : null;
+}
+
+// Grade 10 % in Maths and Science are collected for JNV NVS only (#645). Refused
+// elsewhere rather than dropped, so a caller never thinks they were saved.
+function grade10PercentageProgramError(
+  body: Record<string, unknown>,
+  programId: number | null | undefined,
+): StudentEditPreparation | null {
+  if (isNvsProgram(programId)) return null;
+  if (!GRADE_10_PERCENTAGE_FIELDS.some((field) => hasOwnField(body, field))) return null;
+  return {
+    ok: false,
+    status: 400,
+    body: { error: "Grade 10 % in Maths and Science are collected for JNV NVS Students only" },
+  };
 }
 
 function backfillRequiredIdentifierError(
@@ -152,58 +209,41 @@ function phoneBackfillPreparationError(
   return backfillRequiredIdentifierError(facts, body);
 }
 
-function prepareCanonicalStudentEditInput(
-  body: Record<string, unknown>,
-  facts: PhoneRegistrationStudentFacts,
-  allowPhoneBackfill: boolean,
-) {
-  const canonicalInput = { ...body };
-  const shouldUseExistingBoard =
-    allowPhoneBackfill &&
-    hasOwnField(body, "g10_roll_no") &&
-    !hasOwnField(body, "g10_board");
-  if (shouldUseExistingBoard) canonicalInput.g10_board = facts.g10_board ?? "Others";
-  return canonicalInput;
-}
-
 function canonicalizePreparedStudentEdit(
   body: Record<string, unknown>,
   facts: PhoneRegistrationStudentFacts,
   isPhoneStudent: boolean,
   allowPhoneBackfill: boolean,
   programId?: number | null,
+  activeG10BoardCodes: readonly string[] = [],
 ) {
-  return canonicalizeStudentEditPayload(
-    prepareCanonicalStudentEditInput(body, facts, allowPhoneBackfill),
-    {
-      mode: isPhoneStudent ? PHONE_REGISTRATION_MODE : APPROVED_REGISTRATION_MODE,
-      allowPhoneBackfill,
-      programId,
-    },
-  );
+  return canonicalizeStudentEditPayload(body, {
+    mode: isPhoneStudent ? PHONE_REGISTRATION_MODE : APPROVED_REGISTRATION_MODE,
+    allowPhoneBackfill,
+    programId,
+    g10BoardCodes: isNvsProgram(programId) ? activeG10BoardCodes : undefined,
+    storedG10Board: facts.g10_board ?? "Others",
+  });
 }
 
 function cleanPreparedBackfillFields(
   fields: Record<string, unknown>,
-  body: Record<string, unknown>,
   allowPhoneBackfill: boolean,
 ) {
   if (!allowPhoneBackfill) return;
 
-  if (!hasOwnField(body, "g10_board")) delete fields.g10_board;
   if (!hasValue(fields.pen_number)) delete fields.pen_number;
   if (!hasValue(fields.g10_roll_no)) delete fields.g10_roll_no;
 }
 
 function finishPreparedStudentEdit(
   canonical: ReturnType<typeof canonicalizeStudentEditPayload>,
-  body: Record<string, unknown>,
   allowPhoneBackfill: boolean,
 ): StudentEditPreparation {
   if (!canonical.ok) return { ok: false, status: 422, body: canonical };
 
   const fields = canonical.fields as Record<string, unknown>;
-  cleanPreparedBackfillFields(fields, body, allowPhoneBackfill);
+  cleanPreparedBackfillFields(fields, allowPhoneBackfill);
   if (Object.keys(fields).length === 0) {
     return {
       ok: false,
@@ -222,17 +262,35 @@ export function prepareStudentEditFields({
   allowPhoneBackfill,
   mode = ACTIVE_REGISTRATION_MODE,
   programId,
+  activeG10BoardCodes,
 }: {
   body: Record<string, unknown>;
   facts: PhoneRegistrationStudentFacts;
   isPhoneStudent: boolean;
   allowPhoneBackfill: boolean;
   mode?: RegistrationMode;
-  /** The program the edit is authorized under; gates the centre-only fields. */
+  /**
+   * The program the edit is authorized under; gates the centre-only fields,
+   * Grade 10 %, a phone-registered Student's Annual Family Income, blank
+   * Required Details and which G10 boards can be picked.
+   */
   programId?: number | null;
+  /** Needed when `picksListedG10Board`; without it every board is refused. */
+  activeG10BoardCodes?: readonly string[];
 }): StudentEditPreparation {
-  const restrictedError = restrictedPhoneModePreparationError(body, mode, isPhoneStudent);
+  const restrictedError = restrictedPhoneModePreparationError(
+    body,
+    mode,
+    isPhoneStudent,
+    programId,
+  );
   if (restrictedError) return restrictedError;
+
+  const percentageError = grade10PercentageProgramError(body, programId);
+  if (percentageError) return percentageError;
+
+  const blankError = blankRequiredDetailError(body, programId);
+  if (blankError) return blankError;
 
   const backfillError = phoneBackfillPreparationError(facts, body, allowPhoneBackfill);
   if (backfillError) return backfillError;
@@ -243,8 +301,9 @@ export function prepareStudentEditFields({
     isPhoneStudent,
     allowPhoneBackfill,
     programId,
+    activeG10BoardCodes,
   );
-  return finishPreparedStudentEdit(canonical, body, allowPhoneBackfill);
+  return finishPreparedStudentEdit(canonical, allowPhoneBackfill);
 }
 
 function safeExistingPhoneMatch(value: unknown) {

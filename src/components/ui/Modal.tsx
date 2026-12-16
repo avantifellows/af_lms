@@ -7,6 +7,8 @@ interface ModalProps extends HTMLAttributes<HTMLDivElement> {
   onClose?: () => void;
   /** z-index class — default z-50 for primary modals, use z-40 for secondary */
   zIndex?: "z-40" | "z-50";
+  /** Closing leaves the page where it is, rather than scrolling to what opened the modal. */
+  keepScrollOnClose?: boolean;
 }
 
 const FOCUSABLE_SELECTOR = [
@@ -32,7 +34,7 @@ function focusableElements(container: HTMLElement): HTMLElement[] {
 const openModalStack: object[] = [];
 
 export const Modal = forwardRef<HTMLDivElement, ModalProps>(
-  ({ open, onClose, zIndex = "z-50", className = "", children, ...props }, ref) => {
+  ({ open, onClose, zIndex = "z-50", keepScrollOnClose = false, className = "", children, ...props }, ref) => {
     const dialogRef = useRef<HTMLDivElement | null>(null);
     const setDialogRef = useCallback(
       (node: HTMLDivElement | null) => {
@@ -93,9 +95,11 @@ export const Modal = forwardRef<HTMLDivElement, ModalProps>(
         // Don't steal focus if the caller already moved it somewhere else.
         const active = document.activeElement;
         const focusLeftWithDialog = !active || active === document.body || dialog.contains(active);
-        if (focusLeftWithDialog && previouslyFocused?.isConnected) previouslyFocused.focus();
+        if (!focusLeftWithDialog || !previouslyFocused?.isConnected) return;
+        if (keepScrollOnClose) previouslyFocused.focus({ preventScroll: true });
+        else previouslyFocused.focus();
       };
-    }, [open]);
+    }, [open, keepScrollOnClose]);
 
     if (!open) return null;
 

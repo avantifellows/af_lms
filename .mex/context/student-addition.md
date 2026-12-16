@@ -18,7 +18,7 @@ edges:
     condition: when adding LMS API routes for create or bulk upload
   - target: patterns/db-service-write.md
     condition: when proxying student writes to the DB Service
-last_updated: 2026-12-01
+last_updated: 2026-12-16
 ---
 
 # Student Addition
@@ -33,7 +33,7 @@ Source context: GitHub issue https://github.com/avantifellows/af_lms/issues/197 
 
 GitHub issue https://github.com/avantifellows/af_lms/issues/296 is the build-ready decision issue. AF LMS slices #297–#303 have implemented the foundation plus the Add Student and Bulk Upload paths, mode-aware template download, scoped existing-Student phone correction, the Approved-mode phone-cohort backfill contract, and activation/regression coverage: a typed code registry with Phone and Approved modes, mode-resolved canonical fields, shared mode-aware validation, an explicit mode/version handshake on NVS DB Service writes, mode-aware Add/Bulk UI and API behavior, the exact HQ Phone workbook, strict Phone bulk schema detection, example-row removal before limits and writes, x14-safe workbook compaction, directly retryable 11-column Phone rejected CSVs, duplicate/conflict result presentation, server-side three-fact phone-cohort inference with current PEN/G10 state, strict NVS correction/backfill authorization, atomic correction/backfill payload and error handling, fill-once identifier locks, and Edit guidance. AF LMS and DB Service now both select Phone mode; their coordinated production deployment completed on September 7. The Approved Add/Bulk/Edit behavior and workbooks remain covered by explicit Approved-mode regression injection for the future post-approval flip. The existing JNV NVS Add Student and Bulk Upload flow uses Phone Registration Mode:
 
-- Phone mode accepts the existing fields except PEN, Grade 10 Roll Number, and Annual Family Income. G10 board remains required.
+- Phone mode never takes PEN or Grade 10 Roll Number. Since #645 Add Student and Edit Student collect Annual Family Income in Phone mode, and Add Student asks for every Required Detail; Bulk Upload still refuses the income and keeps its 11 columns. The two field sets are no longer the same: see "Add Student asks for all 13 Required Details" below. G10 board remains required in both.
 - The exact HQ workbook `NVS_Lakshya_Data_Template_updated_19th_August_2026.xlsx` is the approved static asset (SHA-256 `657f236c35bda1d01375126394091a68ff7a4e3753c8036a030835762739c6e7`). Its dropdowns use Excel `x14:dataValidations`; copy and serve the bytes without regenerating the workbook through ExcelJS/openpyxl.
 - The workbook offers Grade 11 for the primary drive, but AF LMS and DB Service continue accepting both Grade 11 and Grade 12.
 - Parent phone is required, exactly 10 digits, begins with 6 through 9, and is stored as both `user.phone` and `student.student_id`. Portal keeps Student ID plus Date of Birth and already scopes verification by the selected auth group.
@@ -45,7 +45,7 @@ GitHub issue https://github.com/avantifellows/af_lms/issues/296 is the build-rea
 - The active mode is a code constant changed by coordinated AF LMS and DB Service PRs/deployments. No database mode configuration or School selector is added.
 - Every Add/Bulk write carries `registration_mode` and `registration_mode_version`; the expected DB Service mismatch response is `{ error: { code: "registration_mode_mismatch", message: string } }`, which AF LMS surfaces as a fail-closed temporary-unavailability response without row results.
 - Existing phone-mode Students keep their phone Student ID after approval. Scoped Admins, Program Managers, Program Admins, PMU Managers, and PMU Govt School Users can atomically correct phone plus Student ID with audit, and later fill a blank PEN or G10 Roll Number once. Annual Family Income remains optional.
-- Mode provenance is inferred from current JNV NVS membership, current `EnableStudents` membership, and equality of Student ID and normalized phone; no mode column is added. The existing-Student Edit route uses that same server-side inference: Phone-mode phone changes require the scoped NVS actor gate, send the mode/version correction contract to DB Service, and map same-school/other-school duplicate responses plus coordinated-mode failures without writing in LMS. The roster forwards the inferred flag to EditStudentModal, which explains that changing the phone changes Student ID and immediate Portal login; restricted PEN, Grade 10 Roll Number, and Annual Family Income submissions are refused at the LMS boundary while Phone mode is active.
+- Mode provenance is inferred from current JNV NVS membership, current `EnableStudents` membership, and equality of Student ID and normalized phone; no mode column is added. The existing-Student Edit route uses that same server-side inference: Phone-mode phone changes require the scoped NVS actor gate, send the mode/version correction contract to DB Service, and map same-school/other-school duplicate responses plus coordinated-mode failures without writing in LMS. The roster forwards the inferred flag to EditStudentModal, which explains that changing the phone changes Student ID and immediate Portal login; restricted PEN and Grade 10 Roll Number submissions are refused at the LMS boundary while Phone mode is active. Annual Family Income is accepted there under JNV NVS since #645 and refused under any other program.
 - DB Service lookup checks provide duplicate safety, while the small concurrent-create race without a cross-table database constraint is accepted. `avantifellows/db-service#648` is not a blocker.
 - Non-LMS phone correction for this cohort is unsupported until the generic import lookup is fixed in `avantifellows/db-service#703`; that follow-up is separate and assigned to Aman.
 
@@ -92,9 +92,9 @@ registrations (#434) are physical-centre only for the same reason, so NVS has **
 at all** — Details is the whole form, and the card carries neither the exam tags nor the
 Exam Registrations table. The NVS roster card's expanded view is limited to the Edit Student
 fields its summary doesn't already show (`NvsDetailGroups` in `StudentTable.tsx`: CWSN,
-Father Name, Annual Family Income, Board Stream, G10 board, Grade 10 Roll no), so the card
-never shows fields the Edit form can't change. Keep the two in sync when an Edit Student
-field is added or removed for NVS.
+Father Name, Annual Family Income, Board Stream, G10 board, Grade 10 Roll no), plus Grade 10 %
+in Maths and Science (#653, editable since #659). Keep the two
+in sync when an Edit Student field is added or removed for NVS.
 
 Uniform sizes (#395), the Edit Student field parity work (#431) and exam registrations
 (#434) were each raised by the physical-centre team and each shipped to NVS first, then had
@@ -109,9 +109,8 @@ never showed. Teachers do most of these edits, so they could see data they had n
 correct and save data they could not see afterwards.
 
 **Physical centres only.** JNV NVS PMU did not ask for the contact and household details
-(checked with Dhyanesh on PR #437), #431 was raised for the centres, and HQ has not
-approved collecting family income for the Phone-mode cohort (#296) — every member of which
-is an NVS Student. So under `PMU_PROGRAM_ID` the Edit form hides the new sections, the card
+(checked with Dhyanesh on PR #437) and #431 was raised for the centres. (HQ has since approved
+Annual Family Income alone for the Phone-mode cohort, #645.) So under `PMU_PROGRAM_ID` the Edit form hides the new sections, the card
 keeps the `NvsDetailGroups` shape #433 gave it, and both services refuse the fields:
 `canonicalizeStudentEditPayload` takes the authorized `programId` from the route and answers
 a field error for `CENTRE_ONLY_EDIT_FIELDS`, and the DB Service answers 422
@@ -256,12 +255,250 @@ a hint instead. Physical centres only, like the tab.
 - History: the Exams tab shows a collapsed **History** section (`ExamRecordHistorySection`) piggy-backed on `GET`/`PUT /api/students/[id]/exam-records`, reading `student_exam_record_history` directly via `src/lib/exam-record-history.ts` (newest first, fetching `LIMIT + 1` to cap at 50 and set `history_truncated` accurately, filtering `changes` to the shared allowlist server-side via `sanitizeExamHistoryChanges`, including deleted registrations) and formatting via shared client-safe `src/lib/exam-record-history-format.ts` (IST time, actor email or "Unknown", screen label, known fields only, password redacted as "Password changed", and a cap notice only when `history_truncated` is true).
 - The upload page reading/validation is shared with the Documents upload in `src/lib/document-upload.ts`.
 
+## Required Details on the NVS Student card (#645, slice #653)
+
+JNV NVS only; physical-centre cards are unchanged. `src/lib/required-details.ts` (client-safe) is
+the one rule for the 13 Required Details: `requiredDetailsApply` (active, Grade 11 or 12) and
+`missingRequiredDetails` (ordered `{ key, label }`, empty when the rule does not apply). Anything
+that shows a missing detail must call it, never decide "missing" itself. It is separate from the
+physical-centre `INFO_ITEMS`. CWSN No is an answer; blank CWSN is missing even under a `PWD-`
+Category; G10 board blank or "Others" is missing; a Grade 10 % must be a whole number from 0 to 100.
+
+On the card the rule drives a red "n details missing" badge, red "Missing" in place of "—" in the
+required fields, and a "Missing: a, b" line; a view-only account sees them too. The name heading
+keeps "—" when blank (only the line and the badge name it). Other grades and the Dropout tab keep
+"—" everywhere. The NVS card shows the stored G10 board short form (`storedG10Board`), not
+CBSE / Others. The shared roster columns (`STUDENT_COLUMNS`) now read
+`percentage_in_grade_10_math` and `percentage_in_grade_10_science`, both stored as text;
+`e2e/tests/nvs-enrollment.spec.ts` proves that read against the fixture database.
+
+**The two marks leave the server only for Students shown under JNV NVS (#668).** A roster goes to the
+browser whole, so hiding a column in a component is not enough. `withoutGrade10Percentages`
+(`required-details.ts`) drops both keys in two places:
+
+- the read (`school-students.ts`): `getSchoolRoster` keeps them for `studentInProgram(s, 64)`, the set the
+  NVS card and Download List use; `getCentreStudents` goes by the centre's own Program, so a Student who is
+  also in JNV NVS carries none on a physical-centre page;
+- `RosterPage`: a viewer with no JNV NVS card gets none, as their browser still receives a mixed School's
+  NVS Students.
+
+To check a page's payload, use a production build (`next start`): `next dev` adds the raw query rows to the
+page as debug data, so the marks look as if they leaked.
+
+## Edit Student under JNV NVS is its own form (#645, slice #656)
+
+`EditStudentModal` is now only the shell (title, close): program 64 gets `NvsEditStudentForm`, every
+other program `CentreEditStudentForm` (same file as the shell) with its Documents and Exams tabs. Both
+are built from `src/components/edit-student/`: `EditStudentFields.tsx` (fields and shared sections) and
+`use-edit-student-form.ts` (values, checks and the request; its hook is the centre form's Save Changes).
+NVS saving is `use-nvs-edit-student-form.ts`, next section. Change what NVS shows in the NVS form, not with
+a program branch in the shared pieces.
+
+- Order: Student Name, Date of Birth, Gender, CWSN, Category, Parents Phone Number, Father Name, Annual
+  Family Income; then Grade, Primary Exam preparing for, Board Stream, G10 board on its own row,
+  Grade 10 % in Maths, Grade 10 % in Science.
+- The banner and the red "Missing" tags and borders come from `missingRequiredDetails` on the **saved**
+  Student, not on what is being typed, so they always match the card. None for another grade.
+- The tag sits beside the `<label>` and describes the input (`aria-describedby`), so a field's
+  accessible name never changes.
+- Annual Family Income is shown for every NVS Student. The edit route accepts it for a phone-registered
+  Student only under program 64; other programs still refuse it, and PEN and Grade 10 Roll no stay
+  refused for them everywhere.
+- Below the `sm` breakpoint its fields are 44px tall; the centre form's are unchanged.
+
+### Each detail saves on its own (#645, slice #657)
+
+| Detail | Saves |
+|---|---|
+| Gender, Board Stream, Annual Family Income, G10 board | when picked |
+| CWSN and Category | when either is picked, both in one request (next section) |
+| Student Name, Date of Birth, Father Name, Grade 10 % in Maths, Grade 10 % in Science | when the field is left, if changed and valid |
+| Parents Phone Number, Grade, Primary Exam preparing for, and PEN / Grade 10 Roll no backfill | only with Save Changes |
+
+Why those wait: the phone is the Student's login, and DB Service replaces the Batch at once on a Grade or
+stream change. Primary Exam preparing for saved when picked until #671 (product owner, 16 Dec 2026).
+
+- `useSaveQueue` sends one request at a time, in order, and knows nothing about fields. To make another
+  detail save on its own, add it to `SAVED_WHEN_PICKED` or `SAVED_WHEN_LEFT`; `savedTogether`
+  says which details travel with it. `FIELDS_WITH_ERRORS` lists the fields that can show an error.
+- The form keeps its own copy of the last saved Student (`StudentTable` holds the row it was opened from,
+  which a refresh does not update). The banner, tags and "has this changed?" all read that copy.
+- A wrong value, or a refusal that names a field, shows under that field and blocks Save Changes until the
+  field is edited. A failure that names none (network, 500) is told in the footer only, so Save Changes
+  can send it again. A request that got no answer reads "Not saved. Check your connection and try again."
+  (`unanswered` on the `patchStudent` result); the physical-centre form still shows the browser's words.
+- Save Changes first waits for saves under way, sends whatever is still unsaved, and closes. With nothing
+  unsaved it just closes.
+- Close, the ✕, Escape and a click outside are one path, `requestClose` (#667; the shell calls it through
+  the form's ref). It leaves the field being typed in, waits for the saves under way, then closes. If that
+  brings up a refusal, or a wrong value's error, that was not on screen when the press began, it stays open
+  and shows it; pressed again, it closes. So a School with no connection is told once, not kept in the
+  form. A Parents Phone Number, Grade or Primary Exam preparing for change waiting for Save Changes is
+  dropped.
+- While Save Changes or a close is waiting, a disabled `<fieldset>` locks every field, so nothing can be
+  typed that misses the save. Unlock before moving focus (`flushSync`): a disabled field takes none.
+- The footer says "All changes saved" only when no field differs from the saved Student. Over a waiting
+  change it says "Press Save Changes to save your other changes."; over a typed value whose field has not
+  been left, the opening "Changes save automatically as you fill them in."
+- Enter in a text field is Save Changes. Enter on a dropdown does nothing (#667): browsers would submit the
+  form, which closes it. jsdom does not, so `e2e/tests/nvs-enrollment.spec.ts` covers it.
+- Closing leaves the page where it was (`keepScrollOnClose` on `ui/Modal`, NVS only), so the updated Data
+  completeness numbers stay in view.
+- Approved mode only: income waits for Save Changes until the Student has a PEN or Grade 10 Roll no,
+  because the route refuses it without one.
+- `blankedRequiredDetails` (`src/lib/required-details.ts`) is the one "cannot be emptied" rule, read by the
+  form and, under program 64, by the edit route (422 "<detail> is required"). Father Name can be cleared.
+
+### CWSN before Category, saved as a pair (#645, slice #658)
+
+- CWSN is a Yes / No select showing the **stored** answer only: the NVS form's value is `null` when it is
+  blank, also under a `PWD-` Category. The centre form still reads `PWD-` as ticked. Category shows without
+  its prefix and is disabled ("Answer CWSN first.") until CWSN has an answer.
+- A change to either sends both, the Category **without** the prefix; `canonicalizeStudentEditPayload` adds
+  it. `storedCategory` (`student-addition-fields.ts`) is the one prefix rule (`Gen-EWS` + Yes = `PWD-EWS`),
+  also read by Add Student, Bulk Upload and the "Saved as PWD-… because CWSN is Yes." hint.
+- DB Service refuses CWSN without a valid Category, so while Category is blank or not one of the five
+  options the CWSN answer is held in the form: a hint under Category and the footer say it is not saved.
+  Save Changes then saves everything else and stays open, with that hint as an error.
+- A refused save of the pair is not reported once a later save carries the same details: that one answers.
+
+### Grade 10 % in Maths and Science (#645, slice #659)
+
+- `grade10Percentage` (`src/lib/required-details.ts`) is the one "whole number from 0 to 100" check: it
+  returns the stored form (no leading zeros) or `null`. The Required Details rule, the form and the edit
+  route all call it, with `GRADE_10_PERCENTAGE_ERROR` as the wording. Do not write a second copy.
+- The fields take digits only and drop leading zeros as they are typed; every other digit is kept, so 101
+  is refused, not cut to 10. A stored value that fails the check ("85.5") shows empty and Missing.
+- `PATCH /api/student/[id]` takes both keys under program 64 only, as text or a number. Any other program
+  gets a 400 for the whole edit, so the value is never silently dropped. The physical-centre form has
+  neither field.
+
+### G10 board is picked from the board list (#645, slice #660)
+
+- `src/lib/g10-boards.ts` (client-safe) holds the search, the three headings and "Full name (SHORT)"
+  (`g10BoardLabel`); `getG10Boards` (`src/lib/g10-boards-read.ts`, server-only) is the one read of
+  `g10_boards`, deactivated boards included. `RosterPage` reads it only when the JNV NVS card is shown and
+  passes it down; the edit route reads it itself, only when an NVS edit carries a board.
+- `G10BoardCombobox` (`src/components/enrollment/`) treats typed text as a search and nothing else: the ✕,
+  Escape and leaving the field drop it, and the chosen board stays until another is picked. There is no
+  Others and no way to pick none. A deactivated stored board is shown but not offered.
+- Under program 64 the route accepts only an active code (422 "G10 board is not on the board list").
+  Every other program keeps CBSE / Others, with `g10BoardChoice` reading the stored value.
+- DB Service can refuse a board because of the stored Grade 10 Roll no. The form then goes back to the
+  board stored at that moment with the reason under the field, as that roll number may rule out every other
+  board. While a later board pick is still queued, a refusal changes nothing: the later pick answers (#668). The
+  reason goes when the next search is typed. It is linked to the field for screen readers
+  (`aria-invalid`, `aria-describedby`); the other Edit Student fields' errors are not yet.
+- Approved mode: a Grade 10 Roll no sent without a board follows the stored board's rule (CBSE digits, any
+  other board letters and digits), whatever that board is, deactivated ones included.
+
+## Add Student asks for all 13 Required Details (#645, slice #661)
+
+| | Add Student (JSON) | Bulk Upload (multipart) |
+|---|---|---|
+| G10 board | an active code from `g10_boards`, no Others | CBSE / Others |
+| Grade 10 % in Maths and Science | required | not a column |
+| Annual Family Income | required in both Registration Modes | Approved mode only, optional |
+| PEN, Grade 10 Roll no | Approved mode only, one of the two | the same |
+
+- `validateStudentAdditionInput` serves both. Add Student's form and route pass
+  `addStudent: { activeG10BoardCodes }`; without it the rules are Bulk Upload's. Never infer the path from
+  the input, and never pass it from `student-addition-bulk.ts`.
+- `getStudentAdditionUploadColumns` is the Bulk Upload contract only (template, parser, rejected-row CSV).
+  The form's own fields and labels are `FIELD_LABELS` in `AddStudentModal.tsx`; what Phone mode leaves out
+  is in `fieldsForRegistrationMode` beside it.
+- The route reads `g10_boards` itself, for a single Student only. The form gets the list from the page.
+- The button stays disabled until everything is valid, and the footer says why: "Fill in or correct: CWSN,
+  Category", the first three fields at fault and how many more. Each field also shows its own error once touched.
+- CWSN comes before Category, which is locked ("Answer CWSN first.") until CWSN is answered. Nothing is
+  saved on its own here: the form submits once.
+- In Phone mode "Parent phone number will be the Student ID…" is the help text of Parents Phone Number, in
+  Family Details (#671). The Approved-mode Student ID messages stay in Grade 10 Info, beside the roll number.
+- DB Service must accept both Grade 10 % keys and the income in Phone mode (db-service#921), or it rejects
+  every added Student. The Registration Mode handshake and its version did not change.
+
+## NVS Data completeness section (#645, slice #654)
+
+With the JNV NVS card selected, `EnrollmentTabContent` renders `NvsDataCompleteness` where a physical
+centre gets the #468 table; both sit in the same card, row and chip (`CompletenessSection`,
+`CompletenessRow`, `CompletenessChip` in `DataCompletenessTable.tsx`). It replaced the Admission row
+(% Info, % Docs), whose rule module and per-Student `consent-status` route were deleted with it: NVS
+now makes no completeness request at all.
+
+- `buildNvsDataCompleteness` takes the Students in view and counts only those the rule covers, so a
+  Grade 10 Student or a dropout is in no number. `infoPct` is slot-based; `completePct` is whole
+  Students. Equal counts keep the Required Details order (not the exam picker's, as in #468).
+- `studentMatchesRequiredDetailsFilter` takes the #468 filter keys: `info:<key>` for a detail,
+  `group:info` (`INCOMPLETE_FILTER_KEY`) for Incomplete and the Info label. An unknown key matches
+  nobody. Download List uses the same function (below).
+- `requiredDetailsFilterLabel` words the filter bar from the fixed list, so it can name a detail
+  nobody in view is missing.
+- Counts follow Grade, Exam Preparing For **and search**; the summary card follows Grade and Exam only.
+- The Grade and Exam Preparing For dropdown counts (#645, slice #655) follow each other's choice and the
+  search, "All Grades" and "All Streams" included, but not the missing-detail filter. The options
+  themselves come from the whole Program, so one stays listed, and selected, at 0. Physical-centre
+  dropdowns keep counting every Student of the Program.
+- The filter clears on a Program change, and when a grade or exam change, or refreshed roster data,
+  leaves it matching nobody **in view (search included)**. Typing a search never clears it: the bar
+  shows 0 instead, so clearing the search brings the list back.
+- A chip, Incomplete or the Info label pressed on the Dropout tab opens the Active tab, the list it
+  narrows (#667, `showActive` on `StudentTable`'s ref). Clear does not. The physical-centre table leaves
+  the Dropout list open.
+- With no Grade 11 or 12 Student in view it says "0 of 0 students have every detail" (never "Grade 10
+  students"), with no percentage and no chips.
+- Its buttons are 44px tall below the `sm` breakpoint; the physical-centre table's are unchanged.
+
+## Download List (#645, slices #662 and #672)
+
+`POST /api/school/[udise]/students/export` gives the Active sheet exactly the Students on screen.
+
+- **No filter is in the web address (#672).** The search text can be a Student's name, Student ID, PEN,
+  APAAR ID or a parent's phone number, and browser history, the downloads list and server access logs keep
+  addresses. The tab submits a hidden form, so the browser still saves the file itself, with no new tab and
+  no change of page. The route reads the form body only: a `?search=` is ignored, there is no GET (an old link
+  gets a 405), and the answer is `Cache-Control: no-store`. Never log the body.
+- The tab sends `grade`, `stream`, `search` (trimmed) and `missing` (the active filter key), each only
+  when set. The route applies `matchesStreamFilter`, `matchesStudentSearch` and
+  `studentMatchesRequiredDetailsFilter`, the functions the tab uses, so the two cannot drift. A key
+  `requiredDetailsFilterLabel` does not know is a 400, as is a grade other than 11 or 12.
+- Grade 10 % in Maths, Grade 10 % in Science and Missing details come after Student ID, so the older
+  columns keep their positions. A Grade 10 % is written as a number, and blank when the stored value is
+  not a whole number from 0 to 100 (it counts as missing).
+- G10 board is "Full name (SHORT)" from `getG10Boards`, deactivated boards included. Blank and "Others"
+  are blank; any other value is written as stored.
+- CWSN is the stored answer alone: blank stays blank, even with a `PWD-` Category. Category is still
+  written without the prefix.
+- The Dropout sheet has the same columns and every NVS dropout, whatever the filters. Its Missing details
+  is blanked by the route, not by the rule: a Student dropped from NVS can still be active in another
+  Program, and the rule would count them.
+- `displayDob` writes the calendar day the server read. `pg` gives a DATE as midnight **server time** and
+  ExcelJS writes UTC, so passing it through puts the day before in the sheet on a server in IST. On UTC the
+  two agree.
+- Every column is at least as wide as its own heading plus the filter arrow (#667), so a new heading needs
+  no width of its own. `COLUMN_WIDTHS` is for columns whose values need more.
+- Access is unchanged (`requireStudentExportAccess`).
+
+## NVS Enrollment end to end (#645, slice #663)
+
+`e2e/tests/nvs-enrollment.spec.ts` has a short test per slice and one whole journey, "NVS Enrollment
+journey": read the section, narrow by a chip, fill three details in Edit Student while the card and counts
+follow, then download with a filter and a search and read the sheet. It runs at desktop and phone size.
+
+- Its roster is `e2e/helpers/nvs-enrollment-fixtures.ts`: five counted Students, one in Grade 10 and one
+  dropout. The expected numbers are counted by hand in the comment above the journey. Change a Student and
+  recount; never take the numbers from the page or from `required-details.ts`.
+- The E2E DB Service stub stores what LMS sends and checks nothing, so the journey does not prove DB Service
+  accepts it. DB Service's own rules are tested in db-service#921.
+- On a phone every control on the NVS tab is 44px tall and the page never scrolls sideways; the journey
+  checks both. The filters, actions and card buttons get their height from `TAPPABLE_ON_PHONE`
+  (`EnrollmentTabContent`) and the NVS card in `StudentTable`, under JNV NVS only.
+- Release order (db-service#921 first) and the PR's Audience line are in `ROUTER.md`, Current Project State.
+
 ## Data completeness table (Enrollment tab, #468)
 
 GitHub issue https://github.com/avantifellows/af_lms/issues/468 replaced the Admission row's two
 percentages with a table that says **who is missing what**. Physical centres only (the issue says so
-outright, and #395/#431/#434 each had to be gated afterwards); JNV NVS keeps the Admission row and
-sees no table, `EnrollmentTabContent` picking between them on `showAdmissionRow` / `showCompleteness`.
+outright, and #395/#431/#434 each had to be gated afterwards); JNV NVS has its own section, above.
 
 Three rows, built by `src/lib/data-completeness.ts`:
 
@@ -272,10 +509,8 @@ Three rows, built by `src/lib/data-completeness.ts`:
   both sizes, not two: Edit Student collects them in a single Uniform Size section, and a Student
   with only a T-shirt size still can't have a uniform ordered. APAAR ID and PEN / Grade 10
   Roll no carry a lock, Edit Student being unable to change them; PEN and the roll number are **one**
-  chip, since either identifies the Student to the board. This list is deliberately *not*
-  `INFO_REQUIRED_FIELDS` from `enrollment-readiness.ts`: that one answers "one honest percentage per
-  School" and was cut to five in #338, while this one can afford the rarely-filled fields because each
-  shows as its own chip.
+  chip, since either identifies the Student to the board. The list can afford rarely-filled fields
+  because each shows as its own chip; the single percentage it replaced had to be cut to five in #338.
 - **Documents** — all seven types in `document-types.ts`, the two consents starred as required. The
   product call the old `% Docs` was waiting on. The **caste certificate is counted only for Students
   in a reserved category**: most states issue none to a general-category Student, so Gen, Gen-EWS,
@@ -322,8 +557,7 @@ Grade and Filter by Stream, and `filterSurviving` drops a filter a grade or stre
 matching nobody. A scope with no Students says so rather than reporting 100% complete.
 
 Documents arrive from **one bulk read** for the School, `GET /api/schools/[code]/document-status`
-(see `data-access.md` §1) — the consent summary's per-Student fan-out can't answer seven types across
-a roster. A failure never writes to `documents`: null (nothing read yet) keeps the row pending and
+(see `data-access.md` §1). A failure never writes to `documents`: null (nothing read yet) keeps the row pending and
 its group label disabled, because "missing any document" would otherwise match nobody and read as
 "nobody is missing one"; a failed *re*fetch after an upload keeps the counts it already had and adds
 a "couldn't refresh" note rather than blanking a table the PM is reading.
@@ -364,7 +598,7 @@ Current v1 fields:
 - Parents Phone Number -> `user.phone`
 - Yearly / Annual Family Income -> `student.annual_family_income`
 
-Father Name and Annual Family Income are optional in v1. Store them when present, validate Annual Family Income against the dropdown if present, and do not block creation when either is blank.
+Father Name is optional. Annual Family Income is optional in Bulk Upload (Approved mode) and required in Add Student since #645; when present it is validated against the dropdown.
 
 Dropdowns come from the template exports. CBSE is the only board with an enforced numeric G10 roll format: exactly 8 digits without a leading zero. Other boards accept normalised alphanumeric Grade 10 rolls between 4 and 10 characters.
 
@@ -415,11 +649,11 @@ Enrollment date handling is decided: LMS supplies DB Service `start_date` and `a
 - Admin Batch Management accepts `nda` as batch metadata stream so operators can configure the NDA batches required by student addition.
 - Existing-Student Edit is program-general (restored 2026-07 after #162 had narrowed it to NVS-only): `PATCH /api/student/[id]` gates with `requireStudentEditAccess(session, studentPkId, programId)` — permission-matrix `students=edit` roles including teacher, program ownership of the body-supplied `program_id` with admin bypass, no JNV/NVS restriction — then proxies canonical changed fields plus the authorized `program_id` to DB Service `PATCH /api/lms/students/:student_id/update-with-enrollments` (whose NVS-only guard was removed in db-service #643; db-service prod must deploy before this path ships to prod). The shared field helper filters locked and ownership fields and applies the canonical name, contact, DOB, gender, CWSN/category, board, Grade 11/12, and NDA rules. Slice #300 adds server-inferred Phone Registration cohort handling: phone corrections use the existing strict NVS Admin/Program Manager/Program Admin gate and phone-mode canonical validation, carry the mode/version handshake for DB Service's atomic phone + Student ID contract, and render duplicate/mismatch failures clearly; active Phone mode rejects the three restricted fields before proxying. Slice #302 adds Approved-mode phone-cohort backfill: the same strict gate permits a blank PEN and/or G10 Roll once, keeps Annual Family Income editable after an identifier exists, validates the existing formats, carries the Approved mode/version handshake, refuses already-filled identifiers before proxying, and never includes Student ID in the payload. The roster shows Edit per row via `canEditStudentInSelectedProgram` (selected-program membership + `userCanManageProgram`), forwards the inferred flag, and EditStudentModal sends the roster's *selected* program — never `student.program_id`, which is a tiebreak pick that can differ on mixed-program students. The modal keeps Student ID and historical APAAR locked; non-cohort PEN/G10 remain locked, while Approved-mode phone-cohort backfill inputs are shown only when eligible and lock once filled. It hides restricted backfill inputs in Phone mode, explains phone-based login changes for the inferred cohort, and refreshes the roster after success.
 - The enrollment tab uses all current batch program IDs, so a student enrolled in CoE and NVS appears in both program views and counts. Program-dropout audits provide `dropout_program_ids`, allowing the same student to appear as CoE Dropout and NVS Active at the same time.
-- The enrollment tab applies Grade and Stream filters together. For NVS, allowed write actors can export an Excel workbook with `Active` and `Dropout` sheets: Active follows both filters, while Dropout always contains every NVS dropout. The export mirrors the upload fields and appends historical APAAR ID and generated Student ID as the final columns.
-- Issue #351 slice #354: every program's Enrollment Stream filter, program-card counts, flagged count / "Showing X of Y", StudentTable filter, and the export's `?stream=` share one pure, client-safe rule in `src/lib/stream-rules.ts`. Streams match after trim + lower-case and group into one option per normalised key, labelled with the first-seen trimmed value. A "No stream (N)" option (sentinel `__none__`) appears when N > 0 and selects null, empty, or whitespace-only streams, including in Download List (`?stream=__none__`). The export's "Primary Exam preparing for" formatter now lives there as `formatExamPreparingFor`.
+- The enrollment tab applies Grade and Stream filters together. For NVS, allowed write actors can export an Excel workbook with `Active` and `Dropout` sheets: Active follows every filter on screen, while Dropout always contains every NVS dropout. The export mirrors the upload fields and appends historical APAAR ID and generated Student ID, then the #645 columns (see "Download List" above).
+- Issue #351 slice #354: every program's Enrollment Stream filter, program-card counts, flagged count / "Showing X of Y", StudentTable filter, and the export's `stream` filter share one pure, client-safe rule in `src/lib/stream-rules.ts`. Streams match after trim + lower-case and group into one option per normalised key, labelled with the first-seen trimmed value. A "No stream (N)" option (sentinel `__none__`) appears when N > 0 and selects null, empty, or whitespace-only streams, including in Download List (`stream=__none__`). The export's "Primary Exam preparing for" formatter now lives there as `formatExamPreparingFor`.
 - Issue #351 slice #358: for the NVS card (`selectedProgramId === PROGRAM_IDS.NVS`; StudentTable uses its `effectiveProgramId`), StudentCard shows the key field "Exam Preparing For" instead of "Program" and hides the expanded "Stream" detail. The Enrollment filter label becomes "Filter by Exam Preparing For:" and option labels are `formatExamPreparingFor(key)`, re-sorted by label; "No stream (N)" is unchanged. Non-NVS keeps "Program", "Stream", and first-seen trimmed raw labels.
 - Enrollment toolbar (PR #376): Bulk Upload, Download List and Add Student are one `EnrollmentActions` group, always in that order, pushed right and wrapping as a unit. "Showing X of Y students" has its own line below, always rendered (`data-testid="enrollment-filtered-count"`, empty when no filter or search is active), so typing a search or picking a filter never moves the controls or the table.
-- Issue #351 slice #359: the NVS-only Enrollment roster search (`searchQuery` state in `EnrollmentTabContent`, passed as StudentTable `searchQuery`) uses `matchesStudentSearch(student, query)` in `src/lib/stream-rules.ts`. It is a trimmed, case-insensitive substring match over `first_name + " " + last_name`, `student_id`, `pen_number`, `apaar_id`, and `phone`; an empty query matches everyone. It applies to the Active and Dropout lists together with grade, stream, and flagged-only, and it counts toward "Showing X of Y". Program-card counts and the Download List URL ignore it. The query resets on program-card change and is forced to "" for non-NVS cards. The `/dashboard` `StudentSearch` is not reused.
+- Issue #351 slice #359: the NVS-only Enrollment roster search (`searchQuery` state in `EnrollmentTabContent`, passed as StudentTable `searchQuery`) uses `matchesStudentSearch(student, query)` in `src/lib/stream-rules.ts`. It is a trimmed, case-insensitive substring match over `first_name + " " + last_name`, `student_id`, `pen_number`, `apaar_id`, and `phone`; an empty query matches everyone. It applies to the Active and Dropout lists together with grade, stream, and flagged-only, and it counts toward "Showing X of Y". Program-card counts ignore it; Download List carries it since #645 (slice #662), in the request body (#672). The query resets on program-card change and is forced to "" for non-NVS cards. The `/dashboard` `StudentSearch` is not reused.
 - Dropout accepts the opaque `student_pk_id` plus an explicit `program_id`. NVS reuses the Centre-free JNV-only existing-Student gate and derives Student ID or PEN server-side; other Programs retain their existing Centre-based Program dropout gate and Student ID or historical APAAR fallback. Non-admin actors need the target Program in their resolved scope, while the existing global-admin exception remains for newer centre Programs that are not in the hand-maintained JNV Program constants. Both paths proxy LMS `POST /api/student/dropout` to the DB Service program-dropout contract at `PATCH /api/dropout`.
 - Actor role gate differs by path (2026-07): NVS dropout stays admin/PM/PA/PMU-only (`requireStudentWriteActor`), but **Centre-program dropout follows the general `students=edit` matrix gate — teachers included** (`requireStudentProgramDropoutAccess` now uses `requireStudentEditActor`, mirroring the restored per-student Edit). Teachers had lost centre dropout in the July program-specific rework (`3386c35`) when it inherited the student-addition allow-list; per-program ownership (`actorHasProgramAccess`, admin bypass) still scopes a teacher to centres they manage. UI mirrors this: `StudentTable.canDropoutFromSelectedProgram` uses `canDropoutStudent` (admin/PM/PA/PMU) for NVS and `canEditStudent` (teacher-inclusive) for centre programs; NVS undo is unchanged.
 - LMS-audited DB Service dropout closes only the selected program batch and its group membership. It preserves other program batches, grade, school, and global status; when no current batch remains it applies the existing global dropout flow. Generic non-LMS `/api/dropout` callers retain the existing global behavior.

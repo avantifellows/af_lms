@@ -5,6 +5,8 @@ import { getServerSession } from "next-auth";
 
 import { authOptions } from "@/lib/auth";
 import { query } from "@/lib/db";
+import { activeBoardCodes } from "@/lib/g10-boards";
+import { getG10Boards } from "@/lib/g10-boards-read";
 import { deriveLmsEnrollmentPeriod } from "@/lib/lms-enrollment-date";
 import {
   ACTIVE_REGISTRATION_MODE,
@@ -253,6 +255,7 @@ export async function POST(
   const validation = validateStudentAdditionInput(body, {
     rowNumber: 1,
     academicYear: period.academic_year,
+    addStudent: { activeG10BoardCodes: activeBoardCodes(await getG10Boards()) },
   });
   if (!validation.ok) {
     return NextResponse.json(studentAdditionValidationBody(validation), { status: 400 });

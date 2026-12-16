@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ChevronDown, ChevronUp, Lock } from "lucide-react";
 import { Button, Card } from "@/components/ui";
 import {
+  groupFilterKey,
   severityFor,
   type CompletenessFilterKey,
   type CompletenessGroup,
@@ -48,19 +49,23 @@ function percentToneClass(pct: number): string {
   return "text-success";
 }
 
-function MissingChip({
-  item,
+/** A chip that narrows the roster; pressed while its filter is the active one. */
+export function CompletenessChip({
+  children,
+  count,
+  outOf,
+  description,
   pressed,
   onToggle,
 }: {
-  item: CompletenessItem;
+  children: ReactNode;
+  count: number;
+  /** The denominator the count is coloured against. */
+  outOf: number;
+  description: string;
   pressed: boolean;
   onToggle: () => void;
 }) {
-  const severity = severityFor(item.missing, item.expected);
-  // The lock and the star are decoration, and the count sits in its own span,
-  // so the name is spelled out rather than left to read as "Address3".
-  const description = `${item.missing} of ${item.expected} students missing ${item.label}`;
   return (
     <button
       type="button"
@@ -74,26 +79,50 @@ function MissingChip({
           : "border-border bg-bg-card text-text-primary hover:border-accent/50"
       }`}
     >
-      <span className="inline-flex items-center gap-1">
-        {item.locked && <Lock className="h-3 w-3" aria-hidden="true" />}
-        {item.label}
-        {item.required && (
-          <span
-            aria-hidden="true"
-            className={pressed ? "text-text-on-accent" : "text-danger"}
-          >
-            *
-          </span>
-        )}
-      </span>
+      <span className="inline-flex items-center gap-1">{children}</span>
       <span
         className={`rounded-full px-1.5 font-mono text-[11px] font-bold ${
-          pressed ? "bg-bg-card text-danger" : SEVERITY_CLASSES[severity]
+          pressed
+            ? "bg-bg-card text-danger"
+            : SEVERITY_CLASSES[severityFor(count, outOf)]
         }`}
       >
-        {item.missing}
+        {count}
       </span>
     </button>
+  );
+}
+
+function MissingChip({
+  item,
+  pressed,
+  onToggle,
+}: {
+  item: CompletenessItem;
+  pressed: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <CompletenessChip
+      count={item.missing}
+      outOf={item.expected}
+      // The lock and the star are decoration, and the count sits in its own
+      // span, so the name is spelled out rather than left to read as "Address3".
+      description={`${item.missing} of ${item.expected} students missing ${item.label}`}
+      pressed={pressed}
+      onToggle={onToggle}
+    >
+      {item.locked && <Lock className="h-3 w-3" aria-hidden="true" />}
+      {item.label}
+      {item.required && (
+        <span
+          aria-hidden="true"
+          className={pressed ? "text-text-on-accent" : "text-danger"}
+        >
+          *
+        </span>
+      )}
+    </CompletenessChip>
   );
 }
 
@@ -122,7 +151,7 @@ function groupHint(group: CompletenessGroup, failed: boolean): string {
   return `Show students missing any ${group.title.toLowerCase()}`;
 }
 
-function GroupRow({
+export function CompletenessRow({
   group,
   activeFilter,
   onFilterChange,
@@ -137,7 +166,7 @@ function GroupRow({
   examsError?: boolean;
   withRule: boolean;
 }) {
-  const groupKey = `group:${group.key}`;
+  const groupKey = groupFilterKey(group.key);
   const groupPressed = activeFilter === groupKey;
   const toggle = (key: CompletenessFilterKey) =>
     onFilterChange(activeFilter === key ? null : key);
@@ -232,45 +261,52 @@ function GroupRow({
   );
 }
 
+interface SectionProps {
+  /** Small print beside the title, shown while the section is open. */
+  legend?: ReactNode;
+  /** The section's body, dropped while it is hidden. */
+  children: ReactNode;
+  className?: string;
+  activeFilter: CompletenessFilterKey | null;
+  onFilterChange: (key: CompletenessFilterKey | null) => void;
+  /** Wording for the active filter, e.g. "Missing Address". */
+  activeFilterLabel: string | null;
+  /** Students the active filter matches, out of `total`. */
+  filteredCount: number;
+  total: number;
+  /** "students" or "Grade 11 students" — follows the grade filter. */
+  scopeNoun: string;
+}
+
 /**
- * The Enrollment tab's Data completeness table (#468): one row per group, one
- * chip per item, each counting the Students in scope who are missing it.
- * Tapping a chip (or a group label) narrows the roster below to exactly those
- * Students — the counts and the list come from the same rule, in
- * `lib/data-completeness.ts`.
- *
- * Physical centres only; JNV NVS keeps its Admission row instead.
+ * The card both Data completeness views sit in: title, Hide / Show, and the
+ * filter bar, which stays when the body is hidden so the roster is never
+ * narrowed without saying so.
  */
-export default function DataCompletenessTable({
-  completeness,
+export function CompletenessSection({
+  legend,
+  children,
+  className = "",
   activeFilter,
   onFilterChange,
   activeFilterLabel,
   filteredCount,
+  total,
   scopeNoun,
-  documentsError = false,
-  examsError = false,
-}: Props) {
+}: SectionProps) {
   const [collapsed, setCollapsed] = useState(false);
-  const { total, groups } = completeness;
 
   return (
-    <Card elevation="md" className="mb-6 p-5" data-testid="data-completeness">
+    <Card
+      elevation="md"
+      className={`mb-6 p-5 ${className}`.trim()}
+      data-testid="data-completeness"
+    >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h2 className="text-base font-semibold text-text-primary">
           Data completeness
         </h2>
-        {!collapsed && (
-          <p className="flex flex-wrap items-center gap-x-3 text-[11px] text-text-muted">
-            <span className="inline-flex items-center gap-1">
-              <Lock className="h-3 w-3" aria-hidden="true" /> Locked
-            </span>
-            <span>
-              <span className="text-danger">*</span> Required
-            </span>
-            <span>Count = students missing</span>
-          </p>
-        )}
+        {!collapsed && legend}
         <button
           type="button"
           onClick={() => setCollapsed((open) => !open)}
@@ -286,27 +322,7 @@ export default function DataCompletenessTable({
         </button>
       </div>
 
-      {!collapsed && total === 0 && (
-        <p className="mt-3 text-sm text-text-muted">
-          No students in this view — nothing to measure.
-        </p>
-      )}
-
-      {!collapsed && total > 0 && (
-        <div className="mt-1">
-          {groups.map((group, index) => (
-            <GroupRow
-              key={group.key}
-              group={group}
-              activeFilter={activeFilter}
-              onFilterChange={onFilterChange}
-              documentsError={documentsError}
-              examsError={examsError}
-              withRule={index < groups.length - 1}
-            />
-          ))}
-        </div>
-      )}
+      {!collapsed && children}
 
       {activeFilter && (
         <div
@@ -332,5 +348,69 @@ export default function DataCompletenessTable({
         </div>
       )}
     </Card>
+  );
+}
+
+/**
+ * The Enrollment tab's Data completeness table (#468): one row per group, one
+ * chip per item, each counting the Students in scope who are missing it.
+ * Tapping a chip (or a group label) narrows the roster below to exactly those
+ * Students — the counts and the list come from the same rule, in
+ * `lib/data-completeness.ts`.
+ *
+ * Physical centres only; JNV NVS has its own section, `NvsDataCompleteness`.
+ */
+export default function DataCompletenessTable({
+  completeness,
+  activeFilter,
+  onFilterChange,
+  activeFilterLabel,
+  filteredCount,
+  scopeNoun,
+  documentsError = false,
+  examsError = false,
+}: Props) {
+  const { total, groups } = completeness;
+
+  return (
+    <CompletenessSection
+      legend={
+        <p className="flex flex-wrap items-center gap-x-3 text-[11px] text-text-muted">
+          <span className="inline-flex items-center gap-1">
+            <Lock className="h-3 w-3" aria-hidden="true" /> Locked
+          </span>
+          <span>
+            <span className="text-danger">*</span> Required
+          </span>
+          <span>Count = students missing</span>
+        </p>
+      }
+      activeFilter={activeFilter}
+      onFilterChange={onFilterChange}
+      activeFilterLabel={activeFilterLabel}
+      filteredCount={filteredCount}
+      total={total}
+      scopeNoun={scopeNoun}
+    >
+      {total === 0 ? (
+        <p className="mt-3 text-sm text-text-muted">
+          No students in this view — nothing to measure.
+        </p>
+      ) : (
+        <div className="mt-1">
+          {groups.map((group, index) => (
+            <CompletenessRow
+              key={group.key}
+              group={group}
+              activeFilter={activeFilter}
+              onFilterChange={onFilterChange}
+              documentsError={documentsError}
+              examsError={examsError}
+              withRule={index < groups.length - 1}
+            />
+          ))}
+        </div>
+      )}
+    </CompletenessSection>
   );
 }

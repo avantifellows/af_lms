@@ -12,7 +12,7 @@ edges:
     condition: when the e2e run itself fails
   - target: context/data-access.md
     condition: for which tables LMS reads and writes directly
-last_updated: 2026-12-11
+last_updated: 2026-12-14
 ---
 
 # Mirror db-service schema in e2e
@@ -54,7 +54,11 @@ and `20261030120000_add_blended_learning_screener_feedback.sql`, 2026-10-28; col
   `DO` block that adds missing CHECKs.
 - A migration that seeds rows (`execute("INSERT …")`, e.g. the Mentor Toolkit Resource in
   `20261027120000_add_blended_learning_manage.sql`) needs the same INSERT in the fixture; a
-  schema-only dump won't see it, so also compare `SELECT` output from both scratch DBs. Recent
+  schema-only dump won't see it, so also compare `SELECT` output from both scratch DBs. A seeded
+  list table (`g10_boards`, 43 rows from an Elixir list inserted with `ON CONFLICT DO NOTHING`, #652, 2026-12-14)
+  mirrors as one multi-row `INSERT … ON CONFLICT (code) DO NOTHING` in list order; compare `id, code` too. It has no
+  FKs, so the scratch DBs need no stub parents; Ecto's `{:array, :string}, default: []` dumps as
+  `varchar(255)[] DEFAULT ARRAY[]::varchar[]`. Recent
   `pg_dump` prints a random `\restrict` token per dump; drop those lines before diffing.
 - Function bodies are compared verbatim, so copy them exactly. Comments inside a body show up
   in the diff.

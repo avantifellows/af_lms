@@ -31,8 +31,20 @@ The complete set of rules used by JNV NVS Add Student and Bulk Upload for new St
 _Avoid_: Template type, upload mode, School-selected mode
 
 **Phone Registration Mode**:
-The temporary Registration Mode in which JNV NVS registration does not collect PEN, Grade 10 Roll Number, or Annual Family Income and uses the 10-digit parent phone number, starting from 6 through 9, as the Student ID.
+The temporary Registration Mode in which JNV NVS registration does not collect PEN or Grade 10 Roll Number and uses the 10-digit parent phone number, starting from 6 through 9, as the Student ID. Annual Family Income was held back with them until HQ approved it (issue #645); it is now collected.
 _Avoid_: Phone-only login, temporary Student ID
+
+**Required Details**:
+The 13 details every active Grade 11 or 12 JNV NVS Student must have: Student Name, Grade, Date of Birth, Gender, Category, Parents Phone Number, Exam Preparing For, CWSN, Annual Family Income, Board Stream, G10 Board, Grade 10 % in Maths, and Grade 10 % in Science. A Student with any of them blank is incomplete.
+_Avoid_: Mandatory fields, Info items (the physical-centre completeness list)
+
+**CWSN**:
+Whether a Student is a child with special needs: Yes, No, or not yet answered. A Yes is carried in the stored Category as the `PWD-` prefix.
+_Avoid_: PWD as a separate field, physically handicapped
+
+**G10 Board**:
+The board a Student passed Grade 10 under, chosen from the board list (43 boards, kept in a database table that LMS and DB Service both read) and stored as that board's short form. "Others" is an older value that names no board and counts as missing.
+_Avoid_: School board, Board Stream
 
 **Exam Preparing For**:
 The competitive exam a JNV NVS Student is preparing for, such as Engineering, Medical, CA, CLAT, or NDA. It belongs to the Student, not to a Centre, and is distinct from an Exam Track.
@@ -501,7 +513,13 @@ _Avoid_: Post-Session Notes, Teacher Feedback, Follow-up Note, mentor notes
 - A scoped Admin, Program Manager, Program Admin, PMU Manager, or PMU Govt School User can correct the parent phone for a **Phone Registration Mode** Student; the contact phone and Student ID change together and the old and new values are audited
 - Until the generic DB Service student-update import is made auth-group-aware, phone correction for a **Phone Registration Mode** Student is supported only through LMS
 - Adding PEN, Grade 10 Roll Number, and Annual Family Income after HQ approval does not replace a **Phone Registration Mode** Student's phone-based Student ID
-- After HQ approval, a blank PEN or Grade 10 Roll Number can be filled once for an eligible NVS Student and then locks again; at least one of the two identifiers is required, while Annual Family Income remains optional and editable
+- HQ has approved Annual Family Income only (issue #645): it is collected for every JNV NVS Student, including **Phone Registration Mode** Students, and is one of the **Required Details**. PEN and Grade 10 Roll Number are still not collected for **Phone Registration Mode** Students
+- After HQ approves them, a blank PEN or Grade 10 Roll Number can be filled once for an eligible NVS Student and then locks again; at least one of the two identifiers is required
+- A JNV NVS Student's **CWSN** and Category change together: Yes adds the `PWD-` prefix to the Category, No removes it, and the rest of the Category is kept. When both are blank, **CWSN** is answered first
+- A stored `PWD-` Category does not answer **CWSN**: a Student with a `PWD-` Category and blank **CWSN** is missing **CWSN** until a School user answers it
+- A filled **Required Detail** can be changed but not emptied
+- **Required Details** are counted for active Students when the JNV NVS **Program** is selected, whatever the user's role; physical-centre data completeness is unchanged
+- Add Student requires every **Required Detail**; Bulk Upload does not yet (follow-up to issue #645)
 - A repeated phone in one Bulk Upload rejects every affected row, including the first; an existing match never overwrites or transfers a Student
 - A **School** has many **Batches**
 - A **School** can have many **Centres**

@@ -5,8 +5,10 @@ import {
   type DataIssue,
 } from "@/lib/school-student-list-data-issues";
 import type { Student } from "@/components/StudentTable";
+import { studentInProgram } from "@/lib/enrollment-stats";
 import { listExamSummariesForStudents } from "@/lib/student-exam-records";
 import { matchesProgram, type ProgramFilter } from "@/lib/program-filter";
+import { withoutGrade10Percentages } from "@/lib/required-details";
 
 export interface SchoolRoster {
   students: Student[];
@@ -55,6 +57,8 @@ const STUDENT_COLUMNS = `
       s.physically_handicapped,
       s.g10_board,
       s.g10_roll_no,
+      s.percentage_in_grade_10_math,
+      s.percentage_in_grade_10_science,
       s.stream,
       s.board_stream,
       s.school_medium,
@@ -181,6 +185,17 @@ async function withExamRecords(
   };
 }
 
+/**
+ * The Grade 10 marks are collected and shown for JNV NVS only (#645), and a
+ * roster goes to the browser whole, so every other Student's are dropped here
+ * rather than hidden by a component (#668).
+ */
+function keepNvsMarksFor(students: Student[], isListedUnderNvs: (student: Student) => boolean) {
+  return students.map((student) =>
+    isListedUnderNvs(student) ? student : withoutGrade10Percentages(student),
+  );
+}
+
 export async function getSchoolRoster(
   schoolId: string | number,
   // `examRecords: false` skips the exam-registration read: no `exam_records`
@@ -268,7 +283,10 @@ export async function getSchoolRoster(
     ORDER BY gr.number, u.first_name, u.last_name`,
     [schoolId, CURRENT_ACADEMIC_YEAR, PROGRAM_IDS.NVS, PROGRAM_ATTRIBUTION_ORDER],
   );
-  const roster = await processStudents(rows);
+  // On a mixed School, only the Students its JNV NVS card lists.
+  const roster = await processStudents(
+    keepNvsMarksFor(rows, (student) => studentInProgram(student, PROGRAM_IDS.NVS)),
+  );
   return examRecords ? withExamRecords(roster) : { ...roster, examRecordsFailed: false };
 }
 
@@ -344,7 +362,13 @@ export async function getCentreStudents(
     ORDER BY gr.number, u.first_name, u.last_name`,
     [centreId, CURRENT_ACADEMIC_YEAR, PROGRAM_IDS.NVS],
   );
-  return withExamRecords(await processStudents(rows));
+  // By the centre's own Program, which is every row's program_id: a Student who
+  // is in JNV NVS as well is still listed here under the physical centre.
+  return withExamRecords(
+    await processStudents(
+      keepNvsMarksFor(rows, (student) => Number(student.program_id) === PROGRAM_IDS.NVS),
+    ),
+  );
 }
 
 export interface RosterFilters {

@@ -5,10 +5,10 @@ import { isValidDocumentType, type DocumentType } from "@/lib/document-types";
  * Which document types are on file for each of these Students, in one query
  * for the whole School.
  *
- * The DB Service's documents API is one Student at a time, which the consent
- * summary fans out over in capped batches. The Data completeness table (#468)
- * needs every type for every Student on the roster, so it reads Postgres
- * directly — a read, like the roster itself, per the reads-vs-writes split.
+ * The DB Service's documents API is one Student at a time. The Data
+ * completeness table (#468) needs every type for every Student on the roster,
+ * so it reads Postgres directly — a read, like the roster itself, per the
+ * reads-vs-writes split.
  * Uploads and deletes still go through the DB Service.
  *
  * Soft-deleted rows are left out: a document someone removed is one the
