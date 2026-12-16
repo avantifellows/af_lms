@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 
 import { authOptions } from "@/lib/auth";
 import { isCommsRole } from "@/lib/constants";
-import { resolveCommsPhotosAccess } from "@/lib/comms-photos-access";
+import { reachablePlaces, resolveCommsPhotosAccess } from "@/lib/comms-photos-access";
 import { getCommsPhotosPermission } from "@/lib/permissions";
 import PhotosShell from "@/components/comms-photos/PhotosShell";
 import CommsPhotosPanel from "@/components/comms-photos/CommsPhotosPanel";
@@ -18,8 +18,16 @@ export default async function PlacePhotosPage({ params }: { params: Promise<{ ki
   const access = await resolveCommsPhotosAccess(session, { place: { kind, id: Number(id) } });
   if (!access.ok) notFound();
   const showHome = !isCommsRole((await getCommsPhotosPermission(email))?.role);
+  // /photos sends a user with one place straight back here, so no back arrow then.
+  const back = access.reach.all || (await reachablePlaces(access.reach)).length > 1;
   return (
-    <PhotosShell title={access.place.name} subtitle={kind === "centre" ? "Centre photos" : "School photos"} email={email} showHome={showHome} back>
+    <PhotosShell
+      title={access.place.name}
+      subtitle={kind === "centre" ? "Centre photos" : "School photos"}
+      email={email}
+      showHome={showHome}
+      back={back}
+    >
       <CommsPhotosPanel place={{ kind, id: access.place.id }} />
     </PhotosShell>
   );

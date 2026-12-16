@@ -240,6 +240,30 @@ export interface EventPhoto extends CommsPhoto {
   tagged_student_ids: number[];
 }
 
+// Media consent for a photo. A portrait: its student's form. An event photo:
+// unknown until someone tags who is in it, then missing if any tagged student
+// has no form.
+export type ConsentStatus = "ok" | "missing" | "unknown";
+export function eventPhotoConsent(tagged: number[], consent: Set<number>): ConsentStatus {
+  if (tagged.length === 0) return "unknown";
+  return tagged.every((id) => consent.has(id)) ? "ok" : "missing";
+}
+
+export interface BriefStudent {
+  id: number;
+  student_id: string | null;
+  name: string;
+}
+
+export async function listStudentsBrief(ids: number[]): Promise<BriefStudent[]> {
+  if (ids.length === 0) return [];
+  return query<BriefStudent>(
+    `SELECT s.id::int AS id, s.student_id, TRIM(CONCAT(u.first_name, ' ', u.last_name)) AS name
+     FROM student s JOIN "user" u ON u.id = s.user_id WHERE s.id = ANY($1::bigint[]) ORDER BY name, s.id`,
+    [ids],
+  );
+}
+
 export async function listEventPhotos(eventId: number): Promise<EventPhoto[]> {
   return query<EventPhoto>(
     `SELECT ${PHOTO_COLUMNS},
@@ -277,21 +301,49 @@ export interface NewPhoto {
 // the same variant (wherever it is filed: one current portrait per student) in
 // the same transaction; the replaced row is returned so the caller moves its
 // files to photos/deleted/ after the commit.
+export class StalePortraitError extends Error {}
+
+type StoredKeys = { s3_key: string; preview_key: string | null };
+
+// Soft-deletes the student's live portrait of this variant (if any) and
+// returns its keys, refusing when it isn't the one the uploader saw.
+async function replaceCurrentPortrait(
+  client: PoolClient,
+  photo: NewPhoto,
+  actor: Actor,
+  expectReplacing: number | null | undefined,
+): Promise<StoredKeys | null> {
+  const res = await client.query<{ id: number } & StoredKeys>(
+    `UPDATE comms_photos SET deleted_at = ${NOW}, deleted_by_email = $3, deleted_by_user_id = $4, updated_at = ${NOW}
+     WHERE student_id = $1 AND variant = $2 AND kind = 'student_portrait' AND deleted_at IS NULL
+     RETURNING id::int AS id, s3_key, preview_key`,
+    [photo.studentId, photo.variant, actor.email, actor.userId],
+  );
+  const current = res.rows[0];
+  if (expectReplacing !== undefined && (current?.id ?? null) !== expectReplacing) throw new StalePortraitError();
+  return current ? { s3_key: current.s3_key, preview_key: current.preview_key } : null;
+}
+
+function photoValues(photo: NewPhoto, actor: Actor): unknown[] {
+  return [
+    photo.kind, photo.schoolId, photo.centreId, photo.studentId ?? null, photo.variant ?? null, photo.eventId ?? null,
+    photo.description ?? null, photo.takenOn ?? null, photo.s3Key, photo.previewKey, photo.md5,
+    photo.mimeType, photo.byteSize, photo.width ?? null, photo.height ?? null, photo.source ?? "upload",
+    photo.sourceRef ?? null, actor.email, actor.userId,
+  ];
+}
+
+// expectReplacing: the portrait the uploader saw for this student and variant
+// (null: none). When given and it no longer matches, nothing is saved
+// (StalePortraitError), so a stale screen can't silently replace a newer upload.
 export async function recordPhoto(
   photo: NewPhoto,
   actor: Actor,
+  expectReplacing?: number | null,
 ): Promise<{ id: number; replaced: { s3_key: string; preview_key: string | null } | null }> {
   return withTransaction(async (client) => {
-    let replaced: { s3_key: string; preview_key: string | null } | null = null;
-    if (photo.kind === "student_portrait") {
-      const res = await client.query<{ s3_key: string; preview_key: string | null }>(
-        `UPDATE comms_photos SET deleted_at = ${NOW}, deleted_by_email = $3, deleted_by_user_id = $4, updated_at = ${NOW}
-         WHERE student_id = $1 AND variant = $2 AND kind = 'student_portrait' AND deleted_at IS NULL
-         RETURNING s3_key, preview_key`,
-        [photo.studentId, photo.variant, actor.email, actor.userId],
-      );
-      replaced = res.rows[0] ?? null;
-    }
+    const replaced =
+      photo.kind === "student_portrait" ? await replaceCurrentPortrait(client, photo, actor, expectReplacing) : null;
     const res = await client.query<{ id: number }>(
       `INSERT INTO comms_photos
          (kind, school_id, centre_id, student_id, variant, event_id, description, taken_on, s3_key, preview_key,
@@ -299,12 +351,7 @@ export async function recordPhoto(
           inserted_at, updated_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19, ${NOW}, ${NOW})
        RETURNING id::int AS id`,
-      [
-        photo.kind, photo.schoolId, photo.centreId, photo.studentId ?? null, photo.variant ?? null, photo.eventId ?? null,
-        photo.description ?? null, photo.takenOn ?? null, photo.s3Key, photo.previewKey, photo.md5,
-        photo.mimeType, photo.byteSize, photo.width ?? null, photo.height ?? null, photo.source ?? "upload",
-        photo.sourceRef ?? null, actor.email, actor.userId,
-      ],
+      photoValues(photo, actor),
     );
     return { id: res.rows[0].id, replaced };
   });
@@ -315,12 +362,21 @@ export async function deletePhoto(
   id: number,
   actor: Actor,
 ): Promise<{ s3_key: string; preview_key: string | null } | null> {
-  const rows = await query<{ s3_key: string; preview_key: string | null }>(
-    `UPDATE comms_photos SET deleted_at = ${NOW}, deleted_by_email = $2, deleted_by_user_id = $3, updated_at = ${NOW}
-     WHERE id = $1 AND deleted_at IS NULL RETURNING s3_key, preview_key`,
-    [id, actor.email, actor.userId],
-  );
-  return rows[0] ?? null;
+  // Lock the photo's event before the photo, the order updateEvent and
+  // deleteEvent use (the place trigger would otherwise lock it after the photo,
+  // and an event edit at the same moment could deadlock).
+  return withTransaction(async (client) => {
+    await client.query(
+      `SELECT 1 FROM comms_photo_events WHERE id = (SELECT event_id FROM comms_photos WHERE id = $1) FOR SHARE`,
+      [id],
+    );
+    const res = await client.query<{ s3_key: string; preview_key: string | null }>(
+      `UPDATE comms_photos SET deleted_at = ${NOW}, deleted_by_email = $2, deleted_by_user_id = $3, updated_at = ${NOW}
+       WHERE id = $1 AND deleted_at IS NULL RETURNING s3_key, preview_key`,
+      [id, actor.email, actor.userId],
+    );
+    return res.rows[0] ?? null;
+  });
 }
 
 export async function createEvent(
@@ -359,8 +415,10 @@ export async function deleteEvent(
   id: number,
   actor: Actor,
 ): Promise<{ s3_key: string; preview_key: string | null }[] | null> {
-  // Photos first: the database refuses to delete an event that still has live photos.
+  // Lock the event first (see deletePhoto), then delete its photos: the
+  // database refuses to delete an event that still has live photos.
   return withTransaction(async (client) => {
+    await client.query(`SELECT 1 FROM comms_photo_events WHERE id = $1 FOR UPDATE`, [id]);
     const photos = await client.query<{ s3_key: string; preview_key: string | null }>(
       `UPDATE comms_photos SET deleted_at = ${NOW}, deleted_by_email = $2, deleted_by_user_id = $3, updated_at = ${NOW}
        WHERE event_id = $1 AND deleted_at IS NULL
@@ -380,9 +438,26 @@ export async function deleteEvent(
 
 // Replaces the students tagged in an event photo. Touches the photo's
 // updated_at so the CRM feed reports the change.
-export async function setTaggedStudents(photoId: number, studentPks: number[], actor: Actor): Promise<void> {
+// canAdd: checks the students being added (not already tagged), read under the
+// photo's lock so a concurrent untag can't let one through unchecked. Returns
+// false, writing nothing, when it refuses.
+export async function setTaggedStudents(
+  photoId: number,
+  studentPks: number[],
+  actor: Actor,
+  canAdd: (added: number[]) => Promise<boolean> = async () => true,
+): Promise<boolean> {
   const ids = [...new Set(studentPks)];
-  await withTransaction(async (client: PoolClient) => {
+  return withTransaction(async (client: PoolClient) => {
+    // One save at a time per photo, so two saves can't merge their lists.
+    await client.query(`SELECT 1 FROM comms_photos WHERE id = $1 FOR UPDATE`, [photoId]);
+    const current = await client.query<{ student_id: number }>(
+      `SELECT student_id::int AS student_id FROM comms_photo_students WHERE photo_id = $1`,
+      [photoId],
+    );
+    const had = new Set((current.rows ?? []).map((r) => r.student_id));
+    const added = ids.filter((id) => !had.has(id));
+    if (added.length > 0 && !(await canAdd(added))) return false;
     await client.query(
       `DELETE FROM comms_photo_students WHERE photo_id = $1 AND NOT (student_id = ANY($2::bigint[]))`,
       [photoId, ids],
@@ -396,5 +471,6 @@ export async function setTaggedStudents(photoId: number, studentPks: number[], a
       );
     }
     await client.query(`UPDATE comms_photos SET updated_at = ${NOW} WHERE id = $1`, [photoId]);
+    return true;
   });
 }

@@ -111,9 +111,13 @@ describe("writes", () => {
     expect(client.query).toHaveBeenCalledTimes(1);
   });
 
-  it("soft-deletes a photo and reports its keys", async () => {
-    mockQuery.mockResolvedValueOnce([{ s3_key: "a", preview_key: null }]);
+  it("soft-deletes a photo and reports its keys, locking its event first", async () => {
+    client.query.mockReset().mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ s3_key: "a", preview_key: null }] });
     expect(await deletePhoto(5, actor)).toEqual({ s3_key: "a", preview_key: null });
+    // Same lock order as an event edit or delete (event, then photo), so they can't deadlock.
+    expect(client.query.mock.calls[0][0]).toContain("FROM comms_photo_events");
+    expect(client.query.mock.calls[0][0]).toContain("FOR SHARE");
+    client.query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [] });
     expect(await deletePhoto(5, actor)).toBeNull();
   });
 
@@ -129,20 +133,31 @@ describe("writes", () => {
     // A rename touches the event's photos so the CRM feed reports them.
     expect(client.query.mock.calls[2][0]).toContain("UPDATE comms_photos SET updated_at = (now() AT TIME ZONE 'UTC') WHERE event_id = $1");
 
-    client.query.mockReset().mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rowCount: 0 });
+    client.query.mockReset().mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rowCount: 0 });
     expect(await deleteEvent(9, actor)).toBeNull();
-    client.query.mockResolvedValueOnce({ rows: [{ s3_key: "a", preview_key: "b" }] }).mockResolvedValueOnce({ rowCount: 1 });
+    client.query
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ s3_key: "a", preview_key: "b" }] })
+      .mockResolvedValueOnce({ rowCount: 1 });
     expect(await deleteEvent(9, actor)).toEqual([{ s3_key: "a", preview_key: "b" }]);
-    // Photos go first: the database refuses to delete an event with live photos.
-    expect(client.query.mock.calls[2][0]).toContain("UPDATE comms_photos SET deleted_at");
-    expect(client.query.mock.calls[3][0]).toContain("UPDATE comms_photo_events SET deleted_at");
+    // Event locked first, then its photos, then the event: the database refuses
+    // to delete an event with live photos.
+    expect(client.query.mock.calls[3][0]).toContain("FOR UPDATE");
+    expect(client.query.mock.calls[4][0]).toContain("UPDATE comms_photos SET deleted_at");
+    expect(client.query.mock.calls[5][0]).toContain("UPDATE comms_photo_events SET deleted_at");
   });
 
   it("replaces tagged students and touches the photo", async () => {
-    await setTaggedStudents(5, [501, 501, 502], actor);
-    expect(client.query.mock.calls.map((c) => c[1])).toEqual([[5, [501, 502]], [5, [501, 502], "t@avantifellows.org", 70], [5]]);
-    client.query.mockClear();
-    await setTaggedStudents(5, [], actor);
+    client.query.mockReset().mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ student_id: 501 }] }).mockResolvedValue({ rows: [] });
+    const canAdd = vi.fn().mockResolvedValue(true);
+    expect(await setTaggedStudents(5, [501, 501, 502], actor, canAdd)).toBe(true);
+    // The photo row is locked first, so two saves can't merge their lists, and
+    // only the student not already tagged is checked, under that lock.
+    expect(client.query.mock.calls[0][0]).toContain("FOR UPDATE");
+    expect(canAdd).toHaveBeenCalledWith([502]);
+    expect(client.query.mock.calls.slice(2).map((c) => c[1])).toEqual([[5, [501, 502]], [5, [501, 502], "t@avantifellows.org", 70], [5]]);
+    client.query.mockReset().mockResolvedValue({ rows: [] });
+    expect(await setTaggedStudents(5, [9], actor, async () => false)).toBe(false);
     expect(client.query).toHaveBeenCalledTimes(2);
   });
 });

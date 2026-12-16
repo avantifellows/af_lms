@@ -74,6 +74,7 @@ const ROLE_LABELS: Record<string, string> = {
   blended_mentor: "Blended Learning Mentor",
   blended_admin: "Blended Learning Admin",
   alumni_manager: "Alumni Manager",
+  comms: "Comms",
   teacher: "Teacher",
 };
 
@@ -88,6 +89,7 @@ const ROLE_COLORS: Record<string, string> = {
   blended_mentor: "bg-emerald-100 text-emerald-800",
   blended_admin: "bg-sky-100 text-sky-800",
   alumni_manager: "bg-teal-100 text-teal-800",
+  comms: "bg-rose-100 text-rose-800",
   teacher: "bg-gray-100 text-gray-800",
 };
 

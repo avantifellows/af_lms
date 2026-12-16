@@ -119,7 +119,8 @@ Student Addition writes deliberately use a stricter gate than `ownsRecord`: admi
   reaches that centre's photos and events plus the School-only events and photos of its School (not School-only
   portraits); a visit-manager seat (`VISIT_MANAGER_SEAT_ROLES`, `scope.visitManagedSchools`) reaches everything at that
   centre's School, as for visits. No seat, no photos. Pages: a School page's Photos tab needs comms/admin or a
-  visit-manager seat there; a centre page's, a seat at it or a visit-manager seat at its School (`reachesPlace`). Each
+  visit-manager seat there (a seated visit manager is confined away from the School roster page, so its denial links
+  to `/photos/school/<id>` instead); a centre page's, a seat at it or a visit-manager seat at its School (`reachesPlace`). Each
   photo or event by id is checked with `reachesFiled`; out of reach is a 404.
 - **Role `comms`:** a deny-point role like Blended Learning: `getUserPermission` returns null for it, so no School,
   Student, centre or admin gate opens. Only `getCommsPhotosPermission` reads it. It stores the scope-free row
@@ -131,7 +132,12 @@ Student Addition writes deliberately use a stricter gate than `ownsRecord`: admi
   only. An event photo copies its event's School and centre. Uploading a portrait replaces the student's live one of
   that variant even when filed elsewhere; the panel warns first (`replaces_elsewhere`).
 - **No consent gate:** every photo is shown; a student with no live `media_consent_form` in `lms_student_documents`
-  is flagged in the UI, in `get_student_photos` (`media_consent`) and in the CRM feed (`missing_consent_student_ids`).
+  is flagged in the UI, in `get_student_photos` (`media_consent`) and in the CRM feed (`missing_consent_student_ids`,
+  `consent_status`). An event photo nobody has tagged is `unknown` ("Not tagged: consent unknown"), never shown as clear.
+- **Tagging (16 Dec):** only newly added students are checked. Taggable = the roster where the event is filed; on a
+  School-only event, centre staff tag only their own centres' students there. City centres have no roster.
+- **Uploads strip location and phone metadata in the browser** (`strip-metadata.ts`: JPEG APP1/APP13, PNG text/eXIf,
+  WebP EXIF/XMP; pixels and ICC kept, JPEG orientation written back). HEIC goes up unchanged.
 - **Surfaces:** a Photos tab on School and centre pages (`RosterPage` `photosTabPlace`), `/photos` (the user's places)
   and `/photos/[kind]/[id]` (`CommsPhotosPanel`). Event uploads offer "Share to Discord" (Web Share API with files) so
   the uploader posts to #field-photos as themselves. Routes under `/api/comms-photos` (places, upload-url, record,

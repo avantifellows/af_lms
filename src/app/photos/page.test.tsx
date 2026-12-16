@@ -9,7 +9,7 @@ vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/permissions", () => ({ getCommsPhotosPermission: vi.fn() }));
 vi.mock("@/lib/comms-photos-service", () => ({ photoPlaces: vi.fn() }));
-vi.mock("@/lib/comms-photos-access", () => ({ resolveCommsPhotosAccess: vi.fn() }));
+vi.mock("@/lib/comms-photos-access", () => ({ resolveCommsPhotosAccess: vi.fn(), reachablePlaces: vi.fn() }));
 vi.mock("@/components/comms-photos/CommsPhotosPanel", () => ({
   default: ({ place }: { place: { kind: string; id: number } }) => <div>panel {place.kind} {place.id}</div>,
 }));
@@ -17,7 +17,7 @@ vi.mock("@/components/comms-photos/CommsPhotosPanel", () => ({
 import { getServerSession } from "next-auth";
 import { getCommsPhotosPermission } from "@/lib/permissions";
 import { photoPlaces } from "@/lib/comms-photos-service";
-import { resolveCommsPhotosAccess } from "@/lib/comms-photos-access";
+import { reachablePlaces, resolveCommsPhotosAccess } from "@/lib/comms-photos-access";
 import PhotosHomePage from "./page";
 import PlacePhotosPage from "./[kind]/[id]/page";
 
@@ -68,10 +68,26 @@ describe("/photos/[kind]/[id]", () => {
   const params = Promise.resolve({ kind: "centre", id: "70" });
 
   it("shows the School's photos when reachable", async () => {
-    vi.mocked(resolveCommsPhotosAccess).mockResolvedValue({ ok: true, place: { kind: "centre", id: 70, name: "Centre B" } } as never);
+    vi.mocked(resolveCommsPhotosAccess).mockResolvedValue({
+      ok: true,
+      place: { kind: "centre", id: 70, name: "Centre B" },
+      reach: { all: true },
+    } as never);
     render(await PlacePhotosPage({ params }));
     expect(screen.getByText("panel centre 70")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Centre B" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "All schools" })).toBeInTheDocument();
+  });
+
+  it("has no back arrow for a user with one place (/photos would send them straight back)", async () => {
+    vi.mocked(resolveCommsPhotosAccess).mockResolvedValue({
+      ok: true,
+      place: { kind: "centre", id: 70, name: "Centre B" },
+      reach: { all: false },
+    } as never);
+    vi.mocked(reachablePlaces).mockResolvedValue([{ kind: "centre", id: 70, name: "Centre B", school_id: 7 }]);
+    render(await PlacePhotosPage({ params }));
+    expect(screen.queryByRole("link", { name: "All schools" })).not.toBeInTheDocument();
   });
 
   it("is not found when out of reach", async () => {

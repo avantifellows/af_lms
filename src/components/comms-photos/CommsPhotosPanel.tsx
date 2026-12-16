@@ -6,6 +6,7 @@ import { Badge, Button, Card, FormLabel, Input, Modal } from "@/components/ui";
 import type { ButtonVariant } from "@/components/ui";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { PHOTO_ACCEPT, canShareFiles, sharePhotos, uploadPhoto } from "./upload";
+import { stripFile } from "./strip-metadata";
 
 // Centre photos for one School or centre (lms-photos v1): student portraits and
 // events. Used by the School and Centre pages' Photos tab and by /photos/[kind]/[id].
@@ -41,6 +42,7 @@ type Photo = {
   uploaded_by: string;
   tagged_student_ids?: number[];
   missing_consent_student_ids?: number[];
+  consent_status?: "ok" | "missing" | "unknown";
 };
 
 const VARIANTS = [
@@ -448,7 +450,13 @@ function StudentPortraits({
     setBusy(variant);
     setError(null);
     try {
-      await uploadPhoto(file, { kind: "student_portrait", place, studentId: student.id, variant });
+      // The portrait this screen shows: if someone replaced it meanwhile, the
+      // server refuses (409) rather than silently replacing theirs.
+      // A portrait filed elsewhere isn't shown here (the warning covers it), so
+      // there is nothing to compare: send no id then.
+      const showing = portraits?.find((p) => p.variant === variant)?.id ?? null;
+      const check = showing === null && elsewhere.includes(variant) ? {} : { replacesPhotoId: showing };
+      await uploadPhoto(file, { kind: "student_portrait", place, studentId: student.id, variant, ...check });
       await Promise.all([load(), onChanged()]);
     } catch (err) {
       setError((err as Error).message);
@@ -679,19 +687,26 @@ function EventForm({
 }
 
 // The event's photos, loaded on open; reload() after an upload, tag or delete.
+type TagStudent = { id: number; student_id: string | null; name: string; media_consent: boolean; taggable: boolean };
+type EventBody = { photos: Photo[]; students?: TagStudent[] };
+
 function useEventPhotos(eventId: number) {
   const [photos, setPhotos] = useState<Photo[] | null>(null);
+  const [students, setStudents] = useState<TagStudent[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const reload = useCallback(async () => {
-    const body = await api<{ photos: Photo[] }>(`/api/comms-photos/events/${eventId}`);
+  const apply = useCallback((body: EventBody) => {
     setPhotos(body.photos);
-  }, [eventId]);
+    setStudents(body.students ?? []);
+  }, []);
+  const reload = useCallback(async () => {
+    apply(await api<EventBody>(`/api/comms-photos/events/${eventId}`));
+  }, [eventId, apply]);
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const body = await api<{ photos: Photo[] }>(`/api/comms-photos/events/${eventId}`);
-        if (!cancelled) setPhotos(body.photos);
+        const body = await api<EventBody>(`/api/comms-photos/events/${eventId}`);
+        if (!cancelled) apply(body);
       } catch (err) {
         if (!cancelled) setError((err as Error).message);
       }
@@ -699,8 +714,8 @@ function useEventPhotos(eventId: number) {
     return () => {
       cancelled = true;
     };
-  }, [eventId]);
-  return { photos, error, reload };
+  }, [eventId, apply]);
+  return { photos, students, error, reload };
 }
 
 function EventDetail({
@@ -718,11 +733,15 @@ function EventDetail({
   onChanged: () => Promise<void>;
   onDeleted: () => Promise<void>;
 }) {
-  const { photos, error, reload } = useEventPhotos(event.id);
+  const { photos, students, error, reload } = useEventPhotos(event.id);
   const [tagging, setTagging] = useState<Photo | null>(null);
   const [editing, setEditing] = useState(false);
-  const names = useMemo(() => new Map(overview.students.map((s) => [s.id, s.name || s.student_id || `#${s.id}`])), [overview.students]);
+  const names = useMemo(
+    () => new Map([...overview.students, ...students].map((s) => [s.id, s.name || s.student_id || `#${s.id}`])),
+    [overview.students, students],
+  );
   const refresh = () => Promise.all([reload(), onChanged()]).then(() => undefined);
+  const photoIds = useMemo(() => new Set((photos ?? []).map((p) => p.id)), [photos]);
 
   return (
     <div className="space-y-4">
@@ -731,7 +750,7 @@ function EventDetail({
         <EventSummary event={event}>
           {overview.canEdit && (
             <div className="flex flex-wrap items-center gap-2">
-              <AddEventPhotos event={event} place={place} placeName={overview.place.name} onUploaded={refresh} />
+              <AddEventPhotos event={event} place={place} placeName={overview.place.name} photoIds={photoIds} onUploaded={refresh} />
               <Button variant="secondary" size="sm" onClick={() => setEditing(true)}>Edit</Button>
               <DeleteButton
                 label="Delete event"
@@ -766,7 +785,7 @@ function EventDetail({
         {tagging && (
           <TagStudents
             photo={tagging}
-            students={overview.students}
+            students={students}
             onClose={() => setTagging(null)}
             onSaved={async () => {
               setTagging(null);
@@ -831,31 +850,42 @@ function AddEventPhotos({
   event,
   place,
   placeName,
+  photoIds,
   onUploaded,
 }: {
   event: PhotoEvent;
   place: PhotoPlace;
   placeName: string;
+  /** The event's photos now: a photo deleted after upload is not shared. */
+  photoIds: Set<number>;
   onUploaded: () => Promise<void>;
 }) {
   const [progress, setProgress] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [justUploaded, setJustUploaded] = useState<File[]>([]);
+  const [errors, setErrors] = useState<string[]>([]);
+  const [saved, setSaved] = useState<{ id: number; file: File }[]>([]);
+  const [summary, setSummary] = useState<string | null>(null);
+  const shareable = saved.filter((u) => photoIds.has(u.id)).map((u) => u.file);
 
   async function uploadAll(files: File[]) {
-    setError(null);
-    const done: File[] = [];
+    setErrors([]);
+    setSummary(null);
+    const done: { id: number; file: File }[] = [];
+    const failed: string[] = [];
     for (const [i, file] of files.entries()) {
       setProgress(`Uploading ${i + 1} of ${files.length}…`);
       try {
-        await uploadPhoto(file, { kind: "event", place, eventId: event.id });
-        done.push(file);
+        // The cleaned file is what is stored and what is shared.
+        const clean = await stripFile(file);
+        const id = await uploadPhoto(clean, { kind: "event", place, eventId: event.id });
+        done.push({ id, file: clean });
       } catch (err) {
-        setError(`${file.name}: ${(err as Error).message}`);
+        failed.push(`${file.name}: ${(err as Error).message}`);
       }
     }
     setProgress(null);
-    setJustUploaded(done);
+    setSaved(done);
+    setErrors(failed);
+    if (failed.length > 0) setSummary(`${done.length} of ${files.length} photos saved.`);
     await onUploaded();
   }
 
@@ -871,15 +901,26 @@ function AddEventPhotos({
         disabled={progress !== null}
         onFiles={(files) => void uploadAll(files)}
       />
-      {canShareFiles(justUploaded) && (
+      {canShareFiles(shareable) && (
         <div className="flex w-full flex-wrap items-center gap-2 rounded-lg border border-border bg-bg-card-alt p-3 text-sm">
-          <span>{justUploaded.length} photos saved. Post them to #field-photos as yourself:</span>
-          <Button size="sm" onClick={() => sharePhotos(justUploaded, shareText).catch((err) => setError((err as Error).message))}>
+          <span>{shareable.length} photos saved. Post them to #field-photos as yourself:</span>
+          <Button size="sm" onClick={() => sharePhotos(shareable, shareText).catch((err) => setErrors([(err as Error).message]))}>
             Share to Discord
           </Button>
         </div>
       )}
-      {error && <p className="w-full text-sm text-danger">{error}</p>}
+      {(summary || errors.length > 0) && (
+        <div className="w-full space-y-1 text-sm text-danger" role="alert">
+          {summary && <p className="font-bold">{summary}</p>}
+          {errors.length > 0 && (
+            <ul className="list-disc pl-5">
+              {errors.map((e) => (
+                <li key={e}>{e}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
     </>
   );
 }
@@ -898,15 +939,20 @@ function EventPhotoTile({
   onDeleted: () => Promise<void>;
 }) {
   const tagged = photo.tagged_student_ids ?? [];
-  const missing = (photo.missing_consent_student_ids ?? []).length > 0;
+  const consent = photo.consent_status ?? "unknown";
   return (
     <Card elevation="sm" className="overflow-hidden">
       <a href={photo.url} target="_blank" rel="noreferrer" className="relative block">
         {/* eslint-disable-next-line @next/next/no-img-element -- short-lived S3 link */}
         <img src={photo.preview_url ?? photo.url} alt="Event photo" className="aspect-square w-full object-cover" />
-        {missing && (
-          <span className="absolute left-2 top-2">
-            <ConsentBadge missing />
+        {consent !== "ok" && (
+          <span className="absolute left-2 top-2 rounded-lg bg-bg-card/95 shadow-sm">
+            {consent === "missing" ? (
+              <ConsentBadge missing />
+            ) : (
+              // Nobody tagged yet, so nobody's consent has been checked.
+              <Badge variant="warning">Not tagged: consent unknown</Badge>
+            )}
           </span>
         )}
       </a>
@@ -937,15 +983,20 @@ function TagStudents({
   onSaved,
 }: {
   photo: Photo;
-  students: Student[];
+  students: TagStudent[];
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
-  const [chosen, setChosen] = useState<Set<number>>(new Set(photo.tagged_student_ids ?? []));
+  const tagged = useMemo(() => new Set(photo.tagged_student_ids ?? []), [photo.tagged_student_ids]);
+  const [chosen, setChosen] = useState<Set<number>>(tagged);
   const [search, setSearch] = useState("");
   const [error, setError] = useState<string | null>(null);
   const q = search.trim().toLowerCase();
-  const shown = students.filter((s) => !q || s.name.toLowerCase().includes(q) || (s.student_id ?? "").toLowerCase().includes(q));
+  // Students this user may tag here, plus anyone already tagged (who can be
+  // untagged even if they have left the roster or are at another centre).
+  const shown = students.filter(
+    (s) => (s.taggable || tagged.has(s.id)) && (!q || s.name.toLowerCase().includes(q) || (s.student_id ?? "").toLowerCase().includes(q)),
+  );
   return (
     <div className="p-6">
       <h2 className="text-lg font-bold uppercase tracking-wide text-text-primary">Who is in this photo?</h2>
@@ -958,6 +1009,7 @@ function TagStudents({
                 <input
                   type="checkbox"
                   checked={chosen.has(s.id)}
+                  disabled={!s.taggable && !chosen.has(s.id)}
                   onChange={(e) => {
                     const next = new Set(chosen);
                     if (e.target.checked) next.add(s.id);
@@ -967,6 +1019,7 @@ function TagStudents({
                 />
                 <span className="flex-1">
                   {s.name || "Unnamed"} <span className="font-mono text-xs text-text-muted">{s.student_id}</span>
+                  {!s.taggable && <span className="block text-xs text-text-muted">Not on this roster: can be untagged only</span>}
                 </span>
                 {!s.media_consent && <Badge variant="warning">No consent</Badge>}
               </label>

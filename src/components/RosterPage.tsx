@@ -367,11 +367,14 @@ function NoCentreProgram({ centreName }: { centreName: string }) {
 function AccessDenied({
   message,
   link,
+  extraLink,
 }: {
   message: string;
   // Optional primary link shown in place of the default dashboard link (e.g.
   // point a centre-seated user at their own centre).
   link?: { href: string; label: string };
+  // A second way on, e.g. a visit manager's School photos.
+  extraLink?: { href: string; label: string };
 }) {
   return (
     <div className="min-h-screen bg-gray-50 flex items-center justify-center">
@@ -384,6 +387,11 @@ function AccessDenied({
         >
           {link?.label ?? "Return to dashboard"}
         </Link>
+        {extraLink && (
+          <Link href={extraLink.href} className="mt-2 block text-accent hover:text-accent-hover">
+            {extraLink.label}
+          </Link>
+        )}
       </Card>
     </div>
   );
@@ -553,10 +561,16 @@ function centreScopeDenial(permission: UserPermission, scope: RosterScope): Reac
   // single seat directly, otherwise the Centres tab to pick one.
   if (scope.kind === "school") {
     if (!confinement.confined) return null;
+    // A visit manager here reaches every photo at this School (lms-photos), so
+    // the denial points at the School's Comms Photos page too.
+    const managesHere =
+      permission.scope?.visitManagedSchools?.has(scope.school.code) &&
+      getFeatureAccess(permission, "comms_photos").canView;
     return (
       <AccessDenied
         message="This school page isn't available for your access. View your assigned centre instead."
         link={centreConfinementLink(confinement.centreIds)}
+        extraLink={managesHere ? { href: `/photos/school/${scope.school.id}`, label: "Comms Photos for this school" } : undefined}
       />
     );
   }

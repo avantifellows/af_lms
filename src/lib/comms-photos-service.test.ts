@@ -15,6 +15,9 @@ vi.mock("./comms-photos", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./comms-photos")>();
   return {
     isPortraitVariant: actual.isPortraitVariant,
+    eventPhotoConsent: actual.eventPhotoConsent,
+    StalePortraitError: actual.StalePortraitError,
+    listStudentsBrief: vi.fn(async (ids: number[]) => ids.map((id) => ({ id, student_id: `S${id}`, name: `N${id}` }))),
     createEvent: vi.fn().mockResolvedValue(9),
     deleteEvent: vi.fn(),
     deletePhoto: vi.fn(),
@@ -25,7 +28,9 @@ vi.mock("./comms-photos", async (importOriginal) => {
     listPlaceStudents: vi.fn().mockResolvedValue([{ id: 501, student_id: "S1", name: "A", portrait_count: 0 }]),
     listStudentPortraits: vi.fn().mockResolvedValue([]),
     recordPhoto: vi.fn().mockResolvedValue({ id: 42, replaced: null }),
-    setTaggedStudents: vi.fn(),
+    setTaggedStudents: vi.fn(async (_id: number, ids: number[], _a: unknown, canAdd?: (x: number[]) => Promise<boolean>) =>
+      canAdd ? canAdd(ids) : true,
+    ),
     studentCentreAt: vi.fn().mockResolvedValue(70),
     studentsWithMediaConsent: vi.fn().mockResolvedValue(new Set()),
     updateEvent: vi.fn(),
@@ -156,6 +161,13 @@ describe("upload", () => {
     expect(vi.mocked(data.recordPhoto).mock.calls[0][0]).toMatchObject({ schoolId: 7, centreId: 70, studentId: 501, md5: MD5, previewKey: null });
   });
 
+  it("refuses a replace when the portrait changed since the screen loaded", async () => {
+    vi.mocked(s3.headObject).mockResolvedValueOnce({ byteSize: 1000, etag: MD5, contentType: "image/jpeg" }).mockResolvedValueOnce(null);
+    vi.mocked(data.recordPhoto).mockRejectedValueOnce(new data.StalePortraitError());
+    expect((await recordUpload(session, { ...portrait, replacesPhotoId: 11 })).status).toBe(409);
+    expect(vi.mocked(data.recordPhoto).mock.calls[0][2]).toBe(11);
+  });
+
   it("files a School-page portrait under the student's one centre there", async () => {
     vi.mocked(resolveCommsPhotosAccess).mockResolvedValue({ ...user, place: SCHOOL } as never);
     vi.mocked(s3.headObject).mockResolvedValueOnce({ byteSize: 1000, etag: MD5, contentType: "image/jpeg" }).mockResolvedValueOnce(null);
@@ -216,6 +228,27 @@ describe("one photo or event", () => {
     expect((await removePhoto(session, "5")).status).toBe(200);
   });
 
+  it("checks only newly added students, so a tag can stay after its student leaves", async () => {
+    vi.mocked(readPlace).mockResolvedValue(CENTRE);
+    vi.mocked(data.getPhoto).mockResolvedValue(photo());
+    // The data layer hands the check only the added students (888 was already tagged).
+    vi.mocked(data.setTaggedStudents).mockImplementationOnce(async (_id, _ids, _a, canAdd) => (canAdd ? canAdd([501]) : true));
+    expect((await tagStudents(session, "5", { studentIds: [888, 501] })).status).toBe(200);
+    vi.mocked(data.setTaggedStudents).mockImplementationOnce(async (_id, _ids, _a, canAdd) => (canAdd ? canAdd([888]) : true));
+    expect((await tagStudents(session, "5", { studentIds: [888] })).status).toBe(422);
+  });
+
+  it("on a School-only event, lets centre staff tag only their centre's students there", async () => {
+    vi.mocked(data.getPhoto).mockResolvedValue(photo({ centre_id: null }));
+    vi.mocked(readPlace).mockImplementation(async (p) => (p.kind === "school" ? SCHOOL : CENTRE));
+    vi.mocked(data.listPlaceStudents).mockImplementation(async (p) =>
+      (p.kind === "school" ? [{ id: 501 }, { id: 502 }] : [{ id: 501 }]) as never,
+    );
+    expect((await tagStudents(session, "5", { studentIds: [501] })).status).toBe(200);
+    expect((await tagStudents(session, "5", { studentIds: [502] })).status).toBe(422);
+    vi.mocked(data.listPlaceStudents).mockReset().mockResolvedValue([{ id: 501, student_id: "S1", name: "A", portrait_count: 0 }] as never);
+  });
+
   it("tags only students of the photo's centre, on event photos only", async () => {
     vi.mocked(readPlace).mockResolvedValue(CENTRE);
     vi.mocked(data.getPhoto).mockResolvedValue(photo());
@@ -240,8 +273,26 @@ describe("one photo or event", () => {
     vi.mocked(data.getEvent).mockResolvedValueOnce(event()).mockResolvedValueOnce(event({ centre_id: 71 }));
     vi.mocked(data.listEventPhotos).mockResolvedValueOnce([{ ...(photo({ id: 21 }) as object), tagged_student_ids: [501, 502] } as never]);
     vi.mocked(data.studentsWithMediaConsent).mockResolvedValueOnce(new Set([501]));
-    expect((await eventDetail(session, "3")).body).toMatchObject({ photos: [{ id: 21, missing_consent_student_ids: [502] }] });
+    expect((await eventDetail(session, "3")).body).toMatchObject({
+      photos: [{ id: 21, missing_consent_student_ids: [502], consent_status: "missing" }],
+    });
     expect((await eventDetail(session, "3")).status).toBe(404);
+  });
+
+  it("marks an untagged event photo's consent unknown", async () => {
+    vi.mocked(data.getEvent).mockResolvedValueOnce(event());
+    vi.mocked(data.listEventPhotos).mockResolvedValueOnce([{ ...(photo({ id: 22 }) as object), tagged_student_ids: [] } as never]);
+    expect((await eventDetail(session, "3")).body).toMatchObject({ photos: [{ id: 22, consent_status: "unknown" }] });
+  });
+
+  it("logs the photo id, never the S3 key, when a move fails", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(data.getPhoto).mockResolvedValueOnce(photo());
+    vi.mocked(data.deletePhoto).mockResolvedValueOnce({ s3_key: "lms-documents/photos/secret.jpg", preview_key: null });
+    vi.mocked(s3.moveObject).mockRejectedValueOnce(new Error("s3 down"));
+    await removePhoto(session, "5");
+    expect(JSON.stringify(log.mock.calls)).toContain('"photoId":5');
+    expect(JSON.stringify(log.mock.calls)).not.toContain("secret");
   });
 
   it("answers 409 when a photo lands in the event mid-delete", async () => {

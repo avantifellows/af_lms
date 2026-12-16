@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 
 import { query } from "./db";
-import { studentsWithMediaConsent } from "./comms-photos";
+import { eventPhotoConsent, studentsWithMediaConsent } from "./comms-photos";
 
 // The CRM's change feed of centre photos (lms-photos v1). Read-only, called
 // with a service token (COMMS_PHOTOS_FEED_TOKEN), nightly. A photo's change
@@ -62,6 +62,7 @@ interface FeedRow {
   width: number | null;
   height: number | null;
   tagged_student_ids: number[];
+  tagged_programme_ids: (string | null)[];
 }
 
 export async function readFeed(cursor: Cursor | null) {
@@ -84,7 +85,10 @@ export async function readFeed(cursor: Cursor | null) {
        p.description, to_char(p.taken_on, 'YYYY-MM-DD') AS taken_on,
        p.s3_key, p.preview_key, p.md5, p.mime_type, p.width, p.height,
        COALESCE((SELECT array_agg(ps.student_id::int ORDER BY ps.student_id)
-                 FROM comms_photo_students ps WHERE ps.photo_id = p.id), '{}') AS tagged_student_ids
+                 FROM comms_photo_students ps WHERE ps.photo_id = p.id), '{}') AS tagged_student_ids,
+       COALESCE((SELECT array_agg(ts.student_id ORDER BY ps.student_id)
+                 FROM comms_photo_students ps JOIN student ts ON ts.id = ps.student_id
+                 WHERE ps.photo_id = p.id), '{}') AS tagged_programme_ids
      FROM changes ch
      JOIN comms_photos p ON p.id = ch.id
      LEFT JOIN school sch ON sch.id = COALESCE(p.school_id, (SELECT school_id FROM centres WHERE id = p.centre_id))
@@ -103,7 +107,9 @@ export async function readFeed(cursor: Cursor | null) {
   const consent = await studentsWithMediaConsent(people);
   const last = rows[rows.length - 1];
   return {
-    next_cursor: last ? encodeCursor({ at: last.updated_at_cursor, id: last.id }) : null,
+    // An empty page hands back the cursor it was given, so a consumer that
+    // stores next_cursor never restarts from the beginning.
+    next_cursor: last ? encodeCursor({ at: last.updated_at_cursor, id: last.id }) : cursor ? encodeCursor(cursor) : null,
     has_more: rows.length === FEED_PAGE_SIZE,
     photos: rows.map((r) =>
       r.deleted_at
@@ -124,6 +130,14 @@ export async function readFeed(cursor: Cursor | null) {
             description: r.description,
             taken_on: r.taken_on,
             tagged_student_ids: r.tagged_student_ids,
+            // Same students as tagged_student_ids, with their programme Student IDs.
+            tagged_students: r.tagged_student_ids.map((id, i) => ({ id, student_programme_id: r.tagged_programme_ids[i] ?? null })),
+            // ok | missing | unknown (an event photo nobody has tagged yet).
+            consent_status: r.student_id
+              ? consent.has(r.student_id)
+                ? "ok"
+                : "missing"
+              : eventPhotoConsent(r.tagged_student_ids, consent),
             // Students in the photo with no Media Consent Form on record.
             missing_consent_student_ids: [...(r.student_id ? [r.student_id] : []), ...r.tagged_student_ids].filter(
               (id) => !consent.has(id),

@@ -8,6 +8,7 @@ import {
   resolveCommsPhotosUser,
   type CommsPhotosPlace,
   type Filed,
+  type Reach,
 } from "./comms-photos-access";
 import {
   createEvent,
@@ -19,6 +20,9 @@ import {
   listEventPhotos,
   listEvents,
   listPlaceStudents,
+  eventPhotoConsent,
+  listStudentsBrief,
+  StalePortraitError,
   type Cover,
   listStudentPortraits,
   recordPhoto,
@@ -86,18 +90,20 @@ function optionalDate(v: unknown): string | null | undefined | false {
 
 // Files move to photos/deleted/ after the DB commit. A failed move leaves the
 // file in place but the row is already deleted, so it is never served again.
-async function moveToDeleted(keys: { s3_key: string; preview_key: string | null }[]): Promise<void> {
-  for (const k of keys) {
+// Logs the photo id (never the S3 key) when a move fails.
+async function moveToDeleted(photos: { id?: number; s3_key: string; preview_key: string | null }[]): Promise<void> {
+  for (const k of photos) {
     for (const key of [k.s3_key, k.preview_key]) {
       if (!key) continue;
       try {
         await moveObject(key, commsPhotoDeletedKey(key));
       } catch (err) {
-        console.error("comms photo move to deleted/ failed:", (err as Error)?.name);
+        console.error("comms photo move to deleted/ failed:", { photoId: k.id ?? null, error: (err as Error)?.name });
       }
     }
   }
 }
+
 
 async function withUrls(photos: CommsPhoto[]) {
   return Promise.all(
@@ -293,6 +299,8 @@ export async function recordUpload(session: Session, body: Record<string, unknow
   if (!target.ok) return target.result;
   const upload = await storedUpload(body.fileId, body.mimeType);
   if (!upload.ok) return upload.result;
+  // The portrait the uploader's screen showed for this variant (null: none).
+  const expectReplacing = body.replacesPhotoId === undefined ? undefined : positiveInt(body.replacesPhotoId);
 
   try {
     const { id, replaced } = await recordPhoto(
@@ -309,10 +317,14 @@ export async function recordUpload(session: Session, body: Record<string, unknow
         height: positiveInt(body.height),
       },
       actorOf(found.access.email, found.access.permission),
+      target.target.kind === "student_portrait" ? expectReplacing : undefined,
     );
     if (replaced) await moveToDeleted([replaced]);
     return { status: 201, body: { id } };
   } catch (err) {
+    if (err instanceof StalePortraitError) {
+      return fail(409, "This portrait changed since you opened it. Reload to see the current one.");
+    }
     // Saved twice, or two people replacing the same portrait at once.
     if (isUniqueViolation(err)) return fail(409, "This photo was just saved by another request. Reload to see it.");
     throw err;
@@ -343,15 +355,31 @@ export async function removePhoto(session: Session, idRaw: unknown): Promise<Res
   const found = await scoped(session, idRaw, true, getPhoto, "Photo not found");
   if (!found.ok) return found.result;
   const keys = await deletePhoto(found.item.id, actorOf(found.user.email, found.user.permission));
-  if (keys) await moveToDeleted([keys]);
+  if (keys) await moveToDeleted([{ id: found.item.id, ...keys }]);
   return ok({ deleted: true });
 }
 
-// The page an event photo's students come from: its centre, else its School.
-async function rosterOf(filed: Filed): Promise<Set<number>> {
-  const placeRef: Place = filed.centre_id !== null ? { kind: "centre", id: filed.centre_id } : { kind: "school", id: filed.school_id! };
+async function studentsAt(placeRef: Place): Promise<Set<number>> {
   const place = await readPlace(placeRef);
   return new Set(place ? (await listPlaceStudents(place)).map((s) => s.id) : []);
+}
+
+// Who a user may tag in an event photo: the students where the event is filed
+// (its centre, else its School). On a School-only event, centre staff tag only
+// their own centres' students there (Pritam, 16 Dec 2026). A city centre has
+// no student roster in the LMS, so nobody can be tagged there.
+async function taggableStudents(filed: Filed, reach: Reach): Promise<Set<number>> {
+  if (filed.centre_id !== null) return studentsAt({ kind: "centre", id: filed.centre_id });
+  if (filed.school_id === null) return new Set();
+  const roster = await studentsAt({ kind: "school", id: filed.school_id });
+  if (reach.all || reach.managedSchools.has(filed.school_id)) return roster;
+  const mine = new Set<number>();
+  for (const centreId of reach.centres) {
+    const place = await readPlace({ kind: "centre", id: centreId });
+    if (place?.school_id !== filed.school_id) continue;
+    for (const s of await listPlaceStudents(place)) if (roster.has(s.id)) mine.add(s.id);
+  }
+  return mine;
 }
 
 export async function tagStudents(session: Session, idRaw: unknown, body: Record<string, unknown>): Promise<Result> {
@@ -362,9 +390,14 @@ export async function tagStudents(session: Session, idRaw: unknown, body: Record
   if (!Array.isArray(raw) || raw.length > 200) return fail(422, "studentIds must be a list.");
   const ids = raw.map(positiveInt);
   if (ids.some((v) => v === null)) return fail(422, "studentIds must be student ids.");
-  const roster = await rosterOf(found.item);
-  if (ids.some((v) => !roster.has(v as number))) return fail(422, "Tag only students of this centre or School.");
-  await setTaggedStudents(found.item.id, ids as number[], actorOf(found.user.email, found.user.permission));
+  // Only students being added are checked: an existing tag can stay or go even
+  // after the student leaves the roster.
+  const item = found.item;
+  const saved = await setTaggedStudents(item.id, ids as number[], actorOf(found.user.email, found.user.permission), async (added) => {
+    const taggable = await taggableStudents(item, found.user.reach);
+    return added.every((v) => taggable.has(v));
+  });
+  if (!saved) return fail(422, "Tag only students of this centre or School.");
   return ok({ updated: true });
 }
 
@@ -401,15 +434,21 @@ export async function eventDetail(session: Session, idRaw: unknown): Promise<Res
   if (!found.ok) return found.result;
   const photos = await listEventPhotos(found.item.id);
   const tagged = [...new Set(photos.flatMap((p) => p.tagged_student_ids))];
-  const consent = await studentsWithMediaConsent(tagged);
+  // The tag picker: who this user may tag here, plus anyone already tagged
+  // (shown even if they have since left the roster, so they can be untagged).
+  const taggable = found.user.canEdit ? await taggableStudents(found.item, found.user.reach) : new Set<number>();
+  const people = await listStudentsBrief([...new Set([...taggable, ...tagged])]);
+  const consent = await studentsWithMediaConsent(people.map((s) => s.id));
   const urls = await withUrls(photos);
   return ok({
     event: { ...found.item, cover: undefined },
     canEdit: found.user.canEdit,
+    students: people.map((s) => ({ ...s, media_consent: consent.has(s.id), taggable: taggable.has(s.id) })),
     photos: urls.map((p, i) => ({
       ...p,
       tagged_student_ids: photos[i].tagged_student_ids,
       missing_consent_student_ids: photos[i].tagged_student_ids.filter((s) => !consent.has(s)),
+      consent_status: eventPhotoConsent(photos[i].tagged_student_ids, consent),
     })),
   });
 }

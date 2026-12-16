@@ -8,6 +8,9 @@ vi.mock("./upload", () => ({
   sharePhotos: vi.fn().mockResolvedValue(undefined),
 }));
 
+// The metadata strip has its own tests; here the file passes through as is.
+vi.mock("./strip-metadata", () => ({ stripFile: vi.fn(async (f: File) => f) }));
+
 import CommsPhotosPanel from "./CommsPhotosPanel";
 import { sharePhotos, uploadPhoto } from "./upload";
 
@@ -38,13 +41,17 @@ beforeEach(() => {
     [`GET ${BASE}`]: overview(),
     [`GET ${BASE}/students/501`]: { portraits: [photo], replaces_elsewhere: ["bnw"] },
     "GET /api/comms-photos/events/3": {
-      photos: [{ ...photo, id: 21, variant: null, tagged_student_ids: [501], missing_consent_student_ids: [501] }],
+      photos: [{ ...photo, id: 21, variant: null, tagged_student_ids: [501], missing_consent_student_ids: [501], consent_status: "missing" }],
+      students: [
+        { id: 501, student_id: "S501", name: "Asha", media_consent: false, taggable: true },
+        { id: 502, student_id: "S502", name: "Bilal", media_consent: true, taggable: true },
+      ],
     },
     "POST /api/comms-photos/events": { id: 3 },
   };
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockClear();
-  vi.mocked(uploadPhoto).mockClear();
+  vi.mocked(uploadPhoto).mockReset().mockResolvedValue(1);
 });
 
 afterEach(() => {
@@ -153,10 +160,31 @@ describe("CommsPhotosPanel — events", () => {
     expect(await screen.findByText("Asha")).toBeInTheDocument(); // tagged student's name
     expect(screen.getByText("No media consent recorded")).toBeInTheDocument();
     const files = [new File(["a"], "a.jpg", { type: "image/jpeg" }), new File(["b"], "b.jpg", { type: "image/jpeg" })];
+    vi.mocked(uploadPhoto).mockResolvedValueOnce(31).mockResolvedValueOnce(32);
+    // After upload the event holds both photos.
+    const after = { ...(routes["GET /api/comms-photos/events/3"] as object), photos: [31, 32].map((id) => ({ ...photo, id, variant: null, tagged_student_ids: [] })) };
+    routes["GET /api/comms-photos/events/3"] = after;
     fireEvent.change(screen.getByLabelText("Add photos"), { target: { files } });
     await waitFor(() => expect(uploadPhoto).toHaveBeenCalledTimes(2));
     fireEvent.click(await screen.findByText("Share to Discord"));
     expect(sharePhotos).toHaveBeenCalledWith(files, "Diwali (2026-11-14) Centre Test");
+    // Untagged photos say their consent is unknown.
+    expect(screen.getAllByText("Not tagged: consent unknown")).toHaveLength(2);
+  });
+
+  it("shares only photos still in the event, and reports each failed upload", async () => {
+    await openEvents();
+    fireEvent.click(screen.getByText("Diwali"));
+    await screen.findByText("Tag students");
+    const files = ["a", "b", "c"].map((n) => new File([n], `${n}.jpg`, { type: "image/jpeg" }));
+    vi.mocked(uploadPhoto).mockResolvedValueOnce(31).mockRejectedValueOnce(new Error("Too big")).mockResolvedValueOnce(33);
+    // Photo 33 was deleted by someone else before the reload.
+    routes["GET /api/comms-photos/events/3"] = { photos: [{ ...photo, id: 31, variant: null, tagged_student_ids: [] }], students: [] };
+    fireEvent.change(screen.getByLabelText("Add photos"), { target: { files } });
+    expect(await screen.findByText("2 of 3 photos saved.")).toBeInTheDocument();
+    expect(screen.getByText("b.jpg: Too big")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Share to Discord"));
+    expect(vi.mocked(sharePhotos).mock.lastCall?.[0]).toEqual([files[0]]);
   });
 
   it("tags students in a photo", async () => {

@@ -1,4 +1,7 @@
-// Browser side of a centre photo upload (lms-photos): a ~400px JPEG preview
+import { stripFile } from "./strip-metadata";
+
+// Browser side of a centre photo upload (lms-photos): location and phone
+// details removed from the file (strip-metadata.ts), a ~400px JPEG preview
 // made here (so the server needs no image library), presigned PUTs straight to
 // S3 for the original and the preview, then the record call.
 
@@ -10,7 +13,9 @@ type Place = { kind: "school" | "centre"; id: number };
 // The page a photo is uploaded on decides where it is filed (the server works
 // it out; an event photo is filed where its event is).
 export type PhotoTarget =
-  | { kind: "student_portrait"; place: Place; studentId: number; variant: string }
+  // replacesPhotoId: the portrait the screen showed for this variant (null:
+  // none); the server refuses the upload if that has changed meanwhile.
+  | { kind: "student_portrait"; place: Place; studentId: number; variant: string; replacesPhotoId?: number | null }
   | { kind: "event"; place: Place; eventId: number };
 
 async function readJson(res: Response): Promise<Record<string, unknown>> {
@@ -37,7 +42,13 @@ async function makePreview(
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(bitmap.width * scale));
     canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-    canvas.getContext("2d")?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      // JPEG has no transparency: a cutout's clear background turns white, not black.
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    }
     const preview = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.8));
     const size = { width: bitmap.width, height: bitmap.height };
     bitmap.close();
@@ -53,10 +64,11 @@ async function put(url: string, body: Blob, contentType: string): Promise<void> 
 }
 
 export async function uploadPhoto(
-  file: File,
+  original: File,
   target: PhotoTarget,
   details: { description?: string; takenOn?: string } = {},
 ): Promise<number> {
+  const file = await stripFile(original);
   const issued = await fetch("/api/comms-photos/upload-url", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -78,7 +90,12 @@ export async function uploadPhoto(
     body: JSON.stringify({
       ...(target.kind === "event"
         ? { kind: target.kind, eventId: target.eventId }
-        : { kind: target.kind, studentId: target.studentId, variant: target.variant }),
+        : {
+            kind: target.kind,
+            studentId: target.studentId,
+            variant: target.variant,
+            ...(target.replacesPhotoId !== undefined ? { replacesPhotoId: target.replacesPhotoId } : {}),
+          }),
       placeKind: target.place.kind,
       placeId: target.place.id,
       fileId,

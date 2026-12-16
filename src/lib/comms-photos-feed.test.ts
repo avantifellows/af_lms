@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./db", () => ({ query: vi.fn() }));
-vi.mock("./comms-photos", () => ({ studentsWithMediaConsent: vi.fn().mockResolvedValue(new Set([501])) }));
+vi.mock("./comms-photos", async (importOriginal) => ({
+  eventPhotoConsent: (await importOriginal<typeof import("./comms-photos")>()).eventPhotoConsent,
+  studentsWithMediaConsent: vi.fn().mockResolvedValue(new Set([501])),
+}));
 
 import { query } from "./db";
 import { decodeCursor, encodeCursor, feedTokenMatches, readFeed, FEED_PAGE_SIZE } from "./comms-photos-feed";
@@ -54,9 +57,9 @@ describe("readFeed", () => {
     };
     vi.mocked(query).mockResolvedValueOnce([
       { ...base, id: 1, kind: "event", deleted_at: null, updated_at_cursor: "2026-12-14T10:00:00.000000Z", student_id: null,
-        event_id: 4, event_name: "Diwali", event_held_on: "2026-11-14", s3_key: "lms-documents/photos/a.jpg", tagged_student_ids: [501, 502] },
+        event_id: 4, event_name: "Diwali", event_held_on: "2026-11-14", s3_key: "lms-documents/photos/a.jpg", tagged_student_ids: [501, 502], tagged_programme_ids: ["P501", "P502"] },
       { ...base, id: 2, kind: "event", deleted_at: "2026-12-14T09:00:00Z", updated_at_cursor: "2026-12-14T10:00:01.000000Z", student_id: null,
-        event_id: 4, event_name: "Diwali", event_held_on: null, s3_key: "lms-documents/photos/b.jpg", tagged_student_ids: [] },
+        event_id: 4, event_name: "Diwali", event_held_on: null, s3_key: "lms-documents/photos/b.jpg", tagged_student_ids: [], tagged_programme_ids: [] },
     ]);
     const feed = await readFeed(null);
     expect(feed.has_more).toBe(false);
@@ -66,9 +69,22 @@ describe("readFeed", () => {
       deleted: false,
       event: { id: 4, name: "Diwali", held_on: "2026-11-14" },
       missing_consent_student_ids: [502],
+      consent_status: "missing",
+      tagged_students: [
+        { id: 501, student_programme_id: "P501" },
+        { id: 502, student_programme_id: "P502" },
+      ],
       s3_key: "lms-documents/photos/a.jpg",
     });
     expect(feed.photos[1]).toEqual({ id: 2, deleted: true, deleted_at: "2026-12-14T09:00:00Z", updated_at: "2026-12-14T10:00:00Z" });
     expect(vi.mocked(query).mock.calls[0][1]).toEqual([null, 0, FEED_PAGE_SIZE]);
+  });
+
+  it("hands back the given cursor on an empty page, so a consumer never restarts", async () => {
+    vi.mocked(query).mockResolvedValueOnce([]);
+    const cursor = { at: "2026-12-14T10:00:01.000000Z", id: 2 };
+    expect(decodeCursor((await readFeed(cursor)).next_cursor)).toEqual(cursor);
+    vi.mocked(query).mockResolvedValueOnce([]);
+    expect((await readFeed(null)).next_cursor).toBeNull();
   });
 });
