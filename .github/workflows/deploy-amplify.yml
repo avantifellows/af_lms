@@ -130,6 +130,7 @@ jobs:
           QUIZ_AF_API_KEY: ${{ secrets.QUIZ_AF_API_KEY }}
           AF_SHORTENER_URL: ${{ secrets.AF_SHORTENER_URL }}
           AF_SHORTENER_AUTH_TOKEN: ${{ secrets.AF_SHORTENER_AUTH_TOKEN }}
+          INTEGRATION_CENTRE_SEATS_TOKEN: ${{ secrets.INTEGRATION_CENTRE_SEATS_TOKEN }}
         run: |
           BRANCH="${{ steps.preview.outputs.branch }}"
           ENV_VARS=$(jq -n \
@@ -191,6 +192,7 @@ jobs:
             --arg quiz_af_key "$QUIZ_AF_API_KEY" \
             --arg shortener_url "$AF_SHORTENER_URL" \
             --arg shortener_token "$AF_SHORTENER_AUTH_TOKEN" \
+            --arg centre_seats_token "$INTEGRATION_CENTRE_SEATS_TOKEN" \
             '{
               DATABASE_HOST: $a,
               DATABASE_PORT: $b,
@@ -249,7 +251,8 @@ jobs:
               QUIZ_FRONTEND_URL: $quiz_fe_url,
               QUIZ_AF_API_KEY: $quiz_af_key,
               AF_SHORTENER_URL: $shortener_url,
-              AF_SHORTENER_AUTH_TOKEN: $shortener_token
+              AF_SHORTENER_AUTH_TOKEN: $shortener_token,
+              INTEGRATION_CENTRE_SEATS_TOKEN: $centre_seats_token
             }')
           aws amplify update-branch \
             --app-id ${{ env.AMPLIFY_APP_ID }} \
@@ -382,6 +385,7 @@ jobs:
           QUIZ_AF_API_KEY: ${{ secrets.QUIZ_AF_API_KEY }}
           AF_SHORTENER_URL: ${{ secrets.AF_SHORTENER_URL }}
           AF_SHORTENER_AUTH_TOKEN: ${{ secrets.AF_SHORTENER_AUTH_TOKEN }}
+          INTEGRATION_CENTRE_SEATS_TOKEN: ${{ secrets.INTEGRATION_CENTRE_SEATS_TOKEN }}
         run: |
           BRANCH="${{ steps.preview.outputs.branch }}"
           ENV_VARS=$(jq -n \
@@ -443,6 +447,7 @@ jobs:
             --arg quiz_af_key "$QUIZ_AF_API_KEY" \
             --arg shortener_url "$AF_SHORTENER_URL" \
             --arg shortener_token "$AF_SHORTENER_AUTH_TOKEN" \
+            --arg centre_seats_token "$INTEGRATION_CENTRE_SEATS_TOKEN" \
             '{
               DATABASE_HOST: $a,
               DATABASE_PORT: $b,
@@ -501,7 +506,8 @@ jobs:
               QUIZ_FRONTEND_URL: $quiz_fe_url,
               QUIZ_AF_API_KEY: $quiz_af_key,
               AF_SHORTENER_URL: $shortener_url,
-              AF_SHORTENER_AUTH_TOKEN: $shortener_token
+              AF_SHORTENER_AUTH_TOKEN: $shortener_token,
+              INTEGRATION_CENTRE_SEATS_TOKEN: $centre_seats_token
             }')
           aws amplify update-branch \
             --app-id ${{ env.AMPLIFY_APP_ID }} \
@@ -641,6 +647,7 @@ jobs:
           QUIZ_AF_API_KEY: ${{ secrets.QUIZ_AF_API_KEY }}
           AF_SHORTENER_URL: ${{ secrets.AF_SHORTENER_URL }}
           AF_SHORTENER_AUTH_TOKEN: ${{ secrets.AF_SHORTENER_AUTH_TOKEN }}
+          INTEGRATION_CENTRE_SEATS_TOKEN: ${{ secrets.INTEGRATION_CENTRE_SEATS_TOKEN }}
         run: |
           ENV_VARS=$(jq -n \
             --arg a "$DATABASE_HOST" \
@@ -701,6 +708,7 @@ jobs:
             --arg quiz_af_key "$QUIZ_AF_API_KEY" \
             --arg shortener_url "$AF_SHORTENER_URL" \
             --arg shortener_token "$AF_SHORTENER_AUTH_TOKEN" \
+            --arg centre_seats_token "$INTEGRATION_CENTRE_SEATS_TOKEN" \
             '{
               DATABASE_HOST: $a,
               DATABASE_PORT: $b,
@@ -759,7 +767,8 @@ jobs:
               QUIZ_FRONTEND_URL: $quiz_fe_url,
               QUIZ_AF_API_KEY: $quiz_af_key,
               AF_SHORTENER_URL: $shortener_url,
-              AF_SHORTENER_AUTH_TOKEN: $shortener_token
+              AF_SHORTENER_AUTH_TOKEN: $shortener_token,
+              INTEGRATION_CENTRE_SEATS_TOKEN: $centre_seats_token
             }')
           aws amplify update-branch \
             --app-id ${{ env.AMPLIFY_APP_ID }} \

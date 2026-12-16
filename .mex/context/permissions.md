@@ -22,7 +22,7 @@ edges:
     condition: when a user is wrongly denied or wrongly granted access
   - target: patterns/add-api-route.md
     condition: when adding a route that needs gating
-last_updated: 2026-12-08
+last_updated: 2026-12-16
 ---
 
 # Permissions
@@ -135,6 +135,25 @@ Student Addition writes deliberately use a stricter gate than `ownsRecord`: admi
 - **Visit Summary concern actions (#482):** Resolve / Comment / Reopen on a Visit Concern needs `visits` **edit** (so `read_only` only views) **and** `canViewVisitSummary(actor)` (admin, program admin, or a PM with a visit-manager seat: APM, PM, SPM or PH), and the concern's School must be in `buildVisitSummaryScopePredicate` with an active physical Centre. No hardcoded role list: the API (`POST /api/visit-concerns/[id]/events`) and the School page's `canAct` both read `getFeatureAccess(permission, "visits").canEdit`, so a matrix change moves both. See `context/visits.md`.
 - **Visit routes:** use `src/lib/visits-policy.ts` instead — `requireVisitsAccess(session, "view"|"edit")` then `enforceVisit*`. See `context/visits.md`.
 - **List queries:** scope at the SQL level with `getAccessibleSchoolCodes(email)` (returns `"all"` or `string[]`) or, for visits, `buildVisitScopePredicate(actor)`.
+
+## Integration routes — machine callers, no session (`/api/integrations/*`)
+
+Other Avanti services read LMS data here without a user session. Each route checks
+`Authorization: Bearer <secret>` with `checkIntegrationToken` (`src/lib/integration-token.ts`,
+constant-time) against its own env var, and answers **503 when the var is unset**, so an
+environment without the secret never serves the data. They are read-only and are not in the
+feature matrix; `src/proxy.ts` doesn't match `/api`, so nothing else gates them.
+
+- `GET /api/integrations/centre-seats` — every seat (`centre_positions`) with centre, program,
+  occupant (name, AF code, subject; no occupant email), hr_code, notes, timestamps, `updated_by` and
+  `history`; `?include_deleted=1|true` adds deleted seats, any other value is a 400. `updated_by`
+  and history `by` are admins' emails and history `reason` is free text, so the caller must not
+  show those beyond the admins who see Staff Management; seat `notes` may be shown (Pritam, 16 Dec). Secret:
+  `INTEGRATION_CENTRE_SEATS_TOKEN`. Caller: budget-fy28 (FY28 budgeting app).
+- **A new integration secret must be wired into deploys**, or the route answers 503 on Amplify: an
+  `echo … >> .env.production` line in `amplify.yml`, and the `env:` / `--arg` / jq key in all three
+  blocks of `.github/workflows/deploy-amplify.yml`, plus the GitHub secret in the Preview and
+  Production environments (different values).
 
 ## Gotchas
 
