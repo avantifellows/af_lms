@@ -198,6 +198,10 @@ function keepNvsMarksFor(students: Student[], isListedUnderNvs: (student: Studen
 
 export async function getSchoolRoster(
   schoolId: string | number,
+  // `examRecords: false` skips the exam-registration read: no `exam_records`
+  // on any Student. For a caller that must not touch that table's password
+  // columns at all (the Exam Data Tab, #613).
+  { examRecords = true }: { examRecords?: boolean } = {},
 ): Promise<SchoolRoster> {
   const rows = await query<Student>(
     `WITH program_dropout_audits AS MATERIALIZED (
@@ -280,11 +284,10 @@ export async function getSchoolRoster(
     [schoolId, CURRENT_ACADEMIC_YEAR, PROGRAM_IDS.NVS, PROGRAM_ATTRIBUTION_ORDER],
   );
   // On a mixed School, only the Students its JNV NVS card lists.
-  return withExamRecords(
-    await processStudents(
-      keepNvsMarksFor(rows, (student) => studentInProgram(student, PROGRAM_IDS.NVS)),
-    ),
+  const roster = await processStudents(
+    keepNvsMarksFor(rows, (student) => studentInProgram(student, PROGRAM_IDS.NVS)),
   );
+  return examRecords ? withExamRecords(roster) : { ...roster, examRecordsFailed: false };
 }
 
 /**

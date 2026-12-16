@@ -2,7 +2,7 @@ import type { Pool } from "pg";
 
 import { CURRENT_ACADEMIC_YEAR, PMU_PROGRAM_ID } from "../../src/lib/constants";
 import type { TestAttendanceResponse } from "../../src/types/test-attendance";
-import { fixtureIdReader } from "./fixture-ids";
+import { fixtureSql } from "./fixture-sql";
 
 // Test Attendance tab (#517) fixture. The e2e dump has no JNV School with a
 // listed Student (current-year grade 11/12, a current JNV NVS batch), so the
@@ -33,18 +33,7 @@ const STUDENTS: readonly NvsFixtureStudent[] = [
   { email: "e2e-test-attendance-12@test.local", first: "Uday", last: "Twelve", studentId: "E2E-TA-12", grade: 12, stream: "Medical" },
 ];
 
-const oneId = fixtureIdReader("Test Attendance");
-
-async function insertUser(pool: Pool, email: string, role: string, first: string | null, last: string | null) {
-  return oneId(
-    pool,
-    `INSERT INTO "user" (first_name, last_name, email, role, inserted_at, updated_at)
-     VALUES ($1, $2, $3, $4, (NOW() AT TIME ZONE 'UTC'), (NOW() AT TIME ZONE 'UTC'))
-     RETURNING id`,
-    [first, last, email, role],
-    "inserted user",
-  );
-}
+const { oneId, insertUser } = fixtureSql("Test Attendance");
 
 /**
  * Seed the School's listed NVS Students and its PMU Govt School User. Another

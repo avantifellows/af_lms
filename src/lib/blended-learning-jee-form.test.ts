@@ -258,6 +258,38 @@ describe("listJeeFormRows", () => {
     expect(sql.find(({ text }) => text.includes("FROM student_exam_record ser"))!.text).toContain("ser.sessions_applied");
   });
 
+  // #632: a JEE Mains 2027 row the Exam Data Tab marked not applied is not an
+  // application. Here it still holds a ciphertext and sessions from before.
+  it("reads a Mentee whose JEE Mains 2027 row is not applied as not filled, with no password saved", async () => {
+    const stored = [
+      { student_id: 501, application_number: null, sessions_applied: [1], ciphertext_saved: true, application_status: "not_applied" },
+    ];
+    mockQuery.mockImplementation((async (text: string, params: unknown[] = []) => {
+      sql.push({ text, params });
+      if (text.includes("FROM exam WHERE name")) return [{ id: 1 }];
+      if (text.includes("FROM blended_learning_mentor_mentee_mappings")) return MAPPED.slice(0, 1);
+      if (text.includes("FROM blended_learning_jee_form_updates u")) return [];
+      if (text.includes("FROM blended_learning_action_items item")) return [];
+      if (text.includes("FROM student_exam_record ser")) {
+        // What Postgres gives back: only the rows the read's status filter keeps.
+        return /application_status = 'applied'/.test(text)
+          ? stored.filter((row) => row.application_status === "applied")
+          : stored;
+      }
+      throw new Error(`Unexpected query: ${text}`);
+    }) as typeof query);
+
+    const [asha] = (await listJeeFormRows(MENTOR))!;
+
+    expect(asha.form).toEqual({
+      current: null,
+      earlier: [],
+      reminderItems: [],
+      passwordSaved: false,
+      sessionsApplied: [],
+    });
+  });
+
   it("gives a team lead their own Students' forms and their reportees' Students' status only", async () => {
     const rows = await listJeeFormRows(TEAM_LEAD);
 

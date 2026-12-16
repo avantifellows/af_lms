@@ -89,6 +89,15 @@ export default async function AdminPage() {
             </Card>
           </Link>
 
+          <Link href="/admin/nvs-exams">
+            <Card className="block p-6">
+              <h3 className="text-lg font-bold text-text-primary uppercase tracking-wide">NVS Exams</h3>
+              <p className="mt-2 text-sm text-text-muted">
+                The year&apos;s NVS Exams for the Exam Data tab: registration dates and status.
+              </p>
+            </Card>
+          </Link>
+
           <Link href="/admin/centres/config">
             <Card className="block p-6">
               <h3 className="text-lg font-bold text-text-primary uppercase tracking-wide">Centre Option Configuration</h3>

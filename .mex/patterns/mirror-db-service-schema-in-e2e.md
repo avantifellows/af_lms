@@ -68,6 +68,20 @@ and `20261030120000_add_blended_learning_screener_feedback.sql`, 2026-10-28; col
   2026-11-24). Apply it twice to the SQL scratch DB before the diff to prove it. To run only the new
   `.exs` files, point the migrate snippet's `Path.wildcard` at the temp dir holding them; the base
   for both scratch DBs can be the stub parents plus the earlier fixture SQL files the table needs.
+- A column retype (`ALTER COLUMN … TYPE … USING …`) is not re-runnable as written: on the second
+  run the `USING` expression meets the new type (`btrim(date)` fails). Wrap it in a `DO` block that
+  checks `information_schema.columns.data_type` first, as
+  `20261210085625_add_registration_window_to_exam_occurrence.sql` does (db-service#915, 2026-12-11).
+  The dump only shows the type, so also seed rows the `USING` must convert (blank, spaces, an ISO
+  date, NULL) into both scratch DBs and compare `SELECT` output.
+- A seed that reads dump rows (e.g. `lms_nvs_exam_config`'s, which joins `exam` by name;
+  `20261210101453_create_lms_nvs_exam_config.sql`, #631, 2026-12-11) needs those rows in both scratch
+  DBs: add the dump's `COPY` block for that table to the base. Compare the `SELECT` with ids and without
+  timestamps. To prove an "insert if missing" step, rerun once with a pre-existing row in both bases
+  (an occurrence with dates): both sides must reuse it.
+- When the dump's own table is the base (e.g. `student_exam_record`, `exam_occurrence`), build both
+  scratch DBs from the dump's DDL for that table (`CREATE TABLE`, sequence, default, pkey, indexes,
+  FKs, cut from `db-dump.sql` by line number) plus the earlier fixture SQL that alters it.
 - A later migration that replaces a CHECK (as db-service `20260616173000` does for
   `am_eval_benchmarks_status_check`) goes in the same fixture file after the table, in a `DO` block
   that drops and re-adds the CHECK only while `pg_get_constraintdef` still lacks the new value, so a

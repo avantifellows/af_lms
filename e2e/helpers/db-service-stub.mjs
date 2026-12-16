@@ -1,11 +1,28 @@
 // A stand-in for the DB Service during e2e runs, so no spec ever reaches a
 // real one, and server code that writes through it can run end to end. It
-// implements what the Blended Learning JEE form and Exams tab journeys hit,
-// against the e2e database, the way the DB Service does:
+// implements what the Blended Learning JEE form, Exams tab, Exam Data Tab and
+// NVS Exams admin journeys hit, against the e2e database, the way the DB
+// Service does (db-service#915 for `application_status`, `not_applied_reason`,
+// `session_not_applied` and the `exam_occurrence` registration window):
 //
-//   POST   /api/student-exam-record       create or upsert on (student_id, application_number)
+//   POST   /api/student-exam-record       create, or update the row the request describes:
+//                                          not_applied → the Student's row for the exam and year;
+//                                          applied → the row with that number (trimmed,
+//                                          case-insensitive), else a not_applied row for the
+//                                          exam and year (dropping the sessions it now applies
+//                                          for from session_not_applied), else a new row
 //   PATCH  /api/student-exam-record/:id   update only the keys sent + retire acknowledgements
 //   DELETE /api/student-exam-record/:id   retire acknowledgements + delete + history
+//
+// Both writes check the row as it will be stored, as the DB Service's
+// changeset does, and answer 422 { errors: { field: [message] } }: a status
+// other than applied / not_applied; applied without a number; a number over
+// 255 characters; not_applied sent with a number or sessions (a stored number
+// and sessions are cleared instead); a reason over 1000 characters; a
+// malformed session_not_applied; a session both applied for and not.
+//   POST   /api/exam_occurrence           create (db-service#915: registration dates, unique
+//                                          exam + year + session; see the section below)
+//   PATCH  /api/exam_occurrence/:id       update the fields sent (PUT does the same)
 //   POST   /api/lms-student-document      insert (+ replace-in-slot & history for linked acks)
 //   DELETE /api/lms-student-document/:id  soft delete (+ history for linked acks)
 //   PATCH  /api/lms/students/:id/update-with-enrollments   Edit Student: stores the profile fields sent
@@ -19,8 +36,10 @@
 // Deliberately does NOT mimic: creating the added Student (a spec reads the rows
 // sent from /__requests instead), a Grade or exam change moving the Student's
 // Batch (Edit Student), FOR UPDATE row locking / concurrency races,
-// Ecto changeset validation errors (e.g. refusing student_id changes with live
-// docs or invalid exam_session values), or GET /api/lms-student-document.
+// the other Ecto changeset validation errors (e.g. refusing student_id changes
+// with live docs, invalid exam_session values, exam_year range, exam contact
+// fields), GET /api/lms-student-document, or GET / DELETE /api/exam_occurrence
+// (af_lms reads occurrences from Postgres and never deletes one).
 //
 // It also stands in for AWS KMS at /kms (EXAM_PASSWORD_KMS_ENDPOINT), so the
 // exam-portal password can be set and revealed without real credentials:
@@ -57,6 +76,9 @@ const EXAM_RECORD_FIELDS = [
   "student_id",
   "exam_id",
   "application_number",
+  "application_status",
+  "not_applied_reason",
+  "session_not_applied",
   "application_password",
   "application_password_ciphertext",
   "exam_year",
@@ -66,11 +88,19 @@ const HISTORY_TRACKED_FIELDS = [
   "student_id",
   "exam_id",
   "application_number",
+  "application_status",
+  "not_applied_reason",
+  "session_not_applied",
   "exam_year",
   "sessions_applied",
 ];
 const EXAM_RECORD_COLUMNS =
-  "id, student_id, exam_id, application_number, application_password, application_password_ciphertext, exam_year, sessions_applied";
+  "id, student_id, exam_id, application_number, application_status, not_applied_reason, session_not_applied, application_password, application_password_ciphertext, exam_year, sessions_applied";
+const APPLIED = "applied";
+const NOT_APPLIED = "not_applied";
+const MAX_EXAM_SESSION = 4;
+const MAX_REASON_LENGTH = 1000;
+const MAX_APPLICATION_NUMBER_LENGTH = 255;
 const DOCUMENT_COLUMNS =
   "id, student_id, document_type, pages, metadata, student_exam_record_id, exam_session, uploaded_by, deleted_at, inserted_at, updated_at";
 const requests = [];
@@ -177,10 +207,127 @@ function castFields(body) {
   return EXAM_RECORD_FIELDS.filter((field) => Object.hasOwn(body, field));
 }
 
+const codepoints = (value) => [...value].length;
+const presentString = (value) => typeof value === "string" && value.trim() !== "";
+const trimToNil = (value) => (typeof value === "string" ? value.trim() || null : value ?? null);
+
+// sessions_applied is a set: [2, 1, 2] is stored as [1, 2], and [] as null.
+// e2e-only: mirrors db-service#915's rules, exercised by Playwright, so unit coverage never sees it.
+// fallow-ignore-next-line complexity
+function normalizeSessionsApplied(value, addError) {
+  if (value == null) return null;
+  if (!Array.isArray(value) || !value.every(Number.isInteger)) {
+    addError("sessions_applied", "is invalid");
+    return value;
+  }
+  if (value.some((session) => session < 1 || session > MAX_EXAM_SESSION)) {
+    addError("sessions_applied", `must be session numbers between 1 and ${MAX_EXAM_SESSION}`);
+  }
+  const sessions = [...new Set(value)].sort((a, b) => a - b);
+  return sessions.length ? sessions : null;
+}
+
+// session_not_applied is stored in one shape only, {"2": {"reason": "…" | null}},
+// with reasons trimmed (blank is null), and {} as null.
+// e2e-only: mirrors db-service#915's rules, exercised by Playwright, so unit coverage never sees it.
+// fallow-ignore-next-line complexity
+function normalizeSessionNotApplied(value, addError) {
+  if (value == null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    addError("session_not_applied", "is invalid");
+    return value;
+  }
+  const normalized = {};
+  for (const [session, entry] of Object.entries(value)) {
+    if (!/^[1-9]\d*$/.test(session) || Number(session) > MAX_EXAM_SESSION) {
+      addError("session_not_applied", `keys must be session numbers between 1 and ${MAX_EXAM_SESSION}`);
+      return value;
+    }
+    const extraKeys = entry && typeof entry === "object" && !Array.isArray(entry) ? Object.keys(entry).filter((key) => key !== "reason") : null;
+    const reason = extraKeys ? entry.reason ?? null : undefined;
+    if (!extraKeys || extraKeys.length > 0 || (reason !== null && typeof reason !== "string")) {
+      addError("session_not_applied", 'each session must be an object with only an optional "reason" string');
+      return value;
+    }
+    const trimmed = trimToNil(reason);
+    if (trimmed != null && codepoints(trimmed) > MAX_REASON_LENGTH) {
+      addError("session_not_applied", `reasons should be at most ${MAX_REASON_LENGTH} character(s)`);
+      return value;
+    }
+    normalized[session] = { reason: trimmed };
+  }
+  return Object.keys(normalized).length ? normalized : null;
+}
+
+// The DB Service's changeset (db-service#915), applied to `base` (the stored
+// row, or a new row's defaults): the row as it would be stored, or the errors
+// a 422 carries.
+// e2e-only: mirrors db-service#915's rules, exercised by Playwright, so unit coverage never sees it.
+// fallow-ignore-next-line complexity
+function examRecordChangeset(base, body) {
+  const errors = {};
+  const addError = (field, message) => (errors[field] ??= []).push(message);
+  const row = { ...base };
+  for (const field of castFields(body)) row[field] = body[field];
+
+  if (row.student_id == null) addError("student_id", "can't be blank");
+  if (row.exam_id == null) addError("exam_id", "can't be blank");
+  if (Object.hasOwn(body, "application_status")) {
+    const status = typeof body.application_status === "string" ? body.application_status.trim() : null;
+    if (!status) addError("application_status", "can't be blank");
+    else if (![APPLIED, NOT_APPLIED].includes(body.application_status)) {
+      addError("application_status", `must be one of: ${APPLIED}, ${NOT_APPLIED}`);
+    }
+  }
+  if (Object.hasOwn(body, "application_number")) row.application_number = trimToNil(body.application_number);
+  if (Object.hasOwn(body, "not_applied_reason")) row.not_applied_reason = trimToNil(body.not_applied_reason);
+  if (typeof row.application_number === "string" && codepoints(row.application_number) > MAX_APPLICATION_NUMBER_LENGTH) {
+    addError("application_number", `should be at most ${MAX_APPLICATION_NUMBER_LENGTH} character(s)`);
+  }
+  if (Object.hasOwn(body, "sessions_applied")) row.sessions_applied = normalizeSessionsApplied(body.sessions_applied, addError);
+  if (Object.hasOwn(body, "session_not_applied")) {
+    row.session_not_applied = normalizeSessionNotApplied(body.session_not_applied, addError);
+  }
+
+  // Not applied holds no application: what the row holds is cleared, but a
+  // request that sends a number or sessions with not_applied contradicts itself.
+  if (row.application_status === NOT_APPLIED) {
+    if (presentString(body.application_number)) {
+      addError("application_number", `must be blank when application_status is ${NOT_APPLIED}`);
+    } else row.application_number = null;
+    if (Array.isArray(body.sessions_applied) && body.sessions_applied.length > 0) {
+      addError("sessions_applied", `must be blank when application_status is ${NOT_APPLIED}`);
+    } else row.sessions_applied = null;
+  } else {
+    if (!row.application_number) addError("application_number", "can't be blank");
+    row.not_applied_reason = null;
+  }
+  if (typeof row.not_applied_reason === "string" && codepoints(row.not_applied_reason) > MAX_REASON_LENGTH) {
+    addError("not_applied_reason", `should be at most ${MAX_REASON_LENGTH} character(s)`);
+  }
+
+  // A session is either applied for or not, held against the row as it will be stored.
+  const notApplied = row.session_not_applied && typeof row.session_not_applied === "object" ? row.session_not_applied : {};
+  const overlap = (Array.isArray(row.sessions_applied) ? row.sessions_applied : []).filter((session) =>
+    Object.hasOwn(notApplied, String(session)),
+  );
+  if (overlap.length > 0) {
+    addError("session_not_applied", `must not include a session that is in sessions_applied (${overlap.join(", ")})`);
+  }
+
+  return Object.keys(errors).length ? { errors } : { row };
+}
+
+const unprocessable = (errors) => ({ status: 422, body: { errors } });
+
+// A column value as the SQL parameter for it: jsonb goes as JSON text.
+const columnValue = (field, value) => (field === "session_not_applied" && value != null ? JSON.stringify(value) : value);
+
 function buildUpdateChanges(before, updated, fields) {
+  // As Ecto's changes: every tracked field whose stored value moved, whether
+  // sent or cleared by the status rule.
   const changes = {};
   for (const field of HISTORY_TRACKED_FIELDS) {
-    if (!fields.includes(field)) continue;
     if (!sameJsonValue(before[field], updated[field])) {
       changes[field] = [before[field] ?? null, updated[field] ?? null];
     }
@@ -194,23 +341,46 @@ function buildUpdateChanges(before, updated, fields) {
   return changes;
 }
 
-async function updateExamRecord(id, body, meta) {
-  const beforeRes = await pool.query(
-    `SELECT ${EXAM_RECORD_COLUMNS} FROM student_exam_record WHERE id = $1`,
-    [id]
-  );
-  const before = beforeRes.rows[0];
-  if (!before) return null;
+// Mirror db-service retirement precedence: marked not applied > exam_id > set
+// exam_year > real number > sessions.
+// e2e-only: mirrors db-service#915's rules, exercised by Playwright, so unit coverage never sees it.
+// fallow-ignore-next-line complexity
+async function retireDocsForUpdate(before, updated, meta) {
+  if (before.application_status !== NOT_APPLIED && updated.application_status === NOT_APPLIED) {
+    await retireAllExamDocs(updated, "marked_not_applied", meta);
+  } else if (Number(before.exam_id) !== Number(updated.exam_id)) {
+    await retireAllExamDocs(updated, "exam_changed", meta);
+  } else if (before.exam_year !== null && updated.exam_year !== before.exam_year) {
+    await retireAllExamDocs(updated, "year_changed", meta);
+  } else if (normAppNumber(before.application_number) !== normAppNumber(updated.application_number)) {
+    await retireAllExamDocs(updated, "application_number_changed", meta);
+  } else if (!sameJsonValue(before.sessions_applied, updated.sessions_applied)) {
+    await retireDocsOutsideSessions(updated, updated.sessions_applied, meta);
+  }
+}
 
-  const fields = castFields(body);
+async function readExamRecord(id) {
+  const result = await pool.query(`SELECT ${EXAM_RECORD_COLUMNS} FROM student_exam_record WHERE id = $1`, [id]);
+  return result.rows[0] ?? null;
+}
+
+// → { status: 200, body: record } | { status: 404 | 422, body: errors }
+async function updateExamRecord(id, body, meta) {
+  const before = await readExamRecord(id);
+  if (!before) return { status: 404, body: { errors: { detail: "Not Found" } } };
+
+  const checked = examRecordChangeset(before, body);
+  if (checked.errors) return unprocessable(checked.errors);
+  const fields = EXAM_RECORD_FIELDS.filter(
+    (field) => Object.hasOwn(body, field) || !sameJsonValue(before[field], checked.row[field]),
+  );
   const sets = fields.map((field, index) => `${field} = $${index + 2}`);
   const result = await pool.query(
     `UPDATE student_exam_record SET ${[...sets, "updated_at = now()"].join(", ")}
      WHERE id = $1 RETURNING ${EXAM_RECORD_COLUMNS}`,
-    [id, ...fields.map((field) => body[field])]
+    [id, ...fields.map((field) => columnValue(field, checked.row[field]))]
   );
   const updated = result.rows[0];
-  if (!updated) return null;
 
   const changes = buildUpdateChanges(before, updated, fields);
   if (Object.keys(changes).length > 0) {
@@ -223,45 +393,89 @@ async function updateExamRecord(id, body, meta) {
       changes,
     });
   }
-
-  // Mirror db-service retirement precedence: exam_id > set exam_year > real number > sessions.
-  if (fields.includes("exam_id") && Number(before.exam_id) !== Number(updated.exam_id)) {
-    await retireAllExamDocs(updated, "exam_changed", meta);
-  } else if (
-    fields.includes("exam_year") &&
-    before.exam_year !== null &&
-    updated.exam_year !== before.exam_year
-  ) {
-    await retireAllExamDocs(updated, "year_changed", meta);
-  } else if (
-    fields.includes("application_number") &&
-    normAppNumber(before.application_number) !== normAppNumber(updated.application_number)
-  ) {
-    await retireAllExamDocs(updated, "application_number_changed", meta);
-  } else if (
-    fields.includes("sessions_applied") &&
-    !sameJsonValue(before.sessions_applied, updated.sessions_applied)
-  ) {
-    await retireDocsOutsideSessions(updated, updated.sessions_applied, meta);
-  }
-
-  return updated;
+  await retireDocsForUpdate(before, updated, meta);
+  return { status: 200, body: updated };
 }
 
-async function createExamRecord(body, meta) {
-  const existing = await pool.query(
-    `SELECT id FROM student_exam_record WHERE student_id = $1 AND application_number = $2`,
-    [body.student_id, body.application_number]
-  );
-  if (existing.rows[0]) {
-    return { status: 200, record: await updateExamRecord(existing.rows[0].id, body, meta) };
-  }
-  const fields = castFields(body);
+// The Student's row for the exam and year (a missing year matches a row with
+// no year): a not_applied row before an applied one, then the oldest.
+async function findRowForExamYear(key, notAppliedOnly) {
+  if (key.exam_id == null) return null;
   const result = await pool.query(
-    `INSERT INTO student_exam_record (${[...fields, "inserted_at", "updated_at"].join(", ")})
-     VALUES (${fields.map((_, index) => `$${index + 1}`).join(", ")}, now(), now())
+    `SELECT id FROM student_exam_record
+     WHERE student_id = $1 AND exam_id = $2 AND exam_year IS NOT DISTINCT FROM $3
+       AND ($4::boolean = false OR application_status = '${NOT_APPLIED}')
+     ORDER BY (application_status <> '${NOT_APPLIED}'), id
+     LIMIT 1`,
+    [key.student_id, key.exam_id, key.exam_year ?? null, notAppliedOnly]
+  );
+  return result.rows[0]?.id ?? null;
+}
+
+// The Student's row with this number, trimmed and case-insensitive; the oldest.
+async function findRowForNumber(key) {
+  const result = await pool.query(
+    `SELECT id FROM student_exam_record
+     WHERE student_id = $1 AND lower(btrim(application_number)) = $2
+     ORDER BY id LIMIT 1`,
+    [key.student_id, key.number]
+  );
+  return result.rows[0]?.id ?? null;
+}
+
+async function upsertTarget(key) {
+  if (key.student_id == null) return null;
+  if (key.status === NOT_APPLIED) return findRowForExamYear(key, false);
+  if (!key.number) return null;
+  return (await findRowForNumber(key)) ?? (await findRowForExamYear(key, true));
+}
+
+// An applied save that claims a not_applied row without sending
+// session_not_applied drops from it the sessions it now applies for.
+// e2e-only: mirrors db-service#915's rules, exercised by Playwright, so unit coverage never sees it.
+// fallow-ignore-next-line complexity
+function releaseClaimedSessions(attrs, target, key) {
+  if (target.application_status !== NOT_APPLIED || key.status === NOT_APPLIED) return attrs;
+  if (Object.hasOwn(attrs, "session_not_applied") || !target.session_not_applied) return attrs;
+  const sessions = Array.isArray(key.sessions) ? key.sessions.map(String) : [];
+  const stored = target.session_not_applied;
+  const remaining = Object.fromEntries(Object.entries(stored).filter(([session]) => !sessions.includes(session)));
+  if (Object.keys(remaining).length === Object.keys(stored).length) return attrs;
+  return { ...attrs, session_not_applied: Object.keys(remaining).length ? remaining : null };
+}
+
+// POST: create, or update the row the request describes (see the header).
+// → { status: 200 | 201, body: record } | { status: 422, body: errors }
+// e2e-only: mirrors db-service#915's rules, exercised by Playwright, so unit coverage never sees it.
+// fallow-ignore-next-line complexity
+async function createExamRecord(body, meta) {
+  const key = {
+    student_id: body.student_id ?? null,
+    exam_id: body.exam_id ?? null,
+    exam_year: body.exam_year ?? null,
+    // A POST that names no status is applied.
+    status: Object.hasOwn(body, "application_status") ? body.application_status : APPLIED,
+    number: normAppNumber(body.application_number),
+    sessions: body.sessions_applied,
+  };
+  const targetId = await upsertTarget(key);
+  if (targetId !== null) {
+    const target = await readExamRecord(targetId);
+    let attrs = Object.hasOwn(body, "application_status") ? body : { ...body, application_status: APPLIED };
+    attrs = releaseClaimedSessions(attrs, target, key);
+    return updateExamRecord(targetId, attrs, meta);
+  }
+
+  const checked = examRecordChangeset(
+    Object.fromEntries([...EXAM_RECORD_FIELDS.map((field) => [field, null]), ["application_status", APPLIED]]),
+    body,
+  );
+  if (checked.errors) return unprocessable(checked.errors);
+  const result = await pool.query(
+    `INSERT INTO student_exam_record (${[...EXAM_RECORD_FIELDS, "inserted_at", "updated_at"].join(", ")})
+     VALUES (${EXAM_RECORD_FIELDS.map((_, index) => `$${index + 1}`).join(", ")}, now(), now())
      RETURNING ${EXAM_RECORD_COLUMNS}`,
-    fields.map((field) => body[field])
+    EXAM_RECORD_FIELDS.map((field) => columnValue(field, checked.row[field]))
   );
   const record = result.rows[0];
   const changes = {};
@@ -281,7 +495,7 @@ async function createExamRecord(body, meta) {
     actor_email: meta.actorEmail,
     changes,
   });
-  return { status: 201, record };
+  return { status: 201, body: record };
 }
 
 async function deleteExamRecord(id, meta) {
@@ -422,20 +636,135 @@ async function updateStudent(id, body) {
   return true;
 }
 
+// --- exam_occurrence (db-service#915) ----------------------------------------
+// The NVS Exams admin screen writes registration windows and new occurrences
+// here. As db-service's ExamOccurrence changeset: the fields may come nested
+// under `exam_occurrence`; dates are YYYY-MM-DD, "" or null clears one, and
+// anything else is 422 "is invalid"; exam_id and year are required; Closes
+// before Opens is 422 on registration_end_date; a second occurrence for the
+// same exam, year and session (no session counting as 0, the table's unique
+// index) is 422 on exam_id. Answers the occurrence with its dates as strings.
+
+const OCCURRENCE_INTEGER_FIELDS = ["exam_id", "year", "exam_session"];
+const OCCURRENCE_DATE_FIELDS = ["registration_start_date", "registration_end_date"];
+const OCCURRENCE_COLUMNS =
+  "id, exam_id, year, exam_session, registration_start_date::text AS registration_start_date, registration_end_date::text AS registration_end_date, session_date";
+const OCCURRENCE_TAKEN = "already has an occurrence for this year and session";
+
+// As Ecto casts a :date from `YYYY-MM-DD`: a real calendar day, leap years included.
+function isCalendarDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === value;
+}
+
+function castOccurrenceInteger(value) {
+  if (Number.isSafeInteger(value)) return value;
+  return typeof value === "string" && /^-?\d+$/.test(value) ? Number(value) : undefined;
+}
+
+function occurrenceChangeset(base, body) {
+  const params = body?.exam_occurrence ?? body ?? {};
+  const attrs = { ...base };
+  const errors = {};
+  const addError = (field, message) => (errors[field] ??= []).push(message);
+
+  for (const field of OCCURRENCE_INTEGER_FIELDS) {
+    if (!(field in params)) continue;
+    const value = params[field] === "" ? null : params[field];
+    const cast = value === null ? null : castOccurrenceInteger(value);
+    if (cast === undefined) addError(field, "is invalid");
+    else attrs[field] = cast;
+  }
+  for (const field of OCCURRENCE_DATE_FIELDS) {
+    if (!(field in params)) continue;
+    const value = params[field] === "" ? null : params[field];
+    if (value !== null && !isCalendarDate(value)) addError(field, "is invalid");
+    else attrs[field] = value;
+  }
+  if ("session_date" in params) attrs.session_date = normString(params.session_date);
+
+  for (const field of ["exam_id", "year"]) if (attrs[field] == null) addError(field, "can't be blank");
+  const opens = attrs.registration_start_date;
+  const closes = attrs.registration_end_date;
+  if (opens && closes && closes < opens) {
+    addError("registration_end_date", "cannot be earlier than registration_start_date");
+  }
+  return { attrs, errors };
+}
+
+/** An occurrence as the DB Service renders it: ids as JSON numbers (pg answers bigints as strings). */
+function renderOccurrence(row) {
+  return { ...row, id: Number(row.id), exam_id: row.exam_id == null ? null : Number(row.exam_id) };
+}
+
+/** The 422 for a database refusal the changeset declares a constraint for; else null. */
+function occurrenceConstraintError(error) {
+  if (error?.code === "23505") return [422, { errors: { exam_id: [OCCURRENCE_TAKEN] } }];
+  if (error?.code === "23503") return [422, { errors: { exam_id: ["does not exist"] } }];
+  return null;
+}
+
+async function createExamOccurrence(body) {
+  const blank = { exam_id: null, year: null, exam_session: null, registration_start_date: null, registration_end_date: null, session_date: null };
+  const { attrs, errors } = occurrenceChangeset(blank, body);
+  if (Object.keys(errors).length > 0) return [422, { errors }];
+  try {
+    const { rows } = await pool.query(
+      `INSERT INTO exam_occurrence (exam_id, year, exam_session, registration_start_date, registration_end_date, session_date, inserted_at, updated_at)
+       VALUES ($1, $2, $3, $4::date, $5::date, $6, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC')
+       RETURNING ${OCCURRENCE_COLUMNS}`,
+      [attrs.exam_id, attrs.year, attrs.exam_session, attrs.registration_start_date, attrs.registration_end_date, attrs.session_date]
+    );
+    return [201, renderOccurrence(rows[0])];
+  } catch (error) {
+    const refused = occurrenceConstraintError(error);
+    if (refused) return refused;
+    throw error;
+  }
+}
+
+async function updateExamOccurrence(id, body) {
+  const existing = await pool.query(`SELECT ${OCCURRENCE_COLUMNS} FROM exam_occurrence WHERE id = $1`, [id]);
+  if (existing.rows.length === 0) return [404, { errors: { detail: "Not Found" } }];
+  const base = renderOccurrence(existing.rows[0]);
+  delete base.id;
+  const { attrs, errors } = occurrenceChangeset(base, body);
+  if (Object.keys(errors).length > 0) return [422, { errors }];
+  try {
+    const { rows } = await pool.query(
+      `UPDATE exam_occurrence
+          SET exam_id = $2, year = $3, exam_session = $4, registration_start_date = $5::date,
+              registration_end_date = $6::date, session_date = $7, updated_at = now() AT TIME ZONE 'UTC'
+        WHERE id = $1
+        RETURNING ${OCCURRENCE_COLUMNS}`,
+      [id, attrs.exam_id, attrs.year, attrs.exam_session, attrs.registration_start_date, attrs.registration_end_date, attrs.session_date]
+    );
+    return [200, renderOccurrence(rows[0])];
+  } catch (error) {
+    const refused = occurrenceConstraintError(error);
+    if (refused) return refused;
+    throw error;
+  }
+}
+
 // [method, path pattern, handler(params, body, searchParams) → [status, body]]
 const ROUTES = [
   ["POST", /^\/api\/student-exam-record$/, async (_params, body, searchParams) => {
-    const created = await createExamRecord(body, historyMeta(body, searchParams));
-    return [created.status, created.record];
+    const saved = await createExamRecord(body, historyMeta(body, searchParams));
+    return [saved.status, saved.body];
   }],
   ["PATCH", /^\/api\/student-exam-record\/(\d+)$/, async ([id], body, searchParams) => {
     const updated = await updateExamRecord(Number(id), body, historyMeta(body, searchParams));
-    return updated ? [200, updated] : [404, { errors: { detail: "Not Found" } }];
+    return [updated.status, updated.body];
   }],
   ["DELETE", /^\/api\/student-exam-record\/(\d+)$/, async ([id], body, searchParams) => {
     const deleted = await deleteExamRecord(Number(id), historyMeta(body, searchParams));
     return deleted ? [204, undefined] : [404, { errors: { detail: "Not Found" } }];
   }],
+  ["POST", /^\/api\/exam_occurrence$/, async (_params, body) => createExamOccurrence(body)],
+  ["PATCH", /^\/api\/exam_occurrence\/(\d+)$/, async ([id], body) => updateExamOccurrence(Number(id), body)],
+  ["PUT", /^\/api\/exam_occurrence\/(\d+)$/, async ([id], body) => updateExamOccurrence(Number(id), body)],
   ["POST", /^\/api\/lms-student-document$/, async (_params, body, searchParams) => [
     201,
     await insertDocument(body, historyMeta(body, searchParams)),
@@ -514,7 +843,7 @@ async function route(req, res) {
   if (pathname === "/kms" || pathname.startsWith("/kms/")) return routeKms(req, res);
   if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(res, 401, { error: "Unauthorized" });
 
-  const body = req.method === "POST" || req.method === "PATCH" ? await readBody(req) : null;
+  const body = ["POST", "PATCH", "PUT"].includes(req.method) ? await readBody(req) : null;
   requests.push({ method: req.method, path: pathname, body });
   for (const [method, pattern, handle] of ROUTES) {
     const match = req.method === method ? pattern.exec(pathname) : null;

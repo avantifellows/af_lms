@@ -15,6 +15,7 @@ import {
   getCentreStudents,
   filterActiveRosterStudents,
 } from "./school-students";
+import { buildDataCompleteness } from "./data-completeness";
 
 function expectMaterializedDropoutAuditLookup(sql: string) {
   expect(sql).toMatch(
@@ -188,6 +189,66 @@ describe("getSchoolRoster", () => {
     expect(examRecordsFailed).toBe(false);
   });
 
+  // #632: the Exam Data Tab stores "did not apply" rows in the same table.
+  // For the roster they are not registrations: no "Exams applied" tag, and the
+  // Student still counts as not registered for that exam.
+  it("leaves a not-applied row off the roster, so the Student is still not registered for it", async () => {
+    const roster = [
+      makeStudent({
+        student_pk_id: "5",
+        grade: 12,
+        board_stream: "PCMB",
+        program_id: PROGRAM_IDS.NVS,
+        student_program_ids: [PROGRAM_IDS.NVS, PROGRAM_IDS.MAHARASHTRA_COACHING_TESTPREP],
+      }),
+    ];
+    const storedExamRecords = [
+      {
+        id: "21",
+        student_id: "5",
+        exam_id: "2",
+        exam_name: "NEET",
+        application_number: "NEET-55",
+        has_password: false,
+        sessions_applied: null,
+        exam_year: 2027,
+        application_status: "applied",
+      },
+      {
+        id: "22",
+        student_id: "5",
+        exam_id: "1",
+        exam_name: "JEE Mains",
+        application_number: null,
+        has_password: false,
+        sessions_applied: null,
+        exam_year: 2027,
+        application_status: "not_applied",
+      },
+    ];
+    mocks.mockQuery.mockReset();
+    mocks.mockQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM student_exam_record ser")) {
+        // What Postgres gives back: only the rows the read's status filter keeps.
+        return /application_status = 'applied'/.test(sql)
+          ? storedExamRecords.filter((row) => row.application_status === "applied")
+          : storedExamRecords;
+      }
+      return sql.includes("WITH program_dropout_audits") ? roster : [];
+    });
+
+    const { students } = await getSchoolRoster("school-1");
+
+    expect(students[0].exam_records?.map((record) => record.exam_name)).toEqual(["NEET"]);
+    const exams = buildDataCompleteness(students, null).groups.find(
+      (group) => group.key === "exams",
+    )!;
+    expect(exams.items.map((item) => [item.filterLabel, item.missing])).toEqual([
+      ["Not registered for JEE Mains", 1],
+    ]);
+    expect(exams.complete).toEqual(["Board Stream", "NEET"]);
+  });
+
   it("keeps a Student who sits in a physical-centre Program as well as JNV NVS", async () => {
     mocks.mockQuery.mockResolvedValueOnce([
       makeStudent({
@@ -202,6 +263,27 @@ describe("getSchoolRoster", () => {
     expect(
       mocks.mockQuery.mock.calls.some(([sql]) => sql.includes("FROM student_exam_record ser")),
     ).toBe(true);
+  });
+
+  // The Exam Data Tab (#613) reads the roster but must send no SQL that names
+  // a password column, and the exam-registration read does.
+  it("skips the exam-registration read when asked to, for physical-centre Students too", async () => {
+    mocks.mockQuery.mockResolvedValueOnce([
+      makeStudent({
+        student_pk_id: "5",
+        program_id: PROGRAM_IDS.MAHARASHTRA_COACHING_TESTPREP,
+        student_program_ids: [PROGRAM_IDS.MAHARASHTRA_COACHING_TESTPREP],
+      }),
+    ]);
+
+    const { students, examRecordsFailed } = await getSchoolRoster("school-1", { examRecords: false });
+
+    expect(students.map((student) => student.student_pk_id)).toEqual(["5"]);
+    expect(students[0].exam_records).toBeUndefined();
+    expect(examRecordsFailed).toBe(false);
+    expect(mocks.mockQuery.mock.calls.map(([sql]) => String(sql)).join("\n")).not.toMatch(
+      /student_exam_record|password/i,
+    );
   });
 });
 
