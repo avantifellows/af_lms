@@ -8,6 +8,7 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 import { aiTestInsightsEnvironment, aiTestInsightsSetting, errorName, type AiTestInsightsEnvironment } from "@/lib/ai-test-insights-env";
 import { aiTestInsightPdfFileName } from "@/lib/ai-test-insights-shared";
+import { insightRequestSourceSql, type InsightRequestSource } from "@/lib/ai-test-insights-source";
 import { query } from "@/lib/db";
 
 /** How long a presigned PDF URL lasts: 60 seconds, as the document downloads. */
@@ -94,18 +95,20 @@ type InsightFile = {
 /**
  * The file of one kind of a completed request of the Student, found through
  * the request's `inference_item_id`; null when the request is not that
- * Student's, is not completed, or its Item has no such file.
+ * Student's, belongs to the other part of the LMS, is not completed, or its Item has no such file.
  */
 async function insightFile(
   studentId: number,
   requestKey: string,
   fileKind: InsightFileKind,
+  source: InsightRequestSource,
 ): Promise<InsightFile | null> {
   const rows = await query<{ item_id: string | number; s3_key: string; requested_at: string }>(
     `SELECT f.item_id, f.s3_key, to_char(r.requested_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS requested_at
      FROM ai_test_insight_requests r
      JOIN acad_mentorship_inference_item_files f ON f.item_id = r.inference_item_id
      WHERE r.student_id = $1 AND r.request_key = $2 AND f.file_kind = $3 AND r.state = 'completed'
+       AND ${insightRequestSourceSql("r")} = '${source}'
      ORDER BY f.id DESC
      LIMIT 1`,
     [studentId, requestKey, fileKind],
@@ -130,8 +133,9 @@ async function resolveInsightFile(
   studentId: number,
   requestKey: string,
   fileKind: InsightFileKind,
+  source: InsightRequestSource,
 ): Promise<ResolvedInsightFile> {
-  const file = await insightFile(studentId, requestKey, fileKind);
+  const file = await insightFile(studentId, requestKey, fileKind, source);
   if (!file) return { status: "no_file" };
 
   const settings = aiTestInsightsArtifactSettings();
@@ -154,8 +158,12 @@ export type TestInsightTextRead =
  * Unreadable when the key fails the folder check (not read at all), the text
  * is larger than 1 MB, or the store read fails.
  */
-export async function readTestInsightText(studentId: number, requestKey: string): Promise<TestInsightTextRead> {
-  const resolved = await resolveInsightFile(studentId, requestKey, "report");
+export async function readTestInsightText(
+  studentId: number,
+  requestKey: string,
+  source: InsightRequestSource,
+): Promise<TestInsightTextRead> {
+  const resolved = await resolveInsightFile(studentId, requestKey, "report", source);
   if (resolved.status !== "ready") return resolved;
 
   try {
@@ -185,8 +193,12 @@ export type TestInsightPdfSign =
  * Student, named by the Student's id and the request's India date. Not signed
  * when the key fails the folder check.
  */
-export async function presignTestInsightPdf(studentId: number, requestKey: string): Promise<TestInsightPdfSign> {
-  const resolved = await resolveInsightFile(studentId, requestKey, "report_pdf");
+export async function presignTestInsightPdf(
+  studentId: number,
+  requestKey: string,
+  source: InsightRequestSource,
+): Promise<TestInsightPdfSign> {
+  const resolved = await resolveInsightFile(studentId, requestKey, "report_pdf", source);
   if (resolved.status !== "ready") return resolved;
 
   const fileName = aiTestInsightPdfFileName(studentId, resolved.file.requestedAt);

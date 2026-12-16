@@ -22,6 +22,7 @@ import {
   type SessionNotesDraft,
   type SessionNotesFields,
 } from "@/lib/ai-test-insights-session-notes-rules";
+import { physicalCentreRequestSql } from "@/lib/ai-test-insights-source";
 import { CURRENT_ACADEMIC_YEAR } from "@/lib/constants";
 import { query, withTransaction } from "@/lib/db";
 
@@ -337,9 +338,10 @@ export async function submitDraft(params: SubmitParams): Promise<SubmitResult> {
     let insightRequestId: number | null = null;
     if (openRequestKey !== null) {
       const found = await client.query<{ id: string | number }>(
-        `SELECT id
-         FROM ai_test_insight_requests
-         WHERE student_id = $1 AND request_key = $2 AND state = 'completed'`,
+        `SELECT r.id
+         FROM ai_test_insight_requests r
+         WHERE r.student_id = $1 AND r.request_key = $2 AND r.state = 'completed'
+           AND ${physicalCentreRequestSql("r")}`,
         [student.studentId, openRequestKey],
       );
       if (!found.rows[0]) {

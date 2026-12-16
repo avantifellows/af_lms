@@ -46,7 +46,7 @@ const GENERATE_AGAIN_TEXT =
 const POLL_INTERVAL_MS = 10_000;
 
 /** `65_000` → `1 min 5 s`; under a minute, seconds only. */
-function formatElapsed(ms: number): string {
+export function formatElapsed(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   const minutes = Math.floor(seconds / 60);
   return minutes === 0 ? `${seconds} s` : `${minutes} min ${seconds % 60} s`;
@@ -62,7 +62,7 @@ const currentSecond = () => Math.floor(Date.now() / 1000);
 const noSecondOnServer = () => null;
 
 /** Now, in milliseconds, updated once a second; null while rendering on the server. */
-function useNow(): number | null {
+export function useNow(): number | null {
   const second = useSyncExternalStore(subscribeToSeconds, currentSecond, noSecondOnServer);
   return second === null ? null : second * 1000;
 }
@@ -132,24 +132,26 @@ function NoSummary({
 }
 
 /** The tests, newest first; `locked` while a request is in progress or for viewers. */
-function TestPicker({
+export function TestPicker({
   tests,
   ticked,
   canEdit,
   locked,
   onToggle,
+  legend,
 }: {
   tests: AiTestInsightsTest[];
   ticked: ReadonlySet<string>;
   canEdit: boolean;
   locked: boolean;
   onToggle: (id: string) => void;
+  legend?: string;
 }) {
   const showLastTickHint = canEdit && !locked && ticked.size === 1;
   return (
     <fieldset className="max-w-2xl">
       <legend className="mb-2 text-xs font-bold uppercase tracking-wide text-text-muted">
-        {canEdit ? "Tests this Summary covers" : "Tests"}
+        {legend ?? (canEdit ? "Tests this Summary covers" : "Tests")}
       </legend>
       <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border">
         {tests.map((test) => {
@@ -348,10 +350,15 @@ function CardBody({
 }
 
 /** Posts Generate; returns the request to show and whether it already existed, or the message to show instead. */
-async function postGenerate(
+export async function postGenerate(
   url: string,
   selectedTestIds: string[],
   generateAgain: boolean,
+  options?: {
+    notConfiguredMessage?: string;
+    requestFailedMessage?: string;
+    useServerError?: boolean;
+  },
 ): Promise<{ request: InsightRequestView; existing: boolean } | { error: string }> {
   try {
     const response = await fetch(url, {
@@ -360,15 +367,20 @@ async function postGenerate(
       body: JSON.stringify(generateAgain ? { selectedTestIds, generateAgain: true } : { selectedTestIds }),
     });
     const body = (await response.json().catch(() => null)) as
-      | (Partial<AiTestInsightsCreateRequestResponse> & { code?: string })
+      | (Partial<AiTestInsightsCreateRequestResponse> & { code?: string; error?: string })
       | null;
     if (response.ok && body?.request) return { request: body.request, existing: body.outcome === "existing" };
     if (response.status === 409 && body?.code === NO_LINKED_USER_CODE) return { error: NO_LINKED_USER_MESSAGE };
-    if (response.status === 503 && body?.code === NOT_CONFIGURED_CODE) return { error: NOT_CONFIGURED_MESSAGE };
+    if (response.status === 503 && body?.code === NOT_CONFIGURED_CODE) {
+      return { error: options?.notConfiguredMessage ?? NOT_CONFIGURED_MESSAGE };
+    }
+    if (options?.useServerError && (response.status === 409 || response.status === 422) && typeof body?.error === "string") {
+      return { error: body.error };
+    }
   } catch {
     // A network failure reads as any other failure.
   }
-  return { error: REQUEST_FAILED_MESSAGE };
+  return { error: options?.requestFailedMessage ?? REQUEST_FAILED_MESSAGE };
 }
 
 /** The request as the status route reads it now; null when the poll failed. */
@@ -389,7 +401,7 @@ async function pollRequest(url: string): Promise<InsightRequestView | null> {
  * request reaches a final state, another request is shown or the card goes.
  * A failed poll changes nothing; the next tick tries again. One poll at a time.
  */
-function useRequestPolling(
+export function useRequestPolling(
   requestsUrl: string,
   request: InsightRequestView | null,
   onUpdate: (request: InsightRequestView) => void,

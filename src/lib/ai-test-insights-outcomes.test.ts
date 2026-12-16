@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { outcomeMessage } from "./ai-test-insights-outcomes";
+import { blendedOutcomeMessage, outcomeMessage } from "./ai-test-insights-outcomes";
 
 // The message for each outcome code, copied by hand from the PRD (#550,
 // "10. Summary card behaviour").
@@ -29,5 +29,26 @@ describe("outcomeMessage", () => {
 
   it("does not read a code from the object's prototype as a known code", () => {
     expect(outcomeMessage("toString")).toBe("Something went wrong while writing the Summary.");
+  });
+});
+
+describe("blendedOutcomeMessage", () => {
+  it("uses Mentor-appropriate wording without Edit Student for missing category and unsupported stream", () => {
+    const missingCategory = blendedOutcomeMessage("missing_category_for_cutoff");
+    expect(missingCategory).not.toContain("Edit Student");
+    expect(missingCategory).toContain("program team");
+
+    const unsupportedStream = blendedOutcomeMessage("unsupported_stream");
+    expect(unsupportedStream).toContain("Engineering");
+    expect(unsupportedStream).toContain("program team");
+  });
+
+  it("uses Test Insight wording for timed_out and unknown codes, and reuses shared messages", () => {
+    expect(blendedOutcomeMessage("timed_out")).toBe("The Test Insight took too long and was stopped.");
+    expect(blendedOutcomeMessage("pipeline_error")).toBe("Something went wrong while writing the Test Insight.");
+    expect(blendedOutcomeMessage(null)).toBe("Something went wrong while writing the Test Insight.");
+    expect(blendedOutcomeMessage("toString")).toBe("Something went wrong while writing the Test Insight.");
+    expect(blendedOutcomeMessage("no_usable_overall_stats")).toBe(outcomeMessage("no_usable_overall_stats"));
+    expect(blendedOutcomeMessage("interrupted")).toBe(outcomeMessage("interrupted"));
   });
 });

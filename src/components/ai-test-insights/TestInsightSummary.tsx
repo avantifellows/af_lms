@@ -27,12 +27,12 @@ import {
   type InsightRequestView,
 } from "@/lib/ai-test-insights-shared";
 
-type SummaryTextState = { status: "loading" } | { status: "failed" } | { status: "loaded"; markdown: string };
+export type SummaryTextState = { status: "loading" } | { status: "failed" } | { status: "loaded"; markdown: string };
 
 /** The Summary text is read fresh each time, never from the browser's cache. */
-const SUMMARY_TEXT_FETCH: RequestInit = { cache: "no-store" };
+export const SUMMARY_TEXT_FETCH: RequestInit = { cache: "no-store" };
 
-async function readSummaryText(response: Response): Promise<SummaryTextState> {
+export async function readSummaryText(response: Response): Promise<SummaryTextState> {
   const body = (await response.json().catch(() => null)) as Partial<AiTestInsightsSummaryResponse> | null;
   return response.ok && typeof body?.markdown === "string"
     ? { status: "loaded", markdown: body.markdown }
@@ -95,7 +95,7 @@ function startHiddenDownload(fileUrl: string) {
  * new tab or window is left to the browser, and the route answers it with its
  * 302.
  */
-function DownloadPdf({ url }: { url: string }) {
+export function DownloadPdf({ url, variant = "button" }: { url: string; variant?: "button" | "link" }) {
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -115,6 +115,11 @@ function DownloadPdf({ url }: { url: string }) {
     void download();
   }
 
+  const linkClasses =
+    variant === "link"
+      ? "inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2 py-2 text-sm font-bold text-accent transition-colors hover:bg-hover-bg hover:text-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      : "inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-border bg-bg-card px-3.5 py-2 text-sm font-bold text-accent shadow-sm transition-colors hover:bg-hover-bg hover:text-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent";
+
   return (
     <>
       <a
@@ -122,7 +127,7 @@ function DownloadPdf({ url }: { url: string }) {
         {...{ [NO_LEAVE_GUARD_ATTR]: "" }}
         onClick={onClick}
         aria-busy={asking || undefined}
-        className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-border bg-bg-card px-3.5 py-2 text-sm font-bold text-accent shadow-sm transition-colors hover:bg-hover-bg hover:text-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        className={linkClasses}
       >
         <Download aria-hidden="true" className="h-4 w-4 shrink-0" />
         Download PDF

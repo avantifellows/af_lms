@@ -11,6 +11,7 @@ import { describeSession, formatCalendarDate, shortProgramName } from "@/lib/ble
 import { getMenteeDetail, type HistoryEntry, type MenteeDetail } from "@/lib/blended-learning-mentee-detail";
 import { listMentees } from "@/lib/blended-learning-mentees";
 import { menteeGroup, type MenteeGroup } from "@/lib/blended-learning-talk-to-first";
+import { loadBlendedLogTestInsight, type BlendedLogTestInsightState } from "@/lib/blended-learning-test-insights";
 import { getTodayIST } from "@/lib/curriculum-date-helpers";
 import { loadDashboardChrome } from "@/lib/dashboard-chrome";
 
@@ -113,6 +114,17 @@ function LastConversationPanel({ conversation }: { conversation: Conversation | 
   );
 }
 
+// A failure loading Test Insights must never break logging: hide the card and
+// log only the error name.
+async function loadTestInsightForLog(studentId: number): Promise<BlendedLogTestInsightState> {
+  try {
+    return await loadBlendedLogTestInsight(studentId);
+  } catch (error) {
+    console.error("Failed to load Blended Learning Test Insight:", error instanceof Error ? error.name : "unknown");
+    return { available: false };
+  }
+}
+
 export default async function LogEntryPage({ params }: { params: Promise<{ id: string }> }) {
   const access = await requireBlendedLearningPage("view_student");
   const id = await requireNumericPageId(params);
@@ -129,10 +141,11 @@ export default async function LogEntryPage({ params }: { params: Promise<{ id: s
     .filter(Boolean)
     .join(" · ");
   const today = getTodayIST();
-  const [{ draft, pendingDraft }, listGroup, chrome] = await Promise.all([
+  const [{ draft, pendingDraft }, listGroup, chrome, testInsight] = await Promise.all([
     loadOpenDraft(access, mentee),
     currentListGroup(access, mentee.studentId, today),
     loadDashboardChrome(access),
+    loadTestInsightForLog(mentee.studentId),
   ]);
 
   return (
@@ -159,6 +172,7 @@ export default async function LogEntryPage({ params }: { params: Promise<{ id: s
         screener={{ hasLink: mentee.screenerUrl !== null, feedbackDue: mentee.screenerFeedbackDue }}
         draft={draft}
         pendingDraft={pendingDraft}
+        testInsight={testInsight}
         studentsHref={myStudentsHref(isTeamLead(access))}
         canManageDraft={canBlendedLearning(access, "manage_draft")}
       />

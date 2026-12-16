@@ -3,10 +3,20 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // The Insight Request module's reads (#560) with the Postgres boundary
 // stubbed: each read asks for one Student's rows and returns the one view
 // shape. Creating a request is covered through the create route's tests.
-const { mockQuery } = vi.hoisted(() => ({ mockQuery: vi.fn() }));
-vi.mock("@/lib/db", () => ({ query: mockQuery, withTransaction: vi.fn() }));
+const { mockQuery, mockClientQuery, mockWithTransaction, mockDeliverySettings, mockDeliver } = vi.hoisted(() => ({
+  mockQuery: vi.fn(),
+  mockClientQuery: vi.fn(),
+  mockWithTransaction: vi.fn(),
+  mockDeliverySettings: vi.fn(),
+  mockDeliver: vi.fn(),
+}));
+vi.mock("@/lib/db", () => ({ query: mockQuery, withTransaction: mockWithTransaction }));
+vi.mock("@/lib/ai-test-insights-delivery", () => ({
+  aiTestInsightsDeliverySettings: mockDeliverySettings,
+  deliverInsightRequest: mockDeliver,
+}));
 
-import { insightRequestAsShown, latestRequest, requestByKey } from "./ai-test-insights-requests";
+import { createRequest, insightRequestAsShown, latestRequest, requestByKey } from "./ai-test-insights-requests";
 
 const ROW = {
   request_key: "key-1",
@@ -130,5 +140,185 @@ describe("every read applies the stall rule against the database's UTC clock", (
     await requestByKey(1001, "key-1");
 
     for (const [sql] of mockQuery.mock.calls) expect(sql).not.toMatch(/UPDATE|INSERT/);
+  });
+});
+
+describe("createRequest with source = blended_learning", () => {
+  const TARGET = { studentId: 501, schoolId: 14, programId: 80 };
+  const DELIVERY = {
+    enqueueUrl: "https://guide.example/enqueue",
+    enqueueSecret: "secret",
+    wakeUrl: "https://wake.example",
+    environment: "staging" as const,
+  };
+
+  beforeEach(() => {
+    mockWithTransaction.mockImplementation(async (fn: (client: { query: typeof mockClientQuery }) => Promise<unknown>) =>
+      fn({ query: mockClientQuery }),
+    );
+    mockDeliverySettings.mockReturnValue(DELIVERY);
+    mockDeliver.mockResolvedValue("accepted");
+  });
+
+  it("writes source = blended_learning and custom notesSnapshotSql with minimal target", async () => {
+    mockQuery
+      .mockResolvedValueOnce([]) // inProgressRequest
+      .mockResolvedValueOnce([]) // completedRequestOfTests (unlinked blended)
+      .mockResolvedValueOnce([{ ...ROW, state: "queued", finished_at: null }]); // the row after delivery
+    mockClientQuery
+      .mockResolvedValueOnce({ rows: [] }) // close stalled
+      .mockResolvedValueOnce({ rows: [{ ...ROW, state: "queued", finished_at: null }] }); // INSERT
+
+    const customSnapshot = (studentParam: string, yearParam: string) =>
+      `(SELECT '[]'::jsonb WHERE ${studentParam} > 0 AND ${yearParam} <> '')`;
+
+    const result = await createRequest({
+      student: TARGET,
+      actorUserId: 9001,
+      selectedTestIds: ["T9", "T4"],
+      source: "blended_learning",
+      notesSnapshotSql: customSnapshot,
+    });
+
+    expect(result.outcome).toBe("created");
+    const [existingSql] = mockQuery.mock.calls[1];
+    expect(existingSql).toContain("r.source = 'blended_learning'");
+    expect(existingSql).toContain("NOT EXISTS");
+    expect(existingSql).toContain("blended_learning_conversations");
+
+    const [insertSql, insertParams] = mockClientQuery.mock.calls[1];
+    expect(insertSql).toContain(", source)");
+    expect(insertSql).toContain("'blended_learning'");
+    expect(insertSql).toContain("SELECT '[]'::jsonb WHERE $2 > 0 AND $5 <> ''");
+    expect(insertSql).not.toContain("ai_test_insight_sessions");
+    expect(insertParams.slice(1)).toEqual([501, 14, 80, "2026-2027", 9001, '["T9","T4"]']);
+  });
+
+  it("defaults notes_snapshot to [] (never physical Session Notes) when notesSnapshotSql is omitted for blended_learning", async () => {
+    mockQuery
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ ...ROW, state: "queued", finished_at: null }]);
+    mockClientQuery
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ ...ROW, state: "queued", finished_at: null }] });
+
+    await createRequest({
+      student: TARGET,
+      actorUserId: 9001,
+      selectedTestIds: ["T9"],
+      source: "blended_learning",
+    });
+
+    const [insertSql] = mockClientQuery.mock.calls[1];
+    expect(insertSql).toContain("'[]'::jsonb");
+    expect(insertSql).not.toContain("ai_test_insight_sessions");
+  });
+
+  it("writes NULL school_id for blended_learning when schoolId is null", async () => {
+    mockQuery
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ ...ROW, state: "queued", finished_at: null }]);
+    mockClientQuery
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ ...ROW, state: "queued", finished_at: null }] });
+
+    const result = await createRequest({
+      student: { studentId: 501, schoolId: null, programId: 80 },
+      actorUserId: 9001,
+      selectedTestIds: ["T9"],
+      source: "blended_learning",
+    });
+
+    expect(result.outcome).toBe("created");
+    expect(mockClientQuery.mock.calls[1][1][2]).toBeNull();
+  });
+
+  it("returns other_source_running without exposing the physical-centre request when one is active", async () => {
+    mockQuery.mockResolvedValueOnce([
+      {
+        ...ROW,
+        state: "running",
+        finished_at: null,
+        requested_at: "2026-11-27T05:30:00Z",
+        read_at: "2026-11-27T05:32:00Z",
+        source: "ai_test_insights",
+      },
+    ]);
+
+    const result = await createRequest({
+      student: TARGET,
+      actorUserId: 9001,
+      selectedTestIds: ["T9"],
+      source: "blended_learning",
+    });
+
+    expect(result).toEqual({ outcome: "other_source_running" });
+    expect(mockClientQuery).not.toHaveBeenCalled();
+  });
+
+  it("returns already_running with the request when a Blended Learning run is already active", async () => {
+    mockQuery.mockResolvedValueOnce([
+      {
+        ...ROW,
+        state: "running",
+        finished_at: null,
+        requested_at: "2026-11-27T05:30:00Z",
+        read_at: "2026-11-27T05:32:00Z",
+        source: "blended_learning",
+      },
+    ]);
+
+    const result = await createRequest({
+      student: TARGET,
+      actorUserId: 9001,
+      selectedTestIds: ["T9"],
+      source: "blended_learning",
+    });
+
+    expect(result).toEqual({
+      outcome: "already_running",
+      request: { ...VIEW, state: "running", finishedAt: null },
+    });
+  });
+
+  it("returns other_source_running when a racing INSERT loses to a physical-centre run", async () => {
+    mockQuery
+      .mockResolvedValueOnce([]) // initial inProgress
+      .mockResolvedValueOnce([]) // existing completed
+      .mockResolvedValueOnce([
+        {
+          ...ROW,
+          state: "queued",
+          finished_at: null,
+          requested_at: "2026-11-27T05:30:00Z",
+          read_at: "2026-11-27T05:31:00Z",
+          source: "ai_test_insights",
+        },
+      ]);
+    mockClientQuery
+      .mockResolvedValueOnce({ rows: [] })
+      .mockRejectedValueOnce(Object.assign(new Error("dup"), { code: "23505", constraint: "ati_requests_active_student_unique" }));
+
+    const result = await createRequest({
+      student: TARGET,
+      actorUserId: 9001,
+      selectedTestIds: ["T9"],
+      source: "blended_learning",
+    });
+
+    expect(result).toEqual({ outcome: "other_source_running" });
+  });
+});
+
+describe("Blended Learning requests in the physical-centre tab", () => {
+  it("are left out of its latest request and its request by key", async () => {
+    mockQuery.mockResolvedValue([]);
+    await latestRequest(1001);
+    await requestByKey(1001, "key-1");
+    for (const [sql] of mockQuery.mock.calls) {
+      expect(sql).toContain("COALESCE(to_jsonb(r)->>'source', 'ai_test_insights') = 'ai_test_insights'");
+    }
   });
 });

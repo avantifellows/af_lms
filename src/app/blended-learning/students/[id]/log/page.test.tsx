@@ -11,6 +11,7 @@ const {
   mockGetDraftForReview,
   mockGetDraftStatus,
   mockListMentees,
+  mockLoadBlendedLogTestInsight,
   mockLogEntryForm,
   mockRedirect,
   mockNotFound,
@@ -21,6 +22,7 @@ const {
   mockGetDraftForReview: vi.fn(),
   mockGetDraftStatus: vi.fn(),
   mockListMentees: vi.fn(),
+  mockLoadBlendedLogTestInsight: vi.fn(),
   mockLogEntryForm: vi.fn(),
   mockRedirect: vi.fn((url: string) => {
     throw new Error(`REDIRECT:${url}`);
@@ -43,6 +45,9 @@ vi.mock("@/lib/blended-learning-drafts", () => ({
   getDraftStatus: mockGetDraftStatus,
 }));
 vi.mock("@/lib/blended-learning-mentees", () => ({ listMentees: mockListMentees }));
+vi.mock("@/lib/blended-learning-test-insights", () => ({
+  loadBlendedLogTestInsight: mockLoadBlendedLogTestInsight,
+}));
 vi.mock("@/lib/curriculum-date-helpers", () => ({ getTodayIST: () => "2026-10-22" }));
 // Only a Mentor reaches the form, and the Blended Learning roles have no dashboard chrome.
 vi.mock("@/lib/dashboard-chrome", () => ({ loadDashboardChrome: async () => null }));
@@ -118,6 +123,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockGetMenteeDetail.mockResolvedValue(MENTEE);
   mockGetDraftForReview.mockResolvedValue(null);
+  mockLoadBlendedLogTestInsight.mockResolvedValue({ available: true, request: null, previous: null });
   mockGetDraftStatus.mockResolvedValue(null);
   // Her latest entry is an Attempt, so she is in Talk to first.
   mockListMentees.mockResolvedValue({ talkToFirst: [{ studentId: 501, reasons: ["attempt"] }], everyoneElse: [] });
@@ -373,5 +379,36 @@ describe("LogEntryPage", () => {
     await renderPage();
 
     expect(formProps().pendingDraft).toEqual({ id: 41, state: "failed", retryOffered: true });
+  });
+
+  it("passes loadBlendedLogTestInsight result to LogEntryForm and hides the card if loading throws", async () => {
+    signedInAs(MENTOR);
+    const loaded = {
+      available: true as const,
+      request: {
+        requestKey: "req-1",
+        state: "completed" as const,
+        outcomeCode: null,
+        selectedTestIds: ["T9"],
+        requestedAt: "2026-12-16T05:30:00Z",
+        requestedByName: "Faizan",
+        finishedAt: "2026-12-16T05:33:00Z",
+      },
+      previous: null,
+    };
+    mockLoadBlendedLogTestInsight.mockResolvedValueOnce(loaded);
+
+    await renderPage();
+    expect(mockLoadBlendedLogTestInsight).toHaveBeenCalledWith(501);
+    expect(formProps().testInsight).toEqual(loaded);
+
+    // An error loading Test Insights hides the card without breaking logging.
+    const consoleErr = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockLoadBlendedLogTestInsight.mockRejectedValueOnce(Object.assign(new Error("boom"), { name: "DatabaseError" }));
+
+    await renderPage();
+    expect(formProps().testInsight).toEqual({ available: false });
+    expect(consoleErr).toHaveBeenCalledWith("Failed to load Blended Learning Test Insight:", "DatabaseError");
+    consoleErr.mockRestore();
   });
 });

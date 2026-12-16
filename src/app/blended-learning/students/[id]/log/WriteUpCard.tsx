@@ -70,12 +70,14 @@ function SummaryField({
 
 function NotesField({
   initialHtml,
+  disabled,
   error,
   marker,
   onChange,
   onEdit,
 }: {
   initialHtml: string;
+  disabled: boolean;
   error?: string;
   marker: string | null;
   onChange: (notesHtml: string) => void;
@@ -94,7 +96,7 @@ function NotesField({
       />
       {/* Switching to Attempt unmounts the editor; it comes back with the
           notes it last showed, so what is saved is what is seen. */}
-      <NotesEditor labelId={labelId} initialHtml={initialHtml} onChange={onChange} onEdit={onEdit} />
+      <NotesEditor labelId={labelId} initialHtml={initialHtml} disabled={disabled} onChange={onChange} onEdit={onEdit} />
       <FieldError message={error} />
     </div>
   );
@@ -111,12 +113,14 @@ function useDraftedMarkers(reviewing: boolean) {
 
 function WriteUpFields({
   reviewing,
+  disabled,
   values,
   change,
   fieldErrors,
   clearErrors,
 }: {
   reviewing: boolean;
+  disabled: boolean;
   values: EntryFormValues;
   change: ChangeValues;
   fieldErrors: FieldErrors;
@@ -159,6 +163,7 @@ function WriteUpFields({
       />
       <NotesField
         initialHtml={values.notesHtml}
+        disabled={disabled}
         error={fieldErrors.notesHtml}
         marker={marker("notes", WRITTEN)}
         onChange={(notesHtml) => change(() => ({ notesHtml }))}
@@ -172,6 +177,7 @@ export function WriteUpCard({
   studentId,
   reviewing,
   drafting,
+  disabled = false,
   values,
   change,
   photos,
@@ -183,6 +189,7 @@ export function WriteUpCard({
   reviewing: boolean;
   // A draft is being drafted: the write-up is held until it is ready.
   drafting: boolean;
+  disabled?: boolean;
   values: EntryFormValues;
   change: ChangeValues;
   photos: PickedPhoto[];
@@ -199,6 +206,7 @@ export function WriteUpCard({
       ) : (
         <WriteUpFields
           reviewing={reviewing}
+          disabled={disabled}
           values={values}
           change={change}
           fieldErrors={fieldErrors}

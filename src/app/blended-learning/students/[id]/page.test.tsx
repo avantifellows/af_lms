@@ -780,4 +780,26 @@ describe("MenteeDetailPage", () => {
       expect(within(other).queryByRole("link")).not.toBeInTheDocument();
     });
   });
+
+  it("renders ConversationTestInsight inside a Conversation with a linked Test Insight and omits it otherwise", async () => {
+    signedInAs(MENTOR);
+    mockGetMenteeDetail.mockResolvedValue({
+      ...MENTEE,
+      history: [
+        conversation({
+          id: 21,
+          testInsight: { requestKey: "bl-req-21", requestedAt: "2026-12-16T05:30:00Z", testCount: 3 },
+        }),
+        conversation({ id: 20, testInsight: null }),
+      ],
+    });
+
+    await renderPage();
+
+    const [withInsight, withoutInsight] = screen.getAllByRole("article").map((article) => within(article));
+    expect(withInsight.getByText("Test Insight")).toBeInTheDocument();
+    expect(withInsight.getByText("Made 16 Dec 2026 · from 3 tests")).toBeInTheDocument();
+    expect(withInsight.getByRole("button", { name: "View" })).toBeInTheDocument();
+    expect(withoutInsight.queryByText("Test Insight")).not.toBeInTheDocument();
+  });
 });
