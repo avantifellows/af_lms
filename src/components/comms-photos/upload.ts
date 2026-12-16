@@ -5,7 +5,8 @@ import { stripFile } from "./strip-metadata";
 // made here (so the server needs no image library), presigned PUTs straight to
 // S3 for the original and the preview, then the record call.
 
-export const PHOTO_ACCEPT = "image/jpeg,image/png,image/webp,image/heic";
+// No HEIC: with it off the list, iPhones hand over a JPEG, which stripMetadata can clean.
+export const PHOTO_ACCEPT = "image/jpeg,image/png,image/webp";
 const PREVIEW_EDGE = 400;
 
 type Place = { kind: "school" | "centre"; id: number };

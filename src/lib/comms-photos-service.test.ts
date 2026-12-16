@@ -151,6 +151,8 @@ describe("upload", () => {
     expect(vi.mocked(resolveCommsPhotosAccess).mock.calls[0][1]).toEqual({ place: { kind: "centre", id: 70 }, write: true });
     expect((await issueUploadUrls(session, { placeKind: "centre", placeId: 70, mimeType: "application/pdf", byteSize: 1 })).status).toBe(422);
     expect((await issueUploadUrls(session, { placeKind: "centre", placeId: 70, mimeType: "image/jpeg", byteSize: 30e6 })).status).toBe(422);
+    // HEIC keeps its location data: the browser can't strip it.
+    expect((await issueUploadUrls(session, { placeKind: "centre", placeId: 70, mimeType: "image/heic", byteSize: 1000 })).status).toBe(422);
   });
 
   const portrait = { kind: "student_portrait", placeKind: "centre", placeId: 70, studentId: 501, variant: "colour", fileId: FILE_ID, mimeType: "image/jpeg" };
@@ -197,6 +199,25 @@ describe("upload", () => {
     vi.mocked(s3.headObject).mockResolvedValue({ byteSize: 1000, etag: MD5, contentType: "image/jpeg" });
     vi.mocked(data.recordPhoto).mockRejectedValueOnce(Object.assign(new Error("dup"), { code: "23505" }));
     expect((await recordUpload(session, portrait)).status).toBe(409);
+  });
+
+  it("answers 409 and moves the file to deleted/ when the event was deleted mid-upload", async () => {
+    vi.mocked(data.getEvent).mockResolvedValueOnce(event());
+    vi.mocked(s3.headObject).mockResolvedValue({ byteSize: 1000, etag: MD5, contentType: "image/jpeg" });
+    vi.mocked(data.recordPhoto).mockRejectedValueOnce(
+      Object.assign(new Error("comms photo event 3 is deleted"), { code: "23514" }),
+    );
+    const body = { kind: "event", placeKind: "centre", placeId: 70, eventId: 3, fileId: FILE_ID, mimeType: "image/jpeg" };
+    expect((await recordUpload(session, body)).status).toBe(409);
+    expect(vi.mocked(s3.moveObject).mock.calls[0][1]).toContain("/photos/deleted/");
+  });
+
+  it("still fails loudly on other database check violations", async () => {
+    vi.mocked(s3.headObject).mockResolvedValue({ byteSize: 1000, etag: MD5, contentType: "image/jpeg" });
+    vi.mocked(data.recordPhoto).mockRejectedValueOnce(
+      Object.assign(new Error("comms photo centre 70 is not in school 7"), { code: "23514" }),
+    );
+    await expect(recordUpload(session, portrait)).rejects.toThrow("not in school");
   });
 
   it("moves a replaced portrait's files to deleted/", async () => {

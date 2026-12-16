@@ -60,7 +60,8 @@ const MAX_PHOTO_BYTES = 25 * 1024 * 1024;
 const MAX_PREVIEW_BYTES = 1024 * 1024;
 const UPLOAD_URL_TTL_SECONDS = 15 * 60;
 const VIEW_URL_TTL_SECONDS = 10 * 60;
-const PHOTO_TYPES: ReadonlySet<string> = new Set(["image/jpeg", "image/png", "image/webp", "image/heic"]);
+// No HEIC: its location data can't be stripped in the browser (see PHOTO_ACCEPT).
+const PHOTO_TYPES: ReadonlySet<string> = new Set(["image/jpeg", "image/png", "image/webp"]);
 const FILE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_TEXT = 2000;
@@ -288,6 +289,12 @@ async function storedUpload(fileId: unknown, mimeType: unknown) {
 
 const isUniqueViolation = (err: unknown) => (err as { code?: string } | null)?.code === "23505";
 
+// The database refuses a photo whose event was deleted meanwhile (trigger, 23514).
+const isDeletedEvent = (err: unknown) => {
+  const e = err as { code?: string; message?: string } | null;
+  return e?.code === "23514" && /event \d+ is deleted/.test(e.message ?? "");
+};
+
 // Step 2: record the uploaded photo.
 export async function recordUpload(session: Session, body: Record<string, unknown>): Promise<Result> {
   const found = await placeAccess(session, body.placeKind, body.placeId, true);
@@ -322,13 +329,23 @@ export async function recordUpload(session: Session, body: Record<string, unknow
     if (replaced) await moveToDeleted([replaced]);
     return { status: 201, body: { id } };
   } catch (err) {
-    if (err instanceof StalePortraitError) {
-      return fail(409, "This portrait changed since you opened it. Reload to see the current one.");
-    }
-    // Saved twice, or two people replacing the same portrait at once.
-    if (isUniqueViolation(err)) return fail(409, "This photo was just saved by another request. Reload to see it.");
+    const conflict = await uploadConflict(err, upload);
+    if (conflict) return conflict;
     throw err;
   }
+}
+
+// The 409s a save can hit; null for anything else.
+async function uploadConflict(err: unknown, upload: { s3Key: string; previewKey: string | null }): Promise<Result | null> {
+  if (err instanceof StalePortraitError) {
+    return fail(409, "This portrait changed since you opened it. Reload to see the current one.");
+  }
+  // Saved twice, or two people replacing the same portrait at once.
+  if (isUniqueViolation(err)) return fail(409, "This photo was just saved by another request. Reload to see it.");
+  if (!isDeletedEvent(err)) return null;
+  // No row points at the uploaded file: send it where the S3 rule expires it.
+  await moveToDeleted([{ s3_key: upload.s3Key, preview_key: upload.previewKey }]);
+  return fail(409, "This event was just deleted. Reload to see the current events.");
 }
 
 // --- One photo or event --------------------------------------------------------
