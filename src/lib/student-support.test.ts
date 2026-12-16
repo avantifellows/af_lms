@@ -14,6 +14,8 @@ vi.mock("./bigquery", () => ({
   MAJOR_TEST_FORMATS: ["major_test", "mock_test"],
   SUBMITTED_ONLY: "AND has_quiz_ended IS NOT FALSE",
 }));
+const partitionSql = vi.hoisted(() => vi.fn());
+vi.mock("./school-partitions", () => ({ schoolPartitionSql: partitionSql }));
 vi.mock("./db", () => ({ query: pg }));
 vi.mock("./quiz-session-retests", () => ({ getRetestSessionIds: retestIds }));
 
@@ -64,6 +66,7 @@ beforeEach(async () => {
   // The caches live in the module: a fresh copy per test.
   vi.resetModules();
   retestIds.mockResolvedValue(new Set());
+  partitionSql.mockResolvedValue({ sql: "AND hashed_session_id IN UNNEST(@partitions)", params: { partitions: [7] } });
   mod = await import("./student-support");
 });
 
@@ -303,7 +306,10 @@ describe("getScoreJourney", () => {
       grade: 12,
       program: "JNV CoE",
       subjects: ["Physics", "Chemistry", "Maths", "Biology"],
+      partitions: [7],
     });
+    expect(partitionSql).toHaveBeenCalledWith(expect.anything(), "70705", { grade: 12, program: "JNV CoE" });
+    expect(callsTo("WITH subject_marks AS")[0].query).toContain("AND hashed_session_id IN UNNEST(@partitions)");
   });
 
   it("orders tests on the same day by session id, whatever order the warehouse returns", async () => {
@@ -579,7 +585,9 @@ describe("getStudentReport", () => {
     const [student] = callsTo("`dim_student`");
     expect(student.params).toEqual({ udise: "70705", grade: 12, program: "JNV CoE", uid: 101 });
     expect(student.query).toContain("enrollment_user_id = @uid");
-    expect(callsTo("WITH results AS")[0].params).toEqual({ udise: "70705", grade: 12, program: "JNV CoE", uid: "101" });
+    expect(callsTo("WITH results AS")[0].params).toEqual({ udise: "70705", grade: 12, program: "JNV CoE", uid: "101", partitions: [7] });
+    expect(partitionSql).toHaveBeenCalledWith(expect.anything(), "70705", { grade: 12, program: "JNV CoE" });
+    expect(callsTo("WITH results AS")[0].query).toContain("AND hashed_session_id IN UNNEST(@partitions)");
 
     const [chapters] = callsTo("WITH answers AS");
     expect(chapters.query).toContain("priority_engineering");

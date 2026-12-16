@@ -21,7 +21,7 @@ edges:
     condition: when adding a write that must proxy to the DB Service
   - target: patterns/add-api-route.md
     condition: when adding a route that reads or writes
-last_updated: 2026-12-14
+last_updated: 2026-12-16
 ---
 
 # Data Access
@@ -65,9 +65,11 @@ written before it read `applied`), `not_applied_reason` (text) and `session_not_
 `exam_occurrence` gains `registration_start_date` (date), `registration_end_date` changes from
 free text to a date, and `exam_occurrence_exam_id_year_session_unique_index` makes
 `(exam_id, year, COALESCE(exam_session, 0))` unique. Both tables stay DB Service-written. E2E
-mirrors the two migrations as `20261210085623_add_application_status_to_student_exam_record.sql`
-and `20261210085625_add_registration_window_to_exam_occurrence.sql` (#915 at `e921a9ce`,
-re-runnable, `pg_dump`-verified identical to Ecto, slice #630).
+mirrors the two `db-service#915` migrations (`20261214124701_add_application_status_to_student_exam_record.exs`
+and `20261214124702_add_registration_window_to_exam_occurrence.exs`) as
+`20261210085623_add_application_status_to_student_exam_record.sql`
+and `20261210085625_add_registration_window_to_exam_occurrence.sql` (re-runnable,
+`pg_dump`-verified identical to Ecto, slice #630).
 
 **Existing exam readers skip not-applied rows (slice #632).** A `student_exam_record` row means "this
 Student applied" only when `application_status = 'applied'`; the Exam Data Tab also stores
@@ -152,7 +154,7 @@ new id); then `insertNvsExamConfig` writes the row with `ON CONFLICT (exam_occur
 NOTHING`, so a retry after a half-finished attempt completes it. The `exam` row is read by id
 (`getExam`) and must be on `COMPETITIVE_EXAM_NAMES`. The admin read also lists the exams that can
 still be added (`listExamOptions` from `src/lib/student-exam-records.ts`, minus what is on the list).
-af_lms never writes the `exam` table. db-service owns its migration `20261210101453_create_lms_nvs_exam_config.exs`, folded
+af_lms never writes the `exam` table. db-service owns its migration `20261214124703_create_lms_nvs_exam_config.exs`, folded
 into db-service#915. One row per NVS Exam: `exam_occurrence_id` (not null, FK → `exam_occurrence`,
 unique index `lms_nvs_exam_config_exam_occurrence_id_index`), `exam_preparing_for` (nullable,
 CHECK `Engineering` | `Medical` | `CA` | `CLAT` | `NDA`), `visible` (default true), `to_record_off`
@@ -161,8 +163,8 @@ NVS Exam id. The migration seeds the 15 starting NVS Exams for exam year 2027 (a
 per exam and session, created only if missing and with no registration dates, plus a visible,
 override-off config row; an `exam` name missing from an environment is skipped silently, so check
 for 15 rows after deploying). E2E mirrors it, seed included, as
-`e2e/fixtures/migrations/20261210101453_create_lms_nvs_exam_config.sql` (#915 at `e921a9ce`,
-re-runnable; `pg_dump`-identical, and the seed gives the same rows as the `.exs`; slice #631), so a
+`e2e/fixtures/migrations/20261210101453_create_lms_nvs_exam_config.sql` (mirroring
+`20261214124703_create_lms_nvs_exam_config.exs`, re-runnable; `pg_dump`-identical, and the seed gives the same rows as the `.exs`; slice #631), so a
 fresh `resetDatabase()` has 15 config rows: JEE Mains sessions 1 and 2, JEE Advanced, KCET, MHT CET,
 GUJCET and WBJEE (Engineering), NEET (Medical), CA, CLAT, NDA, and CUET, NIFTEE, NCHMJEE and NEST
 (no Exam Preparing For). Since #634 the Exam Data Tab reads it (the admin screen writes it, above):
@@ -321,6 +323,8 @@ if (!res.ok) { const text = await res.text(); /* surface upstream error */ }
 - **Performance report history (#393):** opening a report pushes `session` (one step, `scroll: false`); `TestDeepDiveView` is keyed by session, so a new report starts fresh and nameless until its own data names it. "Back to overview" calls `router.back()` only when the hook's transient trail (in `usePerformanceUrl`, in memory per mount) proves the current entry was pushed by the tab directly on top of its own overview (same query without `session`). The trail follows Back/Forward by matching exactly one neighbouring entry's URL; an ambiguous or unrelated URL, a replace of the entry, a reload, a direct link or a remount leaves nothing proven, and then the in-page Back replaces away only `session`. No storage. `SchoolTabs` derives the visible tab from `?tab=` (absent/invalid → `defaultTab` if visible, else the first tab), so history to `tab=performance` remounts Performance from its URL. A tab click synchronously uses native `history.replaceState`, preserving every unrelated query parameter and the hash before its content mounts; this prevents a fast automatic Grade replace from erasing `tab=performance`. Performance loading frames keep the previous settled height only while data reloads, then release it to the new content's natural height or the minimum needed to keep the current non-zero scroll valid. Scrolling upward can only shrink that floor, while downward scrolling cannot grow it; stale interactive content is never kept on screen. On report-to-overview transitions, if the shorter natural overview is entirely above the current viewport, the frame releases the report height and scrolls only as far as the last viewport that intersects the overview. Normal filter/history transitions and report exits that already overlap the viewport keep their scroll position.
 - **Deep-dive response ownership (#393):** `TestDeepDive` aborts an obsolete request and also marks its lifecycle inactive, so a fetch implementation that resolves or rejects after abort cannot publish stale report data, errors, loading state, or the report-name callback over the current session.
 - **Student support (Teacher View v2, #324; physical centres only):** `src/lib/student-support.ts` replaces the Cumulative AL table (`CumulativeALTable` and the `cumulative-als` route are gone; `getCumulativeALData` and `CumulativeALRow` remain as the Score journey's per-test source). Sources: `dim_student` (`academic_level` = Mode AL, `predicted_academic_level` from etl-next #198/#204 (`predicted_jee_percentile` is not read), current year, enrolled), `dim_test_cutoffs`, `fact_student_test_results_overall` (test history, rank among everyone at the School + grade + program who sat, including leavers), and `fact_student_test_results_question_level` (pruned by the student's `hashed_session_id`s) joined to etl-next `bridge_question_chapter` (question → live new-CMS chapter; old-CMS questions via per-question tags, untagged ones dropped). Topics: `bridge_question_topic` + `dim_topic` for new-CMS questions and `curriculum.legacy_question_topic_tags` for old-CMS ones; the tag for the test's exam (JM-/JA-/NE-) wins, then primary / most confident. Each student sees only their own exam stream's tests (no stream = engineering). Retests: a session the creator flagged as a retest (session `meta_data.is_retest`, read live from Postgres by `getRetestSessionIds` in `src/lib/quiz-session-retests.ts`) is a Retest column for everyone in it, including a student who sat only the retest (programs treat them as absent from the original; the warehouse AL uses the same flag via `dim_session.session_is_retest`). A student's own repeat of a test name (`studentRetests`) is also a retest for that student; a column with no flag is marked Retest only when every sitting in it is one. Retest columns are greyed, struck through and tagged "Retest · not in AL", with a note above the table. Latest AL, the score graph and the ▲/▼ change skip the student's retests; the graph and the change also skip sittings with no level (Not Eligible, e.g. State CET / Advanced), and the change is score % minus the student's previous counted sitting of the same `test_course` (`sittingChanges`, shared by the journey row and the report's history so they agree). Listed sessions (`listedSessions`): the per-test columns and the report's test history show only sessions dated on or after 1 April of `CURRENT_ACADEMIC_YEAR` (the fact table tags some earlier-year sittings with the current year) sat by ≥ 20% of the session's cohort (everyone who sat an in-year test of the same test stream; everyone for a stream-less test) or, in the report, by the student; a student's own in-year sittings always count for their Latest AL, graph and change. MCP's `redact` drops `category` from both views. PYQ links come from Postgres `resource`/`resource_chapter`. Views are cached 15 min per server instance (`src/lib/ttl-cache.ts`), cutoffs and PYQ links 1 h. Rules live in `student-support-rules.ts`.
+- **Reads of one session name its partition:** `fact_student_test_results_overall` and `_question_level` are range-partitioned on `hashed_session_id`, so a read that filters on `session_id` alone scans the whole table (160 MB to 3.3 GB billed, against 10 to 430 MB with the partition). Every read of one session in `bigquery.ts` and `question-analytics.ts` adds `SESSION_PARTITION` (`bigquery.ts`) **beside** `session_id = @sessionId`, never instead of it: sessions share partitions. The formula is the quiz ETL's; every row of both tables matched it on 15 Dec 2026.
+- **Performance reads by School name its partitions:** `schoolPartitionSql` (`src/lib/school-partitions.ts`) looks the School's sessions up in etl-next's `fact_school_test_session` (one lookup per School, kept a minute) and returns an `AND hashed_session_id IN UNNEST(@partitions)` clause for the overall fact. Used by batch overview, cumulative AL, subject marks and the student report's tests. It narrows the scan only; each read keeps its own filters. The programs and grades lists come straight from the same lookup (`schoolSessions`), with no read of the fact. **When the list is older than the fact (`__TABLES__.last_modified_time`) or the lookup fails, every one of these reads the whole fact**, so a list that is behind never hides a test; a new one can show up to a minute late (the cached lookup). dbt usually rebuilds the list 7 seconds after the fact, but it was behind for 2.8 hours of the 14 days to 15 Dec 2026 (manual updates, full refreshes). Not narrowed: `nvs-performance-warehouse.ts`'s year read by School and `test_id`.
 - **NVS Time Spent (#357):** `getStudentTimeSpentData()` reads `MAX(total_time_spent)` (INT64 seconds) from `fact_student_test_results_overall`, grouped by `enrollment_user_id` + `LOWER(section)`. Its filters are the same as `getStudentQuestionLevelData` (udise, student grade, session, current year, optional program/stream, `enrollment_user_id IS NOT NULL`). It returns `Map<id, { overall, bySection }>`. The `test-deep-dive` route calls it for every program (since the Performance v2 branch; NVS only before), in parallel with the DynamoDB read, and merges `time_spent_seconds` onto each student (overall) and each subject score (`subject.toLowerCase()`). Unmatched students get null. If the lookup fails, the route logs only the error message and returns the deep dive with null times; DynamoDB failures still return 500/404. `StudentResultsTable` shows a sortable "Time Spent (min)" column after Attempt Rate (`Math.round(s/60)` or "—", nulls last in both directions), a subject-row time cell, and a blank chapter cell. Non-NVS payloads have no time fields.
 
 - **Chapter-test report (physical centres, lms-chapter-reports):** opening a single-chapter test (`test_format = chapter_test`) from the Chapter tests overview (`category=chapter`, not JNV NVS; `deepDiveReport` in `PerformanceTab.tsx` picks the report) renders `ChapterTestReport` instead of the general stats and analysis; Student Results and the combined reports are kept.
@@ -777,6 +781,12 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   links stay loaded. It reads Students through `EXISTS`, so one mid-handover (old row ending as its
   successor starts) is matched once.
   Already-materialised Common Action Items on a dropout keep counting in the item's Open/Done.
+  **Hidden Grades (15 Dec 2026, PM decision):** Students whose latest current grade enrollment is in
+  `BLENDED_HIDDEN_GRADES` (`src/lib/constants.ts`; today only 10, a separate programme) are left out the way
+  a dropout is. `shownBlendedStudentSql` holds both rules: `activeBlendedMappingSql` includes it, and admins'
+  Flags and their Mentor filter, which need no Mapping, apply it directly. A Student with no grade stays in.
+  The rows stay; taking the Grade out brings them back (the list may be empty). As with a dropout, Common
+  Action Items already given to them keep counting.
 - **Read model:** `listMentees({ access, mentorUserId?, studentId?, today })` in
   `src/lib/blended-learning-mentees.ts`. One query per list: grade from the current grade
   enrollment (`enrollment_record`, `group_type = 'grade'`, `is_current`), program from the
