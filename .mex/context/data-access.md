@@ -59,7 +59,7 @@ migrations (`20261125120000_add_exam_link_to_lms_student_documents.sql`,
 identical to Ecto).
 
 **G10 Boards (`g10_boards`, db-service#921, #645)** are owned and migrated by db-service
-(`20261214123329_create_g10_boards.exs`): 43 boards (`code`, `name`, `board_group` National / State /
+(its `create_g10_boards` migration): 43 boards (`code`, `name`, `board_group` National / State /
 Open schooling, `sort_order` 1–43, `is_active`, `search_aliases` for older short forms), unique
 `code` (`g10_boards_code_unique`); `student.g10_board` stores the `code`. LMS only reads the table,
 through `getG10Boards` (`src/lib/g10-boards-read.ts`), and never writes it. E2E mirrors it, rows included, in
