@@ -17,6 +17,7 @@ import {
   aiTestInsightsRequestStatusUrl,
   formatInsightSessionDate,
   isInsightRequestInProgress,
+  ALREADY_RUNNING_OTHER_SOURCE_CODE,
   NO_LINKED_USER_CODE,
   NO_LINKED_USER_MESSAGE,
   NOT_CONFIGURED_CODE,
@@ -373,6 +374,10 @@ export async function postGenerate(
     if (response.status === 409 && body?.code === NO_LINKED_USER_CODE) return { error: NO_LINKED_USER_MESSAGE };
     if (response.status === 503 && body?.code === NOT_CONFIGURED_CODE) {
       return { error: options?.notConfiguredMessage ?? NOT_CONFIGURED_MESSAGE };
+    }
+    // A Blended Learning run holds the Student's one slot: trying again at once won't help.
+    if (response.status === 409 && body?.code === ALREADY_RUNNING_OTHER_SOURCE_CODE && typeof body.error === "string") {
+      return { error: body.error };
     }
     if (options?.useServerError && (response.status === 409 || response.status === 422) && typeof body?.error === "string") {
       return { error: body.error };
