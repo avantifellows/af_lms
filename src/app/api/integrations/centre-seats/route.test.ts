@@ -19,6 +19,7 @@ const seatRow = {
   role: "physics",
   centre_id: "5",
   centre_name: "JNV Adilabad CoE",
+  centre_is_active: true,
   program_id: "2",
   program_name: "JNV CoE",
   user_id: "99",
@@ -31,9 +32,11 @@ const seatRow = {
   notes: null,
   inserted_at: "2026-06-12T10:00:00Z",
   updated_at: "2026-12-07T13:01:10Z",
-  updated_by: "pm@avantifellows.org",
   deleted_at: null,
-  history: [{ action: "assigned", user_id: 99, effective_on: "2026-12-07" }],
+  history: [
+    { action: "assigned", user_id: 99, effective_on: "2026-12-07", by: "pm@avantifellows.org", source: "af_lms_staff_management", reason: null },
+    { action: "vacated", user_id: 98, effective_on: "2026-12-01", by: "admin@avantifellows.org", reason: "exit" },
+  ],
 };
 
 describe("GET /api/integrations/centre-seats", () => {
@@ -107,18 +110,32 @@ describe("GET /api/integrations/centre-seats", () => {
     expect(body.seats[0]).toEqual({
       id: 11,
       role: "physics",
-      centre: { id: 5, name: "JNV Adilabad CoE", program: { id: 2, name: "JNV CoE" } },
+      centre: { id: 5, name: "JNV Adilabad CoE", is_active: true, program: { id: 2, name: "JNV CoE" } },
       occupant: { user_id: 99, name: "Asha Rao", af_code: "AF123", subject: "Physics" },
       hr_code: "HR-1",
       notes: null,
       inserted_at: "2026-06-12T10:00:00Z",
       updated_at: "2026-12-07T13:01:10Z",
-      updated_by: "pm@avantifellows.org",
       deleted_at: null,
-      history: [{ action: "assigned", user_id: 99, effective_on: "2026-12-07" }],
+      history: [
+        { action: "assigned", user_id: 99, effective_on: "2026-12-07", source: "af_lms_staff_management", reason: null },
+        { action: "vacated", user_id: 98, effective_on: "2026-12-01", reason: "exit" },
+      ],
     });
+    // no admin email anywhere in the payload
+    expect(JSON.stringify(body)).not.toContain("@avantifellows.org");
     expect(body.seats[1].occupant).toBeNull();
     expect(Object.keys(body.seats[0].occupant)).not.toContain("email");
+  });
+
+  it("leaves out inactive centres unless the historical view is asked for", async () => {
+    await GET(req(undefined, `Bearer ${TOKEN}`));
+    expect(mockQuery.mock.calls[0][0]).toContain("c.is_active IS TRUE");
+    expect(mockQuery.mock.calls[0][1]).toEqual([false]);
+    mockQuery.mockResolvedValue([{ ...seatRow, centre_is_active: false }]);
+    const body = await (await GET(req("/api/integrations/centre-seats?include_deleted=1", `Bearer ${TOKEN}`))).json();
+    expect(mockQuery.mock.calls[1][1]).toEqual([true]);
+    expect(body.seats[0].centre.is_active).toBe(false);
   });
 
   it("includes deleted seats only when asked", async () => {

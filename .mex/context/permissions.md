@@ -144,12 +144,13 @@ constant-time) against its own env var, and answers **503 when the var is unset*
 environment without the secret never serves the data. They are read-only and are not in the
 feature matrix; `src/proxy.ts` doesn't match `/api`, so nothing else gates them.
 
-- `GET /api/integrations/centre-seats` — every seat (`centre_positions`) with centre, program,
-  occupant (name, AF code, subject; no occupant email), hr_code, notes, timestamps, `updated_by` and
-  `history`; `?include_deleted=1|true` adds deleted seats, any other value is a 400. `updated_by`
-  and history `by` are admins' emails and history `reason` is free text, so the caller must not
-  show those beyond the admins who see Staff Management; seat `notes` may be shown (Pritam, 16 Dec). Secret:
-  `INTEGRATION_CENTRE_SEATS_TOKEN`. Caller: budget-fy28 (FY28 budgeting app).
+- `GET /api/integrations/centre-seats` — live seats (`centre_positions`) at active centres, with
+  centre, program, occupant (name, AF code, subject), hr_code, notes, timestamps and `history`;
+  `?include_deleted=1|true` is the historical view (deleted seats and inactive centres too, marked by
+  `deleted_at` / `centre.is_active`); any other value is a 400. **No emails**: not the occupant's,
+  and the acting admin (`updated_by`, history `by`) is dropped (review on #670, 16 Dec). History
+  `reason` is a fixed LMS label ("exit", "user removed in Admin → Users") and is sent. Seat `notes`
+  may be shown (Pritam, 16 Dec). Secret: `INTEGRATION_CENTRE_SEATS_TOKEN`. Caller: budget-fy28.
 - **A new integration secret must be wired into deploys**, or the route answers 503 on Amplify: an
   `echo … >> .env.production` line in `amplify.yml`, and the `env:` / `--arg` / jq key in all three
   blocks of `.github/workflows/deploy-amplify.yml`, plus the GitHub secret in the Preview and

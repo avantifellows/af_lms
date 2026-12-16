@@ -8,13 +8,14 @@ import { checkIntegrationToken } from "@/lib/integration-token";
  * centre's seats next to its budget and will cost people to centres from them.
  *
  * Auth: `Authorization: Bearer $INTEGRATION_CENTRE_SEATS_TOKEN` (no user session; 503 when the
- * secret isn't set). Read-only. Occupants' emails are left out (the caller needs names and AF codes),
- * but `updated_by` and each history entry's `by` are the emails of the admins who made the change,
- * and history `reason` is free text: the caller must not show those more widely than the LMS does
- * (Staff Management is admin-only). Seat `notes` may be shown to the caller's users.
+ * secret isn't set). Read-only. No emails leave this route: occupants come with name and AF code, and
+ * the admins who made changes (`updated_by`, history `by`) are dropped. History `reason` is a fixed
+ * label set by the LMS ("exit", "user removed in Admin → Users"), not typed text, so it is sent.
+ * Seat `notes` may be shown to the caller's users.
  *
- * Query: `include_deleted=1` (or `true`) also returns deleted seats (with `deleted_at`), whose
- * history still says who sat where and when.
+ * By default only live seats at active centres. `include_deleted=1` (or `true`) is the historical
+ * view: deleted seats (with `deleted_at`) and seats at inactive centres too, marked by
+ * `centre.is_active`, whose history still says who sat where and when.
  *
  * Timestamps are `timestamp without time zone` written with now() on a UTC database, so they are
  * labelled UTC ("Z").
@@ -25,6 +26,7 @@ interface SeatRow {
   role: string;
   centre_id: string;
   centre_name: string;
+  centre_is_active: boolean | null;
   program_id: string | null;
   program_name: string | null;
   user_id: string | null;
@@ -37,13 +39,12 @@ interface SeatRow {
   notes: string | null;
   inserted_at: string;
   updated_at: string;
-  updated_by: string | null;
   deleted_at: string | null;
   history: unknown[];
 }
 
 const SEATS_SQL = `
-SELECT cp.id::text, cp.role, c.id::text AS centre_id, c.name AS centre_name,
+SELECT cp.id::text, cp.role, c.id::text AS centre_id, c.name AS centre_name, c.is_active AS centre_is_active,
        pr.id::text AS program_id, pr.name AS program_name,
        cp.user_id::text, u.first_name, u.last_name,
        t.teacher_id AS teacher_code, s.employee_code AS staff_code,
@@ -51,7 +52,6 @@ SELECT cp.id::text, cp.role, c.id::text AS centre_id, c.name AS centre_name,
        cp.hr_code, cp.notes,
        to_char(cp.inserted_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS inserted_at,
        to_char(cp.updated_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at,
-       cp.updated_by,
        to_char(cp.deleted_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS deleted_at,
        cp.history
   FROM centre_positions cp
@@ -67,8 +67,16 @@ SELECT cp.id::text, cp.role, c.id::text AS centre_id, c.name AS centre_name,
         LIMIT 1) t ON true
   LEFT JOIN staff s     ON s.user_id = cp.user_id
   LEFT JOIN subject sub ON sub.id = t.subject_id
- WHERE ($1::boolean OR cp.deleted_at IS NULL)
+ WHERE ($1::boolean OR (cp.deleted_at IS NULL AND c.is_active IS TRUE))
  ORDER BY c.name, cp.role, cp.id`;
+
+// History entries carry the acting admin's email in `by`; the caller gets the change, not who made it.
+function withoutActor(entry: unknown): unknown {
+  if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return entry;
+  const rest: Record<string, unknown> = { ...(entry as Record<string, unknown>) };
+  delete rest.by;
+  return rest;
+}
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
@@ -112,6 +120,7 @@ export async function GET(request: NextRequest) {
       centre: {
         id: Number(r.centre_id),
         name: r.centre_name,
+        is_active: r.centre_is_active === true,
         program: r.program_id ? { id: Number(r.program_id), name: r.program_name } : null,
       },
       occupant: r.user_id
@@ -127,9 +136,8 @@ export async function GET(request: NextRequest) {
       notes: r.notes,
       inserted_at: r.inserted_at,
       updated_at: r.updated_at,
-      updated_by: r.updated_by,
       deleted_at: r.deleted_at,
-      history: r.history ?? [],
+      history: (r.history ?? []).map(withoutActor),
     };
   });
 
