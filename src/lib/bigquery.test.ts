@@ -10,6 +10,11 @@ vi.mock("@google-cloud/bigquery", () => ({
   }),
 }));
 
+// The School's partitions, looked up first (tested in school-partitions.test.ts).
+const partitionSql = vi.hoisted(() => vi.fn());
+const sessionList = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/school-partitions", () => ({ schoolPartitionSql: partitionSql, schoolSessions: sessionList }));
+
 import { BigQuery } from "@google-cloud/bigquery";
 const MockBigQuery = vi.mocked(BigQuery);
 
@@ -17,6 +22,8 @@ beforeEach(() => {
   vi.resetModules();
   MockBigQuery.mockClear();
   mocks.mockQueryFn.mockReset();
+  partitionSql.mockReset().mockResolvedValue({ sql: "", params: {} });
+  sessionList.mockReset().mockResolvedValue(null);
 
   delete process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
   delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
@@ -310,6 +317,23 @@ describe("getTestQuestionLevelData", () => {
 });
 
 describe("getAvailableGrades / getAvailablePrograms", () => {
+  it("come from the School's session list, without reading the results", async () => {
+    sessionList.mockResolvedValue([
+      { program: "JNV NVS", grade: 12, partition: 1 },
+      { program: "JNV CoE", grade: 12, partition: 2 },
+      { program: "JNV CoE", grade: 9, partition: 3 },
+      { program: null, grade: 10, partition: 4 },
+      { program: "JNV CoE", grade: null, partition: 5 },
+    ]);
+    const { getAvailableGrades, getAvailablePrograms } = await import("./bigquery");
+    await expect(getAvailablePrograms("1122")).resolves.toEqual(["JNV CoE", "JNV NVS"]);
+    await expect(getAvailableGrades("1122")).resolves.toEqual([9, 10, 12]);
+    await expect(getAvailableGrades("1122", "JNV NVS")).resolves.toEqual([12]);
+    await expect(getAvailableGrades("1122", { exclude: "JNV CoE" })).resolves.toEqual([10, 12]);
+    expect(sessionList.mock.calls.map(([, udise]) => udise)).toEqual(["1122", "1122", "1122", "1122"]);
+    expect(mocks.mockQueryFn).not.toHaveBeenCalled();
+  });
+
   it("does not filter the dropdown queries", async () => {
     // 275 grade/program combos have no submitted attempt at all; filtering here
     // would remove them from the picker and make those schools unreachable.
@@ -930,5 +954,59 @@ describe("getSessionAppeared", () => {
     mocks.mockQueryFn.mockResolvedValueOnce([[]]);
     const { getSessionAppeared } = await import("./bigquery");
     await expect(getSessionAppeared("11223344", 12, "sess-1", "EMRS CoE")).resolves.toBe(0);
+  });
+});
+
+describe("reads of one session", () => {
+  beforeEach(() => {
+    mocks.mockQueryFn.mockReset();
+    mocks.mockQueryFn.mockResolvedValue([[]]);
+  });
+
+  // Spelled out, not compared with itself: it must match the hash the quiz ETL
+  // writes, or every one of these reads comes back empty.
+  it("computes the partition as the quiz ETL does", async () => {
+    const { SESSION_PARTITION } = await import("./bigquery");
+    expect(SESSION_PARTITION).toBe("hashed_session_id = MOD(ABS(FARM_FINGERPRINT(@sessionId)), 4000) + 1");
+  });
+
+  // The partition only narrows what is read: sessions share partitions, so
+  // without session_id beside it a read would return other sessions' rows.
+  it.each([
+    ["getSessionTestGrade", ["1122", "sess-1", "JNV CoE"]],
+    ["getSessionAppeared", ["1122", 12, "sess-1", "JNV CoE"]],
+    ["getTestQuestionLevelData", ["1122", 12, "sess-1"]],
+    ["getStudentQuestionLevelData", ["1122", 12, "sess-1"]],
+    ["getStudentTimeSpentData", ["1122", 12, "sess-1"]],
+    ["isSessionOnlyForProgram", ["1122", "sess-1", "JNV CoE"]],
+    ["hasNvsStudentsInSession", ["1122", "sess-1"]],
+  ])("%s filters on the session's partition and on session_id", async (name, args) => {
+    const bigquery = await import("./bigquery");
+    const read = bigquery[name as keyof typeof bigquery] as unknown as (...a: unknown[]) => Promise<unknown>;
+    await read(...args);
+    const { query, params } = mocks.mockQueryFn.mock.calls[0][0];
+    expect(query).toContain(bigquery.SESSION_PARTITION);
+    expect(query).toMatch(/(WHERE|AND) session_id = @sessionId/);
+    expect(params.sessionId).toBe("sess-1");
+  });
+});
+
+describe("reads of a School", () => {
+  it.each([
+    ["getBatchOverviewData", ["1122", 12, "JNV CoE"], { grade: 12, program: "JNV CoE" }],
+    ["getCumulativeALData", ["1122", 12, "JNV CoE"], { grade: 12, program: "JNV CoE" }],
+  ])("%s reads only the School's partitions, and keeps its own filters", async (name, args, scope) => {
+    partitionSql.mockResolvedValue({ sql: "AND hashed_session_id IN UNNEST(@partitions)", params: { partitions: [7, 8] } });
+    mocks.mockQueryFn.mockResolvedValue([[]]);
+    const bigquery = await import("./bigquery");
+    const read = bigquery[name as keyof typeof bigquery] as unknown as (...a: unknown[]) => Promise<unknown>;
+    await read(...args);
+
+    const [, udise, asked] = partitionSql.mock.calls[0];
+    expect([udise, asked]).toEqual(["1122", scope]);
+    const { query, params } = mocks.mockQueryFn.mock.calls.map(([c]) => c).find((c) => c.query.includes("results_overall"));
+    expect(query).toContain("AND hashed_session_id IN UNNEST(@partitions)");
+    expect(query).toContain("student_school_udise_code = @udise");
+    expect(params).toMatchObject({ udise: "1122", partitions: [7, 8] });
   });
 });
