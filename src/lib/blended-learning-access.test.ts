@@ -16,6 +16,7 @@ import {
   isTeamLead,
   lockMappingInScope,
   notBlendedDropoutSql,
+  shownBlendedGradeSql,
   supervisedMentor,
   viewableMentorUserIds,
   type BlendedLearningAccess,
@@ -464,6 +465,24 @@ describe("the Mapping source SQL", () => {
       /^NOT EXISTS \(SELECT 1 FROM student dropout_student\s+WHERE dropout_student\.id = own\.student_id AND dropout_student\.status = 'dropout'\)$/
     );
     expect(notBlendedDropoutSql("own.student_id")).not.toMatch(/<>|!=|IS DISTINCT/);
+  });
+
+  it("leaves out Students in a hidden Grade by their latest current grade, keeps those with no grade, and not from operator data loads", () => {
+    // Grades given here, so this still holds once BLENDED_HIDDEN_GRADES is emptied.
+    const sql = shownBlendedGradeSql("own.student_id", [10]);
+    expect(sql).toMatch(
+      /^COALESCE\(\(SELECT shown_grade\.number [\s\S]*WHERE shown_student\.id = own\.student_id\s[\s\S]*ORDER BY shown_enrollment\.updated_at DESC NULLS LAST, shown_enrollment\.id DESC\s+LIMIT 1\), 0\) <> ALL \(ARRAY\[10\]::int\[\]\)$/
+    );
+    expect(sql).toMatch(/shown_enrollment\.group_type = 'grade' AND shown_enrollment\.is_current IS TRUE/);
+    expect(sql).toContain("enrollment_record shown_enrollment ON shown_enrollment.user_id = shown_student.user_id");
+    expect(sql).toContain("grade shown_grade ON shown_grade.id = shown_enrollment.group_id");
+    expect(activeBlendedMappingSql("own", "$1").endsWith(` AND ${shownBlendedGradeSql("own.student_id")}`)).toBe(true);
+    expect(currentBlendedMappingRowSql("own", "$1")).not.toContain("shown_grade");
+  });
+
+  it("stays valid SQL that hides no one once no Grade is hidden", () => {
+    // `NOT IN ()` is a syntax error; `<> ALL` over an empty array is true.
+    expect(shownBlendedGradeSql("own.student_id", [])).toMatch(/LIMIT 1\), 0\) <> ALL \(ARRAY\[\]::int\[\]\)$/);
   });
 
   it("keeps the stored Mapping rows not yet ended, dropouts, later starts and future ends included, for operator data loads", () => {

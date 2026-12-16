@@ -11,7 +11,8 @@ import type {
 import { CURRENT_ACADEMIC_YEAR, PMU_PROGRAM_ID, PROGRAM_ID_TO_LABEL, isNvsProgram } from "@/lib/constants";
 import { alRank } from "@/lib/academic-level";
 import { ENGINEERING_STREAM_VALUES, MEDICAL_STREAM_VALUES } from "@/lib/student-support-rules";
-import { keptProgram, programFilterSql, type ProgramFilter } from "@/lib/program-filter";
+import { keptProgram, matchesProgram, programFilterSql, type ProgramFilter } from "@/lib/program-filter";
+import { schoolPartitionSql, schoolSessions } from "@/lib/school-partitions";
 
 let bigQueryClient: BigQuery | null = null;
 
@@ -54,6 +55,14 @@ export const FACT_TABLE = "`avantifellows.production_dbt_final.fact_student_test
 export const DIM_STUDENT_TABLE = "`avantifellows.production_dbt_final.dim_student`";
 export const FACT_QUESTION_LEVEL_TABLE =
   "`avantifellows.production_dbt_final.fact_student_test_results_question_level`";
+
+// Both fact tables are range-partitioned on hashed_session_id, which the quiz ETL
+// computes as below. Every read of one session adds this beside its own
+// `session_id = @sessionId`, so it reads one partition instead of the whole table;
+// session_id alone does not prune. It only narrows what is read: several sessions
+// share a partition, so it never replaces the session_id filter. A wrong formula
+// returns no rows, which hasNvsStudentsInSession (an access check) reads as "none".
+export const SESSION_PARTITION = "hashed_session_id = MOD(ABS(FARM_FINGERPRINT(@sessionId)), 4000) + 1";
 
 // An abandoned attempt still carries an academic_level, which would credit the
 // student with a level for a test they never submitted. NOT FALSE rather than
@@ -152,10 +161,13 @@ export function streamDisplayLabel(canonical: string): string {
 }
 
 /**
- * Get distinct programs that have quiz data for a school.
+ * Get distinct programs that have quiz data for a school: from its session list,
+ * or from the results themselves when that list can't be used (schoolSessions).
  */
 export async function getAvailablePrograms(udise: string): Promise<string[]> {
   const client = getBigQueryClient();
+  const sessions = await schoolSessions(client, udise);
+  if (sessions) return [...new Set(sessions.flatMap((s) => s.program ?? []))].sort();
   const query = `
     SELECT DISTINCT student_program
     FROM ${FACT_TABLE}
@@ -170,10 +182,16 @@ export async function getAvailablePrograms(udise: string): Promise<string[]> {
 }
 
 /**
- * Get distinct grades that have quiz data for a school + program.
+ * Get distinct grades that have quiz data for a school + program, read as
+ * getAvailablePrograms reads programs.
  */
 export async function getAvailableGrades(udise: string, program?: ProgramFilter): Promise<number[]> {
   const client = getBigQueryClient();
+  const sessions = await schoolSessions(client, udise);
+  if (sessions) {
+    const grades = sessions.flatMap((s) => (s.grade != null && matchesProgram(s.program, program) ? Number(s.grade) : []));
+    return [...new Set(grades)].sort((a, b) => a - b);
+  }
   const { sql: programFilter, params: programParams } = programFilterSql(program);
   const query = `
     SELECT DISTINCT student_grade
@@ -185,8 +203,7 @@ export async function getAvailableGrades(udise: string, program?: ProgramFilter)
       ${programFilter}
     ORDER BY student_grade
   `;
-  const params: Record<string, string | number> = { udise };
-  Object.assign(params, programParams);
+  const params = { udise, ...programParams };
   const [rows] = await client.query({ query, params });
   return rows.map((r: { student_grade: number }) => r.student_grade);
 }
@@ -251,6 +268,7 @@ export async function getBatchOverviewData(
   Object.assign(params, programParams);
   if (stream) params.stream = stream;
   const cardCohort = `section = 'overall' ${SUBMITTED_ONLY} AND ${testCohort(program)}`;
+  const partitions = await schoolPartitionSql(client, udise, { grade, program });
 
   // Count students by enrollment_user_id, not fk_student_id / pk_student_id.
   // Those are NULL for a student who has only an APAAR ID, and COUNT(DISTINCT)
@@ -283,6 +301,7 @@ export async function getBatchOverviewData(
       ${programFilter}
       ${streamFilter}
       ${purposeFilter}
+      ${partitions.sql}
     GROUP BY session_id, test_name
     ORDER BY start_date ASC
   `;
@@ -304,7 +323,7 @@ export async function getBatchOverviewData(
   delete enrolledParams.stream;
 
   const [testRows, enrolledRows] = await Promise.all([
-    client.query({ query: testListQuery, params }),
+    client.query({ query: testListQuery, params: { ...params, ...partitions.params } }),
     client.query({ query: enrolledQuery, params: enrolledParams }),
   ]);
 
@@ -431,8 +450,10 @@ export async function getCumulativeALData(
   stream?: string,
   testGrade?: number
 ): Promise<CumulativeALData> {
-  const { sql, params } = cumulativeALQuery(udise, grade, program, stream, testGrade);
-  const [rows] = await getBigQueryClient().query({ query: sql, params });
+  const client = getBigQueryClient();
+  const partitions = await schoolPartitionSql(client, udise, { grade, program });
+  const { sql, params } = cumulativeALQuery(udise, grade, partitions.sql, program, stream, testGrade);
+  const [rows] = await client.query({ query: sql, params: { ...params, ...partitions.params } });
   const { students, tests } = groupByStudent(rows as CumulativeALAggRow[]);
   return { students: students.sort(byLevelThenTests), tests };
 }
@@ -448,7 +469,8 @@ export async function getSessionTestGrade(
   const query = `
     SELECT MAX(test_grade) AS test_grade
     FROM ${FACT_TABLE}
-    WHERE session_id = @sessionId
+    WHERE ${SESSION_PARTITION}
+      AND session_id = @sessionId
       AND student_school_udise_code = @udise
       AND student_program = @program
       AND academic_year = '${CURRENT_ACADEMIC_YEAR}'
@@ -486,6 +508,7 @@ export async function getSessionAppeared(
 function cumulativeALQuery(
   udise: string,
   grade: number,
+  partitionFilter: string,
   program?: string,
   stream?: string,
   testGrade?: number
@@ -546,6 +569,7 @@ function cumulativeALQuery(
       ${programFilter}
       ${streamFilter}
       ${testGradeFilter}
+      ${partitionFilter}
     GROUP BY f.enrollment_user_id, f.session_id
     ORDER BY start_date ASC
   `;
@@ -687,6 +711,7 @@ function sessionResultsScope(
   const conditions = [
     "student_school_udise_code = @udise",
     "student_grade = @grade",
+    SESSION_PARTITION,
     "session_id = @sessionId",
     `academic_year = '${CURRENT_ACADEMIC_YEAR}'`,
   ];
@@ -929,7 +954,8 @@ export async function isSessionOnlyForProgram(
       COUNTIF(student_program = @program) AS in_program,
       COUNTIF(student_program != @program) AS other_program
     FROM ${FACT_TABLE}
-    WHERE student_school_udise_code = @udise
+    WHERE ${SESSION_PARTITION}
+      AND student_school_udise_code = @udise
       AND session_id = @sessionId
   `;
   const [rows] = await client.query({
@@ -952,7 +978,8 @@ export async function hasNvsStudentsInSession(udise: string, sessionId: string):
     query: `
       SELECT 1 AS has_nvs
         FROM ${FACT_TABLE}
-       WHERE student_school_udise_code = @udise
+       WHERE ${SESSION_PARTITION}
+         AND student_school_udise_code = @udise
          AND session_id = @sessionId
          AND student_program = @program
        LIMIT 1
