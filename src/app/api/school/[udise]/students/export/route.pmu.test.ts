@@ -15,7 +15,7 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/db", () => ({ query: mockQuery }));
 vi.mock("@/lib/school-students", () => ({ getSchoolRoster: mockGetSchoolRoster }));
 
-import { GET } from "./route";
+import { POST } from "./route";
 
 const email = "pmu@avantifellows.org";
 
@@ -60,8 +60,11 @@ function row(role: string, overrides: Record<string, unknown> = {}) {
 }
 
 async function download() {
-  return GET(
-    new NextRequest("http://localhost/api/school/12345678901/students/export"),
+  return POST(
+    new NextRequest("http://localhost/api/school/12345678901/students/export", {
+      method: "POST",
+      body: new URLSearchParams({ search: "kumar" }),
+    }),
     { params: Promise.resolve({ udise: "12345678901" }) },
   );
 }
@@ -123,6 +126,15 @@ describe.each(["pmu_manager", "pmu_govt_school_user"])("read_only %s Download Li
     expect(response.status).toBe(403);
     expect(mockGetSchoolRoster).not.toHaveBeenCalled();
   });
+});
+
+it("refuses a request with no session", async () => {
+  mockGetServerSession.mockResolvedValue(null);
+
+  const response = await download();
+
+  expect(response.status).toBe(401);
+  expect(mockQuery).not.toHaveBeenCalled();
 });
 
 describe.each(["program_manager", "program_admin"])("read_only %s Download List (unchanged)", (role) => {

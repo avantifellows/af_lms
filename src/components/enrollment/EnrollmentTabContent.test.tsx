@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -92,6 +92,27 @@ const baseProps = {
   schoolCode: "JNV001",
   registrationMode: APPROVED_REGISTRATION_MODE,
 };
+
+/** Keeps what Download List sends, in place of the form submit jsdom does not have. */
+function catchDownloads() {
+  const requests: Array<{ url: string; method: string; target: string; body: Record<string, string> }> = [];
+  const submit = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(function (
+    this: HTMLFormElement,
+  ) {
+    // A browser sends only a form that is on the page.
+    expect(this.isConnected).toBe(true);
+    requests.push({
+      url: this.action,
+      method: this.method,
+      target: this.target,
+      body: Object.fromEntries(new FormData(this)) as Record<string, string>,
+    });
+  });
+  onTestFinished(() => submit.mockRestore());
+  return requests;
+}
+
+const EXPORT_URL = "http://localhost:3000/api/school/12345678901/students/export";
 
 describe("EnrollmentTabContent", () => {
   beforeEach(() => {
@@ -315,9 +336,8 @@ describe("EnrollmentTabContent", () => {
     expect(screen.queryByRole("option", { name: /No stream/ })).not.toBeInTheDocument();
   });
 
-  it("carries the No stream sentinel into the Download List URL", async () => {
-    const assign = vi.fn();
-    vi.stubGlobal("location", { ...window.location, assign });
+  it("carries the No stream sentinel into Download List", async () => {
+    const downloads = catchDownloads();
     const user = userEvent.setup();
     render(
       <EnrollmentTabContent
@@ -332,13 +352,11 @@ describe("EnrollmentTabContent", () => {
     await user.selectOptions(screen.getByLabelText("Filter by Exam Preparing For:"), "__none__");
     await user.click(screen.getByRole("button", { name: "Download List" }));
 
-    expect(assign).toHaveBeenCalledWith("/api/school/12345678901/students/export?stream=__none__");
-    vi.unstubAllGlobals();
+    expect(downloads).toEqual([{ url: EXPORT_URL, method: "post", target: "", body: { stream: "__none__" } }]);
   });
 
   it("offers only Download List when it may download but not add (read-only PMU)", async () => {
-    const assign = vi.fn();
-    vi.stubGlobal("location", { ...window.location, assign });
+    const downloads = catchDownloads();
     const user = userEvent.setup();
     render(
       <EnrollmentTabContent {...baseProps} canEdit={false} canEditStudent={false} canAddStudent={false} canDownloadList />,
@@ -348,8 +366,7 @@ describe("EnrollmentTabContent", () => {
     expect(screen.queryByRole("button", { name: "Bulk Upload" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Download List" }));
 
-    expect(assign).toHaveBeenCalledWith("/api/school/12345678901/students/export");
-    vi.unstubAllGlobals();
+    expect(downloads).toEqual([{ url: EXPORT_URL, method: "post", target: "", body: {} }]);
   });
 
   it("hides Download List when it may neither add nor download", () => {
@@ -454,8 +471,7 @@ describe("EnrollmentTabContent", () => {
   });
 
   it("counts the roster search in Showing X of Y and Download List but not in card counts", async () => {
-    const assign = vi.fn();
-    vi.stubGlobal("location", { ...window.location, assign });
+    const downloads = catchDownloads();
     const user = userEvent.setup();
     render(
       <EnrollmentTabContent
@@ -475,8 +491,7 @@ describe("EnrollmentTabContent", () => {
     expect(screen.getByTestId("enrollment-stats-total")).toHaveTextContent("2");
 
     await user.click(screen.getByRole("button", { name: "Download List" }));
-    expect(assign).toHaveBeenCalledWith("/api/school/12345678901/students/export?grade=11&search=RIYA");
-    vi.unstubAllGlobals();
+    expect(downloads).toEqual([{ url: EXPORT_URL, method: "post", target: "", body: { grade: "11", search: "RIYA" } }]);
   });
 
   it("counts flagged students within the grade and stream filters", async () => {
@@ -1133,15 +1148,14 @@ describe("EnrollmentTabContent - NVS data completeness", () => {
   });
 
   it("downloads the list on screen: grade, exam, search and the missing filter", async () => {
-    const assign = vi.fn();
-    vi.stubGlobal("location", { ...window.location, assign });
+    const downloads = catchDownloads();
     const user = userEvent.setup();
     render(<EnrollmentTabContent {...nvsProps} />);
     const requested = async () => {
       await user.click(screen.getByRole("button", { name: "Download List" }));
-      const url = new URL(assign.mock.lastCall![0], "http://localhost");
-      expect(url.pathname).toBe("/api/school/12345678901/students/export");
-      return Object.fromEntries(url.searchParams);
+      const { url, body } = downloads.at(-1)!;
+      expect(url).toBe(EXPORT_URL);
+      return body;
     };
 
     await user.selectOptions(screen.getByLabelText("Filter by Grade:"), "11");

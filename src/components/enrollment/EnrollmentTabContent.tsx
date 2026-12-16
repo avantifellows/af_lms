@@ -581,16 +581,30 @@ export default function EnrollmentTabContent({
     completenessFilter != null;
 
   // NVS only. Carries every filter on screen, so the sheet holds the same list.
+  // A form post keeps the search text (a name, a phone number) out of the web
+  // address; the answer is a file, so the page stays where it is.
   const downloadList = () => {
-    const params = new URLSearchParams();
-    if (selectedGrade !== "all") params.set("grade", selectedGrade);
-    if (selectedStream !== "all") params.set("stream", selectedStream);
+    const filters: Record<string, string> = {};
+    if (selectedGrade !== "all") filters.grade = selectedGrade;
+    if (selectedStream !== "all") filters.stream = selectedStream;
     const search = rosterSearch.trim();
-    if (search) params.set("search", search);
-    if (completenessFilter) params.set("missing", completenessFilter);
-    window.location.assign(
-      `/api/school/${encodeURIComponent(schoolUdise)}/students/export${params.size ? `?${params}` : ""}`,
-    );
+    if (search) filters.search = search;
+    if (completenessFilter) filters.missing = completenessFilter;
+
+    const form = document.createElement("form");
+    form.method = "post";
+    form.action = `/api/school/${encodeURIComponent(schoolUdise)}/students/export`;
+    form.hidden = true;
+    for (const [name, value] of Object.entries(filters)) {
+      const input = document.createElement("input");
+      input.type = "hidden";
+      input.name = name;
+      input.value = value;
+      form.append(input);
+    }
+    document.body.append(form);
+    form.submit();
+    form.remove();
   };
 
   const closeCreatedModal = () => {

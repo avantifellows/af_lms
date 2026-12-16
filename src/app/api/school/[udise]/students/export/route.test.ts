@@ -13,7 +13,14 @@ import { query } from "@/lib/db";
 import { getSchoolRoster } from "@/lib/school-students";
 import { requireStudentExportAccess } from "@/lib/student-addition-access";
 import { G10_BOARD_ROWS } from "@/lib/__test-utils__/g10-boards";
-import { GET } from "./route";
+import { POST } from "./route";
+
+/** The request the Download List button sends: every filter in the body. */
+const exportRequest = (filters: Record<string, string> = {}, queryString = "") =>
+  new NextRequest(`http://localhost/api/school/123/students/export${queryString}`, {
+    method: "POST",
+    body: new URLSearchParams(filters),
+  });
 
 const student = (overrides: Record<string, unknown> = {}) => ({
   group_user_id: "1",
@@ -47,7 +54,7 @@ const student = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-describe("GET NVS student export", () => {
+describe("POST NVS student export", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.mocked(getServerSession).mockResolvedValue({ user: { email: "pm@example.org" } } as never);
@@ -84,8 +91,8 @@ describe("GET NVS student export", () => {
   });
 
   it("filters Active but always includes every NVS dropout", async () => {
-    const response = await GET(
-      new NextRequest("http://localhost/api/school/123/students/export?grade=11&stream=engineering"),
+    const response = await POST(
+      exportRequest({ grade: "11", stream: "engineering" }),
       { params: Promise.resolve({ udise: "123" }) },
     );
 
@@ -118,8 +125,8 @@ describe("GET NVS student export", () => {
       students: [student({ date_of_birth: new Date(2010, 1, 12) })] as never,
       examRecordsFailed: false,
     });
-    const response = await GET(
-      new NextRequest("http://localhost/api/school/123/students/export"),
+    const response = await POST(
+      exportRequest(),
       { params: Promise.resolve({ udise: "123" }) },
     );
     const workbook = new ExcelJS.Workbook();
@@ -131,8 +138,8 @@ describe("GET NVS student export", () => {
   });
 
   it("gives every column of both sheets room for its whole heading", async () => {
-    const response = await GET(
-      new NextRequest("http://localhost/api/school/123/students/export"),
+    const response = await POST(
+      exportRequest(),
       { params: Promise.resolve({ udise: "123" }) },
     );
     const workbook = new ExcelJS.Workbook();
@@ -151,9 +158,9 @@ describe("GET NVS student export", () => {
     }
   });
 
-  async function exportActive(search: string) {
-    const response = await GET(
-      new NextRequest(`http://localhost/api/school/123/students/export${search}`),
+  async function exportActive(filters: Record<string, string> = {}) {
+    const response = await POST(
+      exportRequest(filters),
       { params: Promise.resolve({ udise: "123" }) },
     );
     expect(response.status).toBe(200);
@@ -190,7 +197,7 @@ describe("GET NVS student export", () => {
   it("exports exactly the active students with a blank stream for stream=__none__", async () => {
     vi.mocked(getSchoolRoster).mockResolvedValue(streamRoster());
 
-    expect(await exportActive("?stream=__none__")).toEqual([
+    expect(await exportActive({ stream: "__none__" })).toEqual([
       ["Nullish Kumar", ""],
       ["Empty Kumar", ""],
       ["Blank Kumar", "   "],
@@ -200,13 +207,13 @@ describe("GET NVS student export", () => {
   it("matches the stream filter ignoring case and surrounding whitespace", async () => {
     vi.mocked(getSchoolRoster).mockResolvedValue(streamRoster());
 
-    expect(await exportActive("?stream=Engineering")).toEqual([["Padded Kumar", "Engineering"]]);
+    expect(await exportActive({ stream: "Engineering" })).toEqual([["Padded Kumar", "Engineering"]]);
   });
 
   it("formats the Primary Exam preparing for column", async () => {
     vi.mocked(getSchoolRoster).mockResolvedValue(streamRoster());
 
-    expect(await exportActive("")).toEqual([
+    expect(await exportActive()).toEqual([
       ["Padded Kumar", "Engineering"],
       ["Medic Kumar", "Medical"],
       ["Nullish Kumar", ""],
@@ -238,8 +245,8 @@ describe("GET NVS student export", () => {
       ] as never,
     });
 
-    const response = await GET(
-      new NextRequest("http://localhost/api/school/123/students/export"),
+    const response = await POST(
+      exportRequest(),
       { params: Promise.resolve({ udise: "123" }) },
     );
 
@@ -263,7 +270,7 @@ describe("GET NVS student export", () => {
 
 // ─── Download List follows the list on screen (#645) ────────────────────────
 
-describe("GET NVS student export - the list on screen", () => {
+describe("POST NVS student export - the list on screen", () => {
   // Every Required Detail filled; each Student below blanks some out.
   const complete = (id: string, first_name: string, overrides: Record<string, unknown> = {}) =>
     student({
@@ -298,17 +305,12 @@ describe("GET NVS student export - the list on screen", () => {
   const roster = (...students: unknown[]) =>
     vi.mocked(getSchoolRoster).mockResolvedValue({ issues: [], students } as never);
 
-  const request = (params: Record<string, string> = {}) =>
-    GET(
-      new NextRequest(
-        `http://localhost/api/school/123/students/export?${new URLSearchParams(params)}`,
-      ),
-      { params: Promise.resolve({ udise: "123" }) },
-    );
+  const request = (filters: Record<string, string> = {}, queryString = "") =>
+    POST(exportRequest(filters, queryString), { params: Promise.resolve({ udise: "123" }) });
 
   /** Each sheet's rows as header → value, read back from the real workbook. */
-  async function download(params: Record<string, string> = {}) {
-    const response = await request(params);
+  async function download(filters: Record<string, string> = {}, queryString = "") {
+    const response = await request(filters, queryString);
     expect(response.status).toBe(200);
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()));
@@ -338,6 +340,36 @@ describe("GET NVS student export - the list on screen", () => {
     roster(complete("1", "Asha"), complete("2", "Bina"), complete("3", "Chetan"));
 
     expect(names((await download({ search })).active)).toEqual(expected);
+  });
+
+  it("ignores a search text in the web address", async () => {
+    roster(complete("1", "Asha"), complete("2", "Bina"), complete("3", "Chetan"));
+
+    expect(names((await download({}, "?search=bina")).active)).toEqual([
+      "Asha Kumar", "Bina Kumar", "Chetan Kumar",
+    ]);
+    expect(names((await download({ search: "asha" }, "?search=bina")).active)).toEqual(["Asha Kumar"]);
+  });
+
+  it("gives every Active Student to a request with no body at all", async () => {
+    roster(complete("1", "Asha"), complete("2", "Bina"));
+
+    const response = await POST(
+      new NextRequest("http://localhost/api/school/123/students/export", { method: "POST" }),
+      { params: Promise.resolve({ udise: "123" }) },
+    );
+    expect(response.status).toBe(200);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(await response.arrayBuffer());
+    expect(workbook.getWorksheet("Active")!.rowCount).toBe(3);
+  });
+
+  it("sends the file as a named download that is not stored", async () => {
+    roster(complete("1", "Asha"));
+
+    const { headers } = await request({ search: "asha" });
+    expect(headers.get("Cache-Control")).toBe("no-store");
+    expect(headers.get("Content-Disposition")).toBe('attachment; filename="nvs-students-JNV001.xlsx"');
   });
 
   // Asha is complete; Farid is in Grade 10, where nothing is required.

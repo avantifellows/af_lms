@@ -647,11 +647,22 @@ test.describe("NVS Enrollment journey", () => {
       await expect(section.getByText("1 of 2 students have every detail (50%)")).toBeVisible();
       await expectFitsScreen(page, main);
       await shot("filtered");
-      const [download] = await Promise.all([
+      const onScreen = page.url();
+      const [download, request] = await Promise.all([
         page.waitForEvent("download"),
+        page.waitForRequest(/\/students\/export/),
         page.getByRole("button", { name: "Download List" }).click(),
       ]);
       expect(download.suggestedFilename()).toBe("nvs-students-14042.xlsx");
+      // The search text can be a name or a phone number: it stays out of the
+      // address, which browser history, the downloads list and server logs keep.
+      expect(new URL(request.url()).search).toBe("");
+      expect(new URL(download.url()).search).toBe("");
+      expect(request.postData()).toBe("stream=engineering&search=rao");
+      // The page stays as it was, in the same tab.
+      expect(page.url()).toBe(onScreen);
+      expect(page.context().pages()).toHaveLength(1);
+      await expect(names).toHaveText(["Bharat Rao", "Dev Rao"]);
       const workbook = new ExcelJS.Workbook();
       await workbook.xlsx.readFile((await download.path())!);
       expect(sheetRows(workbook, "Active")).toEqual([

@@ -155,7 +155,11 @@ function addSheet(
   };
 }
 
-export async function GET(
+/**
+ * A form post, so the filters travel in the body. The search text can be a
+ * Student's name or a parent's phone number: never read it from the URL or log it.
+ */
+export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ udise: string }> },
 ) {
@@ -173,14 +177,15 @@ export async function GET(
   const access = await requireStudentExportAccess(session, school);
   if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
 
-  const gradeParam = request.nextUrl.searchParams.get("grade");
+  const filters = new URLSearchParams(await request.text());
+  const gradeParam = filters.get("grade");
   const grade = gradeParam ? Number(gradeParam) : null;
   if (grade != null && grade !== 11 && grade !== 12) {
     return NextResponse.json({ error: "Grade must be 11 or 12" }, { status: 400 });
   }
-  const stream = request.nextUrl.searchParams.get("stream")?.trim() || "all";
-  const search = request.nextUrl.searchParams.get("search") ?? "";
-  const missing = request.nextUrl.searchParams.get("missing");
+  const stream = filters.get("stream")?.trim() || "all";
+  const search = filters.get("search") ?? "";
+  const missing = filters.get("missing");
   if (missing && !requiredDetailsFilterLabel(missing)) {
     return NextResponse.json({ error: "Unknown missing filter" }, { status: 400 });
   }
@@ -216,6 +221,7 @@ export async function GET(
     headers: {
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       "Content-Disposition": `attachment; filename="nvs-students-${school.code}.xlsx"`,
+      "Cache-Control": "no-store",
     },
   });
 }
