@@ -3,10 +3,17 @@ import type { PoolClient } from "pg";
 import { query, withTransaction } from "@/lib/db";
 import { endIneligibleHolisticMappings } from "@/lib/staff-admin";
 import { isUserRole } from "@/lib/permissions";
-import { HOLISTIC_MENTORSHIP_PROGRAM_IDS, isAlumniRole, isBlendedRole, isPmuRole, type PmuRole } from "@/lib/constants";
+import {
+  HOLISTIC_MENTORSHIP_PROGRAM_IDS,
+  isAlumniRole,
+  isBlendedRole,
+  isCommsRole,
+  isPmuRole,
+  type PmuRole,
+} from "@/lib/constants";
 import { requireAdminApiAccess } from "../../route-helpers";
 import { ALUMNI_SEATED_ERROR, isSeatedEmail, PMU_SEATED_ERROR, resolvePmuRow } from "../pmu-rows";
-import { BLENDED_ROW, BLENDED_SEATED_ERROR } from "../blended-rows";
+import { BLENDED_ROW, BLENDED_SEATED_ERROR, COMMS_SEATED_ERROR } from "../blended-rows";
 import { appendSeatHistory, historyActor, type HistoryActor, withPermissionHistory } from "@/lib/staff-history";
 
 interface RouteParams {
@@ -125,7 +132,14 @@ function invalidRequest(body: UserPatchBody) {
     return NextResponse.json({ error: "Invalid role" }, { status: 400 });
   }
   const isHolisticAdmin = body.role === "holistic_mentorship_admin";
-  return validatePatch(body, isHolisticAdmin || isPmuRole(body.role) || isBlendedRole(body.role) || isAlumniRole(body.role));
+  return validatePatch(
+    body,
+    isHolisticAdmin ||
+      isPmuRole(body.role) ||
+      isBlendedRole(body.role) ||
+      isAlumniRole(body.role) ||
+      isCommsRole(body.role)
+  );
 }
 
 // Centre seats are the source of truth for a seated user's school scope
@@ -165,7 +179,7 @@ function wantsScopeEdit({ school_codes, regions }: UserPatchBody) {
 // the role still keeps it scope-free. An Alumni Manager needs the stored email
 // for the seat check.
 async function storedForPinnedRoleCheck(id: string, role: string | undefined) {
-  return role === undefined || isPmuRole(role) || isBlendedRole(role) || isAlumniRole(role)
+  return role === undefined || isPmuRole(role) || isBlendedRole(role) || isAlumniRole(role) || isCommsRole(role)
     ? storedPermission(id)
     : null;
 }
@@ -176,6 +190,7 @@ function seatedRoleError(role: string | undefined) {
   if (isBlendedRole(role)) return BLENDED_SEATED_ERROR;
   // Alumni Managers ignore seats (ADR 0008), so a seated one would reach nothing.
   if (isAlumniRole(role)) return ALUMNI_SEATED_ERROR;
+  if (isCommsRole(role)) return COMMS_SEATED_ERROR;
   return null;
 }
 
@@ -205,6 +220,7 @@ function movingOffPinnedRoleError(role: string) {
   if (isPmuRole(role)) return "program_ids is required when moving a user off a PMU role";
   if (isBlendedRole(role)) return "program_ids is required when moving a user off a Blended Learning role";
   if (isAlumniRole(role)) return "program_ids is required when moving a user off the Alumni Manager role";
+  if (isCommsRole(role)) return "program_ids is required when moving a user off the Comms role";
   return null;
 }
 
@@ -240,7 +256,8 @@ async function applyPatch(id: string, body: UserPatchBody, actor: HistoryActor) 
   if (conflict) return conflict;
 
   if (isPmuRole(effectiveRole)) return updatePmuUser(id, body, effectiveRole, stored, seat, actor);
-  if (isBlendedRole(effectiveRole)) return updateBlendedUser(id, body, seat, actor);
+  // Comms stores the same scope-free row as Blended Learning (BLENDED_ROW).
+  if (isBlendedRole(effectiveRole) || isCommsRole(effectiveRole)) return updateBlendedUser(id, body, seat, actor);
 
   const isAlumni = isAlumniRole(effectiveRole);
   const missing = await missingProgramsError(id, body, stored, isAlumni);

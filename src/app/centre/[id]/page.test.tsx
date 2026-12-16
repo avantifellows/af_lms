@@ -457,10 +457,10 @@ describe("CentrePage → RosterPage (centre scope)", () => {
   // granted by this suite's default. PMU roles get Access Denied here and the
   // Holistic Mentorship Admin is sent to their console (tests above and below).
   it.each([
-    ["teacher", ["enrollment", "curriculum", "performance", "quiz_sessions", "ai_test_insights", "holistic_mentorship"]],
-    ["program_manager", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "ai_test_insights", "holistic_mentorship", "visits"]],
-    ["program_admin", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "ai_test_insights", "holistic_mentorship", "visits"]],
-    ["admin", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "ai_test_insights", "holistic_mentorship", "visits"]],
+    ["teacher", ["enrollment", "curriculum", "performance", "quiz_sessions", "ai_test_insights", "holistic_mentorship", "photos"]],
+    ["program_manager", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "ai_test_insights", "holistic_mentorship", "visits", "photos"]],
+    ["program_admin", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "ai_test_insights", "holistic_mentorship", "visits", "photos"]],
+    ["admin", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "ai_test_insights", "holistic_mentorship", "visits", "photos"]],
   ] as const)("shows a %s the expected Centre tabs", async (role, expected) => {
     const actual = await vi.importActual<typeof import("@/lib/permissions")>(
       "@/lib/permissions",

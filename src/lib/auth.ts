@@ -26,6 +26,7 @@ export const DEV_LOGIN_PERSONAS = {
     name: "Dev Blended Admin (Read-Only)",
   },
   alumni_manager: { email: "e2e-dev-alumni-manager@test.local", name: "Dev Alumni Manager" },
+  comms: { email: "e2e-dev-comms@test.local", name: "Dev Comms" },
 } as const;
 
 type DevPersonaKey = keyof typeof DEV_LOGIN_PERSONAS;

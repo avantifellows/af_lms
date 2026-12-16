@@ -118,6 +118,7 @@ jobs:
           S3_DOCS_REGION: ${{ secrets.S3_DOCS_REGION }}
           S3_DOCS_ACCESS_KEY_ID: ${{ secrets.S3_DOCS_ACCESS_KEY_ID }}
           S3_DOCS_SECRET_ACCESS_KEY: ${{ secrets.S3_DOCS_SECRET_ACCESS_KEY }}
+          COMMS_PHOTOS_FEED_TOKEN: ${{ secrets.COMMS_PHOTOS_FEED_TOKEN }}
           EXAM_PASSWORD_KMS_KEY_ID: ${{ secrets.EXAM_PASSWORD_KMS_KEY_ID }}
           EXAM_PASSWORD_KMS_REGION: ${{ secrets.EXAM_PASSWORD_KMS_REGION }}
           EXAM_PASSWORD_KMS_ACCESS_KEY_ID: ${{ secrets.EXAM_PASSWORD_KMS_ACCESS_KEY_ID }}
@@ -179,6 +180,7 @@ jobs:
             --arg w "$S3_DOCS_REGION" \
             --arg x "$S3_DOCS_ACCESS_KEY_ID" \
             --arg y "$S3_DOCS_SECRET_ACCESS_KEY" \
+            --arg cpft "$COMMS_PHOTOS_FEED_TOKEN" \
             --arg exam_kms_key "$EXAM_PASSWORD_KMS_KEY_ID" \
             --arg exam_kms_region "$EXAM_PASSWORD_KMS_REGION" \
             --arg exam_kms_access_key_id "$EXAM_PASSWORD_KMS_ACCESS_KEY_ID" \
@@ -238,6 +240,7 @@ jobs:
               S3_DOCS_REGION: $w,
               S3_DOCS_ACCESS_KEY_ID: $x,
               S3_DOCS_SECRET_ACCESS_KEY: $y,
+              COMMS_PHOTOS_FEED_TOKEN: $cpft,
               EXAM_PASSWORD_KMS_KEY_ID: $exam_kms_key,
               EXAM_PASSWORD_KMS_REGION: $exam_kms_region,
               EXAM_PASSWORD_KMS_ACCESS_KEY_ID: $exam_kms_access_key_id,
@@ -370,6 +373,7 @@ jobs:
           S3_DOCS_REGION: ${{ secrets.S3_DOCS_REGION }}
           S3_DOCS_ACCESS_KEY_ID: ${{ secrets.S3_DOCS_ACCESS_KEY_ID }}
           S3_DOCS_SECRET_ACCESS_KEY: ${{ secrets.S3_DOCS_SECRET_ACCESS_KEY }}
+          COMMS_PHOTOS_FEED_TOKEN: ${{ secrets.COMMS_PHOTOS_FEED_TOKEN }}
           EXAM_PASSWORD_KMS_KEY_ID: ${{ secrets.EXAM_PASSWORD_KMS_KEY_ID }}
           EXAM_PASSWORD_KMS_REGION: ${{ secrets.EXAM_PASSWORD_KMS_REGION }}
           EXAM_PASSWORD_KMS_ACCESS_KEY_ID: ${{ secrets.EXAM_PASSWORD_KMS_ACCESS_KEY_ID }}
@@ -431,6 +435,7 @@ jobs:
             --arg w "$S3_DOCS_REGION" \
             --arg x "$S3_DOCS_ACCESS_KEY_ID" \
             --arg y "$S3_DOCS_SECRET_ACCESS_KEY" \
+            --arg cpft "$COMMS_PHOTOS_FEED_TOKEN" \
             --arg exam_kms_key "$EXAM_PASSWORD_KMS_KEY_ID" \
             --arg exam_kms_region "$EXAM_PASSWORD_KMS_REGION" \
             --arg exam_kms_access_key_id "$EXAM_PASSWORD_KMS_ACCESS_KEY_ID" \
@@ -490,6 +495,7 @@ jobs:
               S3_DOCS_REGION: $w,
               S3_DOCS_ACCESS_KEY_ID: $x,
               S3_DOCS_SECRET_ACCESS_KEY: $y,
+              COMMS_PHOTOS_FEED_TOKEN: $cpft,
               EXAM_PASSWORD_KMS_KEY_ID: $exam_kms_key,
               EXAM_PASSWORD_KMS_REGION: $exam_kms_region,
               EXAM_PASSWORD_KMS_ACCESS_KEY_ID: $exam_kms_access_key_id,
@@ -629,6 +635,7 @@ jobs:
           S3_DOCS_REGION: ${{ secrets.S3_DOCS_REGION }}
           S3_DOCS_ACCESS_KEY_ID: ${{ secrets.S3_DOCS_ACCESS_KEY_ID }}
           S3_DOCS_SECRET_ACCESS_KEY: ${{ secrets.S3_DOCS_SECRET_ACCESS_KEY }}
+          COMMS_PHOTOS_FEED_TOKEN: ${{ secrets.COMMS_PHOTOS_FEED_TOKEN }}
           EXAM_PASSWORD_KMS_KEY_ID: ${{ secrets.EXAM_PASSWORD_KMS_KEY_ID }}
           EXAM_PASSWORD_KMS_REGION: ${{ secrets.EXAM_PASSWORD_KMS_REGION }}
           EXAM_PASSWORD_KMS_ACCESS_KEY_ID: ${{ secrets.EXAM_PASSWORD_KMS_ACCESS_KEY_ID }}
@@ -689,6 +696,7 @@ jobs:
             --arg w "$S3_DOCS_REGION" \
             --arg x "$S3_DOCS_ACCESS_KEY_ID" \
             --arg y "$S3_DOCS_SECRET_ACCESS_KEY" \
+            --arg cpft "$COMMS_PHOTOS_FEED_TOKEN" \
             --arg exam_kms_key "$EXAM_PASSWORD_KMS_KEY_ID" \
             --arg exam_kms_region "$EXAM_PASSWORD_KMS_REGION" \
             --arg exam_kms_access_key_id "$EXAM_PASSWORD_KMS_ACCESS_KEY_ID" \
@@ -748,6 +756,7 @@ jobs:
               S3_DOCS_REGION: $w,
               S3_DOCS_ACCESS_KEY_ID: $x,
               S3_DOCS_SECRET_ACCESS_KEY: $y,
+              COMMS_PHOTOS_FEED_TOKEN: $cpft,
               EXAM_PASSWORD_KMS_KEY_ID: $exam_kms_key,
               EXAM_PASSWORD_KMS_REGION: $exam_kms_region,
               EXAM_PASSWORD_KMS_ACCESS_KEY_ID: $exam_kms_access_key_id,

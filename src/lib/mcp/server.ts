@@ -10,6 +10,7 @@ import {
 } from "@/lib/permissions";
 import { runAsMcpCaller } from "@/lib/session";
 import { LMS_VIEWS, NOTES_PARAM, invokeView, matchView, programGuard, type LmsView } from "@/lib/mcp/views";
+import { MAX_PHOTO_STUDENTS, PHOTO_URL_TTL_SECONDS, getStudentPhotos } from "@/lib/mcp/student-photos";
 
 // The MCP caller, resolved by the route (OAuth bearer token) before the server
 // is built; tools only ever see this shape.
@@ -29,6 +30,7 @@ How to answer:
 - Curriculum: call /api/curriculum/options for a school first; it gives the program, exam tracks, grades and subjects the progress and chapters views require. Progress is keyed by chapter id; join it with /api/curriculum/chapters for chapter names.
 - Quiz analytics: /grades first (it lists the programs you may query; the other quiz views require one of them as the program parameter), then /batch-overview for the tests (each with a session_id), then /test-deep-dive; for a physical centre, /student-support for the cumulative report (Predicted vs Mode AL per student) and /student-report for one student.
 - Prefer aggregates (completion %, averages, counts) over per-student rows. Say which school, grade and program a figure covers.
+- Student photographs: get_student_photos returns short-lived links to students' portraits, each with the student's media consent flag. Use them for the task in hand (e.g. a frame or memento the user is making); never paste the links into documents or messages, they expire and they show a child's face. A student with media_consent false has no Media Consent Form recorded: say so before any public use.
 
 Student data: names and scores are visible to this user in the LMS, but don't copy per-student rows into documents, slides or messages unless the user explicitly asks for individual students.
 
@@ -223,6 +225,29 @@ export function buildLmsMcpServer(caller: McpCaller, baseUrl: string): McpServer
         );
       }
       return response.ok ? text(body) : text(`HTTP ${response.status}: ${body}`, true);
+    },
+  );
+
+  server.registerTool(
+    "get_student_photos",
+    {
+      title: "Get student photographs",
+      description:
+        `Students' portraits (colour / bnw / cutout) as links that expire in ${PHOTO_URL_TTL_SECONDS / 60} minutes, each student with media_consent (whether a Media Consent Form is recorded). Pass programme Student IDs (student.student_id, as in the LMS and in sheets), up to ${MAX_PHOTO_STUDENTS} at a time. Portraits come from the LMS centre photos; a student with none there falls back to the "Student Photograph" on their Documents tab (origin says which). A student outside the user's access comes back "forbidden".`,
+      inputSchema: {
+        student_ids: z.array(z.string().min(1)).min(1).max(MAX_PHOTO_STUDENTS).describe("Programme Student IDs"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ student_ids }) => {
+      const startedAt = Date.now();
+      const results = await getStudentPhotos(caller.email, student_ids);
+      logCall(caller, "get_student_photos", startedAt, {
+        status: 200,
+        students: results.length,
+        photos: results.reduce((n, r) => n + (r.status === "ok" ? r.photos.length : 0), 0),
+      });
+      return text(JSON.stringify({ expires_in_seconds: PHOTO_URL_TTL_SECONDS, students: results }, null, 2));
     },
   );
 

@@ -251,6 +251,9 @@ const { mockSchoolHasAlumni } = vi.hoisted(() => ({ mockSchoolHasAlumni: vi.fn()
 vi.mock("@/lib/alumni/schools", () => ({ schoolHasAlumni: mockSchoolHasAlumni }));
 
 // The real Alumni tab fetches on mount; its own tests cover it.
+vi.mock("@/components/comms-photos/CommsPhotosPanel", () => ({
+  default: () => <div data-testid="comms-photos-panel" />,
+}));
 vi.mock("@/components/alumni/AlumniTab", () => ({
   __esModule: true,
   default: ({ schoolCode, canEdit }: { schoolCode: string; canEdit?: boolean }) => (
@@ -915,7 +918,7 @@ describe("SchoolPage (server component)", () => {
       ["teacher", ["enrollment", "curriculum", "performance", "quiz_sessions", "ai_test_insights"]],
       ["program_manager", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "ai_test_insights", "visits"]],
       ["program_admin", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "ai_test_insights", "visits"]],
-      ["admin", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "ai_test_insights", "visits", "alumni"]],
+      ["admin", ["enrollment", "curriculum", "performance", "quiz_sessions", "teacher_feedback", "ai_test_insights", "visits", "alumni", "photos"]],
     ] as const)("CoE School: %s", async (role, expected) => {
       await setupRolePage(role, { nvsOnly: false });
 
@@ -930,7 +933,7 @@ describe("SchoolPage (server component)", () => {
       ["teacher", ["enrollment", "curriculum", "quiz_sessions"]],
       ["program_manager", ["enrollment", "curriculum", "quiz_sessions", "teacher_feedback", "visits"]],
       ["program_admin", ["enrollment", "curriculum", "quiz_sessions", "teacher_feedback", "visits"]],
-      ["admin", ["enrollment", "curriculum", "performance", "test_attendance", "quiz_sessions", "teacher_feedback", "visits"]],
+      ["admin", ["enrollment", "curriculum", "performance", "test_attendance", "quiz_sessions", "teacher_feedback", "visits", "photos"]],
       ["pmu_manager", ["enrollment", "performance", "test_attendance"]],
       ["pmu_govt_school_user", ["enrollment", "performance", "test_attendance"]],
     ] as const)("NVS-only School: %s", async (role, expected) => {

@@ -37,6 +37,7 @@ vi.mock("@/lib/permissions", () => ({
   getUserPermission: mockGetUserPermission,
   getResolvedPermission: mockGetUserPermission,
   getAlumniPermission: mockGetAlumniPermission,
+  getCommsPhotosPermission: vi.fn().mockResolvedValue(null),
   getProgramContextSync: mockGetProgramContextSync,
   getFeatureAccess: mockGetFeatureAccess,
   getAccessibleSchoolCodes: mockGetAccessibleSchoolCodes,

@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { PAGE_TITLE_CLASS } from "@/components/PageHeader";
 import { Card } from "@/components/ui";
+import LmsTopBar from "@/components/LmsTopBar";
 
 // Page frame for the Alumni pages (/alumni, /alumni/[code], /alumni/record):
 // the LMS dashboard's header (logo, nav, account) with Alumni selected, then a
@@ -20,28 +21,11 @@ interface Props {
   children: ReactNode;
 }
 
-const NAV_LINK = "text-sm font-medium text-text-muted uppercase tracking-wide hover:text-text-primary pb-1";
-const NAV_CURRENT = "text-sm font-bold text-text-primary uppercase tracking-wide border-b-2 border-accent pb-1";
 
 export default function AlumniShell({ title, subtitle, email, showHome = false, back, actions, children }: Props) {
   return (
     <div className="min-h-screen bg-bg">
-      <header className="bg-bg-card border-b border-border shadow-sm">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-y-2 px-4 py-3 sm:px-6 lg:px-8">
-          <div className="flex min-w-0 items-center gap-3 sm:gap-6">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="https://cdn.avantifellows.org/af_logos/avanti_logo_black_text.webp" alt="Avanti Fellows" className="h-8 shrink-0 sm:h-10" />
-            <nav className="flex gap-3 sm:gap-4">
-              {showHome && <Link href="/dashboard" className={NAV_LINK}>Home</Link>}
-              <Link href="/alumni" aria-current="page" className={NAV_CURRENT}>Alumni</Link>
-            </nav>
-          </div>
-          <div className="flex items-center gap-3 sm:gap-4">
-            <span className="hidden font-mono text-sm text-text-muted sm:inline">{email}</span>
-            <Link href="/api/auth/signout" className="text-sm font-bold text-danger hover:text-danger/80">Sign out</Link>
-          </div>
-        </div>
-      </header>
+      <LmsTopBar email={email} showHome={showHome} section={{ href: "/alumni", label: "Alumni" }} />
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
         <div className="mb-6 flex items-center gap-3">
           {back && (

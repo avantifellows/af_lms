@@ -19,7 +19,16 @@ import {
   eraseDraftHolisticNotes,
   lockHolisticMentorMappingMutation,
 } from "./holistic-mappings";
-import { ALUMNI_MANAGER_ROLE, BLENDED_ROLES, isAlumniRole, isBlendedRole, isPmuRole, PMU_ROLES } from "./constants";
+import {
+  ALUMNI_MANAGER_ROLE,
+  BLENDED_ROLES,
+  COMMS_ROLE,
+  isAlumniRole,
+  isBlendedRole,
+  isCommsRole,
+  isPmuRole,
+  PMU_ROLES,
+} from "./constants";
 import {
   appendSeatHistory,
   type HistoryActor,
@@ -865,6 +874,13 @@ async function rejectIneligibleSeatUser(
       ok: false,
       status: 409,
       error: "Blended Learning users can't hold centre seats — they have no School or centre access.",
+    };
+  }
+  if (rows.some((r) => isCommsRole(r.role))) {
+    return {
+      ok: false,
+      status: 409,
+      error: "Comms users can't hold centre seats — they reach every School's photos and nothing else.",
     };
   }
   // Alumni Managers ignore seats (ADR 0008); seating one would clear their
@@ -1984,13 +2000,15 @@ async function syncAppRoleFromSeats(
 // Admin and Holistic Mentorship Admin roles whose Program scope is not seat-derived,
 // plus the PMU roles, which are pinned to JNV NVS (ADR 0007), the Blended
 // Learning roles, which hold no Programs, and Alumni Managers, who have no
-// Programs (ADR 0008). A stale seat must not rewrite any of them.
+// Programs (ADR 0008), and the comms role, which holds no Programs either. A
+// stale seat must not rewrite any of them.
 const PROGRAM_SYNC_SKIPPED_ROLES = [
   "admin",
   "holistic_mentorship_admin",
   ...PMU_ROLES,
   ...BLENDED_ROLES,
   ALUMNI_MANAGER_ROLE,
+  COMMS_ROLE,
 ];
 
 async function syncProgramIdsFromSeats(

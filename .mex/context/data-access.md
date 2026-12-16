@@ -1550,3 +1550,19 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   tests route and the School list route do the same since PR #573 (30 Nov 2026). (5) The fields (and an edit's Cancel) are
   disabled while Submit or "Save changes" is sending. (6) `formatInsightSessionDate` takes its month
   from the same list as `formatInsightRequestTime`: September is "Sep" everywhere.
+
+## Centre photos tables (lms-photos v1, 2026-12-14)
+
+`comms_photos`, `comms_photo_events`, `comms_photo_students` come from db-service `20261214065502_create_comms_photos.exs`
+(e2e mirror `e2e/fixtures/migrations/20261214065502_create_comms_photos.sql`, matched against a pg_dump of the Ecto
+tables). The LMS reads and writes them directly in `src/lib/comms-photos.ts`; access is decided before any call
+(`src/lib/comms-photos-access.ts`, see `context/permissions.md`).
+
+- Every photo and event has `school_id`, `centre_id` or both (CHECK). Page lists use one rule (`placeFilter`): a School
+  page lists rows at the School and at its centres; a centre page lists the centre's rows plus the School-only rows of
+  its School. The centre page's portrait roster is the `centre_students` view, as on the centre page.
+- Writes stamp `(now() AT TIME ZONE 'UTC')` (columns have no time zone); never a bare `now()`.
+- One live portrait per student per variant (partial unique index); replace = soft delete + insert in one transaction.
+  `(source, source_ref)` is unique across deleted rows too, so the 2026 seed never restores a deleted photo.
+- The CRM feed (`src/lib/comms-photos-feed.ts`) orders by the later of `updated_at` and the newest
+  `media_consent_form` change of a student in the photo, so consent changes reach the CRM without a write hook.

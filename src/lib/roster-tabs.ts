@@ -16,6 +16,7 @@ export const ROSTER_TAB_IDS = [
   "holistic_mentorship",
   "visits",
   "alumni",
+  "photos",
 ] as const;
 
 export type RosterTabId = (typeof ROSTER_TAB_IDS)[number];

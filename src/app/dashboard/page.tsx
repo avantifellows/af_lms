@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import {
   getAccessibleSchoolCodes,
   getAlumniPermission,
+  getCommsPhotosPermission,
   getResolvedPermission,
   getProgramContextSync,
   isCentreSeated,
@@ -12,6 +13,7 @@ import { query } from "@/lib/db";
 import {
   isBlendedRole,
   isAlumniRole,
+  isCommsRole,
   isPmuRole,
   PMU_GOVT_SCHOOL_USER_ROLE,
 } from "@/lib/constants";
@@ -439,6 +441,8 @@ export default async function DashboardPage({ searchParams }: PageProps) {
   if (!permission) {
     // Alumni roles have no dashboard (ADR 0008); their home is /alumni.
     if (isAlumniRole((await getAlumniPermission(email))?.role)) redirect("/alumni");
+    // The comms role's only surface is centre photos (lms-photos).
+    if (isCommsRole((await getCommsPhotosPermission(email))?.role)) redirect("/photos");
     return <NoDashboardAccess
       email={email}
       message={`Your account (${email}) does not have access to any schools. Please contact an administrator.`}
