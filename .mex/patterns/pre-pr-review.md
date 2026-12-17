@@ -20,7 +20,7 @@ edges:
     condition: when a paired db-service PR's schema must match the e2e fixture (step 8)
   - target: patterns/deploy-staging-pr.md
     condition: only when the person running the review asks for staging and approves it (step 3)
-last_updated: 2026-11-18
+last_updated: 2026-12-16
 ---
 
 # Pre-PR review for af_lms
@@ -238,6 +238,15 @@ npm run build                    # when routes, config or server/client boundari
     (a filtered `pg_dump --schema-only`, not the whole schema).
 
   Say which PR deploys first.
+- Look the other way too: **who else reads or writes what this change touches.** When the PR or its db-service pair
+  starts filling a column, changes how a value is stored, adds a table or rewrites rows in a migration, search the
+  default branch of the other repos (portal, etl-next models, dashboards, college-predictor, the sheet imports) for
+  every reader and every other writer of it. Review paired PRs as one change. On #665 with db-service #921 this
+  found that marks typed in the LMS feed the NVS JEE potential list, that the new board table was not synced to
+  BigQuery, and two consumers with no `PWD-EWS` mapping.
+- What it finds is rarely fixed in this PR. Ask the product owner whether the path is still live before sizing it
+  (a portal form seen in seed data turned out to be retired), then write each one as an issue in the repo that owns
+  it.
 
 ## Report
 

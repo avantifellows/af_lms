@@ -30,6 +30,7 @@ vi.mock("@/lib/registration-mode", async () => {
 });
 
 import { GET, POST } from "./route";
+import { G10_BOARD_ROWS } from "@/lib/__test-utils__/g10-boards";
 import { PROGRAM_IDS } from "@/lib/constants";
 import {
   jsonRequest,
@@ -61,6 +62,8 @@ const validBody = {
   father_name: "Ravi Kumar",
   phone: "9876543210",
   annual_family_income: "Less than Rs. 1,00,000",
+  percentage_in_grade_10_math: "85",
+  percentage_in_grade_10_science: "072",
   school_code: "CLIENT-SCHOOL",
   program_id: 1,
   batch_id: "CLIENT-BATCH",
@@ -141,7 +144,9 @@ describe("POST /api/school/[udise]/students", () => {
     process.env.DB_SERVICE_TOKEN = "token";
     vi.stubGlobal("fetch", vi.fn());
     mockGetServerSession.mockResolvedValue(ADMIN_SESSION);
-    mockQuery.mockResolvedValue([school]);
+    mockQuery.mockImplementation(async (sql: string) =>
+      sql.includes("g10_boards") ? G10_BOARD_ROWS : [school],
+    );
     mockRequireStudentAdditionAccess.mockResolvedValue({
       ok: true,
       programId: PROGRAM_IDS.NVS,
@@ -225,6 +230,9 @@ describe("POST /api/school/[udise]/students", () => {
           pen_number: "01234567890",
           g10_roll_no: "12345678",
           stream: "engineering",
+          annual_family_income: "Less than Rs. 1,00,000",
+          percentage_in_grade_10_math: "85",
+          percentage_in_grade_10_science: "72",
         },
       ],
     });
@@ -249,7 +257,7 @@ describe("POST /api/school/[udise]/students", () => {
           gender: "Others",
           category: "ST",
           physically_handicapped: "Yes",
-          g10_board: "Others",
+          g10_board: "rbse",
           g10_roll_no: "00-ab12",
           stream: "NDA",
         },
@@ -263,7 +271,7 @@ describe("POST /api/school/[udise]/students", () => {
       gender: "Other",
       category: "PWD-ST",
       physically_handicapped: true,
-      g10_board: "Others",
+      g10_board: "RBSE",
       g10_roll_no: "AB12",
       stream: "nda",
     });
@@ -339,6 +347,25 @@ describe("POST /api/school/[udise]/students", () => {
     );
 
     expect(response.status).toBe(403);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["annual_family_income", "", "Annual Family Income is required"],
+    ["percentage_in_grade_10_math", "101", "Enter a whole number from 0 to 100"],
+    ["percentage_in_grade_10_science", "", "Grade 10 % in Science is required"],
+    ["g10_board", "Others", "G10 board is not on the board list"],
+  ])("refuses an added Student whose %s is %j", async (field, value, message) => {
+    const response = await POST(
+      jsonRequest("http://localhost/api/school/12345678901/students", {
+        method: "POST",
+        body: { ...validBody, [field]: value },
+      }) as never,
+      routeParams({ udise: "12345678901" }),
+    );
+
+    expect(response.status).toBe(400);
+    expect((await response.json()).results[0].field_errors).toEqual({ [field]: message });
     expect(fetch).not.toHaveBeenCalled();
   });
 

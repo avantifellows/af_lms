@@ -25,7 +25,9 @@ import {
   PMU_PROGRAM_ID,
   PROGRAM_ID_TO_LABEL,
 } from "@/lib/constants";
+import { getG10Boards } from "@/lib/g10-boards-read";
 import { getLmsSupportedProgramIds } from "@/lib/lms-programs";
+import { withoutGrade10Percentages } from "@/lib/required-details";
 import { type Grade } from "@/components/StudentTable";
 import {
   getSchoolRoster,
@@ -1219,6 +1221,13 @@ export default async function RosterPage({
     isCentre,
     centreProgramId: centre.programId,
   }).map((id) => buildProgramStats(activeStudents, id));
+  const showsNvs = programStatsList.some(({ id }) => id === PROGRAM_IDS.NVS);
+  // Only JNV NVS picks a board from the list, in Edit Student and Add Student (#645).
+  const g10Boards = showsNvs ? await getG10Boards() : undefined;
+  // This viewer's browser gets every Student of a mixed School, so without the
+  // JNV NVS card the Grade 10 marks stay on the server (#668).
+  const forBrowser = (list: RosterStudent[]) =>
+    showsNvs ? list : list.map(withoutGrade10Percentages);
   const defaultBackHref = defaultRosterBackHref(isCentre, permission);
   const schoolUdise = school.udise_code || school.code;
 
@@ -1229,8 +1238,8 @@ export default async function RosterPage({
       {/* Per-program enrollment stats + student table (both filtered by selected program) */}
       <EnrollmentTabContent
         programs={programStatsList}
-        activeStudents={activeStudents}
-        dropoutStudents={dropoutStudents}
+        activeStudents={forBrowser(activeStudents)}
+        dropoutStudents={forBrowser(dropoutStudents)}
         canEdit={access.students.canEdit}
         canEditStudent={access.students.canEdit}
         canDropoutStudent={canDropoutStudent}
@@ -1240,6 +1249,7 @@ export default async function RosterPage({
         userProgramIds={programContext.programIds}
         isAdmin={permission.role === "admin"}
         grades={grades}
+        g10Boards={g10Boards}
         batches={batches}
         nvsStreams={getDistinctNVSStreams(batches)}
         schoolUdise={schoolUdise}

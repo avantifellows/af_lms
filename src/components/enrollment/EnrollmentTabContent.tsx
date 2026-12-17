@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Download, Plus, Upload } from "lucide-react";
 import StudentTable, {
   type Grade,
   type Student,
+  type StudentTableHandle,
 } from "@/components/StudentTable";
 import EnrollmentStatsCards, {
   type ProgramStats,
@@ -24,18 +25,18 @@ import {
   streamFilterOptions,
 } from "@/lib/stream-rules";
 import {
-  buildAdmissionSummary,
-  isAdmissionGrade,
-  type ConsentByStudentId,
-} from "@/lib/enrollment-readiness";
-import {
   buildDataCompleteness,
   filterLabelFor,
   studentMatchesCompletenessFilter,
   type CompletenessFilterKey,
   type DocumentTypesByStudentId,
 } from "@/lib/data-completeness";
+import {
+  buildNvsDataCompleteness,
+  studentMatchesRequiredDetailsFilter,
+} from "@/lib/required-details";
 import DataCompletenessTable from "./DataCompletenessTable";
+import NvsDataCompleteness from "./NvsDataCompleteness";
 import type { Batch } from "@/components/EditStudentModal";
 import { PROGRAM_IDS } from "@/lib/constants";
 import {
@@ -44,10 +45,16 @@ import {
   type RegistrationMode,
 } from "@/lib/registration-mode";
 import { Button, Modal } from "@/components/ui";
+import type { G10Board } from "@/lib/g10-boards";
 import type { InterventionFlag } from "@/lib/intervention-flag-types";
 import AddStudentModal from "./AddStudentModal";
 import InterventionFlagModal from "./InterventionFlagModal";
 import BulkStudentUploadModal from "./BulkStudentUploadModal";
+
+// NVS Schools fill details in on phones, so there its filters and actions are
+// 44px tall, the style guide's minimum. Physical centres keep today's sizes.
+const TAPPABLE_ON_PHONE =
+  "max-sm:[&_button]:min-h-[44px] max-sm:[&_input]:min-h-[44px] max-sm:[&_select]:min-h-[44px]";
 
 async function fetchJson<T>(url: string): Promise<T> {
   const res = await fetch(url);
@@ -158,11 +165,13 @@ interface Props {
   userProgramIds: number[] | null;
   isAdmin: boolean;
   grades: Grade[];
+  /** The G10 Board list, for JNV NVS. */
+  g10Boards?: G10Board[];
   batches: Batch[];
   nvsStreams: string[];
   /** School UDISE used by the student write and export routes. */
   schoolUdise: string;
-  /** School code/UDISE used to fetch grade 11/12 consent status. */
+  /** School code/UDISE used to fetch document status and intervention flags. */
   schoolCode: string;
   /**
    * The roster's exam-registration read failed, so `exam_records` is absent
@@ -188,6 +197,7 @@ export default function EnrollmentTabContent({
   userProgramIds,
   isAdmin,
   grades,
+  g10Boards,
   batches,
   nvsStreams,
   schoolUdise,
@@ -221,59 +231,23 @@ export default function EnrollmentTabContent({
   const canUseInterventionFlags = selectedProgramId !== PROGRAM_IDS.NVS;
   const canEditInterventionFlags = canUseInterventionFlags && canEdit;
 
-  // Which readiness view this Program gets. Physical centres get the Data
-  // completeness table (#468); JNV NVS keeps the Admission row it has today,
-  // because PMU did not ask for the table and its Students collect neither
-  // documents nor exam registrations (#433, #434).
+  // Which Data completeness view this Program gets: JNV NVS counts its 13
+  // Required Details (#645); every other Program gets the physical-centre table
+  // (#468), whose documents and exam registrations NVS does not collect
+  // (#433, #434).
   const isNvsSelected = selectedProgramId === PROGRAM_IDS.NVS;
-  const showAdmissionRow = isNvsSelected;
   const showCompleteness = selectedProgramId != null && !isNvsSelected;
 
-  // Consent status for the school's grade 11/12 students, keyed by
-  // student_pk_id. Fetched client-side so the (default) enrollment tab isn't
-  // blocked on the per-student document lookups. JNV NVS only: physical
-  // centres get the Data completeness table below instead of the Admission
-  // row, and read their documents in one go (#468).
-  const [consent, setConsent] = useState<ConsentByStudentId>({});
-  const [consentLoading, setConsentLoading] = useState(true);
-  const [consentError, setConsentError] = useState(false);
-  // Bumped after a save/upload in the roster so the consent map refetches and
-  // the admission summary updates without a full page reload.
-  const [consentReloadKey, setConsentReloadKey] = useState(0);
-
-  // Refetch when the school changes or after an upload. State is only mutated
-  // inside async callbacks (not synchronously in the effect body) to avoid
-  // cascading renders.
-  useEffect(() => {
-    if (!showAdmissionRow) return;
-    let cancelled = false;
-    fetchJson<{ consent: ConsentByStudentId }>(
-      `/api/schools/${encodeURIComponent(schoolCode)}/consent-status`,
-    )
-      .then((data) => {
-        if (cancelled) return;
-        setConsent(data.consent ?? {});
-        setConsentError(false);
-      })
-      .catch(() => {
-        if (!cancelled) setConsentError(true);
-      })
-      .finally(() => {
-        if (!cancelled) setConsentLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [schoolCode, consentReloadKey, showAdmissionRow]);
-
-  // Document types on file for the whole School, in one read (#468) — the
-  // consent summary's per-Student fan-out can't answer "who is missing what"
-  // across seven types. null until it lands, so the Documents row says it is
-  // loading rather than reporting every Student as missing everything.
+  // Document types on file for the whole School, in one read (#468). null until
+  // it lands, so the Documents row says it is loading rather than reporting
+  // every Student as missing everything.
   const [documents, setDocuments] = useState<DocumentTypesByStudentId | null>(
     null,
   );
   const [documentsError, setDocumentsError] = useState(false);
+  // Bumped after a save/upload in the roster so the documents are read again
+  // and the table updates without a full page reload.
+  const [documentsReloadKey, setDocumentsReloadKey] = useState(0);
 
   useEffect(() => {
     if (!showCompleteness) return;
@@ -297,7 +271,7 @@ export default function EnrollmentTabContent({
     return () => {
       cancelled = true;
     };
-  }, [schoolCode, consentReloadKey, showCompleteness]);
+  }, [schoolCode, documentsReloadKey, showCompleteness]);
 
   // Intervention flags for the school, keyed by student_pk_id (newest first).
   const [flagsByStudent, setFlagsByStudent] = useState<
@@ -394,30 +368,71 @@ export default function EnrollmentTabContent({
     );
   }, [dropoutStudents, selectedProgramId]);
 
+  // Roster search is NVS-only; it narrows the table, the filter dropdown counts,
+  // the Data completeness section, "Showing X of Y" and Download List but not the
+  // program-card counts.
+  const rosterSearch = isNvsSelected ? searchQuery : "";
+
+  // JNV NVS: a dropdown counts only the Students its own options can lead to,
+  // those the other filters leave (#645). Other Programs count everyone.
+  const gradeCounted = useMemo(
+    () =>
+      isNvsSelected
+        ? filteredActive.filter(
+            (s) =>
+              matchesStreamFilter(s.stream, selectedStream) &&
+              matchesStudentSearch(s, rosterSearch),
+          )
+        : filteredActive,
+    [filteredActive, isNvsSelected, selectedStream, rosterSearch],
+  );
+  const streamCounted = useMemo(
+    () =>
+      isNvsSelected
+        ? filteredActive.filter(
+            (s) =>
+              (selectedGrade === "all" || s.grade === Number(selectedGrade)) &&
+              matchesStudentSearch(s, rosterSearch),
+          )
+        : filteredActive,
+    [filteredActive, isNvsSelected, selectedGrade, rosterSearch],
+  );
+
   // Grades present in the selected program's active students, for the filter
-  // dropdown. The pills + table both react to the selected grade.
+  // dropdown. The pills + table both react to the selected grade. Every grade
+  // stays listed at a count of 0, so the selected one never disappears.
   const gradeOptions = useMemo(() => {
     const counts = new Map<number, number>();
     for (const s of filteredActive) {
+      if (s.grade != null) counts.set(s.grade, 0);
+    }
+    for (const s of gradeCounted) {
       if (s.grade != null) counts.set(s.grade, (counts.get(s.grade) ?? 0) + 1);
     }
     return [...counts.entries()]
       .map(([grade, count]) => ({ grade, count }))
       .sort((a, b) => a.grade - b.grade);
-  }, [filteredActive]);
+  }, [filteredActive, gradeCounted]);
 
   // NVS speaks "Exam Preparing For": the same stream filter, formatted labels.
-  // Roster search is NVS-only; it narrows the table and "Showing X of Y" but
-  // not the program-card counts or Download List.
-  const rosterSearch = isNvsSelected ? searchQuery : "";
   const streamOptions = useMemo(() => {
-    const built = streamFilterOptions(filteredActive);
-    if (!isNvsSelected) return built;
-    const options = built.options
-      .map((option) => ({ ...option, label: formatExamPreparingFor(option.value) }))
-      .sort((a, b) => a.label.localeCompare(b.label));
-    return { ...built, options };
-  }, [filteredActive, isNvsSelected]);
+    const { options, noStreamCount } = streamFilterOptions(filteredActive);
+    const hasNoStream = noStreamCount > 0;
+    if (!isNvsSelected) return { options, hasNoStream, noStreamCount };
+    const countOf = (value: string) =>
+      streamCounted.filter((s) => matchesStreamFilter(s.stream, value)).length;
+    return {
+      options: options
+        .map(({ value }) => ({
+          value,
+          label: formatExamPreparingFor(value),
+          count: countOf(value),
+        }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+      hasNoStream,
+      noStreamCount: countOf(NO_STREAM),
+    };
+  }, [filteredActive, isNvsSelected, streamCounted]);
 
   // Recompute the program pills scoped to the selected grade so every number
   // (total, gender, category) corresponds to the applied program + grade.
@@ -448,16 +463,30 @@ export default function EnrollmentTabContent({
   ).length;
   const flagFilterOn = canUseInterventionFlags && flaggedOnly;
 
-  // The Data completeness table counts `gradeStreamActive` — the Students the
-  // grade and stream filters leave — so tapping a chip narrows the roster
+  // Data completeness counts `gradeStreamActive` — the Students the grade,
+  // stream and (NVS) search filters leave — so tapping a chip narrows the roster
   // without rewriting the numbers above it.
   const completeness = useMemo(
     () => buildDataCompleteness(gradeStreamActive, documents),
     [gradeStreamActive, documents],
   );
+  const nvsCompleteness = useMemo(
+    () => (isNvsSelected ? buildNvsDataCompleteness(gradeStreamActive) : null),
+    [isNvsSelected, gradeStreamActive],
+  );
+  const scopeNoun =
+    selectedGrade === "all" ? "students" : `Grade ${selectedGrade} students`;
 
   const [completenessFilter, setCompletenessFilter] =
     useState<CompletenessFilterKey | null>(null);
+  // The same rule as the counts on screen, so a chip opens what it counted.
+  const matchesCompletenessFilter = useCallback(
+    (student: Student, filter: CompletenessFilterKey) =>
+      isNvsSelected
+        ? studentMatchesRequiredDetailsFilter(student, filter)
+        : studentMatchesCompletenessFilter(student, filter, documents),
+    [isNvsSelected, documents],
+  );
 
   // Keyed on `group_user_id`, the roster's own row key, not `student_pk_id`:
   // the roster LEFT JOINs `student`, so a row without a Student record still
@@ -467,14 +496,29 @@ export default function EnrollmentTabContent({
     if (!completenessFilter) return null;
     const ids = new Set<string>();
     for (const student of gradeStreamActive) {
-      if (studentMatchesCompletenessFilter(student, completenessFilter, documents)) {
+      if (matchesCompletenessFilter(student, completenessFilter)) {
         ids.add(student.group_user_id);
       }
     }
     return ids;
-  }, [completenessFilter, gradeStreamActive, documents]);
+  }, [completenessFilter, gradeStreamActive, matchesCompletenessFilter]);
 
   const completenessCount = completenessMatchIds?.size ?? 0;
+
+  // JNV NVS: a filter also clears when refreshed roster data (a save, an upload)
+  // leaves it matching nobody, or takes the Program away. Only new data is
+  // checked: typing a search may take the count to 0 and back.
+  const [checkedRoster, setCheckedRoster] = useState({ activeStudents, isNvsSelected });
+  if (
+    checkedRoster.activeStudents !== activeStudents ||
+    checkedRoster.isNvsSelected !== isNvsSelected
+  ) {
+    setCheckedRoster({ activeStudents, isNvsSelected });
+    const programChanged = checkedRoster.isNvsSelected !== isNvsSelected;
+    if (programChanged || (isNvsSelected && completenessCount === 0)) {
+      setCompletenessFilter(null);
+    }
+  }
 
   // A filter is kept across a grade or stream change only while it still
   // matches someone; otherwise it clears itself, rather than leaving an empty
@@ -489,7 +533,8 @@ export default function EnrollmentTabContent({
       (student) =>
         (grade === "all" || student.grade === Number(grade)) &&
         matchesStreamFilter(student.stream, stream) &&
-        studentMatchesCompletenessFilter(student, filter, documents),
+        matchesStudentSearch(student, rosterSearch) &&
+        matchesCompletenessFilter(student, filter),
     );
     return stillMatches ? filter : null;
   };
@@ -506,6 +551,14 @@ export default function EnrollmentTabContent({
     setCompletenessFilter((filter) =>
       filterSurviving(filter, selectedGrade, stream),
     );
+  };
+
+  const studentTable = useRef<StudentTableHandle>(null);
+  // The chips count the active roster, so a JNV NVS chip opens the list it
+  // narrows. The physical-centre table leaves the Dropout list open.
+  const changeNvsFilter = (filter: CompletenessFilterKey | null) => {
+    setCompletenessFilter(filter);
+    if (filter) studentTable.current?.showActive();
   };
 
   const visibleActiveCount = gradeStreamActive.filter(
@@ -527,13 +580,31 @@ export default function EnrollmentTabContent({
     flagFilterOn ||
     completenessFilter != null;
 
+  // NVS only. Carries every filter on screen, so the sheet holds the same list.
+  // A form post keeps the search text (a name, a phone number) out of the web
+  // address; the answer is a file, so the page stays where it is.
   const downloadList = () => {
-    const params = new URLSearchParams();
-    if (selectedGrade !== "all") params.set("grade", selectedGrade);
-    if (selectedStream !== "all") params.set("stream", selectedStream);
-    window.location.assign(
-      `/api/school/${encodeURIComponent(schoolUdise)}/students/export${params.size ? `?${params}` : ""}`,
-    );
+    const filters: Record<string, string> = {};
+    if (selectedGrade !== "all") filters.grade = selectedGrade;
+    if (selectedStream !== "all") filters.stream = selectedStream;
+    const search = rosterSearch.trim();
+    if (search) filters.search = search;
+    if (completenessFilter) filters.missing = completenessFilter;
+
+    const form = document.createElement("form");
+    form.method = "post";
+    form.action = `/api/school/${encodeURIComponent(schoolUdise)}/students/export`;
+    form.hidden = true;
+    for (const [name, value] of Object.entries(filters)) {
+      const input = document.createElement("input");
+      input.type = "hidden";
+      input.name = name;
+      input.value = value;
+      form.append(input);
+    }
+    document.body.append(form);
+    form.submit();
+    form.remove();
   };
 
   const closeCreatedModal = () => {
@@ -557,19 +628,6 @@ export default function EnrollmentTabContent({
     setCreatedOpen(true);
     router.refresh();
   };
-
-  // Admission summary, scoped to the grade filter:
-  //  • "all"  → combined across admission grades (11 & 12)
-  //  • "11"/"12" → just that grade
-  //  • a non-admission grade (9/10) → null (admission tracking doesn't apply)
-  const admissionSummary = useMemo(() => {
-    const gradeNum = selectedGrade === "all" ? null : Number(selectedGrade);
-    if (gradeNum != null && !isAdmissionGrade(gradeNum)) return null;
-    const inScope = filteredActive.filter((s) =>
-      gradeNum == null ? isAdmissionGrade(s.grade) : s.grade === gradeNum,
-    );
-    return buildAdmissionSummary(inScope, consent);
-  }, [filteredActive, consent, selectedGrade]);
 
   return (
     <>
@@ -606,7 +664,9 @@ export default function EnrollmentTabContent({
           line when both don't fit) — placed above the summary so it's clear the
           pills react to them. The count has its own reserved line below, so
           neither filters nor search text can reflow the actions. */}
-      <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+      <div
+        className={`flex flex-wrap items-center gap-3 sm:gap-4 ${isNvsSelected ? TAPPABLE_ON_PHONE : ""}`.trim()}
+      >
         <div className="flex min-w-0 flex-wrap items-center gap-3 sm:gap-4">
           <label
             htmlFor="gradeFilter"
@@ -620,7 +680,7 @@ export default function EnrollmentTabContent({
             onChange={(e) => changeGrade(e.target.value)}
             className="rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 bg-white focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent/20"
           >
-            <option value="all">All Grades ({filteredActive.length})</option>
+            <option value="all">All Grades ({gradeCounted.length})</option>
             {gradeOptions.map(({ grade, count }) => (
               <option key={grade} value={grade}>
                 Grade {grade} ({count})
@@ -639,13 +699,13 @@ export default function EnrollmentTabContent({
             onChange={(event) => changeStream(event.target.value)}
             className="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent/20"
           >
-            <option value="all">All Streams ({filteredActive.length})</option>
+            <option value="all">All Streams ({streamCounted.length})</option>
             {streamOptions.options.map(({ value, label, count }) => (
               <option key={value} value={value}>
                 {label} ({count})
               </option>
             ))}
-            {streamOptions.noStreamCount > 0 && (
+            {streamOptions.hasNoStream && (
               <option value={NO_STREAM}>
                 {isNvsSelected ? "Not set" : "No stream"} ({streamOptions.noStreamCount})
               </option>
@@ -703,9 +763,6 @@ export default function EnrollmentTabContent({
             setSearchQuery("");
             setCompletenessFilter(null);
           }}
-          admission={showAdmissionRow ? admissionSummary : null}
-          consentLoading={consentLoading}
-          consentError={consentError}
         />
       )}
 
@@ -716,17 +773,24 @@ export default function EnrollmentTabContent({
           onFilterChange={setCompletenessFilter}
           activeFilterLabel={filterLabelFor(completeness, completenessFilter)}
           filteredCount={completenessCount}
-          scopeNoun={
-            selectedGrade === "all"
-              ? "students"
-              : `Grade ${selectedGrade} students`
-          }
+          scopeNoun={scopeNoun}
           documentsError={documentsError}
           examsError={examRecordsFailed}
         />
       )}
 
+      {nvsCompleteness && (
+        <NvsDataCompleteness
+          completeness={nvsCompleteness}
+          activeFilter={completenessFilter}
+          onFilterChange={changeNvsFilter}
+          filteredCount={completenessCount}
+          scopeNoun={scopeNoun}
+        />
+      )}
+
       <StudentTable
+        ref={studentTable}
         students={filteredActive}
         dropoutStudents={filteredDropouts}
         canEdit={canEdit}
@@ -737,6 +801,7 @@ export default function EnrollmentTabContent({
         userProgramIds={userProgramIds}
         isAdmin={isAdmin}
         grades={grades}
+        g10Boards={g10Boards}
         batches={batches}
         nvsStreams={nvsStreams}
         selectedGrade={selectedGrade}
@@ -744,7 +809,7 @@ export default function EnrollmentTabContent({
         selectedStream={selectedStream}
         searchQuery={rosterSearch}
         hideGradeFilterUI
-        onDataChanged={() => setConsentReloadKey((k) => k + 1)}
+        onDataChanged={() => setDocumentsReloadKey((k) => k + 1)}
         openFlagStudentIds={canUseInterventionFlags ? openFlagStudentIds : undefined}
         onOpenInterventionFlag={canUseInterventionFlags ? setFlagStudent : undefined}
         canRaiseInterventionFlag={canEditInterventionFlags}
@@ -773,6 +838,7 @@ export default function EnrollmentTabContent({
         open={addOpen}
         schoolUdise={schoolUdise}
         schoolCode={schoolCode}
+        g10Boards={g10Boards}
         registrationMode={registrationMode}
         onClose={() => setAddOpen(false)}
         onCreated={handleStudentCreated}

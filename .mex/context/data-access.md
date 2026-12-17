@@ -42,9 +42,8 @@ Five backends. Picking the wrong one for a write is a real bug — read this bef
 read directly by `listDocumentTypesForStudents` (`src/lib/student-documents.ts`) for the Enrollment
 tab's Data completeness table (#468): one `SELECT DISTINCT student_id, document_type ... WHERE
 student_id = ANY($1::bigint[]) AND deleted_at IS NULL` for the whole School, behind
-`GET /api/schools/[code]/document-status`. The older consent summary still asks the DB Service once
-per Student in capped batches, which is why it could never answer "who is missing which of the seven
-types". Uploads and deletes stay on the DB Service. `storeExamAcknowledgement`
+`GET /api/schools/[code]/document-status`. (The older per-Student consent summary went with the NVS
+Admission row in #645.) Uploads and deletes stay on the DB Service. `storeExamAcknowledgement`
 (`src/lib/store-exam-acknowledgement.ts`) also reads `lms_student_documents` directly by S3 key
 (`pages @> ...::jsonb`) before cleaning up S3 on an uncertain DB Service error.
 
@@ -58,6 +57,16 @@ migrations (`20261125120000_add_exam_link_to_lms_student_documents.sql`,
 `20261130193832_add_exam_acknowledgement_record_check_to_lms_student_documents.sql`, and
 `20261130193835_create_student_exam_record_history.sql`, all re-runnable and `pg_dump`-verified
 identical to Ecto).
+
+**G10 Boards (`g10_boards`, db-service#921, #645)** are owned and migrated by db-service
+(its `create_g10_boards` migration): 43 boards (`code`, `name`, `board_group` National / State /
+Open schooling, `sort_order` 1–43, `is_active`, `search_aliases` for older short forms), unique
+`code` (`g10_boards_code_unique`); `student.g10_board` stores the `code`. LMS only reads the table,
+through `getG10Boards` (`src/lib/g10-boards-read.ts`), and never writes it. E2E mirrors it, rows included, in
+`e2e/fixtures/migrations/20261214123329_create_g10_boards.sql` (re-runnable; DDL and `SELECT` rows
+verified identical to Ecto at db-service `8243c51f`); `e2e/tests/g10-boards-fixture.spec.ts` checks
+the 43 rows after a fresh reset against the PRD's board table. The same PR's one-time `PWD-` Category
+fix is production data repair and is not mirrored.
 
 **NVS Exam Data columns (db-service#915, af_lms#613; ADR 0017).** `student_exam_record` gains
 `application_status` (varchar, not null, default `applied`, CHECK `applied` | `not_applied`; rows
@@ -276,8 +285,8 @@ already sees on the tab; no password column is read anywhere on this path.
 **One visible-School predicate.** `findVisibleSchool` (`src/lib/school-lookup.ts`) resolves a School
 by UDISE or code as the School page does — the historical JNV set plus any School linked to an active
 centre. A route that filters on `af_school_category = 'JNV'` alone 404s for the centre Schools whose
-page opens fine, which is what left `% Docs` on "—" for them (#338). Both School-scoped document
-routes share it.
+page opens fine, which is what left the old `% Docs` on "—" for them (#338). The School-scoped
+document-status route uses it.
 
 ## 2. DB Service (Elixir/Phoenix) — proxied writes
 External HTTP API. **Student, batch, quiz-session, document and alumni writes go here**, never direct to Postgres. Alumni history (`alumni_journey`) is written only through `POST /alumni/:id/journey` and read from Postgres. The alumni form's contact edit goes through `PATCH /user/:id` (only `phone`, `whatsapp_phone`, `email`).

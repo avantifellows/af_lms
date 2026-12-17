@@ -835,6 +835,217 @@ describe("StudentTable - expand/collapse", () => {
   });
 });
 
+// The NVS card's Required Details (#645 / #653). A Grade 11 JNV NVS Student
+// with all 13 Required Details filled; override a field to blank it out.
+function nvsStudent(overrides: Record<string, unknown> = {}) {
+  return {
+    ...makeStudent({ grade: 11, grade_id: "g-11", stream: "engineering" }),
+    physically_handicapped: false,
+    annual_family_income: "1 - 3 Lakhs",
+    board_stream: "PCM",
+    g10_board: "RBSE",
+    g10_roll_no: "1234567890",
+    father_name: "Suresh Kumar",
+    percentage_in_grade_10_math: "87",
+    percentage_in_grade_10_science: "92",
+    ...overrides,
+  };
+}
+
+function renderNvs(
+  students: ReturnType<typeof nvsStudent>[],
+  props: Partial<React.ComponentProps<typeof StudentTable>> = {},
+) {
+  return render(
+    <StudentTable
+      students={students}
+      grades={defaultGrades}
+      selectedProgramId={PROGRAM_IDS.NVS}
+      {...props}
+    />,
+  );
+}
+
+/** The value shown under a card field's label. */
+function fieldValue(label: string) {
+  return screen.getByText(label, { exact: true }).nextElementSibling;
+}
+
+describe("StudentTable - NVS Required Details on the card", () => {
+  it("badges a Student missing one detail as '1 detail missing'", () => {
+    renderNvs([nvsStudent({ physically_handicapped: null })]);
+
+    expect(screen.getByText("1 detail missing")).toBeInTheDocument();
+  });
+
+  it("badges a Student missing several details as 'n details missing'", () => {
+    renderNvs([nvsStudent({ phone: null, gender: null, board_stream: "" })]);
+
+    expect(screen.getByText("3 details missing")).toBeInTheDocument();
+  });
+
+  it("shows red Missing in the closed card's required fields and — in the others", () => {
+    renderNvs([
+      nvsStudent({
+        phone: null,
+        gender: null,
+        category: null,
+        stream: null,
+        date_of_birth: null,
+        student_id: null,
+        pen_number: null,
+        apaar_id: null,
+      }),
+    ]);
+
+    for (const label of ["Phone", "Gender", "Category", "Exam Preparing For", "DOB"]) {
+      expect(fieldValue(label)).toHaveTextContent(/^Missing$/);
+    }
+    for (const label of ["Student ID", "PEN", "APAAR ID"]) {
+      expect(fieldValue(label)).toHaveTextContent(/^—$/);
+    }
+  });
+
+  it("shows red Missing in the opened card's required fields and — in the others", async () => {
+    const user = userEvent.setup();
+    renderNvs([
+      nvsStudent({
+        physically_handicapped: null,
+        annual_family_income: null,
+        board_stream: null,
+        g10_board: "Others",
+        percentage_in_grade_10_math: "101",
+        percentage_in_grade_10_science: null,
+        father_name: null,
+        g10_roll_no: null,
+      }),
+    ]);
+
+    await user.click(screen.getByLabelText("Expand"));
+
+    for (const label of [
+      "Children with Special Needs (CWSN)",
+      "Annual Family Income",
+      "Board Stream",
+      "G10 board",
+      "Grade 10 % in Maths",
+      "Grade 10 % in Science",
+    ]) {
+      expect(fieldValue(label)).toHaveTextContent(/^Missing$/);
+    }
+    for (const label of ["Father Name", "Grade 10 Roll no"]) {
+      expect(fieldValue(label)).toHaveTextContent(/^—$/);
+    }
+  });
+
+  it("lists what is missing under the fields, in the Required Details order", () => {
+    renderNvs([
+      nvsStudent({
+        percentage_in_grade_10_science: null,
+        physically_handicapped: null,
+        category: null,
+        g10_board: null,
+      }),
+    ]);
+
+    expect(
+      screen.getByText("Missing: Category, CWSN, G10 board, Grade 10 % in Science"),
+    ).toBeInTheDocument();
+  });
+
+  it("shows no badge, no Missing and no line for a complete Student", async () => {
+    const user = userEvent.setup();
+    renderNvs([nvsStudent()]);
+
+    await user.click(screen.getByLabelText("Expand"));
+
+    expect(screen.queryByText(/details? missing/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Missing/)).not.toBeInTheDocument();
+  });
+
+  it("shows the stored Grade 10 % and the G10 board short form on the opened card", async () => {
+    const user = userEvent.setup();
+    renderNvs([nvsStudent({ g10_board: "BSE Odisha" })]);
+
+    await user.click(screen.getByLabelText("Expand"));
+
+    expect(fieldValue("Grade 10 % in Maths")).toHaveTextContent(/^87$/);
+    expect(fieldValue("Grade 10 % in Science")).toHaveTextContent(/^92$/);
+    expect(fieldValue("G10 board")).toHaveTextContent(/^BSE Odisha$/);
+    expect(fieldValue("Children with Special Needs (CWSN)")).toHaveTextContent(/^No$/);
+  });
+
+  it("marks nothing for an NVS Student in another grade, with the same field layout", async () => {
+    const user = userEvent.setup();
+    renderNvs([
+      nvsStudent({
+        grade: 10,
+        phone: null,
+        physically_handicapped: null,
+        g10_board: "Others",
+        percentage_in_grade_10_math: null,
+      }),
+    ]);
+
+    await user.click(screen.getByLabelText("Expand"));
+
+    expect(screen.queryByText(/Missing/)).not.toBeInTheDocument();
+    expect(fieldValue("Phone")).toHaveTextContent(/^—$/);
+    expect(fieldValue("Children with Special Needs (CWSN)")).toHaveTextContent(/^—$/);
+    expect(fieldValue("G10 board")).toHaveTextContent(/^—$/);
+    expect(fieldValue("Grade 10 % in Maths")).toHaveTextContent(/^—$/);
+  });
+
+  it("marks nothing for a Grade 12 Student on the Dropout tab", async () => {
+    const user = userEvent.setup();
+    renderNvs([nvsStudent({ group_user_id: "gu-active" })], {
+      dropoutStudents: [
+        nvsStudent({
+          group_user_id: "gu-drop",
+          first_name: "Left",
+          grade: 12,
+          status: "dropout",
+          phone: null,
+          physically_handicapped: null,
+        }),
+      ],
+    });
+
+    await user.click(screen.getByText(/^Dropout \(1\)$/));
+    expect(screen.getByText("Left Sharma")).toBeInTheDocument();
+    await user.click(screen.getByLabelText("Expand"));
+
+    expect(screen.queryByText(/Missing/)).not.toBeInTheDocument();
+    expect(fieldValue("Phone")).toHaveTextContent(/^—$/);
+  });
+
+  it("shows a view-only account the badge, red Missing and the line, without Edit", () => {
+    renderNvs([nvsStudent({ gender: null })], { canEdit: false });
+
+    expect(screen.getByText("1 detail missing")).toBeInTheDocument();
+    expect(fieldValue("Gender")).toHaveTextContent(/^Missing$/);
+    expect(screen.getByText("Missing: Gender")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
+  });
+
+  it("leaves a physical-centre Grade 11 card as it was, with CBSE / Others for G10 board", async () => {
+    const user = userEvent.setup();
+    renderNvs(
+      [nvsStudent({ program_id: PROGRAM_IDS.COE, phone: null, gender: null })],
+      { selectedProgramId: PROGRAM_IDS.COE },
+    );
+
+    // Before opening: the opened card has a Phone for each parent too.
+    expect(fieldValue("Phone")).toHaveTextContent(/^—$/);
+
+    await user.click(screen.getByLabelText("Expand"));
+
+    expect(screen.queryByText(/missing/i)).not.toBeInTheDocument();
+    expect(fieldValue("G10 board")).toHaveTextContent(/^Others$/);
+    expect(screen.queryByText(/Grade 10 %/)).not.toBeInTheDocument();
+  });
+});
+
 // ─── 6. Edit button shown for editable students ─────────────────────────────
 
 describe("StudentTable - Edit button visibility", () => {

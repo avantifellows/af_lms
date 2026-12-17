@@ -11,9 +11,12 @@ import {
   ACTIVE_REGISTRATION_MODE,
   APPROVED_REGISTRATION_MODE,
 } from "@/lib/registration-mode";
+import { activeBoardCodes } from "@/lib/g10-boards";
+import { getG10Boards } from "@/lib/g10-boards-read";
 import {
   hasPhoneCohortBackfillInput,
   hasPhoneCorrectionInput,
+  picksListedG10Board,
   prepareStudentEditFields,
   proxyStudentEdit,
 } from "@/lib/student-edit-api";
@@ -105,12 +108,16 @@ export async function PATCH(
       writeAccess = strictAccess;
     }
 
+    const activeG10BoardCodes = picksListedG10Board(body, writeAccess.programId)
+      ? activeBoardCodes(await getG10Boards())
+      : undefined;
     const preparation = prepareStudentEditFields({
       body,
       facts,
       isPhoneStudent,
       allowPhoneBackfill,
       programId: writeAccess.programId,
+      activeG10BoardCodes,
     });
     if (!preparation.ok) {
       return NextResponse.json(preparation.body, { status: preparation.status });
