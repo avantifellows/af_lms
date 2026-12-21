@@ -58,9 +58,11 @@ type ExamRecord = {
   exam_id: number;
   exam_name: string;
   exam_year: number | null;
-  application_number: string;
+  application_number: string | null;
   sessions_applied?: number[] | null;
   has_password?: boolean;
+  application_status?: "applied" | "not_applied";
+  session_not_applied?: Record<string, { reason: string | null }> | null;
 };
 type Update = {
   id: number;
@@ -431,8 +433,10 @@ describe("POST /api/blended-learning/students/[id]/jee-form: filled", () => {
         url: "http://db-service.test/api/student-exam-record/77",
         method: "PATCH",
         body: JSON.stringify({
+          application_status: "applied",
           application_number: "270310000001",
           sessions_applied: [1],
+          session_not_applied: null,
           application_password: null,
           application_password_ciphertext: CIPHERTEXT,
         }),
@@ -451,9 +455,11 @@ describe("POST /api/blended-learning/students/[id]/jee-form: filled", () => {
         "PATCH",
         "http://db-service.test/api/student-exam-record/55",
         JSON.stringify({
+          application_status: "applied",
           application_number: "270310000001",
           exam_year: 2027,
           sessions_applied: [1],
+          session_not_applied: null,
           application_password: null,
           application_password_ciphertext: CIPHERTEXT,
         }),
@@ -503,9 +509,11 @@ describe("POST /api/blended-learning/students/[id]/jee-form: filled", () => {
           "PATCH",
           "http://db-service.test/api/student-exam-record/55",
           JSON.stringify({
+            application_status: "applied",
             application_number: "270310000001",
             exam_year: 2027,
             sessions_applied: [1],
+            session_not_applied: null,
             application_password: null,
             application_password_ciphertext: null,
           }),
@@ -560,9 +568,11 @@ describe("POST /api/blended-learning/students/[id]/jee-form: filled", () => {
           "PATCH",
           "http://db-service.test/api/student-exam-record/55",
           JSON.stringify({
+            application_status: "applied",
             application_number: "270310000001",
             exam_year: 2027,
             sessions_applied: [1],
+            session_not_applied: null,
             application_password: null,
             application_password_ciphertext: CIPHERTEXT,
           }),
@@ -790,7 +800,12 @@ describe("POST /api/blended-learning/students/[id]/jee-form: filled", () => {
       [
         "PATCH",
         "http://db-service.test/api/student-exam-record/77",
-        JSON.stringify({ application_number: "270310000001", sessions_applied: [1] }),
+        JSON.stringify({
+          application_status: "applied",
+          application_number: "270310000001",
+          sessions_applied: [1],
+          session_not_applied: null,
+        }),
       ],
     ]);
     expect(kms.commandCalls(EncryptCommand)).toEqual([]);
@@ -879,7 +894,12 @@ describe("POST /api/blended-learning/students/[id]/jee-form: filled", () => {
       [
         "PATCH",
         "http://db-service.test/api/student-exam-record/77",
-        JSON.stringify({ application_number: "270310000001", sessions_applied: [1] }),
+        JSON.stringify({
+          application_status: "applied",
+          application_number: "270310000001",
+          sessions_applied: [1],
+          session_not_applied: null,
+        }),
       ],
     ]);
     expect(kms.commandCalls(EncryptCommand)).toEqual([]);
@@ -1023,7 +1043,12 @@ describe("POST /api/blended-learning/students/[id]/jee-form: sessions applied", 
       [
         "PATCH",
         "http://db-service.test/api/student-exam-record/77",
-        JSON.stringify({ application_number: "270310000001", sessions_applied: [1, 2] }),
+        JSON.stringify({
+          application_status: "applied",
+          application_number: "270310000001",
+          sessions_applied: [1, 2],
+          session_not_applied: null,
+        }),
       ],
     ]);
     // No password typed: neither password key is sent, nothing is encrypted again.
@@ -1058,6 +1083,96 @@ describe("POST /api/blended-learning/students/[id]/jee-form: sessions applied", 
     expect(txSql.some((text) => text.includes("student_exam_record"))).toBe(false);
     // The Not filled form still reads (not writes) the record's sessions.
     expect(res.body.form.sessionsApplied).toEqual([2]);
+  });
+});
+
+// The Exam Data Tab stores "did not apply" on the same row (db-service#915):
+// `application_status: "not_applied"` with no number, and per-session answers
+// in `session_not_applied`. Filled turns that row into the applied one.
+describe("POST /api/blended-learning/students/[id]/jee-form: a row the Exam Data Tab marked not applied", () => {
+  const NOT_APPLIED: ExamRecord = {
+    id: 77,
+    exam_id: JEE_EXAM_ID,
+    exam_name: "JEE Mains",
+    exam_year: 2027,
+    application_number: null,
+    sessions_applied: null,
+    application_status: "not_applied",
+    session_not_applied: { "1": { reason: "Fee not paid" }, "2": { reason: null } },
+  };
+  const filled = (...sessions: string[]): [string, string][] => [
+    ["status", "filled"],
+    ["applicationNumber", " 270310000001 "],
+    ...sessions.map((session): [string, string] => ["sessions", session]),
+  ];
+
+  it("patches that row to applied with the number and sessions, keeping the other session's answer: one call, no POST", async () => {
+    examRecords = [NOT_APPLIED];
+    signedInAs(MENTOR_A);
+
+    const res = await record("501", filled("1"));
+    expect(res.status).toBe(201);
+    expect(fetchCalls).toEqual([
+      {
+        url: "http://db-service.test/api/student-exam-record/77",
+        method: "PATCH",
+        body: '{"application_status":"applied","application_number":"270310000001","sessions_applied":[1],"session_not_applied":{"2":{"reason":null}}}',
+      },
+    ]);
+    expect(res.body.form.current).toMatchObject({ status: "filled", applicationNumber: "270310000001" });
+    expect(res.body.form.sessionsApplied).toEqual([1]);
+  });
+
+  it("sends the sessions not applied as null when the save applies for every session the row named", async () => {
+    examRecords = [NOT_APPLIED];
+    signedInAs(MENTOR_A);
+
+    expect((await record("501", filled("2", "1"))).status).toBe(201);
+    expect(fetchCalls).toEqual([
+      {
+        url: "http://db-service.test/api/student-exam-record/77",
+        method: "PATCH",
+        body: '{"application_status":"applied","application_number":"270310000001","sessions_applied":[1,2],"session_not_applied":null}',
+      },
+    ]);
+  });
+
+  it("adding a session the applied row has as not applied drops it from the map, sent as null once empty", async () => {
+    examRecords = [
+      {
+        ...NOT_APPLIED,
+        application_number: "270310000001",
+        sessions_applied: [1],
+        application_status: "applied",
+        session_not_applied: { "2": { reason: "Exam centre too far" } },
+      },
+    ];
+    signedInAs(MENTOR_A);
+
+    expect((await record("501", filled("1", "2"))).status).toBe(201);
+    expect(fetchCalls).toEqual([
+      {
+        url: "http://db-service.test/api/student-exam-record/77",
+        method: "PATCH",
+        body: '{"application_status":"applied","application_number":"270310000001","sessions_applied":[1,2],"session_not_applied":null}',
+      },
+    ]);
+  });
+
+  it("sends nothing when the applied row already holds the number and sessions, whatever its other session's answer", async () => {
+    examRecords = [
+      {
+        ...NOT_APPLIED,
+        application_number: "270310000001",
+        sessions_applied: [1],
+        application_status: "applied",
+        session_not_applied: { "2": { reason: "Exam centre too far" } },
+      },
+    ];
+    signedInAs(MENTOR_A);
+
+    expect((await record("501", filled("1"))).status).toBe(201);
+    expect(fetchCalls).toEqual([]);
   });
 });
 

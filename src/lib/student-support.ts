@@ -15,6 +15,7 @@ import legacyChapterMap from "./data/legacy-chapter-map.json";
 import { isAdvancedTest } from "./academic-level";
 import { CURRENT_ACADEMIC_YEAR } from "./constants";
 import { query } from "./db";
+import { schoolPartitionSql } from "./school-partitions";
 import { ttlCache } from "./ttl-cache";
 import {
   type JourneySitting,
@@ -287,6 +288,8 @@ async function getSubjectMarks(
   program: string
 ): Promise<Map<string, Map<string, Record<string, SubjectScore>>>> {
   const formats = MAJOR_TEST_FORMATS.map((f) => `'${f}'`).join(",");
+  const client = getBigQueryClient();
+  const partitions = await schoolPartitionSql(client, udise, { grade, program });
   const sql = `
     WITH subject_marks AS (
       SELECT CAST(enrollment_user_id AS STRING) AS uid, session_id, section,
@@ -301,13 +304,14 @@ async function getSubjectMarks(
         AND enrollment_user_id IS NOT NULL
         AND session_id IS NOT NULL
         ${SUBMITTED_ONLY}
+        ${partitions.sql}
       GROUP BY uid, session_id, section
     )
     SELECT * FROM subject_marks
   `;
-  const [rows] = await getBigQueryClient().query({
+  const [rows] = await client.query({
     query: sql,
-    params: { udise, grade, program, subjects: JOURNEY_SUBJECTS },
+    params: { udise, grade, program, subjects: JOURNEY_SUBJECTS, ...partitions.params },
   });
   const byStudent = new Map<string, Map<string, Record<string, SubjectScore>>>();
   for (const r of rows as { uid: string; session_id: string; section: string; marks_scored: unknown; max_marks_possible: unknown }[]) {
@@ -713,6 +717,8 @@ interface TestRaw {
  */
 async function getTestRows(udise: string, grade: number, program: string, uid: string): Promise<TestRaw[]> {
   const formats = COMPETENCY_FORMATS.map((f) => `'${f}'`).join(",");
+  const client = getBigQueryClient();
+  const partitions = await schoolPartitionSql(client, udise, { grade, program });
   const sql = `
     WITH results AS (
       SELECT
@@ -727,6 +733,7 @@ async function getTestRows(udise: string, grade: number, program: string, uid: s
         AND test_format IN (${formats})
         AND session_id IS NOT NULL
         ${SUBMITTED_ONLY}
+        ${partitions.sql}
     ),
     tests AS (
       SELECT session_id, ANY_VALUE(hashed_session_id) AS hashed_session_id,
@@ -751,9 +758,9 @@ async function getTestRows(udise: string, grade: number, program: string, uid: s
     LEFT JOIN ranked k ON k.session_id = t.session_id AND k.uid = @uid
     ORDER BY t.start_date DESC
   `;
-  const [rows] = await getBigQueryClient().query({
+  const [rows] = await client.query({
     query: sql,
-    params: { udise, grade, program, uid },
+    params: { udise, grade, program, uid, ...partitions.params },
   });
   return rows as TestRaw[];
 }

@@ -7,6 +7,7 @@ vi.mock("@/lib/bigquery", () => ({
   FACT_QUESTION_LEVEL_TABLE: "`fact_question`",
   DIM_STUDENT_TABLE: "`dim_student`",
   SUBMITTED_ONLY: "AND has_quiz_ended IS NOT FALSE",
+  SESSION_PARTITION: "hashed_session_id = MOD(ABS(FARM_FINGERPRINT(@sessionId)), 4000) + 1",
   // Stands in for the real rule (tested in bigquery.test.ts) so the reads can be
   // checked for using it with the right program.
   testCohort: (program?: string | null) => `cohort(${program ?? "any"})`,
@@ -178,6 +179,10 @@ describe("getChapterTestReport", () => {
       school: "EMRS Bhopal", students: 48, avg_attempt_rate: 45.8, avg_accuracy: 63.1, avg_score: 25.2, avg_marks: 25.2,
     });
     expect(r.questions).toHaveLength(2);
+    // The overall summary reads one partition too, still filtered on the session.
+    const summary = query.mock.calls.map(([opts]) => opts.query as string).find((sql) => sql.includes("GROUP BY gender"))!;
+    expect(summary).toContain("hashed_session_id = MOD(ABS(FARM_FINGERPRINT(@sessionId)), 4000) + 1");
+    expect(summary).toContain("AND session_id = @sessionId");
   });
 
   it("splits a full test's comparison by subject", async () => {

@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useRef, useState, type InputHTMLAttributes } from "react";
 import { X } from "lucide-react";
 
-import { Button, FormSection, Input, Modal, Select } from "@/components/ui";
+import { Button, FormSection, Input, Modal, Select, baseInputClasses } from "@/components/ui";
+import { activeBoardCodes, type G10Board } from "@/lib/g10-boards";
 import {
   ANNUAL_FAMILY_INCOME_OPTIONS,
   BOARD_STREAM_OPTIONS,
@@ -11,18 +12,16 @@ import {
   CBSE_BOARD,
   G10_ROLL_MAX_LENGTH,
   G10_ROLL_MIN_LENGTH,
-  G10_BOARD_OPTIONS,
   STUDENT_ADDITION_GENDER_OPTIONS,
   STREAM_OPTIONS,
   STUDENT_DOB_MAX,
   STUDENT_DOB_MIN,
   digitsOnly,
   formatStudentAdditionExistingMatch,
-  getStudentAdditionUploadColumns,
   lettersAndSpacesOnly,
   rollCharactersOnly,
+  typedGrade10Percentage,
   validateStudentAdditionInput,
-  type StudentAdditionInput,
 } from "@/lib/student-addition-fields";
 import { deriveLmsEnrollmentPeriod } from "@/lib/lms-enrollment-date";
 import {
@@ -30,42 +29,72 @@ import {
   PHONE_REGISTRATION_MODE,
   type RegistrationMode,
 } from "@/lib/registration-mode";
+import { G10BoardCombobox } from "./G10BoardCombobox";
 
 interface AddStudentModalProps {
   open: boolean;
   schoolUdise: string;
   schoolCode: string;
+  /** The G10 Board list to pick from. */
+  g10Boards?: G10Board[];
   onClose: () => void;
   onCreated: (studentId: string | null, penNumber: string | null) => void;
   registrationMode?: RegistrationMode;
 }
 
-const initialForm: Record<keyof StudentAdditionInput, string> = {
-  grade: "",
-  student_name: "",
-  date_of_birth: "",
-  gender: "",
-  category: "",
-  physically_handicapped: "",
-  apaar_id: "",
-  pen_number: "",
-  g10_board: "",
-  g10_roll_no: "",
-  board_stream: "",
-  stream: "",
-  father_name: "",
-  phone: "",
-  annual_family_income: "",
-};
+// Every field of the form and its label, in form order. Not the Bulk Upload
+// columns: Add Student also asks for both Grade 10 % and, in Phone Registration
+// Mode, for Annual Family Income (#645).
+const FIELD_LABELS = {
+  student_name: "Student Name",
+  date_of_birth: "Date of Birth",
+  grade: "Grade",
+  gender: "Gender",
+  physically_handicapped: "CWSN",
+  category: "Category",
+  pen_number: "PEN",
+  g10_board: "G10 board",
+  percentage_in_grade_10_math: "Grade 10 % in Maths",
+  percentage_in_grade_10_science: "Grade 10 % in Science",
+  g10_roll_no: "Grade 10 Roll no",
+  board_stream: "Board Stream",
+  stream: "Primary Exam preparing for",
+  father_name: "Father Name",
+  phone: "Parents Phone Number",
+  annual_family_income: "Yearly / Annual Family Income",
+} as const;
+
+type FieldName = keyof typeof FIELD_LABELS;
+type FormValues = Record<FieldName, string>;
+
+const FIELD_NAMES = Object.keys(FIELD_LABELS) as FieldName[];
+const initialForm = Object.fromEntries(FIELD_NAMES.map((name) => [name, ""])) as FormValues;
 
 const labelClassName = "block text-sm font-medium text-text-secondary";
 
+/** What is sent: Phone Registration Mode refuses PEN and Grade 10 Roll no, even blank. */
 function fieldsForRegistrationMode(
-  form: Record<keyof StudentAdditionInput, string>,
+  form: FormValues,
   registrationMode: RegistrationMode,
-): StudentAdditionInput {
-  return Object.fromEntries(
-    getStudentAdditionUploadColumns(registrationMode).map(({ key }) => [key, form[key]]),
+): Partial<FormValues> {
+  const fields: Partial<FormValues> = { ...form };
+  if (registrationMode === PHONE_REGISTRATION_MODE) {
+    delete fields.pen_number;
+    delete fields.g10_roll_no;
+  }
+  return fields;
+}
+
+const NAMED_FIELDS = 3;
+
+/** Why the Student cannot be added yet: the first fields at fault, then how many more. */
+function StillNeeded({ labels }: { labels: string[] }) {
+  if (labels.length === 0) return null;
+  const more = labels.length - NAMED_FIELDS;
+  return (
+    <p className="w-full text-xs text-text-muted sm:mr-auto sm:w-auto">
+      {`Fill in or correct: ${labels.slice(0, NAMED_FIELDS).join(", ")}${more > 0 ? ` and ${more} more` : ""}`}
+    </p>
   );
 }
 
@@ -74,21 +103,20 @@ export default function AddStudentModal({
   open,
   schoolUdise,
   schoolCode,
+  g10Boards = [],
   onClose,
   onCreated,
   registrationMode = ACTIVE_REGISTRATION_MODE,
 }: AddStudentModalProps) {
   const phoneMode = registrationMode === PHONE_REGISTRATION_MODE;
   const [form, setForm] = useState(initialForm);
-  const [touched, setTouched] = useState<Partial<Record<keyof StudentAdditionInput, boolean>>>({});
+  const [touched, setTouched] = useState<Partial<Record<FieldName, boolean>>>({});
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [serviceFieldErrors, setServiceFieldErrors] = useState<Record<string, string>>({});
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const submittedFields = useMemo(
-    () => registrationMode === PHONE_REGISTRATION_MODE
-      ? fieldsForRegistrationMode(form, registrationMode)
-      : form,
+    () => fieldsForRegistrationMode(form, registrationMode),
     [form, registrationMode],
   );
 
@@ -96,10 +124,16 @@ export default function AddStudentModal({
     () => validateStudentAdditionInput(submittedFields, {
       academicYear: deriveLmsEnrollmentPeriod().academic_year,
       mode: registrationMode,
+      addStudent: { activeG10BoardCodes: activeBoardCodes(g10Boards) },
     }),
-    [submittedFields, registrationMode],
+    [submittedFields, registrationMode, g10Boards],
   );
   const canSubmit = validation.ok && !submitting;
+  const fieldsAtFault = [
+    ...FIELD_NAMES.filter((name) => validation.fieldErrors[name]).map((name) => FIELD_LABELS[name]),
+    // The one check that is about two fields at once.
+    ...(validation.rowErrors.length > 0 ? ["PEN or Grade 10 Roll no"] : []),
+  ];
 
   useEffect(() => {
     if (!open) {
@@ -115,7 +149,7 @@ export default function AddStudentModal({
     if (error) scrollContainerRef.current?.scrollTo?.({ top: 0, behavior: "smooth" });
   }, [error]);
 
-  const setField = (name: keyof StudentAdditionInput, value: string) => {
+  const setField = (name: FieldName, value: string) => {
     setForm((prev) => {
       const next = { ...prev, [name]: value };
       // Keep the complete digit sequence so validation can reject leading-zero
@@ -123,6 +157,9 @@ export default function AddStudentModal({
       // valid-looking number.
       if (name === "phone") next.phone = digitsOnly(value);
       if (name === "pen_number") next.pen_number = digitsOnly(value).slice(0, 11);
+      if (name === "percentage_in_grade_10_math" || name === "percentage_in_grade_10_science") {
+        next[name] = typedGrade10Percentage(value);
+      }
       if (name === "father_name") next.father_name = lettersAndSpacesOnly(value);
       if (name === "g10_roll_no") {
         next.g10_roll_no = prev.g10_board === CBSE_BOARD
@@ -140,7 +177,7 @@ export default function AddStudentModal({
     setServiceFieldErrors({});
   };
 
-  const touchField = (name: keyof StudentAdditionInput) => {
+  const touchField = (name: FieldName) => {
     setTouched((prev) => ({ ...prev, [name]: true }));
     const normalizedName = validation.row.student_name;
     if (name === "student_name" && normalizedName && !form.student_name.includes(".")) {
@@ -148,7 +185,7 @@ export default function AddStudentModal({
     }
   };
 
-  const fieldError = (name: keyof StudentAdditionInput) =>
+  const fieldError = (name: FieldName) =>
     serviceFieldErrors[name] ?? (touched[name] ? validation.fieldErrors[name] : undefined);
 
   const identityError = !phoneMode && (touched.pen_number || touched.g10_roll_no)
@@ -176,16 +213,18 @@ export default function AddStudentModal({
   );
 
   const inputField = (
-    name: keyof StudentAdditionInput,
-    label: string,
+    name: FieldName,
     type = "text",
     inputMode?: "text" | "numeric" | "tel",
     required = false,
     inputProps: InputHTMLAttributes<HTMLInputElement> = {},
     conditional = false,
+    helpText?: string,
   ) => {
+    const label = FIELD_LABELS[name];
     const errorText = fieldError(name);
     const errorId = `${name}-error`;
+    const helpId = `${name}-help`;
     return (
       <div>
         <label htmlFor={name} className={labelClassName}>
@@ -201,10 +240,15 @@ export default function AddStudentModal({
           onChange={(event) => setField(name, event.target.value)}
           onBlur={() => touchField(name)}
           aria-invalid={errorText ? true : undefined}
-          aria-describedby={errorText ? errorId : undefined}
+          aria-describedby={[helpText && helpId, errorText && errorId].filter(Boolean).join(" ") || undefined}
           className={errorText ? errorClassName : ""}
           {...inputProps}
         />
+        {helpText && (
+          <p id={helpId} className="mt-1 text-xs text-text-muted">
+            {helpText}
+          </p>
+        )}
         {errorText && (
           <p id={errorId} className="mt-1 text-xs text-danger">
             {errorText}
@@ -214,36 +258,40 @@ export default function AddStudentModal({
     );
   };
 
-  const selectField = (
-    name: keyof StudentAdditionInput,
-    label: string,
-    options: readonly string[],
-    placeholder = "Select...",
-    required = false,
-  ) => {
+  // Every choice on this form is a Required Detail. `lockedHint` says what has to
+  // be answered before this one can be.
+  const selectField = (name: FieldName, options: readonly string[], lockedHint?: string) => {
+    const label = FIELD_LABELS[name];
     const errorText = fieldError(name);
     const errorId = `${name}-error`;
+    const hintId = `${name}-hint`;
     return (
       <div>
-        <label htmlFor={name} className={labelClassName}>{renderLabel(label, required)}</label>
+        <label htmlFor={name} className={labelClassName}>{renderLabel(label, true)}</label>
         <Select
           id={name}
           name={name}
           aria-label={label}
           value={form[name]}
+          disabled={Boolean(lockedHint)}
           onChange={(event) => setField(name, event.target.value)}
           onBlur={() => touchField(name)}
           aria-invalid={errorText ? true : undefined}
-          aria-describedby={errorText ? errorId : undefined}
+          aria-describedby={[lockedHint && hintId, errorText && errorId].filter(Boolean).join(" ") || undefined}
           className={`w-full ${errorText ? errorClassName : ""}`}
         >
-          <option value="">{placeholder}</option>
+          <option value="">Select...</option>
           {options.map((option) => (
             <option key={option} value={option}>
               {option}
             </option>
           ))}
         </Select>
+        {lockedHint && (
+          <p id={hintId} className="mt-1 text-xs text-text-muted">
+            {lockedHint}
+          </p>
+        )}
         {errorText && (
           <p id={errorId} className="mt-1 text-xs text-danger">
             {errorText}
@@ -257,24 +305,23 @@ export default function AddStudentModal({
     const errorText = fieldError("g10_board");
     const errorId = "g10_board-error";
     return (
-      <div>
-        <label htmlFor="g10_board" className={labelClassName}>{renderLabel("G10 board", true)}</label>
-        <Select
+      <div
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) touchField("g10_board");
+        }}
+      >
+        <label htmlFor="g10_board" className={labelClassName}>
+          {renderLabel(FIELD_LABELS.g10_board, true)}
+        </label>
+        <G10BoardCombobox
           id="g10_board"
-          name="g10_board"
-          aria-label="G10 board"
+          boards={g10Boards}
           value={form.g10_board}
-          onChange={(event) => setField("g10_board", event.target.value)}
-          onBlur={() => touchField("g10_board")}
+          onPick={(code) => setField("g10_board", code)}
           aria-invalid={errorText ? true : undefined}
           aria-describedby={errorText ? errorId : undefined}
-          className={`w-full ${errorText ? errorClassName : ""}`}
-        >
-          <option value="">Select...</option>
-          {G10_BOARD_OPTIONS.map((option) => (
-            <option key={option} value={option}>{option}</option>
-          ))}
-        </Select>
+          className={`w-full min-h-[44px] ${baseInputClasses} ${errorText ? errorClassName : ""}`}
+        />
         {errorText && (
           <p id={errorId} className="mt-1 text-xs text-danger">
             {errorText}
@@ -292,12 +339,12 @@ export default function AddStudentModal({
     return (
       <div>
         <label htmlFor="g10_roll_no" className={labelClassName}>
-          {renderConditionalLabel("Grade 10 Roll no")}
+          {renderConditionalLabel(FIELD_LABELS.g10_roll_no)}
         </label>
         <Input
           id="g10_roll_no"
           name="g10_roll_no"
-          aria-label="Grade 10 Roll no"
+          aria-label={FIELD_LABELS.g10_roll_no}
           type="text"
           inputMode={isCbseBoard ? "numeric" : "text"}
           minLength={isCbseBoard ? 8 : G10_ROLL_MIN_LENGTH}
@@ -324,12 +371,12 @@ export default function AddStudentModal({
     );
   };
 
+  const phoneAsStudentId = form.phone.trim()
+    ? `Parent phone number will be the Student ID: ${form.phone.trim()}`
+    : "Parent phone number will be the Student ID.";
+
+  // Outside Phone Registration Mode, where PEN and Grade 10 Roll no decide it.
   const identityMessage = (() => {
-    if (phoneMode) {
-      return form.phone.trim()
-        ? `Parent phone number will be the Student ID: ${form.phone.trim()}`
-        : "Parent phone number will be the Student ID.";
-    }
     if (validation.generatedStudentId) {
       return `Student ID will be ${validation.generatedStudentId}`;
     }
@@ -433,29 +480,35 @@ export default function AddStudentModal({
           <FormSection>
             <h3 className="text-sm font-semibold text-text-primary">Student Details</h3>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-              {inputField("student_name", "Student Name", "text", "text", true)}
-              {inputField("date_of_birth", "Date of Birth", "date", undefined, true, {
+              {inputField("student_name", "text", "text", true)}
+              {inputField("date_of_birth", "date", undefined, true, {
                 min: STUDENT_DOB_MIN,
                 max: STUDENT_DOB_MAX,
               })}
-              {selectField("grade", "Grade", ["11", "12"], "Select...", true)}
-              {selectField("gender", "Gender", STUDENT_ADDITION_GENDER_OPTIONS, "Select...", true)}
-              {selectField("category", "Category", CATEGORY_OPTIONS, "Select...", true)}
-              {selectField("physically_handicapped", "CWSN", ["Yes", "No"], "Select...", true)}
-              {!phoneMode && inputField("pen_number", "PEN", "text", "numeric", false, { maxLength: 11 }, true)}
+              {selectField("grade", ["11", "12"])}
+              {selectField("gender", STUDENT_ADDITION_GENDER_OPTIONS)}
+              {selectField("physically_handicapped", ["Yes", "No"])}
+              {selectField(
+                "category",
+                CATEGORY_OPTIONS,
+                form.physically_handicapped ? undefined : "Answer CWSN first.",
+              )}
+              {!phoneMode && inputField("pen_number", "text", "numeric", false, { maxLength: 11 }, true)}
             </div>
           </FormSection>
 
           <FormSection>
             <h3 className="text-sm font-semibold text-text-primary">Grade 10 Info</h3>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {g10BoardField()}
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,1fr)_minmax(220px,0.8fr)]">
-                {!phoneMode && g10RollField()}
+              <div className="md:col-span-full">{g10BoardField()}</div>
+              {inputField("percentage_in_grade_10_math", "text", "numeric", true)}
+              {inputField("percentage_in_grade_10_science", "text", "numeric", true)}
+              {!phoneMode && g10RollField()}
+              {!phoneMode && (
                 <div className="rounded-md border border-accent/30 bg-accent/10 px-3 py-2 text-sm font-medium text-text-primary">
                   {identityMessage}
                 </div>
-              </div>
+              )}
             </div>
             {identityError && (
               <p className="text-xs text-danger">
@@ -467,23 +520,17 @@ export default function AddStudentModal({
           <FormSection>
             <h3 className="text-sm font-semibold text-text-primary">Stream</h3>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {selectField("board_stream", "Board Stream", BOARD_STREAM_OPTIONS, "Select...", true)}
-              {selectField("stream", "Primary Exam preparing for", STREAM_OPTIONS, "Select...", true)}
+              {selectField("board_stream", BOARD_STREAM_OPTIONS)}
+              {selectField("stream", STREAM_OPTIONS)}
             </div>
           </FormSection>
 
           <FormSection>
             <h3 className="text-sm font-semibold text-text-primary">Family Details</h3>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-              {inputField("father_name", "Father Name")}
-              {inputField(
-                "phone",
-                "Parents Phone Number",
-                "text",
-                "tel",
-                true,
-              )}
-              {!phoneMode && selectField("annual_family_income", "Yearly / Annual Family Income", ANNUAL_FAMILY_INCOME_OPTIONS)}
+              {inputField("father_name")}
+              {inputField("phone", "text", "tel", true, {}, false, phoneMode ? phoneAsStudentId : undefined)}
+              {selectField("annual_family_income", ANNUAL_FAMILY_INCOME_OPTIONS)}
             </div>
           </FormSection>
 
@@ -495,7 +542,8 @@ export default function AddStudentModal({
           </p>
         </div>
 
-        <div className="flex justify-end gap-3 border-t border-border px-6 py-4">
+        <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border px-6 py-4">
+          <StillNeeded labels={fieldsAtFault} />
           <Button type="button" variant="secondary" onClick={onClose} disabled={submitting}>
             Cancel
           </Button>

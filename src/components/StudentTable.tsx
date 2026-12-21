@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useImperativeHandle, useState, type Ref } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import EditStudentModal, { Batch } from "./EditStudentModal";
 import {
@@ -23,8 +23,10 @@ import {
   matchesStreamFilter,
   matchesStudentSearch,
 } from "@/lib/stream-rules";
+import type { G10Board } from "@/lib/g10-boards";
 import { getCategoryColor } from "@/lib/student-utils";
 import { g10BoardChoice } from "@/lib/student-addition-fields";
+import { missingRequiredDetails, storedG10Board } from "@/lib/required-details";
 
 export interface Student {
   group_user_id: string;
@@ -69,6 +71,9 @@ export interface Student {
   guardian_profession?: string | null;
   annual_family_income?: string | null;
   monthly_family_income?: string | null;
+  /** Stored as text; a Required Detail for NVS when a whole number 0–100. */
+  percentage_in_grade_10_math?: string | null;
+  percentage_in_grade_10_science?: string | null;
   tshirt_size?: string | null;
   track_pant_size?: string | null;
   /** Exam registrations for this Student; never carries the portal password. */
@@ -91,7 +96,14 @@ export interface Grade {
   group_id: string;
 }
 
+/** What a parent can ask of the table. */
+export interface StudentTableHandle {
+  /** Opens the Active list, as pressing its tab does. */
+  showActive: () => void;
+}
+
 interface StudentTableProps {
+  ref?: Ref<StudentTableHandle>;
   students: Student[];
   dropoutStudents?: Student[];
   canEdit?: boolean; // feature-level edit (from matrix)
@@ -102,6 +114,8 @@ interface StudentTableProps {
   userProgramIds?: number[] | null; // null = owns all (admin)
   isAdmin?: boolean;
   grades: Grade[];
+  /** The G10 Board list Edit Student offers under JNV NVS. */
+  g10Boards?: G10Board[];
   batches?: Batch[];
   nvsStreams?: string[];
   // Optional controlled grade filter. When provided, the parent owns the
@@ -115,8 +129,8 @@ interface StudentTableProps {
   searchQuery?: string;
   hideGradeFilterUI?: boolean;
   // Called after a save/upload (in addition to the internal router.refresh) so
-  // the parent can refetch data it owns — e.g. the consent map behind the
-  // admission summary.
+  // the parent can refetch data it owns: the documents behind a physical
+  // centre's Data completeness table.
   onDataChanged?: () => void;
   // Intervention flags (parent-owned). `onOpenInterventionFlag` is passed only
   // when the viewer may use flags; `flaggedOnly` narrows active students to
@@ -277,25 +291,55 @@ function formatG10Board(value: string | null | undefined): string | null {
   return value?.trim() ? g10BoardChoice(value) : null;
 }
 
+/** Shown in place of "—" for an empty Required Detail on an NVS card. */
+function MissingValue() {
+  return <span className="font-semibold text-danger">Missing</span>;
+}
+
+/** Required Detail keys this card marks red; empty when the rule doesn't apply. */
+type MissingKeys = ReadonlySet<string>;
+
 // The Edit Student fields an NVS card's summary doesn't already show. The
 // contact and household details are not among them: they are collected for
 // physical centres only (#431), so Edit Student doesn't offer them here.
-function NvsDetailGroups({ student }: { student: Student }) {
+function NvsDetailGroups({
+  student,
+  missing,
+}: {
+  student: Student;
+  missing: MissingKeys;
+}) {
+  const field = (label: string, key: string | null, value: string | null | undefined) => (
+    <DetailField label={label} value={value}>
+      {key && missing.has(key) ? <MissingValue /> : undefined}
+    </DetailField>
+  );
   return (
     <>
       <DetailGroup title="Personal">
-        <DetailField
-          label="Children with Special Needs (CWSN)"
-          value={formatCwsn(student.physically_handicapped)}
-        />
-        <DetailField label="Father Name" value={student.father_name} />
-        <DetailField label="Annual Family Income" value={student.annual_family_income} />
+        {field(
+          "Children with Special Needs (CWSN)",
+          "physically_handicapped",
+          formatCwsn(student.physically_handicapped),
+        )}
+        {field("Father Name", null, student.father_name)}
+        {field("Annual Family Income", "annual_family_income", student.annual_family_income)}
       </DetailGroup>
 
       <DetailGroup title="Academic">
-        <DetailField label="Board Stream" value={student.board_stream} />
-        <DetailField label="G10 board" value={formatG10Board(student.g10_board)} />
-        <DetailField label="Grade 10 Roll no" value={student.g10_roll_no} />
+        {field("Board Stream", "board_stream", student.board_stream)}
+        {field("G10 board", "g10_board", storedG10Board(student.g10_board))}
+        {field("Grade 10 Roll no", null, student.g10_roll_no)}
+        {field(
+          "Grade 10 % in Maths",
+          "percentage_in_grade_10_math",
+          student.percentage_in_grade_10_math,
+        )}
+        {field(
+          "Grade 10 % in Science",
+          "percentage_in_grade_10_science",
+          student.percentage_in_grade_10_science,
+        )}
       </DetailGroup>
     </>
   );
@@ -324,9 +368,18 @@ function StudentCard({
   // documents (#433), so the JNV NVS card carries none. The roster never
   // carries the portal password either — only whether one is stored.
   const examRecords = isNvs ? [] : (student.exam_records ?? []);
+  // The Required Details rule (#645): NVS only, and never on the Dropout tab.
+  const missingDetails = isNvs && !isDropout ? missingRequiredDetails(student) : [];
+  const missingKeys: MissingKeys = new Set(missingDetails.map((d) => d.key));
+  const keyValue = (key: string, value: React.ReactNode) =>
+    missingKeys.has(key) ? <MissingValue /> : value;
 
   return (
-    <Card elevation="md" className="overflow-hidden">
+    <Card
+      elevation="md"
+      // NVS Schools work through these cards on phones: full-size tap targets there.
+      className={`overflow-hidden ${isNvs ? "max-sm:[&_button]:min-h-[44px]" : ""}`.trim()}
+    >
       {/* Main card content - always visible */}
       <div className="p-3 sm:p-4">
         {/* Top row: name + badges (left), expand (right) */}
@@ -339,6 +392,13 @@ function StudentCard({
             </h3>
             {student.grade && (
               <Badge variant="info">Grade {student.grade}</Badge>
+            )}
+            {missingDetails.length > 0 && (
+              <Badge variant="danger">
+                {missingDetails.length === 1
+                  ? "1 detail missing"
+                  : `${missingDetails.length} details missing`}
+              </Badge>
             )}
             {isDropout && <Badge variant="danger">Dropout</Badge>}
             {hasOpenFlag && <Badge variant="warning">Needs intervention</Badge>}
@@ -376,26 +436,40 @@ function StudentCard({
           <KeyField label="Student ID">{student.student_id || "—"}</KeyField>
           <KeyField label="PEN">{student.pen_number || "—"}</KeyField>
           <KeyField label="APAAR ID">{student.apaar_id || "—"}</KeyField>
-          <KeyField label="Phone">{student.phone || "—"}</KeyField>
-          <KeyField label="Gender">{student.gender || "—"}</KeyField>
+          <KeyField label="Phone">{keyValue("phone", student.phone || "—")}</KeyField>
+          <KeyField label="Gender">{keyValue("gender", student.gender || "—")}</KeyField>
           <KeyField label="Category">
-            <span
-              className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${getCategoryColor(student.category)}`}
-            >
-              {student.category || "—"}
-            </span>
+            {keyValue(
+              "category",
+              <span
+                className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${getCategoryColor(student.category)}`}
+              >
+                {student.category || "—"}
+              </span>,
+            )}
           </KeyField>
           {isNvs ? (
             <KeyField label="Exam Preparing For">
-              {student.stream?.trim()
-                ? formatExamPreparingFor(student.stream)
-                : "—"}
+              {keyValue(
+                "stream",
+                student.stream?.trim()
+                  ? formatExamPreparingFor(student.stream)
+                  : "—",
+              )}
             </KeyField>
           ) : (
             <KeyField label="Program">{student.program_name || "—"}</KeyField>
           )}
-          <KeyField label="DOB">{formatDate(student.date_of_birth)}</KeyField>
+          <KeyField label="DOB">
+            {keyValue("date_of_birth", formatDate(student.date_of_birth))}
+          </KeyField>
         </div>
+
+        {missingDetails.length > 0 && (
+          <p className="mt-3 text-sm text-danger">
+            Missing: {missingDetails.map((d) => d.label).join(", ")}
+          </p>
+        )}
 
         {/* Action buttons */}
         {(canEditStudent || canDropout || onOpenFlag) && !isDropout && (
@@ -443,7 +517,7 @@ function StudentCard({
               identifiers it shows read-only. A JNV NVS card stays trimmed to
               the fields Edit Student offers under that program (#433, #431). */}
           {isNvs ? (
-            <NvsDetailGroups student={student} />
+            <NvsDetailGroups student={student} missing={missingKeys} />
           ) : (
             <>
             <DetailGroup title="Personal">
@@ -705,6 +779,7 @@ function UndoDropoutModal({
 
 // fallow-ignore-next-line complexity
 export default function StudentTable({
+  ref,
   students,
   dropoutStudents = [],
   canEdit = true,
@@ -715,6 +790,7 @@ export default function StudentTable({
   userProgramIds = null,
   isAdmin = false,
   grades,
+  g10Boards,
   batches = [],
   nvsStreams = [],
   selectedGrade: controlledGrade,
@@ -854,12 +930,17 @@ export default function StudentTable({
     }
   };
 
+  useImperativeHandle(ref, () => ({
+    showActive: () => {
+      if (activeTab !== "active") handleTabChange("active");
+    },
+  }));
+
   const handleSave = () => {
     router.refresh();
     setDocumentsRefresh((n) => n + 1);
-    // Lets the parent refetch data it owns (e.g. the consent map behind the
-    // admission summary) so an uploaded consent doc reflects without a full
-    // page reload.
+    // Lets the parent refetch the documents behind a physical centre's Data
+    // completeness table, so an upload shows there without a full page reload.
     onDataChanged?.();
   };
 
@@ -984,6 +1065,7 @@ export default function StudentTable({
           onClose={() => setEditingStudent(null)}
           onSave={handleSave}
           grades={grades}
+          g10Boards={g10Boards}
           batches={batches}
           nvsStreams={nvsStreams}
           programId={effectiveProgramId}

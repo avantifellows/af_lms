@@ -23,6 +23,7 @@ vi.mock("@/lib/registration-mode", async () => {
 });
 
 import { POST } from "./route";
+import { G10_BOARD_ROWS } from "@/lib/__test-utils__/g10-boards";
 import { jsonRequest, routeParams } from "../../../__test-utils__/api-test-helpers";
 
 const email = "pmu@avantifellows.org";
@@ -50,6 +51,8 @@ const validBody = {
   father_name: "Ravi Kumar",
   phone: "9876543210",
   annual_family_income: "Less than Rs. 1,00,000",
+  percentage_in_grade_10_math: "85",
+  percentage_in_grade_10_science: "72",
 };
 
 let school: Record<string, unknown>;
@@ -69,11 +72,11 @@ function pmuRow(role: string, overrides: Record<string, unknown> = {}) {
   };
 }
 
-function addStudent() {
+function addStudent(body: Record<string, unknown> = validBody) {
   return POST(
     jsonRequest("http://localhost/api/school/12345678901/students", {
       method: "POST",
-      body: validBody,
+      body,
     }) as never,
     routeParams({ udise: "12345678901" }),
   );
@@ -93,6 +96,7 @@ describe.each(["pmu_manager", "pmu_govt_school_user"])("POST add Student as %s",
     mockQuery.mockImplementation(async (sql: string) => {
       if (sql.includes("FROM user_permission")) return [permissionRow];
       if (sql.includes("FROM school sch")) return [school];
+      if (sql.includes("FROM g10_boards")) return G10_BOARD_ROWS;
       return [];
     });
   });
@@ -112,7 +116,22 @@ describe.each(["pmu_manager", "pmu_govt_school_user"])("POST add Student as %s",
       actor: { user_id: 777, email, login_type: "google", role },
       school: { code: "JNV001", udise_code: "12345678901" },
       program_id: 64,
+      rows: [{
+        annual_family_income: "Less than Rs. 1,00,000",
+        percentage_in_grade_10_math: "85",
+        percentage_in_grade_10_science: "72",
+      }],
     });
+  });
+
+  it("refuses a Student without Grade 10 % in Maths", async () => {
+    const response = await addStudent({ ...validBody, percentage_in_grade_10_math: "" });
+
+    expect(response.status).toBe(400);
+    expect((await response.json()).results[0].field_errors).toEqual({
+      percentage_in_grade_10_math: "Grade 10 % in Maths is required",
+    });
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("refuses a read_only PMU user without calling the DB Service", async () => {

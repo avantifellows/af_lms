@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -92,6 +92,27 @@ const baseProps = {
   schoolCode: "JNV001",
   registrationMode: APPROVED_REGISTRATION_MODE,
 };
+
+/** Keeps what Download List sends, in place of the form submit jsdom does not have. */
+function catchDownloads() {
+  const requests: Array<{ url: string; method: string; target: string; body: Record<string, string> }> = [];
+  const submit = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(function (
+    this: HTMLFormElement,
+  ) {
+    // A browser sends only a form that is on the page.
+    expect(this.isConnected).toBe(true);
+    requests.push({
+      url: this.action,
+      method: this.method,
+      target: this.target,
+      body: Object.fromEntries(new FormData(this)) as Record<string, string>,
+    });
+  });
+  onTestFinished(() => submit.mockRestore());
+  return requests;
+}
+
+const EXPORT_URL = "http://localhost:3000/api/school/12345678901/students/export";
 
 describe("EnrollmentTabContent", () => {
   beforeEach(() => {
@@ -315,9 +336,8 @@ describe("EnrollmentTabContent", () => {
     expect(screen.queryByRole("option", { name: /No stream/ })).not.toBeInTheDocument();
   });
 
-  it("carries the No stream sentinel into the Download List URL", async () => {
-    const assign = vi.fn();
-    vi.stubGlobal("location", { ...window.location, assign });
+  it("carries the No stream sentinel into Download List", async () => {
+    const downloads = catchDownloads();
     const user = userEvent.setup();
     render(
       <EnrollmentTabContent
@@ -332,13 +352,11 @@ describe("EnrollmentTabContent", () => {
     await user.selectOptions(screen.getByLabelText("Filter by Exam Preparing For:"), "__none__");
     await user.click(screen.getByRole("button", { name: "Download List" }));
 
-    expect(assign).toHaveBeenCalledWith("/api/school/12345678901/students/export?stream=__none__");
-    vi.unstubAllGlobals();
+    expect(downloads).toEqual([{ url: EXPORT_URL, method: "post", target: "", body: { stream: "__none__" } }]);
   });
 
   it("offers only Download List when it may download but not add (read-only PMU)", async () => {
-    const assign = vi.fn();
-    vi.stubGlobal("location", { ...window.location, assign });
+    const downloads = catchDownloads();
     const user = userEvent.setup();
     render(
       <EnrollmentTabContent {...baseProps} canEdit={false} canEditStudent={false} canAddStudent={false} canDownloadList />,
@@ -348,8 +366,7 @@ describe("EnrollmentTabContent", () => {
     expect(screen.queryByRole("button", { name: "Bulk Upload" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Download List" }));
 
-    expect(assign).toHaveBeenCalledWith("/api/school/12345678901/students/export");
-    vi.unstubAllGlobals();
+    expect(downloads).toEqual([{ url: EXPORT_URL, method: "post", target: "", body: {} }]);
   });
 
   it("hides Download List when it may neither add nor download", () => {
@@ -453,9 +470,8 @@ describe("EnrollmentTabContent", () => {
     expect(screen.getByTestId("student-table")).toHaveAttribute("data-search", "");
   });
 
-  it("counts the roster search in Showing X of Y but not in card counts or Download List", async () => {
-    const assign = vi.fn();
-    vi.stubGlobal("location", { ...window.location, assign });
+  it("counts the roster search in Showing X of Y and Download List but not in card counts", async () => {
+    const downloads = catchDownloads();
     const user = userEvent.setup();
     render(
       <EnrollmentTabContent
@@ -475,8 +491,7 @@ describe("EnrollmentTabContent", () => {
     expect(screen.getByTestId("enrollment-stats-total")).toHaveTextContent("2");
 
     await user.click(screen.getByRole("button", { name: "Download List" }));
-    expect(assign).toHaveBeenCalledWith("/api/school/12345678901/students/export?grade=11");
-    vi.unstubAllGlobals();
+    expect(downloads).toEqual([{ url: EXPORT_URL, method: "post", target: "", body: { grade: "11", search: "RIYA" } }]);
   });
 
   it("counts flagged students within the grade and stream filters", async () => {
@@ -556,8 +571,7 @@ describe("EnrollmentTabContent", () => {
       />,
     );
 
-    // Let the consent fetch settle so any flags fetch would have fired too.
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    // render() flushes effects, so a flags fetch would have fired by now.
     expect(flagsCalls()).toHaveLength(0);
     expect(screen.queryByLabelText(/Needs intervention only/)).not.toBeInTheDocument();
     expect(screen.getByTestId("student-table")).toHaveAttribute("data-flags-shown", "false");
@@ -813,28 +827,6 @@ describe("EnrollmentTabContent - data completeness", () => {
     expect(screen.queryByTestId("admission-stats-row")).not.toBeInTheDocument();
   });
 
-  it("leaves JNV NVS with its Admission row and no table", async () => {
-    const fetchMock = stubFetch();
-    render(
-      <EnrollmentTabContent
-        {...baseProps}
-        activeStudents={[
-          centreStudent({
-            student_pk_id: "3",
-            program_id: PROGRAM_IDS.NVS,
-            student_program_ids: [PROGRAM_IDS.NVS],
-          }),
-        ]}
-      />,
-    );
-
-    expect(await screen.findByTestId("admission-stats-row")).toBeInTheDocument();
-    expect(screen.queryByTestId("data-completeness")).not.toBeInTheDocument();
-    expect(
-      fetchMock.mock.calls.filter(([url]) => url.includes("document-status")),
-    ).toHaveLength(0);
-  });
-
   it("reads the School's documents once, not once per Student", async () => {
     const fetchMock = stubFetch();
     render(<EnrollmentTabContent {...centreProps} />);
@@ -959,5 +951,543 @@ describe("EnrollmentTabContent - data completeness", () => {
         "1 of 1 Grade 12 students",
       ),
     ).toBeInTheDocument();
+  });
+});
+
+// ─── Data completeness section for JNV NVS (#645) ───────────────────────────
+
+describe("EnrollmentTabContent - NVS data completeness", () => {
+  // An NVS Student with all 13 Required Details; each fixture blanks some out.
+  function nvsStudent(
+    id: string,
+    first_name: string,
+    grade: number,
+    stream: string,
+    blanks: Partial<Student> = {},
+  ): Student {
+    return {
+      group_user_id: `gu-${id}`,
+      user_id: `u-${id}`,
+      student_pk_id: id,
+      first_name,
+      last_name: "Das",
+      phone: "9876543210",
+      date_of_birth: "2009-05-15",
+      student_id: `2028${id}`,
+      category: "OBC",
+      physically_handicapped: false,
+      stream,
+      gender: "Female",
+      annual_family_income: "1 - 3 Lakhs",
+      board_stream: "PCM",
+      g10_board: "CBSE",
+      percentage_in_grade_10_math: "88",
+      percentage_in_grade_10_science: "91",
+      program_name: "JNV NVS",
+      program_id: PROGRAM_IDS.NVS,
+      student_program_ids: [PROGRAM_IDS.NVS],
+      grade,
+      grade_id: `g-${grade}`,
+      status: null,
+      updated_at: null,
+      ...blanks,
+    } as Student;
+  }
+
+  // Counted by hand. Six Students count (Farid is in Grade 10): two complete
+  // (33%), four incomplete. CWSN 3, Gender 2, Board Stream 1 = 6 empty of
+  // 6 x 13 = 78 slots, so 92% filled and ten details nobody is missing.
+  const noCwsn = { physically_handicapped: null };
+  const asha = nvsStudent("1", "Asha", 11, "engineering");
+  const bina = nvsStudent("2", "Bina", 11, "engineering", { ...noCwsn, gender: null });
+  const chetan = nvsStudent("3", "Chetan", 11, "medical", noCwsn);
+  const dev = nvsStudent("4", "Dev", 12, "engineering", { gender: "", board_stream: null });
+  const esha = nvsStudent("5", "Esha", 12, "medical", noCwsn);
+  const gita = nvsStudent("6", "Gita", 12, "engineering");
+  const farid = nvsStudent("7", "Farid", 10, "engineering", { gender: null });
+  const roster = [asha, bina, chetan, dev, esha, gita, farid];
+
+  const nvsProps = { ...baseProps, activeStudents: roster };
+
+  const section = () => screen.getByTestId("data-completeness");
+  const inSection = () => within(section());
+  const restricted = () =>
+    screen.getByTestId("student-table").getAttribute("data-restrict");
+
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    urlState.search = "";
+    fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({}) }));
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("replaces the Admission row and reads neither consents nor documents", async () => {
+    render(<EnrollmentTabContent {...nvsProps} />);
+
+    expect(inSection().getByRole("heading", { name: "Data completeness" })).toBeInTheDocument();
+    expect(
+      inSection().getByText("All 13 details are required for every Grade 11 and 12 student."),
+    ).toBeInTheDocument();
+    expect(
+      inSection().getByText(
+        "The number on each detail is how many students are missing it. Click a detail to see those students.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Admission")).not.toBeInTheDocument();
+    expect(screen.queryByText("% Info")).not.toBeInTheDocument();
+    expect(screen.queryByText("% Docs")).not.toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  // The chips in the Info row, as "label count", in the order shown.
+  const chips = () =>
+    within(screen.getByTestId("completeness-row-info"))
+      .getAllByRole("button")
+      .slice(1)
+      .map((chip) => chip.textContent);
+  const chip = (name: string) => inSection().getByRole("button", { name });
+
+  it("counts the Grade 11 and 12 Students in view, worst detail first", () => {
+    render(<EnrollmentTabContent {...nvsProps} />);
+
+    expect(inSection().getByText("2 of 6 students have every detail (33%)")).toBeInTheDocument();
+    expect(chip("Incomplete: 4 of 6 students")).toHaveTextContent("Incomplete4");
+    expect(chips()).toEqual(["CWSN3", "Gender2", "Board Stream1"]);
+    expect(inSection().getByRole("button", { name: /^Info/ })).toHaveTextContent("92%");
+    expect(inSection().getByText("✓ 10 complete")).toHaveAttribute(
+      "title",
+      "Student Name, Grade, Date of Birth, Category, Parents Phone Number, Exam Preparing For, " +
+        "Annual Family Income, G10 board, Grade 10 % in Maths, Grade 10 % in Science",
+    );
+    expect(screen.queryByTestId("completeness-row-documents")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("completeness-row-exams")).not.toBeInTheDocument();
+  });
+
+  it("says who is missing a detail on hover, and colours the count by share", () => {
+    render(<EnrollmentTabContent {...nvsProps} />);
+
+    const cwsn = chip("3 of 6 students missing CWSN");
+    expect(cwsn).toHaveAttribute("title", "3 of 6 students missing CWSN");
+    // Half is red, a third amber, a sixth grey.
+    expect(within(cwsn).getByText("3")).toHaveClass("text-danger");
+    expect(
+      within(chip("2 of 6 students missing Gender")).getByText("2"),
+    ).toHaveClass("text-warning-text");
+    expect(
+      within(chip("1 of 6 students missing Board Stream")).getByText("1"),
+    ).toHaveClass("text-text-muted");
+  });
+
+  it("recounts for the grade, exam and search filters, leaving the summary card on grade and exam", async () => {
+    const user = userEvent.setup();
+    render(<EnrollmentTabContent {...nvsProps} />);
+    const grade = screen.getByLabelText("Filter by Grade:");
+    const exam = screen.getByLabelText("Filter by Exam Preparing For:");
+
+    // Dev misses Gender and Board Stream, Esha CWSN: one each, in list order.
+    await user.selectOptions(grade, "12");
+    expect(
+      inSection().getByText("1 of 3 Grade 12 students have every detail (33%)"),
+    ).toBeInTheDocument();
+    expect(chips()).toEqual(["Gender1", "CWSN1", "Board Stream1"]);
+
+    await user.selectOptions(grade, "all");
+    await user.selectOptions(exam, "engineering");
+    expect(inSection().getByText("2 of 4 students have every detail (50%)")).toBeInTheDocument();
+    expect(chips()).toEqual(["Gender2", "CWSN1", "Board Stream1"]);
+    // Five engineering Students on the card: the section leaves Farid out.
+    expect(screen.getByTestId("enrollment-stats-total")).toHaveTextContent("5");
+
+    await user.type(screen.getByRole("searchbox", { name: "Search students" }), "bina");
+    expect(inSection().getByText("0 of 1 students have every detail (0%)")).toBeInTheDocument();
+    expect(chips()).toEqual(["Gender1", "CWSN1"]);
+    expect(screen.getByTestId("enrollment-stats-total")).toHaveTextContent("5");
+  });
+
+  it("narrows the cards to a chip's Students; Clear and a second click undo it", async () => {
+    const user = userEvent.setup();
+    render(<EnrollmentTabContent {...nvsProps} />);
+
+    await user.click(chip("3 of 6 students missing CWSN"));
+    expect(restricted()).toBe("gu-2,gu-3,gu-5");
+    const bar = () => screen.getByTestId("completeness-filter-bar");
+    expect(bar()).toHaveTextContent("Missing CWSN·3 of 6 students");
+    expect(chip("3 of 6 students missing CWSN")).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(within(bar()).getByRole("button", { name: "Clear" }));
+    expect(restricted()).toBe("none");
+    expect(screen.queryByTestId("completeness-filter-bar")).not.toBeInTheDocument();
+
+    await user.click(chip("2 of 6 students missing Gender"));
+    expect(restricted()).toBe("gu-2,gu-4");
+    await user.click(chip("2 of 6 students missing Gender"));
+    expect(restricted()).toBe("none");
+  });
+
+  it.each([
+    ["Incomplete", /^Incomplete/],
+    ["the Info label", /^Info/],
+  ])("narrows the cards to everyone missing anything from %s", async (_label, name) => {
+    const user = userEvent.setup();
+    render(<EnrollmentTabContent {...nvsProps} />);
+
+    await user.click(inSection().getByRole("button", { name }));
+    expect(restricted()).toBe("gu-2,gu-3,gu-4,gu-5");
+    expect(screen.getByTestId("completeness-filter-bar")).toHaveTextContent(
+      "Incomplete·4 of 6 students",
+    );
+
+    await user.click(inSection().getByRole("button", { name }));
+    expect(restricted()).toBe("none");
+  });
+
+  it("downloads the list on screen: grade, exam, search and the missing filter", async () => {
+    const downloads = catchDownloads();
+    const user = userEvent.setup();
+    render(<EnrollmentTabContent {...nvsProps} />);
+    const requested = async () => {
+      await user.click(screen.getByRole("button", { name: "Download List" }));
+      const { url, body } = downloads.at(-1)!;
+      expect(url).toBe(EXPORT_URL);
+      return body;
+    };
+
+    await user.selectOptions(screen.getByLabelText("Filter by Grade:"), "11");
+    await user.selectOptions(
+      screen.getByLabelText("Filter by Exam Preparing For:"),
+      "engineering",
+    );
+    await user.type(screen.getByRole("searchbox", { name: "Search students" }), "bina das");
+    await user.click(chip("1 of 1 students missing CWSN"));
+    expect(await requested()).toEqual({
+      grade: "11",
+      stream: "engineering",
+      search: "bina das",
+      missing: "info:physically_handicapped",
+    });
+
+    await user.click(inSection().getByRole("button", { name: /^Incomplete/ }));
+    expect(await requested()).toMatchObject({ missing: "group:info" });
+
+    await user.click(
+      within(screen.getByTestId("completeness-filter-bar")).getByRole("button", { name: "Clear" }),
+    );
+    await user.clear(screen.getByRole("searchbox", { name: "Search students" }));
+    expect(await requested()).toEqual({ grade: "11", stream: "engineering" });
+  });
+
+  it("keeps a filter a grade change leaves someone in, and clears one it empties", async () => {
+    const user = userEvent.setup();
+    render(<EnrollmentTabContent {...nvsProps} />);
+    const grade = screen.getByLabelText("Filter by Grade:");
+
+    await user.click(chip("3 of 6 students missing CWSN"));
+    await user.selectOptions(grade, "11");
+    expect(restricted()).toBe("gu-2,gu-3");
+    expect(screen.getByTestId("completeness-filter-bar")).toHaveTextContent(
+      "Missing CWSN·2 of 3 Grade 11 students",
+    );
+
+    await user.selectOptions(grade, "12");
+    await user.click(chip("1 of 3 students missing Board Stream"));
+    await user.selectOptions(grade, "11");
+    expect(restricted()).toBe("none");
+    expect(screen.queryByTestId("completeness-filter-bar")).not.toBeInTheDocument();
+  });
+
+  it("clears a filter an exam change empties", async () => {
+    const user = userEvent.setup();
+    render(<EnrollmentTabContent {...nvsProps} />);
+
+    await user.click(chip("1 of 6 students missing Board Stream"));
+    await user.selectOptions(screen.getByLabelText("Filter by Exam Preparing For:"), "medical");
+
+    expect(restricted()).toBe("none");
+    expect(screen.queryByTestId("completeness-filter-bar")).not.toBeInTheDocument();
+  });
+
+  it("clears the filter when the Program changes", async () => {
+    const user = userEvent.setup();
+    render(
+      <EnrollmentTabContent
+        {...nvsProps}
+        programs={[program(PROGRAM_IDS.NVS, "JNV NVS"), program(PROGRAM_IDS.COE, "JNV CoE")]}
+      />,
+    );
+
+    await user.click(chip("3 of 6 students missing CWSN"));
+    await user.click(screen.getByRole("button", { name: "JNV CoE" }));
+    expect(restricted()).toBe("none");
+
+    await user.click(screen.getByRole("button", { name: "JNV NVS" }));
+    expect(restricted()).toBe("none");
+    expect(screen.queryByTestId("completeness-filter-bar")).not.toBeInTheDocument();
+  });
+
+  it("clears the filter once refreshed roster data leaves it matching nobody", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<EnrollmentTabContent {...nvsProps} />);
+    await user.click(chip("2 of 6 students missing Gender"));
+
+    // Dev's Gender is filled in: Bina still holds the filter open.
+    const devFilled = { ...dev, gender: "Male" };
+    rerender(
+      <EnrollmentTabContent
+        {...nvsProps}
+        activeStudents={[asha, bina, chetan, devFilled, esha, gita, farid]}
+      />,
+    );
+    expect(restricted()).toBe("gu-2");
+
+    rerender(
+      <EnrollmentTabContent
+        {...nvsProps}
+        activeStudents={[asha, { ...bina, gender: "Female" }, chetan, devFilled, esha, gita, farid]}
+      />,
+    );
+    expect(restricted()).toBe("none");
+    expect(screen.queryByTestId("completeness-filter-bar")).not.toBeInTheDocument();
+  });
+
+  it("clears the filter when refreshed data takes the JNV NVS card away", async () => {
+    const user = userEvent.setup();
+    const coe = program(PROGRAM_IDS.COE, "JNV CoE");
+    const { rerender } = render(
+      <EnrollmentTabContent
+        {...nvsProps}
+        programs={[program(PROGRAM_IDS.NVS, "JNV NVS"), coe]}
+      />,
+    );
+    await user.click(chip("3 of 6 students missing CWSN"));
+
+    rerender(<EnrollmentTabContent {...nvsProps} programs={[coe]} activeStudents={[]} />);
+
+    expect(restricted()).toBe("none");
+    expect(screen.queryByTestId("completeness-filter-bar")).not.toBeInTheDocument();
+  });
+
+  it("keeps naming the filter at 0 while a search leaves it matching nobody", async () => {
+    const user = userEvent.setup();
+    render(<EnrollmentTabContent {...nvsProps} />);
+    const search = screen.getByRole("searchbox", { name: "Search students" });
+
+    await user.click(chip("3 of 6 students missing CWSN"));
+    await user.type(search, "asha");
+    expect(screen.getByTestId("completeness-filter-bar")).toHaveTextContent(
+      "Missing CWSN·0 of 1 students",
+    );
+
+    await user.clear(search);
+    expect(restricted()).toBe("gu-2,gu-3,gu-5");
+  });
+
+  it("shows no percentage and no chips without a Grade 11 or 12 Student in view", async () => {
+    const user = userEvent.setup();
+    render(<EnrollmentTabContent {...nvsProps} />);
+
+    await user.selectOptions(screen.getByLabelText("Filter by Grade:"), "10");
+
+    expect(
+      inSection().getByText("All 13 details are required for every Grade 11 and 12 student."),
+    ).toBeInTheDocument();
+    expect(
+      inSection().getByText(/^The number on each detail is how many students are missing it\./),
+    ).toBeInTheDocument();
+    expect(inSection().getByText("0 of 0 students have every detail")).toBeInTheDocument();
+    expect(section()).not.toHaveTextContent("%");
+    expect(
+      inSection().getAllByRole("button").map((button) => button.textContent),
+    ).toEqual(["Hide"]);
+  });
+
+  it("gives a view-only account the section and its chips", async () => {
+    const user = userEvent.setup();
+    render(
+      <EnrollmentTabContent
+        {...nvsProps}
+        canEdit={false}
+        canEditStudent={false}
+        canAddStudent={false}
+      />,
+    );
+
+    await user.click(chip("1 of 6 students missing Board Stream"));
+    expect(restricted()).toBe("gu-4");
+  });
+
+  it("hides and shows the section's body", async () => {
+    const user = userEvent.setup();
+    render(<EnrollmentTabContent {...nvsProps} />);
+
+    await user.click(inSection().getByRole("button", { name: "Hide" }));
+    expect(inSection().queryByText(/have every detail/)).not.toBeInTheDocument();
+    await user.click(inSection().getByRole("button", { name: "Show" }));
+    expect(inSection().getByText(/have every detail/)).toBeInTheDocument();
+  });
+});
+
+describe("EnrollmentTabContent - filter dropdown counts", () => {
+  // Counted by hand. Grade 11: Asha and Bina engineering, Chetan medical.
+  // Grade 12: Dev engineering, Esha with no exam.
+  function rosterFor(programId: number): Student[] {
+    return (
+      [
+        ["1", "Asha", 11, "engineering"],
+        ["2", "Bina", 11, "Engineering "],
+        ["3", "Chetan", 11, "medical"],
+        ["4", "Dev", 12, "engineering"],
+        ["5", "Esha", 12, null],
+      ] as const
+    ).map(
+      ([id, first_name, grade, stream]) =>
+        ({
+          group_user_id: `gu-${id}`,
+          student_pk_id: id,
+          first_name,
+          last_name: "Das",
+          grade,
+          stream,
+          program_id: programId,
+          student_program_ids: [programId],
+        }) as Student,
+    );
+  }
+
+  const nvsProps = { ...baseProps, activeStudents: rosterFor(PROGRAM_IDS.NVS) };
+
+  const gradeFilter = () => screen.getByLabelText("Filter by Grade:");
+  const examFilter = () => screen.getByLabelText("Filter by Exam Preparing For:");
+  const optionTexts = (select: HTMLElement) =>
+    within(select)
+      .getAllByRole("option")
+      .map((option) => option.textContent);
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    urlState.search = "";
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({}) })));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("counts each NVS grade within the chosen exam", async () => {
+    const user = userEvent.setup();
+    render(<EnrollmentTabContent {...nvsProps} />);
+    expect(optionTexts(gradeFilter())).toEqual(["All Grades (5)", "Grade 11 (3)", "Grade 12 (2)"]);
+
+    await user.selectOptions(examFilter(), "engineering");
+    expect(optionTexts(gradeFilter())).toEqual(["All Grades (3)", "Grade 11 (2)", "Grade 12 (1)"]);
+    // The exam dropdown's own choice does not narrow its own counts.
+    expect(optionTexts(examFilter())).toEqual([
+      "All Streams (5)",
+      "Engineering (3)",
+      "Medical (1)",
+      "Not set (1)",
+    ]);
+  });
+
+  it("counts each NVS exam, and Not set, within the chosen grade", async () => {
+    const user = userEvent.setup();
+    render(<EnrollmentTabContent {...nvsProps} />);
+
+    await user.selectOptions(gradeFilter(), "12");
+    // Nobody in Grade 12 prepares for Medical: it stays listed at 0.
+    expect(optionTexts(examFilter())).toEqual([
+      "All Streams (2)",
+      "Engineering (1)",
+      "Medical (0)",
+      "Not set (1)",
+    ]);
+    expect(optionTexts(gradeFilter())).toEqual(["All Grades (5)", "Grade 11 (3)", "Grade 12 (2)"]);
+
+    await user.selectOptions(gradeFilter(), "11");
+    expect(optionTexts(examFilter())).toEqual([
+      "All Streams (3)",
+      "Engineering (2)",
+      "Medical (1)",
+      "Not set (0)",
+    ]);
+  });
+
+  it("narrows both NVS dropdowns' counts to the search, on top of each other's choice", async () => {
+    const user = userEvent.setup();
+    render(<EnrollmentTabContent {...nvsProps} />);
+    const search = screen.getByRole("searchbox", { name: "Search students" });
+
+    // "e" is in Chetan, Dev and Esha.
+    await user.type(search, "e");
+    expect(optionTexts(gradeFilter())).toEqual(["All Grades (3)", "Grade 11 (1)", "Grade 12 (2)"]);
+    expect(optionTexts(examFilter())).toEqual([
+      "All Streams (3)",
+      "Engineering (1)",
+      "Medical (1)",
+      "Not set (1)",
+    ]);
+
+    await user.selectOptions(gradeFilter(), "12");
+    await user.selectOptions(examFilter(), "engineering");
+    expect(optionTexts(gradeFilter())).toEqual(["All Grades (1)", "Grade 11 (0)", "Grade 12 (1)"]);
+    expect(optionTexts(examFilter())).toEqual([
+      "All Streams (2)",
+      "Engineering (1)",
+      "Medical (0)",
+      "Not set (1)",
+    ]);
+  });
+
+  it("keeps an NVS option selected and listed when its count drops to 0", async () => {
+    const user = userEvent.setup();
+    render(<EnrollmentTabContent {...nvsProps} />);
+
+    await user.selectOptions(gradeFilter(), "12");
+    await user.selectOptions(examFilter(), "medical");
+    expect(gradeFilter()).toHaveDisplayValue("Grade 12 (0)");
+    expect(examFilter()).toHaveDisplayValue("Medical (0)");
+    expect(screen.getByText("Showing 0 of 5 students")).toBeInTheDocument();
+
+    await user.type(screen.getByRole("searchbox", { name: "Search students" }), "zzz");
+    expect(optionTexts(gradeFilter())).toEqual(["All Grades (0)", "Grade 11 (0)", "Grade 12 (0)"]);
+    expect(optionTexts(examFilter())).toEqual([
+      "All Streams (0)",
+      "Engineering (0)",
+      "Medical (0)",
+      "Not set (0)",
+    ]);
+    // The summary card follows the dropdowns only, never the search.
+    await user.selectOptions(examFilter(), "engineering");
+    expect(screen.getByTestId("enrollment-stats-total")).toHaveTextContent("1");
+    expect(screen.getByText("Showing 0 of 5 students")).toBeInTheDocument();
+  });
+
+  it("keeps counting every Student in a physical centre's dropdowns", async () => {
+    const user = userEvent.setup();
+    render(
+      <EnrollmentTabContent
+        {...baseProps}
+        programs={[program(PROGRAM_IDS.COE, "JNV CoE")]}
+        userProgramIds={[PROGRAM_IDS.COE]}
+        activeStudents={rosterFor(PROGRAM_IDS.COE)}
+      />,
+    );
+    const streamFilter = screen.getByLabelText("Filter by Stream:");
+
+    await user.selectOptions(gradeFilter(), "12");
+    await user.selectOptions(streamFilter, "engineering");
+    expect(screen.getByText("Showing 1 of 5 students")).toBeInTheDocument();
+    expect(optionTexts(gradeFilter())).toEqual(["All Grades (5)", "Grade 11 (3)", "Grade 12 (2)"]);
+    expect(optionTexts(streamFilter)).toEqual([
+      "All Streams (5)",
+      "engineering (3)",
+      "medical (1)",
+      "No stream (1)",
+    ]);
   });
 });

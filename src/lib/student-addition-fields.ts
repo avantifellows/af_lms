@@ -1,4 +1,10 @@
 import { CURRENT_ACADEMIC_YEAR, PMU_PROGRAM_ID } from "@/lib/constants";
+import {
+  blankedRequiredDetails,
+  GRADE_10_PERCENTAGE_ERROR,
+  GRADE_10_PERCENTAGE_FIELDS,
+  grade10Percentage,
+} from "@/lib/required-details";
 import { UNIFORM_SIZES } from "@/lib/uniform-sizes";
 
 import {
@@ -9,6 +15,7 @@ import {
 
 export const CBSE_BOARD = "CBSE";
 export const G10_BOARD_OPTIONS = [CBSE_BOARD, "Others"] as const;
+const G10_BOARD_NOT_LISTED_ERROR = "G10 board is not on the board list";
 
 // The choice a stored G10 board reads as. The DB Service stores Others as null
 // and older rows hold a full board name, so anything but an exact "CBSE" is
@@ -20,6 +27,13 @@ export function g10BoardChoice(value: string | null | undefined) {
 
 export const STUDENT_ADDITION_GENDER_OPTIONS = ["Female", "Male", "Other"] as const;
 export const CATEGORY_OPTIONS = ["Gen", "Gen-EWS", "OBC", "SC", "ST"] as const;
+
+/** The Category as stored: CWSN Yes is carried in it as the `PWD-` prefix. */
+export function storedCategory(category: string, cwsn: boolean): string {
+  if (!cwsn) return category;
+  return category === "Gen-EWS" ? "PWD-EWS" : `PWD-${category}`;
+}
+
 export const BOARD_STREAM_OPTIONS = [
   "PCM",
   "PCB",
@@ -102,6 +116,9 @@ export interface StudentAdditionInput {
   father_name?: unknown;
   phone?: unknown;
   annual_family_income?: unknown;
+  // Add Student only: not Bulk Upload columns (#645).
+  percentage_in_grade_10_math?: unknown;
+  percentage_in_grade_10_science?: unknown;
 }
 
 interface LmsStudentEditPayload {
@@ -119,6 +136,9 @@ interface LmsStudentEditPayload {
   g10_board?: string | null;
   pen_number?: string;
   g10_roll_no?: string;
+  // JNV NVS only: `prepareStudentEditFields` refuses both elsewhere (#645).
+  percentage_in_grade_10_math?: string;
+  percentage_in_grade_10_science?: string;
   grade?: 11 | 12;
   tshirt_size?: string;
   track_pant_size?: string;
@@ -225,6 +245,7 @@ const STUDENT_EDITABLE_FIELDS: ReadonlyArray<keyof LmsStudentEditPayload> = [
   "father_name",
   "annual_family_income",
   "g10_board",
+  ...GRADE_10_PERCENTAGE_FIELDS,
   "grade",
   "tshirt_size",
   "track_pant_size",
@@ -344,6 +365,14 @@ function uploadFieldLabels(mode: RegistrationMode) {
 
 export function digitsOnly(value: string) {
   return value.replace(/\D+/g, "");
+}
+
+/**
+ * A Grade 10 % as it is typed. Every digit is kept, so 101 is refused rather
+ * than cut to 10. Leading zeros are not stored, so they are not shown either.
+ */
+export function typedGrade10Percentage(value: string) {
+  return digitsOnly(value).replace(/^0+(?=\d)/, "");
 }
 
 export function lettersAndSpacesOnly(value: string) {
@@ -557,6 +586,8 @@ export interface LmsStudentAdditionRow {
   father_name: string;
   phone: string;
   annual_family_income?: string;
+  percentage_in_grade_10_math?: string;
+  percentage_in_grade_10_science?: string;
   student_id?: string;
 }
 
@@ -765,6 +796,10 @@ export function canonicalizeStudentEditPayload(
     allowPhoneBackfill?: boolean;
     /** The program the edit is being made under; NVS gets no centre-only fields. */
     programId?: number | null;
+    /** The G10 Board codes the edit may pick (JNV NVS); CBSE / Others when not given. */
+    g10BoardCodes?: readonly string[];
+    /** The stored board, whose rule a Grade 10 Roll no sent without one follows. */
+    storedG10Board?: string | null;
   } = {},
 ) {
   const mode = options.mode ?? ACTIVE_REGISTRATION_MODE;
@@ -809,14 +844,16 @@ export function canonicalizeStudentEditPayload(
     }
   }
   const canonicalG10Board = typeof fields.g10_board === "string"
-    ? canonicalOptionValue(fields.g10_board.trim(), G10_BOARD_OPTIONS)
+    ? canonicalOptionValue(fields.g10_board.trim(), options.g10BoardCodes ?? G10_BOARD_OPTIONS)
     : null;
   if (canonicalG10Board) fields.g10_board = canonicalG10Board;
   if (fields.g10_roll_no !== undefined) {
     if (typeof fields.g10_roll_no !== "string") {
       return editError("g10_roll_no", "Grade 10 Roll no must be text");
     }
-    const board = typeof fields.g10_board === "string" ? fields.g10_board : "";
+    const board = typeof fields.g10_board === "string"
+      ? fields.g10_board
+      : options.storedG10Board ?? "";
     if (fields.g10_roll_no.trim() && !board) {
       return editError("g10_roll_no", "G10 board is required for Grade 10 Roll no");
     }
@@ -892,7 +929,18 @@ export function canonicalizeStudentEditPayload(
     }
   }
   if (fields.g10_board !== undefined && (typeof fields.g10_board !== "string" || !canonicalG10Board)) {
-    return editError("g10_board", "G10 board must be CBSE or Others");
+    return editError(
+      "g10_board",
+      options.g10BoardCodes
+        ? G10_BOARD_NOT_LISTED_ERROR
+        : "G10 board must be CBSE or Others",
+    );
+  }
+  for (const field of GRADE_10_PERCENTAGE_FIELDS) {
+    if (fields[field] === undefined) continue;
+    const percentage = grade10Percentage(fields[field]);
+    if (percentage === null) return editError(field, GRADE_10_PERCENTAGE_ERROR);
+    fields[field] = percentage;
   }
   if (fields.grade !== undefined && fields.grade !== 11 && fields.grade !== 12) {
     return editError("grade", "Grade must be 11 or 12");
@@ -964,7 +1012,7 @@ export function canonicalizeStudentEditPayload(
     }
   }
   if (fields.physically_handicapped && fields.category) {
-    fields.category = fields.category === "Gen-EWS" ? "PWD-EWS" : `PWD-${fields.category}`;
+    fields.category = storedCategory(fields.category, true);
   }
 
   return { ok: true as const, fields };
@@ -979,11 +1027,19 @@ export function validateStudentAdditionInput(
     academicYear?: string;
     bulkUpload?: boolean;
     mode?: RegistrationMode;
+    /**
+     * Set by Add Student, which asks for all 13 Required Details and picks the
+     * G10 board from the board list (#645). Bulk Upload never sets it: its
+     * rows are CBSE / Others, with no Grade 10 % and no income in Phone mode.
+     */
+    addStudent?: { activeG10BoardCodes: readonly string[] };
   } = {},
 ): StudentAdditionValidationResult {
   const today = options.today ?? new Date();
   const mode = options.mode ?? ACTIVE_REGISTRATION_MODE;
   const phoneMode = mode === PHONE_REGISTRATION_MODE;
+  const { addStudent } = options;
+  const takesIncome = !phoneMode || Boolean(addStudent);
   const fieldErrors: Record<string, string> = {};
   const rowErrors: string[] = [];
   const unsupportedChoiceFields: string[] = [];
@@ -999,6 +1055,16 @@ export function validateStudentAdditionInput(
     if (!submitted) return addError(fieldErrors, key, `${label} is required`);
     unsupportedChoiceFields.push(key);
     addError(fieldErrors, key, `${label}: “${submitted}” isn’t supported. Allowed values: ${choices.join(", ")}.`);
+  }
+
+  if (addStudent) {
+    // The other Required Details are refused when blank by their own checks below.
+    Object.assign(fieldErrors, blankedRequiredDetails({
+      annual_family_income: input.annual_family_income,
+      g10_board: input.g10_board,
+      percentage_in_grade_10_math: input.percentage_in_grade_10_math,
+      percentage_in_grade_10_science: input.percentage_in_grade_10_science,
+    }));
   }
 
   const grade = parseGrade(input.grade);
@@ -1040,9 +1106,7 @@ export function validateStudentAdditionInput(
     choiceError("physically_handicapped", "CWSN", ["Yes", "No"], "CWSN must be Yes or No");
   }
   const categoryValue = canonicalCategory ?? categoryInput;
-  const category = physically_handicapped
-    ? categoryValue === "Gen-EWS" ? "PWD-EWS" : `PWD-${categoryValue}`
-    : categoryValue;
+  const category = storedCategory(categoryValue, physically_handicapped === true);
 
   const restrictedFieldErrors: Record<string, string> = {
     pen_number: "PEN Number is not accepted in Phone Registration Mode",
@@ -1051,6 +1115,7 @@ export function validateStudentAdditionInput(
   };
   if (phoneMode) {
     for (const key of Object.keys(restrictedFieldErrors) as Array<keyof typeof restrictedFieldErrors>) {
+      if (key === "annual_family_income" && takesIncome) continue;
       if (Object.prototype.hasOwnProperty.call(input, key)) {
         addError(fieldErrors, key, restrictedFieldErrors[key]);
       }
@@ -1063,8 +1128,18 @@ export function validateStudentAdditionInput(
   }
 
   const g10BoardInput = stringValue(input.g10_board);
-  const canonicalG10Board = canonicalOptionValue(g10BoardInput, G10_BOARD_OPTIONS);
-  if (!canonicalG10Board) choiceError("g10_board", "G10 board", G10_BOARD_OPTIONS, "G10 board must be CBSE or Others");
+  const canonicalG10Board = canonicalOptionValue(
+    g10BoardInput,
+    addStudent?.activeG10BoardCodes ?? G10_BOARD_OPTIONS,
+  );
+  if (!canonicalG10Board) {
+    choiceError(
+      "g10_board",
+      "G10 board",
+      G10_BOARD_OPTIONS,
+      addStudent ? G10_BOARD_NOT_LISTED_ERROR : "G10 board must be CBSE or Others",
+    );
+  }
   const g10_board = canonicalG10Board ?? g10BoardInput;
 
   const g10RollInput = phoneMode ? "" : stringValue(input.g10_roll_no);
@@ -1093,13 +1168,23 @@ export function validateStudentAdditionInput(
     addError(fieldErrors, "phone", options.bulkUpload && !phone ? "Parents Phone Number is required" : "Enter a valid phone number");
   }
 
-  const annualFamilyIncomeInput = phoneMode ? "" : stringValue(input.annual_family_income);
-  const canonicalAnnualFamilyIncome = phoneMode
-    ? null
-    : canonicalOptionValue(annualFamilyIncomeInput, ANNUAL_FAMILY_INCOME_OPTIONS);
+  const annualFamilyIncomeInput = takesIncome ? stringValue(input.annual_family_income) : "";
+  const canonicalAnnualFamilyIncome = canonicalOptionValue(
+    annualFamilyIncomeInput,
+    ANNUAL_FAMILY_INCOME_OPTIONS,
+  );
   const annual_family_income = canonicalAnnualFamilyIncome ?? annualFamilyIncomeInput;
-  if (!phoneMode && annual_family_income && !canonicalAnnualFamilyIncome) {
+  if ((annual_family_income || addStudent) && !canonicalAnnualFamilyIncome) {
     choiceError("annual_family_income", "Annual Family Income", ANNUAL_FAMILY_INCOME_OPTIONS, "Annual Family Income is not valid");
+  }
+
+  const grade10Percentages: Pick<LmsStudentAdditionRow, (typeof GRADE_10_PERCENTAGE_FIELDS)[number]> = {};
+  if (addStudent) {
+    for (const field of GRADE_10_PERCENTAGE_FIELDS) {
+      const percentage = grade10Percentage(input[field]);
+      if (percentage === null) addError(fieldErrors, field, GRADE_10_PERCENTAGE_ERROR);
+      else grade10Percentages[field] = percentage;
+    }
   }
 
   const generatedStudentId = phoneMode
@@ -1118,7 +1203,9 @@ export function validateStudentAdditionInput(
     ...(stream ? { stream } : {}),
     father_name,
     phone,
-    ...(phoneMode ? {} : { pen_number, g10_roll_no, annual_family_income }),
+    ...(phoneMode ? {} : { pen_number, g10_roll_no }),
+    ...(takesIncome ? { annual_family_income } : {}),
+    ...grade10Percentages,
     ...(phoneMode && generatedStudentId ? { student_id: generatedStudentId } : {}),
   };
 

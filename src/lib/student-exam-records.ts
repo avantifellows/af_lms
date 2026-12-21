@@ -6,6 +6,7 @@ import {
   type StudentExamRecord,
   type StudentExamSummary,
 } from "@/lib/competitive-exams";
+import type { ExamApplicationStatus, SessionNotApplied } from "@/lib/db-service-exam-records";
 import {
   EXAM_ACK_DOCUMENT_TYPE,
   type ExamAcknowledgement,
@@ -37,6 +38,12 @@ interface StudentExamRecordRow {
   sessions_applied: number[] | null;
   exam_year: string | number | null;
 }
+
+// A `student_exam_record` row means "this Student applied" only when its
+// `application_status` is `applied`. The Exam Data Tab also stores
+// `not_applied` rows there (db-service#915), and every `student_exam_record`
+// read in this module treats such a row as if it did not exist.
+const APPLIED_ONLY_SQL = `ser.application_status = 'applied'`;
 
 // Shared by both list reads so the card and the tab agree on "stored".
 const HAS_PASSWORD_SQL = `(ser.application_password_ciphertext IS NOT NULL
@@ -73,7 +80,7 @@ function toRecord(row: StudentExamRecordRow): StudentExamSummary {
   };
 }
 
-/** Every exam registration stored for one Student, for the gated Exams tab. */
+/** Every exam registration (applied row) of one Student, for the gated Exams tab. */
 export async function listStudentExamRecords(
   studentId: number,
 ): Promise<StudentExamSummary[]> {
@@ -89,10 +96,53 @@ export async function listStudentExamRecords(
      FROM student_exam_record ser
      JOIN exam e ON e.id = ser.exam_id
      WHERE ser.student_id = $1
+       AND ${APPLIED_ONLY_SQL}
      ORDER BY ser.id`,
     [studentId],
   );
   return rows.map(toRecord);
+}
+
+/** What planning an Exams tab write needs to know about one row. */
+export interface ExamRecordWriteState {
+  id: number;
+  exam_id: number;
+  exam_year: number | null;
+  application_status: ExamApplicationStatus;
+  session_not_applied: SessionNotApplied | null;
+}
+
+/**
+ * Every `student_exam_record` row of one Student, not-applied ones included,
+ * for planning an Exams tab save only: a not-applied row is turned applied
+ * rather than a second row created, and a session change sends the row's
+ * `session_not_applied` without the sessions now applied for. The one read in
+ * this module that does not skip not-applied rows, so nothing it returns is
+ * ever shown; it selects no number and no password.
+ */
+export async function listExamRecordWriteStates(
+  studentId: number,
+): Promise<ExamRecordWriteState[]> {
+  const rows = await query<{
+    id: string | number;
+    exam_id: string | number;
+    exam_year: string | number | null;
+    application_status: ExamApplicationStatus;
+    session_not_applied: SessionNotApplied | null;
+  }>(
+    `SELECT ser.id, ser.exam_id, ser.exam_year, ser.application_status, ser.session_not_applied
+     FROM student_exam_record ser
+     WHERE ser.student_id = $1
+     ORDER BY ser.id`,
+    [studentId],
+  );
+  return rows.map((row) => ({
+    id: toNumber(row.id),
+    exam_id: toNumber(row.exam_id),
+    exam_year: row.exam_year == null ? null : toNumber(row.exam_year),
+    application_status: row.application_status,
+    session_not_applied: row.session_not_applied,
+  }));
 }
 
 /** A Student's registrations with their acknowledgements, for the Exams tab. */
@@ -256,6 +306,7 @@ export async function listExamSummariesForStudents(
        FROM student_exam_record ser
        JOIN exam e ON e.id = ser.exam_id
        WHERE ser.student_id = ANY($1::bigint[])
+         AND ${APPLIED_ONLY_SQL}
        ORDER BY ser.id`,
       [studentIds],
     );
@@ -296,17 +347,20 @@ interface ExamPasswordSourceRow {
 
 /**
  * The stored password of one registration, only if it belongs to `studentId`
- * — the record id comes from the URL, so it is never trusted on its own.
- * Callers must have gated on the Student and on `exam_passwords` view first.
+ * — the record id comes from the URL, so it is never trusted on its own — and
+ * is an applied one: a not-applied row answers as a row that is not the
+ * Student's. Callers must have gated on the Student and on `exam_passwords`
+ * view first.
  */
 export async function getExamPasswordSource(
   studentId: number,
   recordId: number,
 ): Promise<ExamPasswordSource | null> {
   const rows = await query<ExamPasswordSourceRow>(
-    `SELECT id, exam_id, application_password_ciphertext, application_password
-     FROM student_exam_record
-     WHERE id = $1 AND student_id = $2`,
+    `SELECT ser.id, ser.exam_id, ser.application_password_ciphertext, ser.application_password
+     FROM student_exam_record ser
+     WHERE ser.id = $1 AND ser.student_id = $2
+       AND ${APPLIED_ONLY_SQL}`,
     [recordId, studentId],
   );
   const row = rows[0];

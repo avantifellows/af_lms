@@ -22,8 +22,7 @@ function jsonError(status: number, message: string) {
 // Which document types are on file for each of the School's current Students:
 // `{ documents: { [student_pk_id]: string[] } }`. Powers the Enrollment tab's
 // Data completeness table (#468), which needs all seven types for the whole
-// roster — two queries for the School, not one request per Student as the
-// consent summary makes.
+// roster — two queries for the School, not one request per Student.
 //
 // Physical centres only: documents are not collected for PMU (JNV NVS)
 // Students (#433), so a PMU role is refused outright rather than served an

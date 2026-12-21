@@ -31,7 +31,7 @@ Five backends. Picking the wrong one for a write is a real bug — read this bef
 ## 1. PostgreSQL — `query()` (the default)
 `import { query } from "@/lib/db"` → `query<RowType>(sql, params)`. Returns `rows`.
 - **All reads** (lists, dashboards, detail pages, scope resolution).
-- **Direct writes** for LMS-owned tables only: PM visits (`lms_pm_school_visits`, `lms_pm_school_visit_actions`), curriculum (including Curriculum Plans: `lms_curriculum_plans`, `lms_curriculum_plan_chapters`, `lms_curriculum_plan_assignments`, written through `src/lib/curriculum-plans.ts` (Plan Assignments, by plan and by Centre, plus Centre coverage through `src/lib/curriculum-plan-assignments.ts`) in `withTransaction()` with the plan row locked `FOR UPDATE`; the plan schema preflight (`checkCurriculumPlansSchema`) lists every column those writes use, audit columns included, so a partly applied migration 503s; db-service owns their migrations, mirrored by `e2e/fixtures/migrations/20261019120000_add_lms_curriculum_plans.sql` and `20261023091700_widen_lms_curriculum_plan_exam_tracks.sql`, which lets `exam_tracks` include `cet` and indexes the remaining foreign keys), permissions/centre tables, Holistic Mentorship product records, intervention flags (`lms_student_intervention_flags` + append-only `lms_student_intervention_flag_updates`; a DB trigger allows only clearing `body`; mirrored for e2e, idempotently, by `e2e/fixtures/migrations/20261027130000_add_lms_student_intervention_flags.sql`), and AI Test Insights requests and sessions (`ai_test_insight_*`, db-service-owned DDL; see "AI Test Insights tables" below).
+- **Direct writes** for LMS-owned tables only: PM visits (`lms_pm_school_visits`, `lms_pm_school_visit_actions`), curriculum (including Curriculum Plans: `lms_curriculum_plans`, `lms_curriculum_plan_chapters`, `lms_curriculum_plan_assignments`, written through `src/lib/curriculum-plans.ts` (Plan Assignments, by plan and by Centre, plus Centre coverage through `src/lib/curriculum-plan-assignments.ts`) in `withTransaction()` with the plan row locked `FOR UPDATE`; the plan schema preflight (`checkCurriculumPlansSchema`) lists every column those writes use, audit columns included, so a partly applied migration 503s; db-service owns their migrations, mirrored by `e2e/fixtures/migrations/20261019120000_add_lms_curriculum_plans.sql` and `20261023091700_widen_lms_curriculum_plan_exam_tracks.sql`, which lets `exam_tracks` include `cet` and indexes the remaining foreign keys), permissions/centre tables, Holistic Mentorship product records, intervention flags (`lms_student_intervention_flags` + append-only `lms_student_intervention_flag_updates`; a DB trigger allows only clearing `body`; mirrored for e2e, idempotently, by `e2e/fixtures/migrations/20261027130000_add_lms_student_intervention_flags.sql`), AI Test Insights requests and sessions (`ai_test_insight_*`, db-service-owned DDL; see "AI Test Insights tables" below), and NVS Exam switches (`lms_nvs_exam_config`; db-service migrates and seeds it; mirrored for e2e by `e2e/fixtures/migrations/20261210101453_create_lms_nvs_exam_config.sql`; see its paragraph below).
 - Holistic Profile regeneration first records an attributable request atomically in Postgres, then calls the configured ETL collection endpoint at `/{request_key}/enqueue` with the matching `APP_ENV` in the body. No Student data is sent. Ambiguous network outcomes remain queued for retry; confirmed rejection is recorded as failed without replacing the previous Profile.
 - Curriculum eligible Centres (#417) have one definition: `src/lib/curriculum-eligible-centres.ts`. `ELIGIBLE_CENTRE_TRACKS_FROM_SQL` (`centres c` + `school s` + `centre_exam_tracks cet`) and `ELIGIBLE_CENTRE_SQL` (active, physical, JNV) are static fragments. Plan assignment (by plan, by Centre, Centre coverage) and the Curriculum Summary's `scoped_centres` both build their queries from them, so the Centres you can assign match the Centres the Summary shows. `loadTracksWithContent(db, { gradeIds } | { gradeNumbers })` returns the Grade's in-syllabus LMS Chapter Exam Config tracks, keyed by Grade number. Change the rule there, never in a copy.
 - Multi-statement writes: `withTransaction(async (client) => { ... })` (no nesting — it throws).
@@ -42,9 +42,8 @@ Five backends. Picking the wrong one for a write is a real bug — read this bef
 read directly by `listDocumentTypesForStudents` (`src/lib/student-documents.ts`) for the Enrollment
 tab's Data completeness table (#468): one `SELECT DISTINCT student_id, document_type ... WHERE
 student_id = ANY($1::bigint[]) AND deleted_at IS NULL` for the whole School, behind
-`GET /api/schools/[code]/document-status`. The older consent summary still asks the DB Service once
-per Student in capped batches, which is why it could never answer "who is missing which of the seven
-types". Uploads and deletes stay on the DB Service. `storeExamAcknowledgement`
+`GET /api/schools/[code]/document-status`. (The older per-Student consent summary went with the NVS
+Admission row in #645.) Uploads and deletes stay on the DB Service. `storeExamAcknowledgement`
 (`src/lib/store-exam-acknowledgement.ts`) also reads `lms_student_documents` directly by S3 key
 (`pages @> ...::jsonb`) before cleaning up S3 on an uncertain DB Service error.
 
@@ -59,11 +58,235 @@ migrations (`20261125120000_add_exam_link_to_lms_student_documents.sql`,
 `20261130193835_create_student_exam_record_history.sql`, all re-runnable and `pg_dump`-verified
 identical to Ecto).
 
+**G10 Boards (`g10_boards`, db-service#921, #645)** are owned and migrated by db-service
+(its `create_g10_boards` migration): 43 boards (`code`, `name`, `board_group` National / State /
+Open schooling, `sort_order` 1–43, `is_active`, `search_aliases` for older short forms), unique
+`code` (`g10_boards_code_unique`); `student.g10_board` stores the `code`. LMS only reads the table,
+through `getG10Boards` (`src/lib/g10-boards-read.ts`), and never writes it. E2E mirrors it, rows included, in
+`e2e/fixtures/migrations/20261214123329_create_g10_boards.sql` (re-runnable; DDL and `SELECT` rows
+verified identical to Ecto at db-service `8243c51f`); `e2e/tests/g10-boards-fixture.spec.ts` checks
+the 43 rows after a fresh reset against the PRD's board table. The same PR's one-time `PWD-` Category
+fix is production data repair and is not mirrored.
+
+**NVS Exam Data columns (db-service#915, af_lms#613; ADR 0017).** `student_exam_record` gains
+`application_status` (varchar, not null, default `applied`, CHECK `applied` | `not_applied`; rows
+written before it read `applied`), `not_applied_reason` (text) and `session_not_applied` (jsonb).
+`exam_occurrence` gains `registration_start_date` (date), `registration_end_date` changes from
+free text to a date, and `exam_occurrence_exam_id_year_session_unique_index` makes
+`(exam_id, year, COALESCE(exam_session, 0))` unique. Both tables stay DB Service-written. E2E
+mirrors the two `db-service#915` migrations (`20261214124701_add_application_status_to_student_exam_record.exs`
+and `20261214124702_add_registration_window_to_exam_occurrence.exs`) as
+`20261210085623_add_application_status_to_student_exam_record.sql`
+and `20261210085625_add_registration_window_to_exam_occurrence.sql` (re-runnable,
+`pg_dump`-verified identical to Ecto, slice #630).
+
+**Existing exam readers skip not-applied rows (slice #632).** A `student_exam_record` row means "this
+Student applied" only when `application_status = 'applied'`; the Exam Data Tab also stores
+`not_applied` rows. So these reads filter on `ser.application_status = 'applied'` in SQL, and treat a
+not-applied row as if it did not exist: `listStudentExamRecords` (Edit Student → Exams list, and
+through it the acknowledgement route's "is this the Student's registration" check, 404),
+`listExamSummariesForStudents` (roster "Exams applied" tags and Data completeness: a Student with
+only a not-applied row for an expected exam is still "Not registered for <exam>"),
+`getExamPasswordSource` (Exams tab reveal: 404 "No password stored", as for another Student's row)
+in `src/lib/student-exam-records.ts`; `listSavedRecords` in `src/lib/blended-learning-jee-form.ts`
+(JEE form number, sessions and `passwordSaved`); `jeeCiphertext` in
+`src/lib/blended-learning-jee-password.ts` (404 "No password saved"). None selects a password column
+it did not already select. The write paths plan on every row (slice #633, below). The Exams
+history labels the new fields (`exam-record-history-format.ts`): Status Applied / Not applied (left
+out of added and removed entries where it is just `applied`), Reason not applied, Sessions not
+applied as "Session 1 (reason), Session 2" (the server passes the map on only as whole-number
+session keys with a reason; it is never printed raw), retirement reason `marked_not_applied` and
+source `nvs_exam_data` ("Exam Data tab"). **Deploy order:** these reads select `application_status`,
+which does not exist before #915's migration, so db-service#915 must be deployed to an environment
+before this af_lms code is; on an older schema the Exams tab, roster tags and JEE form reads fail
+(the roster degrades to "exams not read"). E2E proof: `exams-tab.spec.ts` seeds an applied JEE
+Advanced row and a not-applied CUET row holding a legacy password, and checks neither the card tag,
+the Exams tab, the reveal nor an acknowledgement request sees the CUET row.
+
+**Existing exam writers turn a not-applied row applied (slice #633).** The Exams tab save
+(`PUT /api/students/[id]/exam-records`) and the Blended Learning JEE form's Filled save never
+create a second row for an exam the Student has a not-applied row for, and never trip
+db-service#915's rule that a session can't be both applied and not applied. Each plans on an
+unfiltered read used for nothing else: the Exams tab's `listExamRecordWriteStates`
+(`student-exam-records.ts`: id, exam, `application_status`, `session_not_applied` of every row; no
+number, no password; nothing it returns is shown) and the JEE form's `examRecordPlan` (now also
+selecting those two columns). An added exam on the Exams tab (no applied row for it) with a
+not-applied row of the same exam **and year** PATCHes that row (the oldest of that year) instead of
+POSTing, matching db-service#915's claim, so a 2026 add never takes a 2027 not-applied entry; the JEE form already
+targeted the 2027 JEE Mains row whatever its status. A not-applied → applied PATCH, and any PATCH
+that changes a row's `sessions_applied` (null → `[1]` counts), also sends
+`application_status: "applied"` and the row's `session_not_applied` without the sessions now
+applied for, null once empty (`appliedSessionKeys` in `db-service-exam-records.ts`; entries keep
+only `reason`). A PATCH that keeps the sessions (a number or password change) sends what it sent
+before, and an unchanged save sends nothing. The number clash checks are unchanged (applied rows
+only; a not-applied row holds no number), the Exams tab can still remove only the rows it shows,
+and no screen sends `not_applied`. A flipped row keeps any password it held (as the DB Service's own
+claim does). `exams-tab` and `blended-learning-jee-form` specs assert the new keys in the request
+bodies. Since #643 the DB Service stub (`e2e/helpers/db-service-stub.mjs`) also follows db-service#915
+for `/student-exam-record` (status rules, the POST's row matching and claim, flips clearing number
+and sessions, the `session_not_applied` overlap 422, the new fields in its history), checked against
+db-service's controller tests, not af_lms code. Since #644 it also follows #915 for
+`/exam_occurrence` (`POST`; `PATCH` and `PUT` update the fields sent; fields may be nested under
+`exam_occurrence`; dates `YYYY-MM-DD`, null or "" clears, anything else 422 "is invalid"; `exam_id`
+and `year` required; Closes before Opens 422 on `registration_end_date`; a second occurrence for
+the same exam, year and session 422 on `exam_id`; ids rendered as JSON numbers), and
+`exam-data-admin.spec.ts` proves an Admin's dates, Add exam, Hide and switch-off on
+`/admin/nvs-exams` reach a School's Exam Data Tab on its next load, by SQL and on screen.
+
+**`lms_nvs_exam_config` (NVS Exam switches; af_lms#613/#629; ADR 0017) is LMS-owned and written
+directly** (no DB Service API; the Exam Data Tab reads it). Since #640 `/admin/nvs-exams` reads it
+too, through the same `listNvsExams` (`loadNvsExamAdminList` in `src/lib/exam-data.ts`, every exam
+including hidden ones, behind `requireAdmin`). Since #641 `PATCH /api/admin/nvs-exams/[id]` writes
+it, in one transaction (`withTransaction`): `lockNvsExam(client, id, 2027)` reads the one row with
+its `exam_occurrence_id` and locks the config row (`FOR UPDATE OF c`; 404 when not on this year's
+list), so two Admins' changes to one exam run one after the other; `nvsExamSwitchesAfter` in the
+rules module applies the PRD §7 switch table to that locked row, and `saveNvsExamSwitches(client, …)`
+stores `visible`, `to_record_off` and `updated_by` (the Admin's email, on every change) with one
+parameterised `UPDATE`. The answer is `{ exam }`, that one exam as stored (`nvsExamAdminRow`), built
+from the locked read, so no list read can fail after a save; the screen replaces only that row. **Registration dates are not written here:** they belong to
+the shared `exam_occurrence` and go through the DB Service first, via
+`updateExamOccurrenceRegistrationWindow` in `src/lib/db-service-exam-occurrences.ts` (`PATCH
+${DB_SERVICE_URL}/exam_occurrence/:id` with both `registration_start_date` and
+`registration_end_date`, `YYYY-MM-DD` or null; note the underscore path, unlike
+`/student-exam-record`). The DB Service call is made inside the transaction, under the lock, and
+the config row is written only after it succeeds; a refusal or failure answers 502 and changes
+nothing. If the config write (or the commit) then fails, the dates are saved and the rest is not:
+the route answers 500 `{ error: "The dates were saved, but In To record was not updated. Please
+save the dates again.", datesSaved: true }`, and the screen shows that message and reloads the list. Closes before Opens is refused (400) before any DB Service call.
+Since #642 `POST /api/admin/nvs-exams` (Add exam) **inserts** config rows: `findExamOccurrence`
+(one parameterised read of `exam_occurrence` LEFT JOIN `lms_nvs_exam_config` by exam, year and
+`COALESCE(exam_session, 0)`, saying whether it is already on the list) decides between reusing the
+occurrence (dates sent only, through `updateExamOccurrenceRegistrationWindow`, which now sends only
+the date keys given) and creating one through the DB Service (`createExamOccurrence`: `POST
+${DB_SERVICE_URL}/exam_occurrence` with `exam_id`, `year`, `exam_session` and both dates, answers the
+new id); then `insertNvsExamConfig` writes the row with `ON CONFLICT (exam_occurrence_id) DO
+NOTHING`, so a retry after a half-finished attempt completes it. The `exam` row is read by id
+(`getExam`) and must be on `COMPETITIVE_EXAM_NAMES`. The admin read also lists the exams that can
+still be added (`listExamOptions` from `src/lib/student-exam-records.ts`, minus what is on the list).
+af_lms never writes the `exam` table. db-service owns its migration `20261214124703_create_lms_nvs_exam_config.exs`, folded
+into db-service#915. One row per NVS Exam: `exam_occurrence_id` (not null, FK → `exam_occurrence`,
+unique index `lms_nvs_exam_config_exam_occurrence_id_index`), `exam_preparing_for` (nullable,
+CHECK `Engineering` | `Medical` | `CA` | `CLAT` | `NDA`), `visible` (default true), `to_record_off`
+(the manual-off override, default false), `updated_by` (Admin email), timestamps. Its id is the
+NVS Exam id. The migration seeds the 15 starting NVS Exams for exam year 2027 (an `exam_occurrence`
+per exam and session, created only if missing and with no registration dates, plus a visible,
+override-off config row; an `exam` name missing from an environment is skipped silently, so check
+for 15 rows after deploying). E2E mirrors it, seed included, as
+`e2e/fixtures/migrations/20261210101453_create_lms_nvs_exam_config.sql` (mirroring
+`20261214124703_create_lms_nvs_exam_config.exs`, re-runnable; `pg_dump`-identical, and the seed gives the same rows as the `.exs`; slice #631), so a
+fresh `resetDatabase()` has 15 config rows: JEE Mains sessions 1 and 2, JEE Advanced, KCET, MHT CET,
+GUJCET and WBJEE (Engineering), NEET (Medical), CA, CLAT, NDA, and CUET, NIFTEE, NCHMJEE and NEST
+(no Exam Preparing For). Since #634 the Exam Data Tab reads it (the admin screen writes it, above):
+`listNvsExams(examYear)` in server-only `src/lib/nvs-exam-list.ts` is one parameterised read of
+`lms_nvs_exam_config ⋈ exam_occurrence ⋈ exam` for the year (hidden rows included; registration
+dates selected `::text` so no time zone shifts a calendar date; bigint ids converted to numbers).
+`loadExamData` (`src/lib/exam-data.ts`) keeps the visible ones, sorts them and applies effective
+*In To record* for the server's IST date (`getTodayIST`), all through the client-safe rules module
+`src/lib/nvs-exam-rules.ts`. No password column is read. The tab's overview (#635: To record,
+Opening soon, Other exams, Dates not announced yet) adds no query: the browser derives it from this
+read's `exams` and `today` with the same rules module, so card states are as of the last load.
+
+**Exam Data Tab Students (#636).** `loadExamData({ schoolId, canEdit, today })` also returns
+`students`: the School's listed Students (`isExamDataStudent` over `getSchoolRoster`, roster order;
+a roster row with no student record is left out) with `applications` and `sharedNumbers` keyed by
+NVS Exam id. It reads the roster with `getSchoolRoster(schoolId, { examRecords: false })`: that
+option skips the roster's exam-registration summaries, whose SQL names the password columns
+(`has_password`), so **no SQL this route sends names a password column** (the route test asserts
+it over a roster with CoE Students). Then one parameterised read of `student_exam_record` for the
+listed Students' ids, `exam_year = LATEST_EXAM_YEAR` (2027) and the `exam` ids of the visible NVS
+Exams (`listNvsExams` now also returns `examId`), oldest row first; no read when there is no
+listed Student or no visible exam. Rows are read by Student, not by School, so entries follow a
+Student who moves, and a dropout's or leaver's are simply never asked for. `examApplicationsFor`
+(rules module, PRD §5) maps a Student's rows onto each visible exam: target row = oldest `applied`
+row for the `exam_id`, else the oldest; an exam without a session is Applied (the row's number) or
+Not applied (`not_applied_reason`); a JEE Mains session `s` is Applied when `s` is in
+`sessions_applied` of an `applied` row, Not applied when `"s"` is a key of `session_not_applied`
+(that key's reason), otherwise Not recorded. `sharedNumbers[examId]` is an `applied` row's number,
+offered to every visible session of it that is not Applied (so a row recorded elsewhere without
+sessions offers it to both sessions, and a session marked Not applied on an applied row still gets
+it), but only when the row names no session or names at least one *visible* one
+(`sharedApplicationNumber`): a number held only for a hidden session is never offered to a visible
+one (#636), and the save's `withSharedNumber` applies the same rule. Only the visible exams are mapped: a hidden exam has no key in either map, and a hidden
+`exam` row's records are not read at all. An absent `applications` key is Not recorded.
+
+**Exam Application save (#637, JEE Mains sessions #638).** `POST /api/school/[udise]/exam-data/applications`
+(`recordExamApplication` in `src/lib/exam-application-save.ts`) turns one save intent
+(`{ studentId, examId, status, applicationNumber?, reason? }`; `examId` is the NVS Exam id, never a
+row id) into **at most one** DB Service call and answers `{ student: { id, applications,
+sharedNumbers } }` read fresh (`loadStudentApplications`). Order after the gate: 400 malformed body →
+404 exam not a visible NVS Exam of the year → 404 Student not a listed Student of this School
+(`loadListedStudents`, the read route's rule) → 409 `not_open` unless `hasOpened(exam, today)` (so an opened
+exam stays recordable however long ago it closed, in or out of To record) → 422 (Applied without a
+number, number over 255 characters once trimmed, reason over 1000; limits and `storedText` trimming
+live in the rules module; for a JEE Mains session the missing-number 422 is decided only after the
+row is read, see below). Then one `withTransaction` holding
+`pg_advisory_xact_lock(hashtextextended('nvs_exam_data:<studentId>', 0))` (the JEE form's lock shape)
+reads **all** the Student's rows on the transaction's client (any exam, any year; no password
+column), resolves the target row (`examRecordTargetRow`: the 2027 rows of the exam, oldest `applied`
+else oldest) and writes: Applied → POST `{student_id, exam_id, exam_year: 2027, application_status:
+"applied", application_number}` or PATCH `{application_status: "applied", application_number}`; Not
+applied → POST `{…, application_status: "not_applied", not_applied_reason}` or PATCH
+`{application_status: "not_applied", not_applied_reason}` (the reason is always sent, null for
+none, so blanking it clears it); Not recorded → DELETE, or nothing with no row. A save equal to
+what is stored makes no call. Before an Applied write the number must not be on any **other** row of
+the Student (trimmed, case-insensitive; other exams, hidden NVS Exams, other years): 409
+`duplicate_application_number` with `usedFor` = that row's `exam.name`, plus ` Session N` when the
+row is applied for exactly one session and the year when it is not 2027; no DB Service call. Every
+call carries `history_source: "nvs_exam_data"` and the actor's email (body fields; query string on
+DELETE). The calls go through the plaintext-free client functions
+(`createExamRecordWithoutPlaintext` / `patchExamRecordWithoutPlaintext`, which now also send
+`application_status` and `not_applied_reason`; `application_number` is optional on create for a
+`not_applied` row) and `deleteExamRecord`, so a response body is never read. A DB Service refusal
+or failure is a 502 (transaction rolled back, nothing assumed saved; the browser reloads that
+Student's entry); a Postgres failure is a 500. Both log the error message only.
+
+**JEE Mains sessions on one shared row (#638).** An NVS Exam with a session `s` writes the same
+target row through `sessionCall` (PRD §5, second write table). `A` = `sessions_applied` of an
+`applied` row (a `not_applied` row has none), `M` = `session_not_applied`. Applied: `A' = A ∪ {s}`,
+`M' = M − s`; Not applied: `A' = A − s`, `M' = M + {s: {reason}}`; Not recorded: `A' = A − s`,
+`M' = M − s`. Then exactly one call:
+
+| Result | Call |
+|---|---|
+| No row, Applied | POST `{student_id, exam_id, exam_year: 2027, application_status: "applied", application_number, sessions_applied: [s]}` |
+| No row, Not applied | POST `{…, application_status: "not_applied", session_not_applied: {s: {reason}}}` (no `not_applied_reason`) |
+| No row, Not recorded | nothing |
+| `A'` not empty | PATCH `{application_status: "applied", sessions_applied: A', session_not_applied: M' or null}`, plus `application_number` only when the intent is Applied |
+| `A'` empty, `M'` not empty | PATCH `{application_status: "not_applied", session_not_applied: M'}` (the DB Service clears number and sessions) |
+| `A'` and `M'` empty | DELETE |
+| Guard: `applied` row with no `sessions_applied`, Not applied or Not recorded | PATCH `{session_not_applied: M' or null}` only: never flipped or deleted here |
+
+`M'` is built through `appliedSessionKeys`, so a PATCH never names a session on both sides. A save
+equal to what is stored makes no call, which includes Not recorded for a session with no entry
+(clearing one session leaves the other untouched). The row holds one number: Applied may omit
+`applicationNumber` and then uses the `applied` row's number (`withSharedNumber`); with none
+anywhere it is a 422, returned from inside the transaction. A number sent for one session replaces
+the row's, so both sessions show it. The duplicate check still looks only at the Student's *other*
+rows, so the sibling session's number is never refused. On the tab, choosing Applied when
+`sharedNumbers[examId]` is set sends `{ status: "applied" }` at once (no number, no draft); the
+answer shows the number in the editable input.
+
+**Exam Data list: filters, paging and download (#639).** All in the browser, from the response the
+tab already loaded plus the drafts held by `useExamRecording`: no request and no server export
+route. The rules are in the client-safe `src/lib/nvs-exam-rules.ts`: `examListStatus` (a draft is
+Not recorded, whatever is saved), `filterExamStudents` (status AND Exam Preparing For AND search;
+search is a trimmed, case-insensitive substring of name, Student ID or APAAR ID; `not_set` matches
+a Student with no stream; `EXAM_DRAFTS_ONLY` as the status lists only the drafts) and
+`examStatusFilterCounts` (each status button's count, over the Students the other two filters
+leave). `downloadExamData` (`src/lib/exam-data-export.ts`) builds the `.xlsx` from the same
+`filterExamStudents` call as the table, so the file holds every matching Student (not only the 25
+on screen): nine text columns (`Student Name`, `Student ID`, `APAAR ID`, `Category`, `Gender`,
+`Exam Preparing For`, `Status`, `Application number`, `Reason not applied`), the number only for
+Applied, the reason only for Not applied, neither for a draft. It reuses the Test Attendance
+writer (`testAttendanceWorkbook`, `excelSheetName`) and `saveBlob`; the file is
+`exam-data-<udise>-<exam slug>.xlsx`. The file carries application numbers, which the viewer
+already sees on the tab; no password column is read anywhere on this path.
+
 **One visible-School predicate.** `findVisibleSchool` (`src/lib/school-lookup.ts`) resolves a School
 by UDISE or code as the School page does — the historical JNV set plus any School linked to an active
 centre. A route that filters on `af_school_category = 'JNV'` alone 404s for the centre Schools whose
-page opens fine, which is what left `% Docs` on "—" for them (#338). Both School-scoped document
-routes share it.
+page opens fine, which is what left the old `% Docs` on "—" for them (#338). The School-scoped
+document-status route uses it.
 
 ## 2. DB Service (Elixir/Phoenix) — proxied writes
 External HTTP API. **Student, batch, quiz-session, document and alumni writes go here**, never direct to Postgres. Alumni history (`alumni_journey`) is written only through `POST /alumni/:id/journey` and read from Postgres. The alumni form's contact edit goes through `PATCH /user/:id` (only `phone`, `whatsapp_phone`, `email`).
@@ -85,7 +308,17 @@ if (!res.ok) { const text = await res.text(); /* surface upstream error */ }
   against another of that Student's exams. `application_number` is required by the Service's
   changeset. `sessions_applied` (integer array, stored sorted and deduped, `[]` → NULL) comes
   from the db-service `feat/student-exam-record-sessions-applied` branch and must be deployed
-  before the LMS Exams tab.
+  before the LMS Exams tab. Since db-service#915 a row is `applied` or `not_applied`: the client
+  sends `application_status` and `session_not_applied` only when the caller sets them (the
+  plaintext-free bodies name both keys), and the Exams tab and JEE form send them on a session
+  change or a not-applied → applied flip (§1, slice #633).
+- **`/exam_occurrence` (NVS Exam registration windows, #613):** written only by the
+  `/admin/nvs-exams` routes through `src/lib/db-service-exam-occurrences.ts`: `POST` creates an
+  occurrence (Add exam, when none exists for the exam, 2027 and session) and answers its id;
+  `PATCH /exam_occurrence/:id` sends only the date keys given, `YYYY-MM-DD` or null. Underscore
+  path, unlike `/student-exam-record`. The DB Service refuses Closes before Opens and a duplicate
+  exam + year + session (422); the LMS checks both first, so a 422 reaches an Admin only as a 502.
+  Reads of the table go through Postgres (§1, `lms_nvs_exam_config`).
 
 ## 3. BigQuery — quiz analytics reads (read-only)
 `src/lib/bigquery.ts`, lazy singleton `getBigQueryClient()`. Credentials via `GOOGLE_SERVICE_ACCOUNT_JSON` (string) or `GOOGLE_APPLICATION_CREDENTIALS` (file). Used by `/api/quiz-analytics/*`, and by the NVS Test Attendance tab's attendance read (§6). Read-only; uses `CURRENT_ACADEMIC_YEAR` from constants.
@@ -99,6 +332,8 @@ if (!res.ok) { const text = await res.text(); /* surface upstream error */ }
 - **Performance report history (#393):** opening a report pushes `session` (one step, `scroll: false`); `TestDeepDiveView` is keyed by session, so a new report starts fresh and nameless until its own data names it. "Back to overview" calls `router.back()` only when the hook's transient trail (in `usePerformanceUrl`, in memory per mount) proves the current entry was pushed by the tab directly on top of its own overview (same query without `session`). The trail follows Back/Forward by matching exactly one neighbouring entry's URL; an ambiguous or unrelated URL, a replace of the entry, a reload, a direct link or a remount leaves nothing proven, and then the in-page Back replaces away only `session`. No storage. `SchoolTabs` derives the visible tab from `?tab=` (absent/invalid → `defaultTab` if visible, else the first tab), so history to `tab=performance` remounts Performance from its URL. A tab click synchronously uses native `history.replaceState`, preserving every unrelated query parameter and the hash before its content mounts; this prevents a fast automatic Grade replace from erasing `tab=performance`. Performance loading frames keep the previous settled height only while data reloads, then release it to the new content's natural height or the minimum needed to keep the current non-zero scroll valid. Scrolling upward can only shrink that floor, while downward scrolling cannot grow it; stale interactive content is never kept on screen. On report-to-overview transitions, if the shorter natural overview is entirely above the current viewport, the frame releases the report height and scrolls only as far as the last viewport that intersects the overview. Normal filter/history transitions and report exits that already overlap the viewport keep their scroll position.
 - **Deep-dive response ownership (#393):** `TestDeepDive` aborts an obsolete request and also marks its lifecycle inactive, so a fetch implementation that resolves or rejects after abort cannot publish stale report data, errors, loading state, or the report-name callback over the current session.
 - **Student support (Teacher View v2, #324; physical centres only):** `src/lib/student-support.ts` replaces the Cumulative AL table (`CumulativeALTable` and the `cumulative-als` route are gone; `getCumulativeALData` and `CumulativeALRow` remain as the Score journey's per-test source). Sources: `dim_student` (`academic_level` = Mode AL, `predicted_academic_level` from etl-next #198/#204 (`predicted_jee_percentile` is not read), current year, enrolled), `dim_test_cutoffs`, `fact_student_test_results_overall` (test history, rank among everyone at the School + grade + program who sat, including leavers), and `fact_student_test_results_question_level` (pruned by the student's `hashed_session_id`s) joined to etl-next `bridge_question_chapter` (question → live new-CMS chapter; old-CMS questions via per-question tags, untagged ones dropped). Topics: `bridge_question_topic` + `dim_topic` for new-CMS questions and `curriculum.legacy_question_topic_tags` for old-CMS ones; the tag for the test's exam (JM-/JA-/NE-) wins, then primary / most confident. Each student sees only their own exam stream's tests (no stream = engineering). Retests: a session the creator flagged as a retest (session `meta_data.is_retest`, read live from Postgres by `getRetestSessionIds` in `src/lib/quiz-session-retests.ts`) is a Retest column for everyone in it, including a student who sat only the retest (programs treat them as absent from the original; the warehouse AL uses the same flag via `dim_session.session_is_retest`). A student's own repeat of a test name (`studentRetests`) is also a retest for that student; a column with no flag is marked Retest only when every sitting in it is one. Retest columns are greyed, struck through and tagged "Retest · not in AL", with a note above the table. Latest AL, the score graph and the ▲/▼ change skip the student's retests; the graph and the change also skip sittings with no level (Not Eligible, e.g. State CET / Advanced), and the change is score % minus the student's previous counted sitting of the same `test_course` (`sittingChanges`, shared by the journey row and the report's history so they agree). Listed sessions (`listedSessions`): the per-test columns and the report's test history show only sessions dated on or after 1 April of `CURRENT_ACADEMIC_YEAR` (the fact table tags some earlier-year sittings with the current year) sat by ≥ 20% of the session's cohort (everyone who sat an in-year test of the same test stream; everyone for a stream-less test) or, in the report, by the student; a student's own in-year sittings always count for their Latest AL, graph and change. MCP's `redact` drops `category` from both views. PYQ links come from Postgres `resource`/`resource_chapter`. Views are cached 15 min per server instance (`src/lib/ttl-cache.ts`), cutoffs and PYQ links 1 h. Rules live in `student-support-rules.ts`.
+- **Reads of one session name its partition:** `fact_student_test_results_overall` and `_question_level` are range-partitioned on `hashed_session_id`, so a read that filters on `session_id` alone scans the whole table (160 MB to 3.3 GB billed, against 10 to 430 MB with the partition). Every read of one session in `bigquery.ts` and `question-analytics.ts` adds `SESSION_PARTITION` (`bigquery.ts`) **beside** `session_id = @sessionId`, never instead of it: sessions share partitions. The formula is the quiz ETL's; every row of both tables matched it on 15 Dec 2026.
+- **Performance reads by School name its partitions:** `schoolPartitionSql` (`src/lib/school-partitions.ts`) looks the School's sessions up in etl-next's `fact_school_test_session` (one lookup per School, kept a minute) and returns an `AND hashed_session_id IN UNNEST(@partitions)` clause for the overall fact. Used by batch overview, cumulative AL, subject marks and the student report's tests. It narrows the scan only; each read keeps its own filters. The programs and grades lists come straight from the same lookup (`schoolSessions`), with no read of the fact. **When the list is older than the fact (`__TABLES__.last_modified_time`) or the lookup fails, every one of these reads the whole fact**, so a list that is behind never hides a test; a new one can show up to a minute late (the cached lookup). dbt usually rebuilds the list 7 seconds after the fact, but it was behind for 2.8 hours of the 14 days to 15 Dec 2026 (manual updates, full refreshes). Not narrowed: `nvs-performance-warehouse.ts`'s year read by School and `test_id`.
 - **NVS Time Spent (#357):** `getStudentTimeSpentData()` reads `MAX(total_time_spent)` (INT64 seconds) from `fact_student_test_results_overall`, grouped by `enrollment_user_id` + `LOWER(section)`. Its filters are the same as `getStudentQuestionLevelData` (udise, student grade, session, current year, optional program/stream, `enrollment_user_id IS NOT NULL`). It returns `Map<id, { overall, bySection }>`. The `test-deep-dive` route calls it for every program (since the Performance v2 branch; NVS only before), in parallel with the DynamoDB read, and merges `time_spent_seconds` onto each student (overall) and each subject score (`subject.toLowerCase()`). Unmatched students get null. If the lookup fails, the route logs only the error message and returns the deep dive with null times; DynamoDB failures still return 500/404. `StudentResultsTable` shows a sortable "Time Spent (min)" column after Attempt Rate (`Math.round(s/60)` or "—", nulls last in both directions), a subject-row time cell, and a blank chapter cell. Non-NVS payloads have no time fields.
 
 - **Chapter-test report (physical centres, lms-chapter-reports):** opening a single-chapter test (`test_format = chapter_test`) from the Chapter tests overview (`category=chapter`, not JNV NVS; `deepDiveReport` in `PerformanceTab.tsx` picks the report) renders `ChapterTestReport` instead of the general stats and analysis; Student Results and the combined reports are kept.
@@ -1109,7 +1344,10 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   `blended_learning_jee_form_updates`, no migration; history entries carry none): the plan's
   POST/PATCH always sends `sessions_applied` (`createExamRecordWithoutPlaintext` /
   `patchExamRecordWithoutPlaintext` name the key), and `planExamRecordWrite` patches the 2027 record
-  when the number or the sessions differ (compared sorted, once each). A Filled re-save whose
+  when the number or the sessions differ (compared sorted, once each). A 2027 row the Exam Data
+  Tab marked not applied is patched to applied (never a second row), and a patch that flips the
+  row or changes its sessions also sends `application_status: "applied"` and the cleaned
+  `session_not_applied` (#633, §1). A Filled re-save whose
   sessions differ from the record's before the save (`savedSessions`; null without a 2027 record)
   counts as a change, like a typed password: the record is patched and a new update recorded (201,
   keeps the PDF, ticks). Number, sessions and password all unchanged: no DB Service write (200,
@@ -1131,7 +1369,8 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   this ciphertext AND `application_password IS NULL`, the legacy value never selected) because an
   old DB Service drops the unknown key with a 2xx; a record still holding a plaintext there is a
   502. A KMS failure is a 502 before any write. Page data carries only `JeeFormView.passwordSaved`
-  (ciphertext IS NOT NULL on the 2027 record), never the password or the ciphertext. Filled is
+  (ciphertext IS NOT NULL on the applied 2027 record; a not-applied row counts as none, #632), never
+  the password or the ciphertext. Filled is
   refused (403, `isPmuOnlyStudent`) for a JNV NVS-only Student with or without a password before
   any KMS, S3 or DB Service write; Not filled still works.
 - **Reveal:** `POST /api/blended-learning/students/[id]/jee-form/password` (`reveal_exam_password`:
@@ -1141,8 +1380,8 @@ counter. Use this constant for any new answer-length check (e.g. Dictation, #500
   `src/lib/blended-learning-jee-password.ts`: `canAccessBlendedStudent` (404 `Not found` otherwise,
   as the form's save and confirmation answer: a Mentor, team leads included, only their own Mentees,
   never a supervised Mentor's; admins any mapped Student; the read-only 403 comes first, from the
-  guard), not JNV NVS-only (403), the 2027 record's
-  ciphertext (404 without one), `decryptExamPassword`, then Aman's `recordExamPasswordReveal` (viewer
+  guard), not JNV NVS-only (403), the applied 2027 record's
+  ciphertext (404 `No password saved` without one, or when the row is not applied, #632), `decryptExamPassword`, then Aman's `recordExamPasswordReveal` (viewer
   email + BL role) before the password is returned; a failed log is a 500 and no reveal. The Exams
   tab's `exam-records-gate` can't be used here (it denies Blended roles). UI: `jee-form/JeePassword.tsx`.
 - **Never the plaintext:** no read selects the legacy `application_password` (no `SELECT *`; the

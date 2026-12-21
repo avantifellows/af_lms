@@ -14,7 +14,7 @@ edges:
     condition: when reproducing a finding in the browser
   - target: context/data-access.md
     condition: when counting a finding's real impact in BigQuery
-last_updated: 2026-10-28
+last_updated: 2026-12-16
 ---
 
 # Reviewing with agents
@@ -51,7 +51,8 @@ says reaches the PR until someone has checked it against the code and the data.
 - **2 to 5 lens reviewers in parallel**, each with one lens (a small PR, as `pre-pr-review.md` step 0 defines it,
   can use one). Lenses that have earned their place:
   - correctness and security;
-  - cross-repo contracts (db-service, etl-next, CMS, env vars);
+  - cross-repo contracts (db-service, etl-next, CMS, env vars), and other consumers of the same data
+    (`pre-pr-review.md` step 8);
   - data and SQL: run the real query with real parameters, SELECT only;
   - UI, forms and validation;
   - a test runner for `pre-pr-review.md` step 2;

@@ -202,7 +202,27 @@ describe("PATCH /api/student/[id] in Phone Registration Mode", () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  it("rejects restricted fields for an inferred Phone Registration Mode Student", async () => {
+  it("accepts Annual Family Income for a phone-registered Student under NVS (#645)", async () => {
+    const response = await PATCH(
+      jsonRequest("http://localhost/api/student/100", {
+        method: "PATCH",
+        body: { program_id: 64, annual_family_income: "Less than Rs. 1,00,000" },
+      }) as never,
+      params,
+    );
+
+    expect(response.status).toBe(200);
+    const payload = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+    expect(payload).toMatchObject({
+      program_id: 64,
+      annual_family_income: "Less than Rs. 1,00,000",
+      registration_mode: "phone",
+    });
+    expect(payload).not.toHaveProperty("pen_number");
+    expect(payload).not.toHaveProperty("g10_roll_no");
+  });
+
+  it("still refuses PEN and Grade 10 Roll no sent with income for a phone-registered Student", async () => {
     const response = await PATCH(
       jsonRequest("http://localhost/api/student/100", {
         method: "PATCH",
@@ -221,12 +241,104 @@ describe("PATCH /api/student/[id] in Phone Registration Mode", () => {
       ok: false,
       error: "Restricted fields are not accepted for Phone Registration Mode Students",
       field_errors: {
-        annual_family_income: "Annual Family Income is not accepted in Phone Registration Mode",
         pen_number: "PEN Number is not accepted in Phone Registration Mode",
         g10_roll_no: "Grade 10 Roll no is not accepted in Phone Registration Mode",
       },
     });
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("still refuses Annual Family Income for a phone-registered Student under another Program", async () => {
+    mockRequireStudentEdit.mockResolvedValueOnce({ ...genericEditAccess, programId: 1 });
+
+    const response = await PATCH(
+      jsonRequest("http://localhost/api/student/100", {
+        method: "PATCH",
+        body: { program_id: 1, annual_family_income: "Less than Rs. 1,00,000" },
+      }) as never,
+      params,
+    );
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: "Restricted fields are not accepted for Phone Registration Mode Students",
+      field_errors: {
+        annual_family_income: "Annual Family Income is not accepted in Phone Registration Mode",
+      },
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  // The 13 Required Details (#645), each by the field an edit sends it in.
+  // Category and CWSN travel as a pair, so each is blanked beside a filled one.
+  const blankRequiredDetails = [
+    ["first_name", { first_name: "  ", last_name: "" }, "Student Name is required"],
+    ["grade", { grade: null }, "Grade is required"],
+    ["date_of_birth", { date_of_birth: "" }, "Date of Birth is required"],
+    ["gender", { gender: "" }, "Gender is required"],
+    ["category", { category: "", physically_handicapped: false }, "Category is required"],
+    ["phone", { phone: "" }, "Parents Phone Number is required"],
+    ["stream", { stream: "" }, "Exam Preparing For is required"],
+    ["physically_handicapped", { category: "OBC", physically_handicapped: null }, "CWSN is required"],
+    ["annual_family_income", { annual_family_income: "" }, "Annual Family Income is required"],
+    ["board_stream", { board_stream: "" }, "Board Stream is required"],
+    ["g10_board", { g10_board: "" }, "G10 board is required"],
+    ["percentage_in_grade_10_math", { percentage_in_grade_10_math: "" }, "Grade 10 % in Maths is required"],
+    ["percentage_in_grade_10_science", { percentage_in_grade_10_science: null }, "Grade 10 % in Science is required"],
+  ] as const;
+
+  it.each(blankRequiredDetails)("refuses a blank %s under NVS (#645)", async (field, body, message) => {
+    const response = await PATCH(
+      jsonRequest("http://localhost/api/student/100", {
+        method: "PATCH",
+        body: { program_id: 64, ...body },
+      }) as never,
+      params,
+    );
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: message,
+      field_errors: { [field]: message },
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("stores Grade 10 % for a phone-registered Student under NVS (#645)", async () => {
+    const response = await PATCH(
+      jsonRequest("http://localhost/api/student/100", {
+        method: "PATCH",
+        body: {
+          program_id: 64,
+          percentage_in_grade_10_math: "085",
+          percentage_in_grade_10_science: 100,
+        },
+      }) as never,
+      params,
+    );
+
+    expect(response.status).toBe(200);
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body as string)).toMatchObject({
+      program_id: 64,
+      registration_mode: "phone",
+      percentage_in_grade_10_math: "85",
+      percentage_in_grade_10_science: "100",
+    });
+  });
+
+  it("lets Father Name be cleared under NVS: it is not a Required Detail", async () => {
+    const response = await PATCH(
+      jsonRequest("http://localhost/api/student/100", {
+        method: "PATCH",
+        body: { program_id: 64, father_name: "" },
+      }) as never,
+      params,
+    );
+
+    expect(response.status).toBe(200);
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body as string)).toMatchObject({ father_name: "" });
   });
 
   it("fails closed when DB Service reports a Registration Mode mismatch", async () => {

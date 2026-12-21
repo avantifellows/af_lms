@@ -31,8 +31,20 @@ The complete set of rules used by JNV NVS Add Student and Bulk Upload for new St
 _Avoid_: Template type, upload mode, School-selected mode
 
 **Phone Registration Mode**:
-The temporary Registration Mode in which JNV NVS registration does not collect PEN, Grade 10 Roll Number, or Annual Family Income and uses the 10-digit parent phone number, starting from 6 through 9, as the Student ID.
+The temporary Registration Mode in which JNV NVS registration does not collect PEN or Grade 10 Roll Number and uses the 10-digit parent phone number, starting from 6 through 9, as the Student ID. Annual Family Income was held back with them until HQ approved it (issue #645); it is now collected.
 _Avoid_: Phone-only login, temporary Student ID
+
+**Required Details**:
+The 13 details every active Grade 11 or 12 JNV NVS Student must have: Student Name, Grade, Date of Birth, Gender, Category, Parents Phone Number, Exam Preparing For, CWSN, Annual Family Income, Board Stream, G10 Board, Grade 10 % in Maths, and Grade 10 % in Science. A Student with any of them blank is incomplete.
+_Avoid_: Mandatory fields, Info items (the physical-centre completeness list)
+
+**CWSN**:
+Whether a Student is a child with special needs: Yes, No, or not yet answered. A Yes is carried in the stored Category as the `PWD-` prefix.
+_Avoid_: PWD as a separate field, physically handicapped
+
+**G10 Board**:
+The board a Student passed Grade 10 under, chosen from the board list (43 boards, kept in a database table that LMS and DB Service both read) and stored as that board's short form. "Others" is an older value that names no board and counts as missing.
+_Avoid_: School board, Board Stream
 
 **Exam Preparing For**:
 The competitive exam a JNV NVS Student is preparing for, such as Engineering, Medical, CA, CLAT, or NDA. It belongs to the Student, not to a Centre, and is distinct from an Exam Track.
@@ -181,6 +193,28 @@ _Avoid_: At risk, needs-intervention flag, chronic absentee
 **Not Submitting Tag**:
 A mark on a Student who opened but did not submit in at least 2 of the last 3 closed Monthly Tests they are counted for.
 _Avoid_: Incomplete, dropout risk
+
+### NVS Exam Data
+
+**Exam Data Tab**:
+The School page tab where a JNV NVS School records, for each competitive exam, which of its Grade 12 Students applied.
+_Avoid_: Exams tab, exam registration tab, application tracker
+
+**NVS Exam**:
+One entry in the list of competitive exams that JNV NVS Schools record applications for in an academic year, such as "JEE Mains Session 1" or "NEET", with its own registration window. It is named after its row in the `exam` table, plus the session where it has one.
+_Avoid_: Exam (unqualified), exam occurrence, competitive exam (for a list entry)
+
+**Exam Application**:
+What has been recorded for one Student and one NVS Exam: that the Student applied, with the application number, or did not apply, with an optional reason.
+_Avoid_: Exam registration (an Exam Application may record that the Student did not apply)
+
+**Exam Application Status**:
+A Student's state for one NVS Exam: Applied, Not applied, or Not recorded when nobody has entered anything yet.
+_Avoid_: Registered, pending, blank
+
+**In To record**:
+Whether an NVS Exam shows as a card under "To record" on the Exam Data Tab, so Schools are asked to record it now. It is on while the NVS Exam is visible, both registration dates are set, the opening date (IST) has come, and no Admin has switched it off. An Admin's manual off is the one stored value, `to_record_off` on `lms_nvs_exam_config`; everything else is worked out from the dates and visibility on the day.
+_Avoid_: active, enabled, live, collecting
 
 ### Visits & Actions
 
@@ -479,7 +513,13 @@ _Avoid_: Post-Session Notes, Teacher Feedback, Follow-up Note, mentor notes
 - A scoped Admin, Program Manager, Program Admin, PMU Manager, or PMU Govt School User can correct the parent phone for a **Phone Registration Mode** Student; the contact phone and Student ID change together and the old and new values are audited
 - Until the generic DB Service student-update import is made auth-group-aware, phone correction for a **Phone Registration Mode** Student is supported only through LMS
 - Adding PEN, Grade 10 Roll Number, and Annual Family Income after HQ approval does not replace a **Phone Registration Mode** Student's phone-based Student ID
-- After HQ approval, a blank PEN or Grade 10 Roll Number can be filled once for an eligible NVS Student and then locks again; at least one of the two identifiers is required, while Annual Family Income remains optional and editable
+- HQ has approved Annual Family Income only (issue #645): it is collected for every JNV NVS Student, including **Phone Registration Mode** Students, and is one of the **Required Details**. PEN and Grade 10 Roll Number are still not collected for **Phone Registration Mode** Students
+- After HQ approves them, a blank PEN or Grade 10 Roll Number can be filled once for an eligible NVS Student and then locks again; at least one of the two identifiers is required
+- A JNV NVS Student's **CWSN** and Category change together: Yes adds the `PWD-` prefix to the Category, No removes it, and the rest of the Category is kept. When both are blank, **CWSN** is answered first
+- A stored `PWD-` Category does not answer **CWSN**: a Student with a `PWD-` Category and blank **CWSN** is missing **CWSN** until a School user answers it
+- A filled **Required Detail** can be changed but not emptied
+- **Required Details** are counted for active Students when the JNV NVS **Program** is selected, whatever the user's role; physical-centre data completeness is unchanged
+- Add Student requires every **Required Detail**; Bulk Upload does not yet (follow-up to issue #645)
 - A repeated phone in one Bulk Upload rejects every affected row, including the first; an existing match never overwrites or transfers a Student
 - A **School** has many **Batches**
 - A **School** can have many **Centres**
@@ -816,6 +856,21 @@ _Avoid_: Post-Session Notes, Teacher Feedback, Follow-up Note, mentor notes
 - The **Test Attendance Tab** covers grades 11 and 12; a Student with no **Exam Preparing For** is grouped under "Not set"
 - A **Follow Up Tag** or **Not Submitting Tag** always needs 2 misses; a Student counted for only one **Monthly Test** is never tagged, and a running Monthly Test never counts towards a tag
 - The submitted state on the **Test Attendance Tab** is read from the warehouse attendance table at the 15-minute cadence (etl-next#238); the tab launches only once that is in production
+- An **Exam Application** belongs to one Student and one **NVS Exam**; a Student has at most one per NVS Exam, and a Student with none is Not recorded
+- **Exam Applications** live in the shared `student_exam_record` table, alongside physical-centre and Blended Learning registrations, and are written through the DB Service; a row there is an application unless it is marked not applied, and every other reader of the table skips not-applied rows
+- Each **NVS Exam** pairs a shared `exam_occurrence` (exam, year, optional session, and registration open/close dates) with NVS-specific settings (**Exam Preparing For** stream, *In To record*, and visibility); an Admin adds an **NVS Exam** only from existing competitive exams in the `exam` table
+- JEE Mains is two **NVS Exams**, "JEE Mains Session 1" and "JEE Mains Session 2", each with its own registration window and its own **Exam Application Status** per Student, backed by the Student's single JEE Mains `student_exam_record` row so the application number is shared automatically
+- The **Exam Data Tab** shows a Student's Engineering, Medical, CA, CLAT, or NDA choice as **Exam Preparing For**, as the Enrollment tab and the **Test Attendance Tab** do
+- The **Exam Data Tab** shows `exam` table names as they are ("JEE Mains", "CA", "NCHMJEE"); a friendlier name is made by renaming the `exam` row, not by a separate NVS name
+- Every **NVS Exam** belongs to one exam year, and there is one list of NVS Exams for all JNV NVS Schools in that year; the **Exam Data Tab** shows the current year only (a way to reach an earlier year, and copying the list into a new year, are a follow-up due before April 2027)
+- The **Exam Data Tab** lists the School's Grade 12 JNV NVS Students of the current academic year who have not dropped out, and shows only when the School has at least one; a Student who drops out or transfers keeps their saved **Exam Applications**, drops out of their old School's counts, and carries their entries to a new JNV NVS School automatically
+- A PMU Govt School User (own School), a PMU Manager, and an Admin can record on the **Exam Data Tab**; a read-only account of those roles can view it but not change it
+- A Student cannot have the same application number on two **NVS Exams** (including hidden ones), except "JEE Mains Session 1" and "JEE Mains Session 2"; two different Students may have the same number
+- An Applied **Exam Application** is saved only with a valid application number; until then the row is a draft: it exists only in the recording user's browser, shows as Applied, and counts as Not recorded on the **Exam Data Tab**'s cards and tiles. A row is a draft when the number field is empty, the number was refused as already used for another exam, a saved number was blanked, or the save failed; the saved entry stays as it was until a save succeeds
+- *In To record* turns on automatically on the opening date (IST) once both opening and closing dates are set; turning it off manually stays off across closing-date extensions, while pushing the opening date into the future (or clearing dates) resets the override
+- *In To record* can be switched by an Admin only while the **NVS Exam** is visible and its registration has opened; switching it sets `to_record_off` to the opposite
+- Hiding an **NVS Exam** keeps all saved **Exam Applications**, turns *In To record* off, and removes the exam everywhere on the **Exam Data Tab** (including "Other exams applied"); `to_record_off` itself is left as it was
+- Making an **NVS Exam** visible again after its registration opened leaves *In To record* off until an Admin turns it on (`to_record_off` becomes true); making it visible before it opens lets it turn on by itself at the opening date
 - **AI Test Insights** is for physical-centre Programs only and never appears on JNV NVS pages; it is independent of **Holistic Mentorship** and **Blended Learning Mentoring**
 - **AI Test Insights** has no mentor-mentee mapping: a Teacher with access to a School can open any listed Student of that School
 - The **AI Test Insights Tab** lists JEE Students only; a NEET Student is not listed
