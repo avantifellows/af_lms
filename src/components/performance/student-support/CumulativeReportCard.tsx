@@ -53,7 +53,7 @@ async function post(url: string, body: object | null, fallback: string): Promise
 
 /**
  * Cumulative student reports: one printable PDF of every student's report over
- * the cohort's last 3 AIATs, AIETs and mock tests. A block per exam the cohort
+ * the cohort's last 9 AIATs, AIETs and mock tests. A block per exam the cohort
  * writes (the stream filter keeps its own). Shows nothing where there is no
  * report to offer.
  */
@@ -100,7 +100,7 @@ export default function CumulativeReportCard({ schoolUdise, grade, program, stre
       <div>
         <h3 className="text-sm font-bold uppercase tracking-wide text-text-primary">Cumulative student reports</h3>
         <p className="text-xs text-text-muted mt-0.5">
-          One printable PDF of every student&apos;s report over the last 3 AIATs, AIETs and mock tests. Retests, and
+          One printable PDF of every student&apos;s report over the last 9 AIATs, AIETs and mock tests. Retests, and
           tests that under 20% of students wrote, are left out.
         </p>
       </div>

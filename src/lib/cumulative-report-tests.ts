@@ -15,7 +15,7 @@ import type { CumulativeDesign, CumulativeTest } from "@/types/cumulative-report
 // per-student cumulative report Gurukul links to (reporting cumulative_report.py).
 const FORMATS = ["major_test", "part_test", "full_syllabus_test", "mock_test", "previous_year_test"];
 /** How many tests a report covers, as in Gurukul's cumulative report. */
-const MAX_TESTS = 3;
+const MAX_TESTS = 9;
 const DESIGN_BY_COURSE: Record<string, CumulativeDesign> = { "JEE Mains": "jee", NEET: "neet" };
 
 // Filed under the same formats, but not part of the series. There is no flag for them.

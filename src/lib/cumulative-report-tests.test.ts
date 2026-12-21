@@ -60,11 +60,15 @@ describe("cumulativeTests", () => {
     expect(tests.neet.map((t) => t.label)).toEqual(["AIAT-06"]);
   });
 
-  it("keeps the last 3 tests of each exam", () => {
+  it("keeps the last 9 tests of each exam", () => {
     const neet = { test_course: "NEET", uids: uids(5, 100) };
-    const rows = ["8", "5", "7", "6"].map((id) => session(id));
+    const late = (n: string) => session(n, { test_name: `JNV-G12-MT-${n}-JEE MAIN (AIAT-${n})`, date: `2026-06-${n}` });
+    const rows = [late("11"), ..."8517692".split("").map((id) => session(id)), late("12"), late("10")];
     const tests = cumulativeTests([...rows, session("3", neet), session("4", neet)], new Set());
-    expect(tests.jee.map((t) => t.label)).toEqual(["AIAT-06", "AIAT-07", "AIAT-08"]);
+    // 10 JEE tests (1, 2, 5-12): the oldest, AIAT-01, drops out.
+    expect(tests.jee.map((t) => t.label)).toEqual([
+      "AIAT-02", "AIAT-05", "AIAT-06", "AIAT-07", "AIAT-08", "AIAT-09", "AIAT-10", "AIAT-11", "AIAT-12",
+    ]);
     expect(tests.neet.map((t) => t.label)).toEqual(["AIAT-03", "AIAT-04"]);
   });
 
