@@ -21,7 +21,7 @@ edges:
     condition: when adding a write that must proxy to the DB Service
   - target: patterns/add-api-route.md
     condition: when adding a route that reads or writes
-last_updated: 2026-12-16
+last_updated: 2026-12-21
 ---
 
 # Data Access
@@ -122,7 +122,7 @@ if (!res.ok) { const text = await res.text(); /* surface upstream error */ }
   - `getBatchOverviewData` adds per-test `avg_attempt_rate` / `avg_accuracy` / `avg_score` / `avg_marks` / `max_marks` over the cohort, `cms_test_id` and `exam` (test_course).
   - The batch-overview route adds `chapter` for new-CMS chapter tests from `dim_test` → `dim_chapter` (`getCmsTestChapters`). A failed lookup leaves the cards on the test name. Old-CMS tests (combined chapter tests still are, e.g. 2026-10-18) have no chapter.
 
-- **Cumulative student reports (physical centres, Grades 11 and 12):** `getCumulativeTests(udise, grade, program)` (`src/lib/cumulative-report-tests.ts`, cached 15 minutes) lists what one PDF covers (a `POST` reads it fresh): per exam, the cohort's last 3 tests (`MAX_TESTS`), oldest first. Gurukul's per-student cumulative report (reporting `cumulative_report.py`) also takes 3, but the student's own last 3, so a student who missed one can differ.
+- **Cumulative student reports (physical centres, Grades 11 and 12):** `getCumulativeTests(udise, grade, program)` (`src/lib/cumulative-report-tests.ts`, cached 15 minutes) lists what one PDF covers (a `POST` reads it fresh): per exam, the cohort's last 9 tests (`MAX_TESTS`), oldest first. Gurukul's per-student cumulative report (reporting `cumulative_report.py`) also takes 9, but the student's own last 9, so a student who missed one can differ.
   - Read from `fact_student_test_results_overall`: this academic year, `test_course` JEE Mains or NEET, `test_grade` = the cohort's grade (a Grade 12 student's April tests are Grade 11 papers), formats `major_test`, `part_test`, `full_syllabus_test`, `mock_test`, `previous_year_test` (PYQ mocks), submitted, in `testCohort`. By format, not name: Punjab, Uttarakhand and statewide papers of the series have no "AIAT" in the name.
   - Left out: names with baseline, dummy or selection; JEE Advanced; retests (`meta_data.is_retest`, or "retest" in the name) of a paper or test number the cohort also sat unflagged (a flagged session that is the cohort's only sitting stays; a student who sat only the retest shows Absent, as in the brief and the Score journey); papers under 20% of the cohort sat (`listedSessions`).
   - Sessions of one `cms_test_id` are one test, named and dated by its first main sitting (at least half as many students as its biggest session).

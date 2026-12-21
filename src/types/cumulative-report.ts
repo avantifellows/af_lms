@@ -1,4 +1,4 @@
-// The cumulative student report (one PDF per cohort, over its last 3 AIATs,
+// The cumulative student report (one PDF per cohort, over its last 9 AIATs,
 // AIETs and mock tests). Client-safe: shared by the routes and the card.
 
 /** The report's two designs: a JEE Main one and a NEET one. */
