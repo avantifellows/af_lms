@@ -19,7 +19,16 @@
 // - Failed / no_data: Mentor-appropriate outcome message + "Try again", plus any
 //   previous unused completed Test Insight below it (which stays attachable on Save).
 import { AlertCircle, AlertTriangle, Loader2 } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+} from "react";
 
 import {
   formatElapsed,
@@ -342,6 +351,476 @@ export type TestInsightCardState = {
   attachableRequestKey: string | null;
 };
 
+// The completed Test Insight currently shown and attachable on Conversation save:
+// none while generating; otherwise the completed request, or the preserved
+// earlier completed Test Insight if a "Generate again" attempt failed.
+function activeCompletedInsight(
+  generating: boolean,
+  request: InsightRequestView | null,
+  previous: InsightRequestView | null,
+): InsightRequestView | null {
+  if (generating || !request) return null;
+  if (request.state === "completed") return request;
+  if ((request.state === "failed" || request.state === "no_data") && previous) return previous;
+  return null;
+}
+
+function failedInsightRequest(
+  generating: boolean,
+  request: InsightRequestView | null,
+): (InsightRequestView & { state: "failed" | "no_data" }) | null {
+  if (generating || request === null) return null;
+  if (request.state !== "failed" && request.state !== "no_data") return null;
+  return { ...request, state: request.state };
+}
+
+function runningPanelProps(
+  request: InsightRequestView | null,
+  pendingStartMs: number,
+  pendingTestIds: string[],
+): { startedAtMs: number; selectedTestIds: string[] } {
+  if (request && isInsightRequestInProgress(request)) {
+    return { startedAtMs: Date.parse(request.requestedAt), selectedTestIds: request.selectedTestIds };
+  }
+  return { startedAtMs: pendingStartMs, selectedTestIds: pendingTestIds };
+}
+
+function isFinishedInsightState(state: InsightRequestView["state"] | undefined): boolean {
+  return state === "completed" || state === "failed" || state === "no_data";
+}
+
+function pollAnnouncement(state: InsightRequestView["state"]): string | null {
+  if (state === "completed") return "Test Insight is ready.";
+  if (state === "failed" || state === "no_data") return "Test Insight could not be generated.";
+  return null;
+}
+
+type GenerateOutcome =
+  | { ok: true; request: InsightRequestView; completed: boolean }
+  | {
+      ok: false;
+      request: InsightRequestView | null;
+      hasCurrent: boolean;
+      previous: InsightRequestView | null;
+      error: string | null;
+    };
+
+async function executeGenerate(
+  requestsUrl: string,
+  selectedTestIds: string[],
+  generateAgain: boolean,
+  priorRequest: InsightRequestView | null,
+): Promise<GenerateOutcome> {
+  const result = await postGenerate(requestsUrl, selectedTestIds, generateAgain, {
+    notConfiguredMessage: NOT_CONFIGURED_MESSAGE,
+    requestFailedMessage: REQUEST_FAILED_MESSAGE,
+    useServerError: true,
+  });
+
+  if ("request" in result) {
+    return { ok: true, request: result.request, completed: result.request.state === "completed" };
+  }
+  // Refused, or its answer was lost after the run was created: show what the
+  // server has now, or the earlier state when that can't be read either.
+  const current = await readCurrentState(requestsUrl);
+  return {
+    ok: false,
+    request: current ? current.request : priorRequest,
+    hasCurrent: current !== null,
+    previous: current?.previous ?? null,
+    error: isInsightRequestInProgress(current?.request ?? null) ? null : result.error,
+  };
+}
+
+function applyGenerateOutcome(
+  outcome: GenerateOutcome,
+  setters: {
+    setRequest: Dispatch<SetStateAction<InsightRequestView | null>>;
+    setPrevious: Dispatch<SetStateAction<InsightRequestView | null>>;
+    setPickingAgain: Dispatch<SetStateAction<boolean>>;
+    setError: Dispatch<SetStateAction<string | null>>;
+    setAnnouncement: Dispatch<SetStateAction<string | null>>;
+  },
+) {
+  setters.setRequest(outcome.request);
+  if (outcome.ok) {
+    setters.setPickingAgain(false);
+    if (outcome.completed) {
+      setters.setPrevious(null);
+      setters.setAnnouncement("Test Insight is ready.");
+    }
+    return;
+  }
+  if (outcome.hasCurrent) setters.setPrevious(outcome.previous);
+  if (outcome.error !== null) setters.setError(outcome.error);
+}
+
+function useInsightPolling(
+  requestsUrl: string,
+  request: InsightRequestView | null,
+  setRequest: Dispatch<SetStateAction<InsightRequestView | null>>,
+  setPrevious: Dispatch<SetStateAction<InsightRequestView | null>>,
+  setPickingAgain: Dispatch<SetStateAction<boolean>>,
+  setAnnouncement: Dispatch<SetStateAction<string | null>>,
+) {
+  const handlePollUpdate = useCallback(
+    (next: InsightRequestView) => {
+      setRequest(next);
+      if (next.state === "completed") {
+        setPrevious(null);
+        setPickingAgain(false);
+      }
+      const nextAnnouncement = pollAnnouncement(next.state);
+      if (nextAnnouncement) setAnnouncement(nextAnnouncement);
+    },
+    [setRequest, setPrevious, setPickingAgain, setAnnouncement],
+  );
+
+  useRequestPolling(requestsUrl, request, handlePollUpdate);
+}
+
+function useInsightRefresh(
+  requestsUrl: string,
+  refusedSaves: number,
+  generateCount: RefObject<number>,
+  generatePending: RefObject<boolean>,
+  setRequest: Dispatch<SetStateAction<InsightRequestView | null>>,
+  setPrevious: Dispatch<SetStateAction<InsightRequestView | null>>,
+) {
+  const refresh = useCallback(async () => {
+    if (generatePending.current) return;
+    const before = generateCount.current;
+    const current = await readCurrentState(requestsUrl);
+    if (!current || generateCount.current !== before) return;
+    setRequest(current.request);
+    setPrevious(current.previous);
+  }, [requestsUrl, generateCount, generatePending, setRequest, setPrevious]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => void refresh(), 0);
+    return () => clearTimeout(timer);
+  }, [refresh, refusedSaves]);
+
+  useEffect(() => {
+    const onReturn = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    window.addEventListener("focus", onReturn);
+    document.addEventListener("visibilitychange", onReturn);
+    return () => {
+      window.removeEventListener("focus", onReturn);
+      document.removeEventListener("visibilitychange", onReturn);
+    };
+  }, [refresh]);
+}
+
+function useGiveUpTimer(
+  request: InsightRequestView | null,
+  setRequest: Dispatch<SetStateAction<InsightRequestView | null>>,
+) {
+  const runningKey = isInsightRequestInProgress(request) ? (request?.requestKey ?? null) : null;
+  useEffect(() => {
+    if (runningKey === null) return;
+    const timer = setTimeout(() => {
+      setRequest((current) =>
+        current?.requestKey === runningKey ? { ...current, state: "failed", outcomeCode: "timed_out" } : current,
+      );
+    }, GIVE_UP_AFTER_MS);
+    return () => clearTimeout(timer);
+  }, [runningKey, setRequest]);
+}
+
+// Report state changes to LogEntryForm; notify immediately when generating starts or ends.
+function useReportCardState(
+  generating: boolean,
+  attachableRequestKey: string | null,
+  onStateChange: (state: TestInsightCardState) => void,
+) {
+  useEffect(() => {
+    onStateChange({ generating, attachableRequestKey });
+  }, [generating, attachableRequestKey, onStateChange]);
+}
+
+// Focus the heading when generation finishes so keyboard/screen-reader users land on the result.
+function useFocusHeadingOnFinish(generating: boolean, state: InsightRequestView["state"] | undefined) {
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const wasGenerating = useRef(generating);
+  useEffect(() => {
+    if (wasGenerating.current && !generating && isFinishedInsightState(state)) {
+      headingRef.current?.focus();
+    }
+    wasGenerating.current = generating;
+  }, [generating, state]);
+  return headingRef;
+}
+
+function attachableKey(completedInsight: InsightRequestView | null): string | null {
+  return completedInsight ? completedInsight.requestKey : null;
+}
+
+function bodyVisibility(
+  generating: boolean,
+  request: InsightRequestView | null,
+  completedInsight: InsightRequestView | null,
+  failedRequest: (InsightRequestView & { state: "failed" | "no_data" }) | null,
+  previous: InsightRequestView | null,
+  pickingAgain: boolean,
+) {
+  return {
+    showRegeneratePicker: !generating && completedInsight !== null && pickingAgain,
+    showInitialPicker: !generating && !completedInsight && (!request || (failedRequest !== null && !previous)),
+  };
+}
+
+function useTestInsightEffects({
+  requestsUrl,
+  request,
+  refusedSaves,
+  generateCount,
+  generatePending,
+  generating,
+  attachableRequestKey,
+  onStateChange,
+  setRequest,
+  setPrevious,
+  setPickingAgain,
+  setAnnouncement,
+}: {
+  requestsUrl: string;
+  request: InsightRequestView | null;
+  refusedSaves: number;
+  generateCount: RefObject<number>;
+  generatePending: RefObject<boolean>;
+  generating: boolean;
+  attachableRequestKey: string | null;
+  onStateChange: (state: TestInsightCardState) => void;
+  setRequest: Dispatch<SetStateAction<InsightRequestView | null>>;
+  setPrevious: Dispatch<SetStateAction<InsightRequestView | null>>;
+  setPickingAgain: Dispatch<SetStateAction<boolean>>;
+  setAnnouncement: Dispatch<SetStateAction<string | null>>;
+}) {
+  useInsightPolling(requestsUrl, request, setRequest, setPrevious, setPickingAgain, setAnnouncement);
+  useInsightRefresh(requestsUrl, refusedSaves, generateCount, generatePending, setRequest, setPrevious);
+  useGiveUpTimer(request, setRequest);
+  useReportCardState(generating, attachableRequestKey, onStateChange);
+}
+
+function useTestInsightRun({
+  requestsUrl,
+  testsUrl,
+  initialRequest,
+  initialPrevious,
+  refusedSaves,
+  onStateChange,
+}: {
+  requestsUrl: string;
+  testsUrl: string;
+  initialRequest: InsightRequestView | null;
+  initialPrevious: InsightRequestView | null;
+  refusedSaves: number;
+  onStateChange: (state: TestInsightCardState) => void;
+}) {
+  const [request, setRequest] = useState<InsightRequestView | null>(initialRequest);
+  const [previous, setPrevious] = useState<InsightRequestView | null>(initialPrevious);
+  const [submitting, setSubmitting] = useState(false);
+  const [pending, setPending] = useState<{ startMs: number; testIds: string[] }>(() => ({
+    startMs: Date.now(),
+    testIds: [],
+  }));
+  const [pickingAgain, setPickingAgain] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [announcement, setAnnouncement] = useState<string | null>(null);
+
+  const { state: tests, retry: retryTests } = useFetchWithRetry(testsUrl, readTests, NO_STORE_FETCH);
+
+  // A read that Generate overtook is dropped: what Generate answers is newer.
+  const generateCount = useRef(0);
+  const generatePending = useRef(false);
+
+  const generating = submitting || isInsightRequestInProgress(request);
+  const completedInsight = activeCompletedInsight(generating, request, previous);
+  const attachableRequestKey = attachableKey(completedInsight);
+
+  useTestInsightEffects({
+    requestsUrl,
+    request,
+    refusedSaves,
+    generateCount,
+    generatePending,
+    generating,
+    attachableRequestKey,
+    onStateChange,
+    setRequest,
+    setPrevious,
+    setPickingAgain,
+    setAnnouncement,
+  });
+
+  async function generate(selectedTestIds: string[], generateAgain: boolean) {
+    // Preserve any currently completed Test Insight so a failed regeneration keeps it.
+    const priorCompleted = completedInsight ?? previous;
+    const priorRequest = request;
+    generateCount.current += 1;
+    generatePending.current = true;
+    setPrevious(priorCompleted);
+    setPending({ startMs: Date.now(), testIds: selectedTestIds });
+    setSubmitting(true);
+    setError(null);
+    setAnnouncement(null);
+    onStateChange({ generating: true, attachableRequestKey: null });
+
+    const outcome = await executeGenerate(requestsUrl, selectedTestIds, generateAgain, priorRequest);
+    applyGenerateOutcome(outcome, { setRequest, setPrevious, setPickingAgain, setError, setAnnouncement });
+    generatePending.current = false;
+    setSubmitting(false);
+  }
+
+  return {
+    request,
+    previous,
+    submitting,
+    pendingStartMs: pending.startMs,
+    pendingTestIds: pending.testIds,
+    pickingAgain,
+    error,
+    announcement,
+    tests,
+    retryTests,
+    generating,
+    completedInsight,
+    generate,
+    startPickingAgain: () => {
+      setError(null);
+      setPickingAgain(true);
+    },
+    cancelPickingAgain: () => {
+      setError(null);
+      setPickingAgain(false);
+    },
+  };
+}
+
+type TestInsightRun = ReturnType<typeof useTestInsightRun>;
+
+function TestInsightCardBody({
+  requestsUrl,
+  kind,
+  saving,
+  showOptional,
+  run,
+}: {
+  requestsUrl: string;
+  kind: Kind;
+  saving: boolean;
+  showOptional: boolean;
+  run: TestInsightRun;
+}) {
+  const {
+    request,
+    previous,
+    submitting,
+    pendingStartMs,
+    pendingTestIds,
+    pickingAgain,
+    error,
+    announcement,
+    tests,
+    retryTests,
+    generating,
+    completedInsight,
+    generate,
+    startPickingAgain,
+    cancelPickingAgain,
+  } = run;
+
+  const failedRequest = failedInsightRequest(generating, request);
+  const { showRegeneratePicker, showInitialPicker } = bodyVisibility(
+    generating,
+    request,
+    completedInsight,
+    failedRequest,
+    previous,
+    pickingAgain,
+  );
+  const controlsDisabled = submitting || saving;
+  const runningPanel = runningPanelProps(request, pendingStartMs, pendingTestIds);
+
+  return (
+    <>
+      {announcement && (
+        <p role="status" aria-live="polite" className="sr-only">
+          {announcement}
+        </p>
+      )}
+
+      {showOptional && (
+        <p className="text-sm text-text-secondary">
+          Generate one to prepare for the call, or skip this and go to Session details.
+        </p>
+      )}
+
+      {generating && (
+        <GeneratingPanel
+          startedAtMs={runningPanel.startedAtMs}
+          selectedTestIds={runningPanel.selectedTestIds}
+          tests={tests}
+        />
+      )}
+
+      {failedRequest && (
+        <FailedOutcomeBanner
+          request={failedRequest}
+          disabled={controlsDisabled}
+          onTryAgain={() => void generate(failedRequest.selectedTestIds, true)}
+        />
+      )}
+
+      {completedInsight && (
+        <div className={failedRequest ? "border-t border-border pt-4" : undefined}>
+          <CompletedInsightView
+            key={completedInsight.requestKey}
+            request={completedInsight}
+            requestsUrl={requestsUrl}
+            kind={kind}
+            pickingAgain={pickingAgain}
+            saving={saving}
+            onGenerateAgainClick={startPickingAgain}
+          />
+        </div>
+      )}
+
+      {showRegeneratePicker && (
+        <div className="border-t border-border pt-4">
+          <PickerSection
+            tests={tests}
+            onRetryTests={retryTests}
+            submitting={controlsDisabled}
+            showCancel={true}
+            onGenerate={(ids) => void generate(ids, true)}
+            onCancel={cancelPickingAgain}
+          />
+        </div>
+      )}
+
+      {showInitialPicker && (
+        <PickerSection
+          tests={tests}
+          onRetryTests={retryTests}
+          submitting={controlsDisabled}
+          showCancel={false}
+          onGenerate={(ids) => void generate(ids, failedRequest !== null)}
+        />
+      )}
+
+      {error && (
+        <p role="alert" className="text-sm text-danger">
+          {error}
+        </p>
+      )}
+    </>
+  );
+}
+
 export function TestInsightCard({
   studentId,
   kind,
@@ -364,146 +843,16 @@ export function TestInsightCard({
   const titleId = useId();
   const requestsUrl = `/api/blended-learning/students/${studentId}/test-insights/requests`;
   const testsUrl = `/api/blended-learning/students/${studentId}/test-insights/tests`;
-
-  const [request, setRequest] = useState<InsightRequestView | null>(initialRequest);
-  const [previous, setPrevious] = useState<InsightRequestView | null>(initialPrevious);
-  const [submitting, setSubmitting] = useState(false);
-  const [pendingStartMs, setPendingStartMs] = useState<number>(() => Date.now());
-  const [pendingTestIds, setPendingTestIds] = useState<string[]>([]);
-  const [pickingAgain, setPickingAgain] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [announcement, setAnnouncement] = useState<string | null>(null);
-
-  const { state: tests, retry: retryTests } = useFetchWithRetry(testsUrl, readTests, NO_STORE_FETCH);
-
-  const handlePollUpdate = useCallback((next: InsightRequestView) => {
-    setRequest(next);
-    if (next.state === "completed") {
-      setPrevious(null);
-      setPickingAgain(false);
-      setAnnouncement("Test Insight is ready.");
-    } else if (next.state === "failed" || next.state === "no_data") {
-      setAnnouncement("Test Insight could not be generated.");
-    }
-  }, []);
-
-  useRequestPolling(requestsUrl, request, handlePollUpdate);
-
-  // A read that Generate overtook is dropped: what Generate answers is newer.
-  const generateCount = useRef(0);
-  const generatePending = useRef(false);
-  const refresh = useCallback(async () => {
-    if (generatePending.current) return;
-    const before = generateCount.current;
-    const current = await readCurrentState(requestsUrl);
-    if (!current || generateCount.current !== before) return;
-    setRequest(current.request);
-    setPrevious(current.previous);
-  }, [requestsUrl]);
-
-  useEffect(() => {
-    const timer = setTimeout(() => void refresh(), 0);
-    return () => clearTimeout(timer);
-  }, [refresh, refusedSaves]);
-
-  useEffect(() => {
-    const onReturn = () => {
-      if (document.visibilityState === "visible") void refresh();
-    };
-    window.addEventListener("focus", onReturn);
-    document.addEventListener("visibilitychange", onReturn);
-    return () => {
-      window.removeEventListener("focus", onReturn);
-      document.removeEventListener("visibilitychange", onReturn);
-    };
-  }, [refresh]);
-
-  const runningKey = isInsightRequestInProgress(request) ? (request?.requestKey ?? null) : null;
-  useEffect(() => {
-    if (runningKey === null) return;
-    const timer = setTimeout(() => {
-      setRequest((current) =>
-        current?.requestKey === runningKey ? { ...current, state: "failed", outcomeCode: "timed_out" } : current,
-      );
-    }, GIVE_UP_AFTER_MS);
-    return () => clearTimeout(timer);
-  }, [runningKey]);
-
-  const generating = submitting || isInsightRequestInProgress(request);
-
-  // The completed Test Insight currently shown and attachable on Conversation save:
-  // none while generating; otherwise the completed request, or the preserved
-  // earlier completed Test Insight if a "Generate again" attempt failed.
-  const completedInsight: InsightRequestView | null = generating
-    ? null
-    : request?.state === "completed"
-      ? request
-      : request && (request.state === "failed" || request.state === "no_data") && previous
-        ? previous
-        : null;
-
-  const attachableRequestKey = completedInsight?.requestKey ?? null;
-
-  // Report state changes to LogEntryForm; notify immediately when generating starts or ends.
-  useEffect(() => {
-    onStateChange({ generating, attachableRequestKey });
-  }, [generating, attachableRequestKey, onStateChange]);
-
-  // Focus the heading when generation finishes so keyboard/screen-reader users land on the result.
-  const headingRef = useRef<HTMLHeadingElement>(null);
-  const wasGenerating = useRef(generating);
-  useEffect(() => {
-    if (wasGenerating.current && !generating && (request?.state === "completed" || request?.state === "failed" || request?.state === "no_data")) {
-      headingRef.current?.focus();
-    }
-    wasGenerating.current = generating;
-  }, [generating, request?.state]);
-
-  async function generate(selectedTestIds: string[], generateAgain: boolean) {
-    // Preserve any currently completed Test Insight so a failed regeneration keeps it.
-    const priorCompleted = completedInsight ?? previous;
-    const priorRequest = request;
-    generateCount.current += 1;
-    generatePending.current = true;
-    setPrevious(priorCompleted);
-    setPendingTestIds(selectedTestIds);
-    setPendingStartMs(Date.now());
-    setSubmitting(true);
-    setError(null);
-    setAnnouncement(null);
-    onStateChange({ generating: true, attachableRequestKey: null });
-
-    const result = await postGenerate(requestsUrl, selectedTestIds, generateAgain, {
-      notConfiguredMessage: NOT_CONFIGURED_MESSAGE,
-      requestFailedMessage: REQUEST_FAILED_MESSAGE,
-      useServerError: true,
-    });
-
-    if ("request" in result) {
-      setRequest(result.request);
-      setPickingAgain(false);
-      if (result.request.state === "completed") {
-        setPrevious(null);
-        setAnnouncement("Test Insight is ready.");
-      }
-    } else {
-      // Refused, or its answer was lost after the run was created: show what the
-      // server has now, or the earlier state when that can't be read either.
-      const current = await readCurrentState(requestsUrl);
-      setRequest(current ? current.request : priorRequest);
-      if (current) setPrevious(current.previous);
-      if (!isInsightRequestInProgress(current?.request ?? null)) setError(result.error);
-    }
-    generatePending.current = false;
-    setSubmitting(false);
-  }
-
-  const showOptional = !generating && !completedInsight && !request;
-  const failedRequest =
-    !generating && request !== null && (request.state === "failed" || request.state === "no_data")
-      ? { ...request, state: request.state }
-      : null;
-  const showInitialPicker = !generating && !completedInsight && (!request || (failedRequest !== null && !previous));
+  const run = useTestInsightRun({
+    requestsUrl,
+    testsUrl,
+    initialRequest,
+    initialPrevious,
+    refusedSaves,
+    onStateChange,
+  });
+  const headingRef = useFocusHeadingOnFinish(run.generating, run.request?.state);
+  const showOptional = !run.generating && !run.completedInsight && !run.request;
 
   return (
     <section aria-labelledby={titleId}>
@@ -516,91 +865,13 @@ export function TestInsightCard({
         >
           Test Insight{showOptional && <> <span className="font-normal text-text-muted">(optional)</span></>}
         </h2>
-
-        {announcement && (
-          <p role="status" aria-live="polite" className="sr-only">
-            {announcement}
-          </p>
-        )}
-
-        {showOptional && (
-          <p className="text-sm text-text-secondary">
-            Generate one to prepare for the call, or skip this and go to Session details.
-          </p>
-        )}
-
-        {generating && (
-          <GeneratingPanel
-            startedAtMs={
-              request && isInsightRequestInProgress(request)
-                ? Date.parse(request.requestedAt)
-                : pendingStartMs
-            }
-            selectedTestIds={
-              request && isInsightRequestInProgress(request)
-                ? request.selectedTestIds
-                : pendingTestIds
-            }
-            tests={tests}
-          />
-        )}
-
-        {failedRequest && (
-          <FailedOutcomeBanner
-            request={failedRequest}
-            disabled={submitting || saving}
-            onTryAgain={() => void generate(failedRequest.selectedTestIds, true)}
-          />
-        )}
-
-        {completedInsight && (
-          <div className={failedRequest ? "border-t border-border pt-4" : undefined}>
-            <CompletedInsightView
-              key={completedInsight.requestKey}
-              request={completedInsight}
-              requestsUrl={requestsUrl}
-              kind={kind}
-              pickingAgain={pickingAgain}
-              saving={saving}
-              onGenerateAgainClick={() => {
-                setError(null);
-                setPickingAgain(true);
-              }}
-            />
-          </div>
-        )}
-
-        {!generating && completedInsight && pickingAgain && (
-          <div className="border-t border-border pt-4">
-            <PickerSection
-              tests={tests}
-              onRetryTests={retryTests}
-              submitting={submitting || saving}
-              showCancel={true}
-              onGenerate={(ids) => void generate(ids, true)}
-              onCancel={() => {
-                setError(null);
-                setPickingAgain(false);
-              }}
-            />
-          </div>
-        )}
-
-        {showInitialPicker && (
-          <PickerSection
-            tests={tests}
-            onRetryTests={retryTests}
-            submitting={submitting || saving}
-            showCancel={false}
-            onGenerate={(ids) => void generate(ids, failedRequest !== null)}
-          />
-        )}
-
-        {error && (
-          <p role="alert" className="text-sm text-danger">
-            {error}
-          </p>
-        )}
+        <TestInsightCardBody
+          requestsUrl={requestsUrl}
+          kind={kind}
+          saving={saving}
+          showOptional={showOptional}
+          run={run}
+        />
       </Card>
     </section>
   );

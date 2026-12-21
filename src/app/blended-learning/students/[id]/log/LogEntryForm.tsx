@@ -263,7 +263,7 @@ function waitsForDraft(kind: Kind, pendingDraft: PendingDraft | null): boolean {
   return kind === "conversation" && pendingDraft?.state === "transcribing";
 }
 
-export type LogTestInsightInitial =
+type LogTestInsightInitial =
   | { available: true; request: InsightRequestView | null; previous: InsightRequestView | null }
   | { available: false };
 

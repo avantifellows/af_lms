@@ -478,6 +478,30 @@ function failedSave(error: unknown): LogEntryResult {
   return { ok: false, status: 409, error: message };
 }
 
+// Save the entry; when the Test Insights migration is not yet applied and no
+// Test Insight was attached, retry without touching the Test Insights columns
+// so saves work as today.
+async function saveEntryWithTestInsightFallback(
+  access: BlendedLearningAccess,
+  studentId: number,
+  input: EntryInput,
+  photos: StoredPhoto[]
+): Promise<{ committed: Committed } | { failure: LogEntryResult }> {
+  try {
+    return { committed: await saveEntry(access, studentId, input, photos) };
+  } catch (error) {
+    if (!(error instanceof TestInsightSchemaUnavailable)) return { failure: failedSave(error) };
+    if (input.kind === "conversation" && input.insightRequestKey) {
+      return { failure: { ok: false, status: 503, error: "Test Insights are not available yet." } };
+    }
+    try {
+      return { committed: await saveEntry(access, studentId, input, photos, true) };
+    } catch (retryError) {
+      return { failure: failedSave(retryError) };
+    }
+  }
+}
+
 export async function logEntry(
   access: BlendedLearningAccess,
   studentId: number,
@@ -492,25 +516,9 @@ export async function logEntry(
   const photos = await storedPhotos(validated.input);
   if (!photos.ok) return invalid(photos.fieldErrors);
 
-  let committed: Committed;
-  try {
-    committed = await saveEntry(access, studentId, validated.input, photos.photos);
-  } catch (error) {
-    if (error instanceof TestInsightSchemaUnavailable) {
-      if (validated.input.kind === "conversation" && validated.input.insightRequestKey) {
-        return { ok: false, status: 503, error: "Test Insights are not available yet." };
-      }
-      // Migration not yet applied and no Test Insight was attached: retry
-      // without touching the Test Insights columns so saves work as today.
-      try {
-        committed = await saveEntry(access, studentId, validated.input, photos.photos, true);
-      } catch (retryError) {
-        return failedSave(retryError);
-      }
-    } else {
-      return failedSave(error);
-    }
-  }
+  const saveResult = await saveEntryWithTestInsightFallback(access, studentId, validated.input, photos.photos);
+  if ("failure" in saveResult) return saveResult.failure;
+  const { committed } = saveResult;
 
   // After commit, best-effort: the notifier never throws, so the save stands.
   for (const flagId of committed.wellbeingFlagIds) await notifyWellbeingFlag(flagId);

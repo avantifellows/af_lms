@@ -307,39 +307,33 @@ export type CreateRequestParams =
       source: "blended_learning";
     });
 
-export async function createRequest(params: CreateRequestParams): Promise<CreateRequestResult> {
-  const { actorUserId, selectedTestIds, generateAgain, notesSnapshotSql } = params;
-  const source: InsightRequestSource = params.source ?? "ai_test_insights";
-  const target = resolveTarget(params.student);
+/** Chooses the `notes_snapshot` SQL expression for the caller's source. */
+function resolveNotesSnapshotSql(
+  source: InsightRequestSource,
+  notesSnapshotSql?: (studentIdParam: string, academicYearParam: string) => string,
+): string {
+  if (notesSnapshotSql) return notesSnapshotSql("$2", "$5");
+  return source === "blended_learning" ? "'[]'::jsonb" : notesCopySql("$2", "$5");
+}
 
-  // 1. One running request per Student. A stalled one reads `failed`, so it
-  //    does not count.
-  const running = await inProgressRequest(target.studentId);
-  if (running && isInsightRequestInProgress(running.view)) return runningResult(running, source);
-
-  // 2. The same tests already have a Summary: show it, unless asked again.
-  if (generateAgain !== true) {
-    const existing = await completedRequestOfTests(target.studentId, selectedTestIds, source);
-    if (existing) return { outcome: "existing", request: existing };
-  }
-
-  // 3. Generation must be configured before anything is written.
-  const delivery = aiTestInsightsDeliverySettings();
-  if (!delivery) return { outcome: "not_configured" };
-
-  // 4. Close a stalled request, then insert. Physical centres omit `source`
-  //    so the column default applies and pre-migration databases stay working.
-  const requestKey = randomUUID();
-  const snapshotExpr = notesSnapshotSql
-    ? notesSnapshotSql("$2", "$5")
-    : source === "blended_learning"
-      ? "'[]'::jsonb"
-      : notesCopySql("$2", "$5");
+/**
+ * Closes a stalled request and inserts the new `queued` row in one transaction.
+ * Physical centres omit `source` so the column default applies and pre-migration
+ * databases stay working.
+ */
+async function insertQueuedRequest(params: {
+  requestKey: string;
+  target: { studentId: number; schoolId: number | null; programId: number };
+  actorUserId: number;
+  selectedTestIds: string[];
+  source: InsightRequestSource;
+  snapshotExpr: string;
+}): Promise<{ inserted: RequestRow } | { conflict: CreateRequestResult }> {
+  const { requestKey, target, actorUserId, selectedTestIds, source, snapshotExpr } = params;
   const sourceColumn = source === "blended_learning" ? ", source" : "";
   const sourceValue = source === "blended_learning" ? ", 'blended_learning'" : "";
-  let inserted: RequestRow;
   try {
-    inserted = await withTransaction(async (client) => {
+    const inserted = await withTransaction(async (client) => {
       await client.query(
         `UPDATE ai_test_insight_requests
          SET state = 'failed', outcome_code = '${TIMED_OUT}', finished_at = ${UTC_NOW}, updated_at = ${UTC_NOW}
@@ -371,12 +365,49 @@ export async function createRequest(params: CreateRequestParams): Promise<Create
       );
       return result.rows[0];
     });
+    return { inserted };
   } catch (error) {
     if (!isActiveStudentConflict(error)) throw error;
     const winner = await inProgressRequest(target.studentId);
     if (!winner) throw error;
-    return runningResult(winner, source);
+    return { conflict: runningResult(winner, source) };
   }
+}
+
+export async function createRequest(params: CreateRequestParams): Promise<CreateRequestResult> {
+  const { actorUserId, selectedTestIds, generateAgain, notesSnapshotSql } = params;
+  const source: InsightRequestSource = params.source ?? "ai_test_insights";
+  const target = resolveTarget(params.student);
+
+  // 1. One running request per Student. A stalled one reads `failed`, so it
+  //    does not count.
+  const running = await inProgressRequest(target.studentId);
+  if (running && isInsightRequestInProgress(running.view)) return runningResult(running, source);
+
+  // 2. The same tests already have a Summary: show it, unless asked again.
+  if (generateAgain !== true) {
+    const existing = await completedRequestOfTests(target.studentId, selectedTestIds, source);
+    if (existing) return { outcome: "existing", request: existing };
+  }
+
+  // 3. Generation must be configured before anything is written.
+  const delivery = aiTestInsightsDeliverySettings();
+  if (!delivery) return { outcome: "not_configured" };
+
+  // 4. Close a stalled request, then insert. Physical centres omit `source`
+  //    so the column default applies and pre-migration databases stay working.
+  const requestKey = randomUUID();
+  const snapshotExpr = resolveNotesSnapshotSql(source, notesSnapshotSql);
+  const insertResult = await insertQueuedRequest({
+    requestKey,
+    target,
+    actorUserId,
+    selectedTestIds,
+    source,
+    snapshotExpr,
+  });
+  if ("conflict" in insertResult) return insertResult.conflict;
+  const { inserted } = insertResult;
 
   // 5. Deliver. A rejected request will never run, so it ends `failed`.
   const outcome = await deliverInsightRequest(delivery, requestKey, GENERATE_DELIVERY_TIMEOUT_MS);

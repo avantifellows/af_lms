@@ -350,16 +350,49 @@ function CardBody({
   );
 }
 
+type PostGenerateOptions = {
+  notConfiguredMessage?: string;
+  requestFailedMessage?: string;
+  useServerError?: boolean;
+};
+
+type PostGenerateBody = Partial<AiTestInsightsCreateRequestResponse> & {
+  code?: string;
+  error?: string;
+};
+
+/** Maps a non-OK Generate response to the error message shown in the card. */
+function postGenerateErrorMessage(
+  status: number,
+  body: PostGenerateBody | null,
+  options: PostGenerateOptions = {},
+): string {
+  const {
+    notConfiguredMessage = NOT_CONFIGURED_MESSAGE,
+    requestFailedMessage = REQUEST_FAILED_MESSAGE,
+    useServerError = false,
+  } = options;
+  const code = body?.code;
+  const serverError = typeof body?.error === "string" ? body.error : null;
+
+  if (status === 409 && code === NO_LINKED_USER_CODE) return NO_LINKED_USER_MESSAGE;
+  if (status === 503 && code === NOT_CONFIGURED_CODE) return notConfiguredMessage;
+  // A Blended Learning run holds the Student's one slot: trying again at once won't help.
+  if (status === 409 && code === ALREADY_RUNNING_OTHER_SOURCE_CODE && serverError !== null) {
+    return serverError;
+  }
+  if (useServerError && (status === 409 || status === 422) && serverError !== null) {
+    return serverError;
+  }
+  return requestFailedMessage;
+}
+
 /** Posts Generate; returns the request to show and whether it already existed, or the message to show instead. */
 export async function postGenerate(
   url: string,
   selectedTestIds: string[],
   generateAgain: boolean,
-  options?: {
-    notConfiguredMessage?: string;
-    requestFailedMessage?: string;
-    useServerError?: boolean;
-  },
+  options?: PostGenerateOptions,
 ): Promise<{ request: InsightRequestView; existing: boolean } | { error: string }> {
   try {
     const response = await fetch(url, {
@@ -367,25 +400,13 @@ export async function postGenerate(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(generateAgain ? { selectedTestIds, generateAgain: true } : { selectedTestIds }),
     });
-    const body = (await response.json().catch(() => null)) as
-      | (Partial<AiTestInsightsCreateRequestResponse> & { code?: string; error?: string })
-      | null;
+    const body = (await response.json().catch(() => null)) as PostGenerateBody | null;
     if (response.ok && body?.request) return { request: body.request, existing: body.outcome === "existing" };
-    if (response.status === 409 && body?.code === NO_LINKED_USER_CODE) return { error: NO_LINKED_USER_MESSAGE };
-    if (response.status === 503 && body?.code === NOT_CONFIGURED_CODE) {
-      return { error: options?.notConfiguredMessage ?? NOT_CONFIGURED_MESSAGE };
-    }
-    // A Blended Learning run holds the Student's one slot: trying again at once won't help.
-    if (response.status === 409 && body?.code === ALREADY_RUNNING_OTHER_SOURCE_CODE && typeof body.error === "string") {
-      return { error: body.error };
-    }
-    if (options?.useServerError && (response.status === 409 || response.status === 422) && typeof body?.error === "string") {
-      return { error: body.error };
-    }
+    return { error: postGenerateErrorMessage(response.status, body, options) };
   } catch {
     // A network failure reads as any other failure.
+    return { error: options?.requestFailedMessage ?? REQUEST_FAILED_MESSAGE };
   }
-  return { error: options?.requestFailedMessage ?? REQUEST_FAILED_MESSAGE };
 }
 
 /** The request as the status route reads it now; null when the poll failed. */
