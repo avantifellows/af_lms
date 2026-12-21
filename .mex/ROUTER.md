@@ -26,7 +26,7 @@ edges:
     condition: when working on teacher feedback setup, the feedback form, or its report
   - target: patterns/INDEX.md
     condition: when starting a task — check the pattern index for a matching pattern file
-last_updated: 2026-12-16
+last_updated: 2026-12-21
 ---
 
 # Session Bootstrap
@@ -38,6 +38,7 @@ Then read this file fully before doing anything else in this session.
 ## Current Project State
 
 **Working:**
+- **Cumulative student reports** (feature branch `feat/cumulative-student-reports`, 16 Dec 2026; Audience: physical centres only, Grades 11 and 12): Performance → Full tests → Cumulative has a **Cumulative student reports** card (`CumulativeReportCard`, above the Score journey heading): one PDF per exam (JEE Main, NEET) over the cohort's last 9 AIATs/AIETs and mock tests (as many as Gurukul's cumulative report, reporting#119), no test picker. Routes `cumulative-reports` (`GET`, `POST`) and `[jobId]/retry`; test list in `src/lib/cumulative-report-tests.ts`, verdict and roster + mentor names in `src/lib/cumulative-report.ts`, engine client in `reporting-service.ts`. The reporting engine's `/reports/cumulative` is not built yet: while it answers 404 the card shows nothing. `ReportJobs.tsx` holds the job list and polling shared with `CombinedReportPanel`. See `context/data-access.md` §3.
 - **Issue #645, NVS Enrollment missing details: built on the feature branch, not released** (15 Dec 2026).
   - **Audience: JNV NVS Schools only.** Physical centres (CoE / Nodal) see no change, for any role. Put this line in the PR.
   - **Release order:** avantifellows/db-service#921 to staging, then to `release`, **then** the LMS PR, on staging as well as production. LMS reads `g10_boards`, so without that table a School page with the JNV NVS card, Download List, Add Student and an NVS board edit all fail; DB Service would also refuse the new fields. The LMS now in production keeps working against the new DB Service. LMS has no migration.

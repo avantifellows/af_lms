@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
-import CombinedReportPanel, { visibleJobs, type Job } from "./CombinedReportPanel";
+import userEvent from "@testing-library/user-event";
+import type { ReportJob as Job } from "@/types/cumulative-report";
+import CombinedReportPanel from "./CombinedReportPanel";
+import { visibleJobs } from "./ReportJobs";
 
 function makeJob(overrides: Partial<Job> = {}): Job {
   return {
@@ -185,5 +188,68 @@ describe("CombinedReportPanel on a shared JNV NVS session (403 nvs_shared_sessio
 
     expect(await screen.findByText("Failed to load reports")).toBeInTheDocument();
     expect(container.querySelector(".bg-danger-bg")).not.toBeNull();
+  });
+});
+
+describe("CombinedReportPanel generating", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** GETs answer `list`; the POST answers `post`. */
+  function stub(list: object, post: { ok: boolean; body: object }) {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      init?.method === "POST"
+        ? { ok: post.ok, json: async () => post.body }
+        : { ok: true, json: async () => list },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  const renderPanel = () =>
+    render(<CombinedReportPanel schoolUdise="273" sessionId="s1" testName="Test 1" grade={12} program="JNV CoE" />);
+
+  it("sends the test and cohort, then reads the jobs again", async () => {
+    const fetchMock = stub({ jobs: [], can_generate: true }, { ok: true, body: {} });
+    renderPanel();
+    const button = await screen.findByRole("button", { name: "Generate combined report" });
+    await waitFor(() => expect(button).toBeEnabled());
+    await userEvent.click(button);
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
+      session_id: "s1",
+      test_name: "Test 1",
+      grade: 12,
+      program: "JNV CoE",
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+  });
+
+  it("regenerates a finished report, and shows the server's reason when refused", async () => {
+    const fetchMock = stub(
+      { jobs: [makeJob()], can_generate: false, blocked_reason: "already_generated", blocked_message: "exists" },
+      { ok: false, body: { error: "Still building" } },
+    );
+    renderPanel();
+    const button = await screen.findByRole("button", { name: "Regenerate" });
+    await waitFor(() => expect(button).toBeEnabled());
+    await userEvent.click(button);
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toMatchObject({ regenerate: true });
+    expect(await screen.findByText("Still building")).toBeInTheDocument();
+  });
+
+  it("says when an open test's session ends", async () => {
+    stub(
+      {
+        jobs: [],
+        can_generate: false,
+        blocked_reason: "session_not_ended",
+        blocked_message: "Still open.",
+        session_end_time: "2026-12-31T18:00:00Z",
+      },
+      { ok: true, body: {} },
+    );
+    renderPanel();
+    expect(await screen.findByText(/Still open\. Session ends/)).toBeInTheDocument();
   });
 });

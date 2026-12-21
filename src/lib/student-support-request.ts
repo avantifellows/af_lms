@@ -7,19 +7,25 @@ import {
   resolvePerformanceProgram,
 } from "./performance-program";
 
-export type StudentSupportRequest =
-  | {
-      ok: true;
-      permission: Parameters<typeof performancePrograms>[0];
-      schoolUdise: string;
-      program: string;
-      grade: number;
-      schoolCode: string;
-      searchParams: URLSearchParams;
-    }
-  | { ok: false; response: NextResponse };
+type AuthorizedSchool = Extract<Awaited<ReturnType<typeof authorizeSchoolAccess>>, { authorized: true }>;
 
-const fail = (error: string, status: number): StudentSupportRequest => ({
+interface SupportScope {
+  permission: Parameters<typeof performancePrograms>[0];
+  schoolUdise: string;
+  program: string;
+  grade: number;
+  schoolCode: string;
+  school: AuthorizedSchool["school"];
+  readOnly: boolean;
+}
+
+type Refused = { ok: false; response: NextResponse };
+
+export type StudentSupportRequest =
+  | ({ ok: true; searchParams: URLSearchParams } & SupportScope)
+  | Refused;
+
+const fail = (error: string, status: number): Refused => ({
   ok: false,
   response: NextResponse.json({ error }, { status }),
 });
@@ -30,7 +36,7 @@ function refuseProgram(
   program: string | undefined,
   permission: Parameters<typeof performancePrograms>[0],
   allowNvs: boolean
-): StudentSupportRequest | null {
+): Refused | null {
   if (!program) return fail("program is required", 400);
   if (!allowNvs && isNvsProgram(program)) return fail("Not available for JNV NVS", 403);
   const allowed = performancePrograms(permission);
@@ -46,24 +52,26 @@ function refuseProgram(
  * `allowNvs` (the Score journey, which a full test's Academic Levels read).
  * Unlike the chapter-test report's gate, a missing program is refused rather
  * than read as "not NVS", so an NVS-only School can't get in by leaving the
- * param out.
+ * param out. `requireEdit` also refuses read-only callers, for the writes.
  */
-async function authorizeStudentSupportRead(
-  request: Request,
+export async function authorizeStudentSupport(
   udise: string,
-  allowNvs: boolean
-): Promise<StudentSupportRequest> {
-  const auth = await authorizeSchoolAccess(udise, { feature: "performance" });
+  named: { program: unknown; grade: unknown },
+  { allowNvs = false, requireEdit = false }: { allowNvs?: boolean; requireEdit?: boolean } = {}
+): Promise<({ ok: true } & SupportScope) | Refused> {
+  const auth = await authorizeSchoolAccess(udise, {
+    feature: "performance",
+    ...(requireEdit ? { requireEdit } : {}),
+  });
   if (!auth.authorized) return { ok: false, response: auth.response };
 
-  const { searchParams } = new URL(request.url);
-  const pinned = resolvePerformanceProgram(auth.permission, searchParams.get("program") || undefined);
+  const pinned = resolvePerformanceProgram(auth.permission, named.program ?? undefined);
   if (!pinned.ok) return { ok: false, response: pinned.response };
   const refused = refuseProgram(pinned.program, auth.permission, allowNvs);
   if (refused) return refused;
 
-  const grade = Number(searchParams.get("grade"));
-  if (!searchParams.get("grade") || !Number.isInteger(grade)) {
+  const grade = Number(named.grade);
+  if (!named.grade || !Number.isInteger(grade)) {
     return fail("grade must be an integer", 400);
   }
   return {
@@ -73,7 +81,8 @@ async function authorizeStudentSupportRead(
     program: pinned.program!,
     grade,
     schoolCode: auth.school.code,
-    searchParams,
+    school: auth.school,
+    readOnly: auth.readOnly,
   };
 }
 
@@ -86,9 +95,14 @@ export function withStudentSupportRead(
 ): (request: Request, context: { params: Promise<{ udise: string }> }) => Promise<NextResponse> {
   return async (request, { params }) => {
     const { udise } = await params;
-    const req = await authorizeStudentSupportRead(request, udise, allowNvs);
+    const { searchParams } = new URL(request.url);
+    const req = await authorizeStudentSupport(
+      udise,
+      { program: searchParams.get("program"), grade: searchParams.get("grade") },
+      { allowNvs }
+    );
     if (!req.ok) return req.response;
-    return handler(req, req.schoolUdise);
+    return handler({ ...req, searchParams }, req.schoolUdise);
   };
 }
 
