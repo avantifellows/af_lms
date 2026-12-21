@@ -192,11 +192,14 @@ export function photosPending(kind: Kind, photos: PickedPhoto[]): boolean {
 }
 
 // The entries request body. Only a Conversation carries Action Items (those
-// with text), photos, Mentor Flags, ticks and the reviewed draft.
+// with text), photos, Mentor Flags, ticks, the reviewed draft and the Test
+// Insight its page shows: null when it shows none, so the server can refuse a
+// page that is behind, and left out when the page has no Test Insight card.
 export function buildEntryPayload(
   values: EntryFormValues,
   photos: PickedPhoto[],
-  draftId: number | null
+  draftId: number | null,
+  insightRequestKey?: string | null
 ): Record<string, unknown> {
   const { kind, occurredOn } = values;
   if (kind === "attempt") return { kind, occurredOn, note: values.note };
@@ -213,6 +216,7 @@ export function buildEntryPayload(
     flags: raisedFlags(values.flags).map((recipient) => ({ recipient, comment: values.flags[recipient] || null })),
     completeActionItemIds: [...values.ticked],
     ...(draftId !== null ? { draftId } : {}),
+    ...(insightRequestKey !== undefined ? { insightRequestKey } : {}),
     ...screenerPayload(values),
   };
 }

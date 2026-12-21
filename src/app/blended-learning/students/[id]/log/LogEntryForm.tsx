@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useId, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
+import { useCallback, useId, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
 
 import { Button, Card } from "@/components/ui";
+import { isInsightRequestInProgress, type InsightRequestView } from "@/lib/ai-test-insights-shared";
 import type { OpenActionItem } from "@/lib/blended-learning-mentee-detail";
 import type { MenteeGroup } from "@/lib/blended-learning-talk-to-first";
 
@@ -28,6 +29,7 @@ import { RecordingCard, type PendingDraft } from "./RecordingCard";
 import { SavedConfirmation } from "./SavedConfirmation";
 import { savedEntry, type Saved, type SavedEntry } from "./savedSummary";
 import { SessionDetailsCard, type ChangeValues } from "./SessionDetailsCard";
+import { TestInsightCard, type TestInsightCardState } from "./TestInsightCard";
 import { WriteUpCard } from "./WriteUpCard";
 
 // Log a Conversation or an Attempt for one Mentee, as three cards: Session
@@ -63,12 +65,14 @@ function OpenItemRow({
   item,
   studentId,
   canTick,
+  disabled,
   ticked,
   onToggle,
 }: {
   item: OpenActionItem;
   studentId: number;
   canTick: boolean;
+  disabled: boolean;
   ticked: Set<number>;
   onToggle: (id: number) => void;
 }) {
@@ -90,12 +94,13 @@ function OpenItemRow({
     );
   }
   return (
-    <label className="flex min-h-11 cursor-pointer items-start gap-3 py-1">
+    <label className={`flex min-h-11 items-start gap-3 py-1 ${disabled ? "cursor-default opacity-55" : "cursor-pointer"}`}>
       <input
         type="checkbox"
         checked={ticked.has(item.id)}
+        disabled={disabled}
         onChange={() => onToggle(item.id)}
-        className="mt-0.5 h-5 w-5 shrink-0 accent-accent"
+        className="mt-0.5 h-5 w-5 shrink-0 accent-accent disabled:cursor-not-allowed"
       />
       <OpenItemText item={item} />
     </label>
@@ -106,6 +111,7 @@ type OpenItemsProps = {
   studentId: number;
   items: OpenActionItem[];
   canTick: boolean;
+  disabled: boolean;
   ticked: Set<number>;
   onToggle: (id: number) => void;
 };
@@ -216,6 +222,7 @@ function SaveBar({
   saving,
   kind,
   drafting,
+  insightGenerating,
   missing,
 }: {
   studentId: number;
@@ -223,10 +230,11 @@ function SaveBar({
   saving: boolean;
   kind: Kind;
   drafting: boolean;
+  insightGenerating: boolean;
   missing: string[];
 }) {
   const hintId = useId();
-  const hint = missing.length > 0 && !drafting ? `To save, fill in: ${missing.join(", ")}.` : null;
+  const hint = missing.length > 0 && !drafting && !insightGenerating ? `To save, fill in: ${missing.join(", ")}.` : null;
   return (
     <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-x-3 gap-y-2 border-t border-border bg-bg pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
       <div className="mr-auto min-w-0 basis-full sm:basis-0 sm:grow">
@@ -240,7 +248,7 @@ function SaveBar({
       </Link>
       <Button
         type="submit"
-        disabled={saving || drafting || missing.length > 0}
+        disabled={saving || drafting || insightGenerating || missing.length > 0}
         aria-describedby={hint && !error ? hintId : undefined}
       >
         {submitLabel(saving, kind, drafting)}
@@ -253,6 +261,21 @@ function SaveBar({
 // saved.
 function waitsForDraft(kind: Kind, pendingDraft: PendingDraft | null): boolean {
   return kind === "conversation" && pendingDraft?.state === "transcribing";
+}
+
+export type LogTestInsightInitial =
+  | { available: true; request: InsightRequestView | null; previous: InsightRequestView | null }
+  | { available: false };
+
+function initialInsightState(testInsight?: LogTestInsightInitial): TestInsightCardState {
+  if (!testInsight || !testInsight.available) return { generating: false, attachableRequestKey: null };
+  const { request, previous } = testInsight;
+  if (isInsightRequestInProgress(request)) return { generating: true, attachableRequestKey: null };
+  if (request?.state === "completed") return { generating: false, attachableRequestKey: request.requestKey };
+  if (request && (request.state === "failed" || request.state === "no_data") && previous) {
+    return { generating: false, attachableRequestKey: previous.requestKey };
+  }
+  return { generating: false, attachableRequestKey: null };
 }
 
 type LogEntryFormProps = {
@@ -277,6 +300,9 @@ type LogEntryFormProps = {
   // An open draft that isn't ready yet; its progress shows in the form.
   pendingDraft?: PendingDraft | null;
   canManageDraft?: boolean;
+  // Optional Test Insight card state loaded by the page on the server; omitted or
+  // `{ available: false }` hides the card.
+  testInsight?: LogTestInsightInitial;
   // The saved confirmation's "Back to students": the Mentor's own list
   // (default the landing; a team lead's My Students tab).
   studentsHref?: string;
@@ -295,26 +321,48 @@ function EntryForm({
   setValues: Dispatch<SetStateAction<EntryFormValues>>;
   onSaved: (saved: Saved) => void;
 }) {
-  const { studentId, draft = null, pendingDraft = null } = props;
+  const { studentId, draft = null, pendingDraft = null, testInsight } = props;
   const [photos, setPhotos] = useState<PickedPhoto[]>([]);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+  const [insightState, setInsightState] = useState<TestInsightCardState>(() => initialInsightState(testInsight));
+  const handleInsightState = useCallback((next: TestInsightCardState) => {
+    setInsightState((current) =>
+      current.generating === next.generating && current.attachableRequestKey === next.attachableRequestKey
+        ? current
+        : next
+    );
+  }, []);
   // `screenerFeedback` means the Student's feedback was given meanwhile (by
   // another save): the questions go, and saving again records only the tick.
+  // A refused save also has the Test Insight card read its state again: it may
+  // be why, and what was typed stays for the next Save.
+  const [refusedSaves, setRefusedSaves] = useState(0);
   const failed = (errors: FieldErrors) => {
     setFieldErrors(errors);
+    setRefusedSaves((count) => count + 1);
     if (errors.screenerFeedback) change(() => ({ screenerFeedbackDue: false }));
   };
   const { error, setError, saving, save } = useEntrySave(studentId, failed, onSaved);
   const { kind } = values;
   const drafting = waitsForDraft(kind, pendingDraft);
+  const insightGenerating = insightState.generating;
 
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (insightGenerating) return;
     if (photosPending(kind, photos)) {
       setError("Wait for the photos to finish uploading, or remove the ones that failed.");
       return;
     }
-    void save(savedEntry(values, photos), buildEntryPayload(values, photos, draft?.id ?? null));
+    void save(
+      savedEntry(values, photos),
+      buildEntryPayload(
+        values,
+        photos,
+        draft?.id ?? null,
+        testInsight?.available ? insightState.attachableRequestKey : undefined
+      )
+    );
   }
 
   return (
@@ -324,61 +372,77 @@ function EntryForm({
         lastConversationPanel={props.lastConversationPanel}
         openActionItems={props.openActionItems}
         canTick={kind === "conversation"}
+        disabled={insightGenerating}
         ticked={values.ticked}
         onToggle={(id) => change(({ ticked }) => ({ ticked: toggled(ticked, id) }))}
       />
-      <form
-        aria-label="Log a Conversation or Attempt"
-        noValidate
-        onSubmit={submit}
-        className="min-w-0 space-y-4 lg:order-1"
-      >
-        <SessionDetailsCard
-          reviewing={draft !== null}
-          today={props.today}
-          values={values}
-          change={change}
-          fieldErrors={fieldErrors}
-          onKindChange={(next) => {
-            setValues((current) => ({ ...current, kind: next }));
-            setFieldErrors({});
-            setError(null);
-          }}
-        />
-        {kind === "conversation" && (
-          <>
-            <RecordingCard
-              studentId={studentId}
-              firstName={props.firstName}
-              reviewing={draft !== null}
-              hasOpenDraft={props.hasOpenDraft}
-              pendingDraft={pendingDraft}
-              canManageDraft={props.canManageDraft ?? false}
-              values={values}
-              change={change}
-            />
-            <WriteUpCard
-              studentId={studentId}
-              reviewing={draft !== null}
-              drafting={pendingDraft?.state === "transcribing"}
-              values={values}
-              change={change}
-              photos={photos}
-              setPhotos={setPhotos}
-              fieldErrors={fieldErrors}
-              setFieldErrors={setFieldErrors}
-            />
-          </>
+      <div className="min-w-0 space-y-4 lg:order-1">
+        {testInsight?.available && (
+          <TestInsightCard
+            studentId={studentId}
+            kind={kind}
+            initialRequest={testInsight.request}
+            initialPrevious={testInsight.previous}
+            saving={saving}
+            refusedSaves={refusedSaves}
+            onStateChange={handleInsightState}
+          />
         )}
-        <SaveBar
-          studentId={studentId}
-          error={error ?? unshownFieldError(fieldErrors, values)}
-          saving={saving}
-          kind={kind}
-          drafting={drafting}
-          missing={missingFields(values)}
-        />
-      </form>
+        <form aria-label="Log a Conversation or Attempt" noValidate onSubmit={submit} className="min-w-0 space-y-4">
+          <fieldset
+            disabled={insightGenerating}
+            className={`min-w-0 space-y-4 border-0 p-0 ${insightGenerating ? "pointer-events-none opacity-55" : ""}`}
+          >
+            <SessionDetailsCard
+              reviewing={draft !== null}
+              today={props.today}
+              values={values}
+              change={change}
+              fieldErrors={fieldErrors}
+              onKindChange={(next) => {
+                setValues((current) => ({ ...current, kind: next }));
+                setFieldErrors({});
+                setError(null);
+              }}
+            />
+            {kind === "conversation" && (
+              <>
+                <RecordingCard
+                  studentId={studentId}
+                  firstName={props.firstName}
+                  reviewing={draft !== null}
+                  hasOpenDraft={props.hasOpenDraft}
+                  pendingDraft={pendingDraft}
+                  canManageDraft={props.canManageDraft ?? false}
+                  values={values}
+                  change={change}
+                />
+                <WriteUpCard
+                  studentId={studentId}
+                  reviewing={draft !== null}
+                  drafting={pendingDraft?.state === "transcribing"}
+                  disabled={insightGenerating}
+                  values={values}
+                  change={change}
+                  photos={photos}
+                  setPhotos={setPhotos}
+                  fieldErrors={fieldErrors}
+                  setFieldErrors={setFieldErrors}
+                />
+              </>
+            )}
+          </fieldset>
+          <SaveBar
+            studentId={studentId}
+            error={error ?? unshownFieldError(fieldErrors, values)}
+            saving={saving}
+            kind={kind}
+            drafting={drafting}
+            insightGenerating={insightGenerating}
+            missing={missingFields(values)}
+          />
+        </form>
+      </div>
     </div>
   );
 }

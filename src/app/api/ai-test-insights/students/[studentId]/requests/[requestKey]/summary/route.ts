@@ -13,7 +13,7 @@ import type { AiTestInsightsSummaryResponse } from "@/lib/ai-test-insights-share
 // Student access: 404 (not completed / foreign / no file) -> 503 (unconfigured)
 // -> 502 (prefix/size/store error). Never log summary text or S3 keys.
 export const GET = withInsightRequestAccess(async (requestKey, student) => {
-  const read = await readTestInsightText(student.studentId, requestKey);
+  const read = await readTestInsightText(student.studentId, requestKey, "ai_test_insights");
   switch (read.status) {
     case "read": {
       const body: AiTestInsightsSummaryResponse = { markdown: read.markdown };

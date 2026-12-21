@@ -11,6 +11,11 @@ import {
   type AiTestInsightsRequestState,
   type InsightRequestView,
 } from "@/lib/ai-test-insights-shared";
+import {
+  insightRequestSourceSql,
+  physicalCentreRequestSql,
+  type InsightRequestSource,
+} from "@/lib/ai-test-insights-source";
 import { notesCopySql } from "@/lib/ai-test-insights-session-notes";
 import { CURRENT_ACADEMIC_YEAR } from "@/lib/constants";
 import { query, withTransaction } from "@/lib/db";
@@ -36,11 +41,34 @@ const REDELIVERY_TIMEOUT_MS = 5_000;
  */
 const STALL_MINUTES = 20;
 /** SQL: the request was made at least the stall limit ago. */
-const STALLED = `requested_at <= ${UTC_NOW_SECONDS} - interval '${STALL_MINUTES} minutes'`;
+export const INSIGHT_REQUEST_STALLED_SQL = `requested_at <= ${UTC_NOW_SECONDS} - interval '${STALL_MINUTES} minutes'`;
+const STALLED = INSIGHT_REQUEST_STALLED_SQL;
 /** The outcome code of a request shown, and at the next Generate closed, as stalled. */
 const TIMED_OUT = "timed_out";
 
-type RequestRow = {
+/** Minimal Student/School/Program target for physical-centre Insight Requests (schoolId required). */
+export type PhysicalInsightRequestTarget =
+  | { studentId: number; schoolId: number; programId: number }
+  | Pick<AiTestInsightsStudentContext, "studentId" | "school" | "programId">;
+
+/** Minimal Student/School/Program target for Blended Learning Insight Requests (schoolId optional). */
+export type BlendedInsightRequestTarget = {
+  studentId: number;
+  schoolId: number | null;
+  programId: number;
+};
+
+function resolveTarget(
+  target: PhysicalInsightRequestTarget | BlendedInsightRequestTarget,
+): { studentId: number; schoolId: number | null; programId: number } {
+  return {
+    studentId: target.studentId,
+    schoolId: "schoolId" in target ? target.schoolId : target.school.id,
+    programId: target.programId,
+  };
+}
+
+export type InsightRequestRow = {
   request_key: string;
   state: AiTestInsightsRequestState;
   outcome_code: string | null;
@@ -52,8 +80,10 @@ type RequestRow = {
   read_at: string;
 };
 
+type RequestRow = InsightRequestRow;
+
 /** The view columns of a request row `r` joined to its requester `u`. */
-const VIEW_COLUMNS = `r.request_key,
+export const INSIGHT_REQUEST_VIEW_COLUMNS = `r.request_key,
        r.state,
        r.outcome_code,
        r.selected_test_ids,
@@ -61,6 +91,27 @@ const VIEW_COLUMNS = `r.request_key,
        COALESCE(NULLIF(BTRIM(CONCAT_WS(' ', BTRIM(u.first_name), BTRIM(u.last_name))), ''), u.email) AS requested_by_name,
        ${isoUtc("r.finished_at")} AS finished_at,
        ${isoUtc(UTC_NOW_SECONDS)} AS read_at`;
+const VIEW_COLUMNS = INSIGHT_REQUEST_VIEW_COLUMNS;
+const PHYSICAL_CENTRE_ONLY = physicalCentreRequestSql("r");
+
+/**
+ * The one rule for a Blended Learning Test Insight that can still go with a
+ * Conversation: `completed`, not saved with one, and asked for since the
+ * Student's latest saved Conversation (an older one has not read it). The log
+ * page, the save and Generate's same-tests check all use it.
+ */
+export const USABLE_BLENDED_INSIGHT_SQL = `r.source = 'blended_learning'
+       AND r.state = 'completed'
+       AND NOT EXISTS (
+         SELECT 1 FROM blended_learning_conversations c
+         WHERE c.insight_request_id = r.id
+       )
+       AND r.requested_at >= COALESCE(
+         (SELECT MAX(c.inserted_at)
+          FROM blended_learning_conversations c
+          WHERE c.student_id = r.student_id AND c.kind = 'conversation'),
+         '-infinity'::timestamp
+       )`;
 
 /**
  * The stall rule, the one place that decides how a request is shown: a
@@ -77,7 +128,7 @@ export function insightRequestAsShown(request: InsightRequestView, nowUtc: Date)
 }
 
 /** A row as every read shows it: the stall rule applied against the database's UTC clock at the read. */
-function toView(row: RequestRow): InsightRequestView {
+export function insightRequestRowToView(row: InsightRequestRow): InsightRequestView {
   return insightRequestAsShown(
     {
       requestKey: row.request_key,
@@ -91,14 +142,15 @@ function toView(row: RequestRow): InsightRequestView {
     new Date(row.read_at),
   );
 }
+const toView = insightRequestRowToView;
 
-/** The Student's newest request by `requested_at`, then id; null when there is none. */
+/** The Student's newest physical-centre request by `requested_at`, then id; null when there is none. */
 export async function latestRequest(studentId: number): Promise<InsightRequestView | null> {
   const rows = await query<RequestRow>(
     `SELECT ${VIEW_COLUMNS}
      FROM ai_test_insight_requests r
      JOIN "user" u ON u.id = r.requested_by_user_id
-     WHERE r.student_id = $1
+     WHERE r.student_id = $1 AND ${PHYSICAL_CENTRE_ONLY}
      ORDER BY r.requested_at DESC, r.id DESC
      LIMIT 1`,
     [studentId],
@@ -106,20 +158,20 @@ export async function latestRequest(studentId: number): Promise<InsightRequestVi
   return rows[0] ? toView(rows[0]) : null;
 }
 
-/** One request, only if it belongs to that Student; null otherwise. */
+/** One physical-centre request, only if it belongs to that Student; null otherwise. */
 export async function requestByKey(studentId: number, requestKey: string): Promise<InsightRequestView | null> {
   const rows = await query<RequestRow>(
     `SELECT ${VIEW_COLUMNS}
      FROM ai_test_insight_requests r
      JOIN "user" u ON u.id = r.requested_by_user_id
-     WHERE r.student_id = $1 AND r.request_key = $2`,
+     WHERE r.student_id = $1 AND r.request_key = $2 AND ${PHYSICAL_CENTRE_ONLY}`,
     [studentId, requestKey],
   );
   return rows[0] ? toView(rows[0]) : null;
 }
 
 /**
- * Every `completed` request of a Student, in any academic year and under any
+ * Every `completed` physical-centre request of a Student, in any academic year and under any
  * School or Program, each with its `id`: the History timeline's Test Insights
  * (#576), in no order (the timeline orders them).
  */
@@ -128,16 +180,22 @@ export async function listCompletedRequests(studentId: number): Promise<Array<{ 
     `SELECT r.id, ${VIEW_COLUMNS}
      FROM ai_test_insight_requests r
      JOIN "user" u ON u.id = r.requested_by_user_id
-     WHERE r.student_id = $1 AND r.state = 'completed'`,
+     WHERE r.student_id = $1 AND r.state = 'completed' AND ${PHYSICAL_CENTRE_ONLY}`,
     [studentId],
   );
   return rows.map((row) => ({ id: Number(row.id), request: toView(row) }));
 }
 
-/** The Student's `queued` or `running` request, if any (at most one, by the unique index). */
-async function inProgressRequest(studentId: number): Promise<InsightRequestView | null> {
-  const rows = await query<RequestRow>(
-    `SELECT ${VIEW_COLUMNS}
+/**
+ * The Student's `queued` or `running` request, if any (at most one, by the
+ * unique index), with who it belongs to: a run of the other part of the LMS
+ * holds the Student's one slot but is never shown to this caller.
+ */
+async function inProgressRequest(
+  studentId: number,
+): Promise<{ view: InsightRequestView; source: InsightRequestSource } | null> {
+  const rows = await query<RequestRow & { source: InsightRequestSource }>(
+    `SELECT ${VIEW_COLUMNS}, ${insightRequestSourceSql("r")} AS source
      FROM ai_test_insight_requests r
      JOIN "user" u ON u.id = r.requested_by_user_id
      WHERE r.student_id = $1 AND r.state IN ('queued', 'running')
@@ -145,7 +203,7 @@ async function inProgressRequest(studentId: number): Promise<InsightRequestView 
      LIMIT 1`,
     [studentId],
   );
-  return rows[0] ? toView(rows[0]) : null;
+  return rows[0] ? { view: toView(rows[0]), source: rows[0].source } : null;
 }
 
 /**
@@ -155,13 +213,23 @@ async function inProgressRequest(studentId: number): Promise<InsightRequestView 
  * is not compared: the picker lists tests by their newest sitting, so a
  * re-sat test moves up and the same tests can come in another order than the
  * stored newest-first one.
+ *
+ * Each part of the LMS matches only its own requests. For Blended Learning only
+ * a still usable one counts, so Generate before a later Conversation never
+ * brings back one that has not read the Conversations since.
  */
-async function completedRequestOfTests(studentId: number, selectedTestIds: string[]): Promise<InsightRequestView | null> {
+async function completedRequestOfTests(
+  studentId: number,
+  selectedTestIds: string[],
+  source: InsightRequestSource,
+): Promise<InsightRequestView | null> {
+  const sourceFilter = source === "blended_learning" ? USABLE_BLENDED_INSIGHT_SQL : PHYSICAL_CENTRE_ONLY;
   const rows = await query<RequestRow>(
     `SELECT ${VIEW_COLUMNS}
      FROM ai_test_insight_requests r
      JOIN "user" u ON u.id = r.requested_by_user_id
      WHERE r.student_id = $1 AND r.state = 'completed'
+       AND ${sourceFilter}
        AND r.selected_test_ids @> $2::jsonb AND r.selected_test_ids <@ $2::jsonb
      ORDER BY r.requested_at DESC, r.id DESC
      LIMIT 1`,
@@ -173,8 +241,19 @@ async function completedRequestOfTests(studentId: number, selectedTestIds: strin
 export type CreateRequestResult =
   | { outcome: "created"; request: InsightRequestView }
   | { outcome: "already_running"; request: InsightRequestView }
+  | { outcome: "other_source_running" }
   | { outcome: "existing"; request: InsightRequestView }
   | { outcome: "not_configured" };
+
+/** A run the caller may see, or only that the other part of the LMS has one. */
+function runningResult(
+  running: { view: InsightRequestView; source: InsightRequestSource },
+  caller: InsightRequestSource,
+): CreateRequestResult {
+  return running.source === caller
+    ? { outcome: "already_running", request: running.view }
+    : { outcome: "other_source_running" };
+}
 
 function isActiveStudentConflict(error: unknown): boolean {
   const pgError = error as { code?: string; constraint?: string } | null;
@@ -186,7 +265,8 @@ function isActiveStudentConflict(error: unknown): boolean {
  * order:
  *
  * 1. A fresh (not stalled) `queued` or `running` request exists for the
- *    Student: `already_running` with it.
+ *    Student: `already_running` with it (or `other_source_running` when the
+ *    run belongs to the other part of the LMS, so nothing about it is exposed).
  * 2. A `completed` request of the Student with the same `selected_test_ids`
  *    (the same ids in any order) exists and `generateAgain` is not true: `existing` with
  *    the newest such request, and nothing is written. With `generateAgain` a
@@ -195,32 +275,51 @@ function isActiveStudentConflict(error: unknown): boolean {
  *    `not_configured`, and nothing is written.
  * 4. In one transaction, close the Student's stalled request (`failed`,
  *    `timed_out`; it still holds the one running slot), then insert the new
- *    row, whose `notes_snapshot` the same statement reads from the Session
- *    Notes module's notes copy (#579) and nothing updates afterwards. This is
- *    the only place a stalled request is closed. A unique
- *    violation on the one-running-request index is not an error:
- *    `already_running` with the row that won.
+ *    row, whose `notes_snapshot` the same statement reads from the caller's
+ *    notes copy (Session Notes by default for physical centres) and nothing
+ *    updates afterwards. This is the only place a stalled request is closed.
+ *    A unique violation on the one-running-request index is not an error:
+ *    `already_running` with the row that won (or `other_source_running`).
  * 5. Deliver to AI Mentorship Guide, then return `created` with the row as it
  *    reads after delivery.
  */
-export async function createRequest(params: {
-  student: AiTestInsightsStudentContext;
+type CreateRequestBaseParams = {
   actorUserId: number;
   /** Newest first, as the picker sent them. */
   selectedTestIds: string[];
   /** Make a new request even when a completed one of the same tests exists. */
   generateAgain?: boolean;
-}): Promise<CreateRequestResult> {
-  const { student, actorUserId, selectedTestIds, generateAgain } = params;
+  /**
+   * SQL expression for `notes_snapshot`, given the `$2` student_id and `$5`
+   * academic_year placeholders. Defaults to physical-centre Session Notes for
+   * `ai_test_insights`, and `'[]'::jsonb` for `blended_learning` if omitted.
+   */
+  notesSnapshotSql?: (studentIdParam: string, academicYearParam: string) => string;
+};
+
+export type CreateRequestParams =
+  | (CreateRequestBaseParams & {
+      student: PhysicalInsightRequestTarget;
+      source?: "ai_test_insights";
+    })
+  | (CreateRequestBaseParams & {
+      student: BlendedInsightRequestTarget;
+      source: "blended_learning";
+    });
+
+export async function createRequest(params: CreateRequestParams): Promise<CreateRequestResult> {
+  const { actorUserId, selectedTestIds, generateAgain, notesSnapshotSql } = params;
+  const source: InsightRequestSource = params.source ?? "ai_test_insights";
+  const target = resolveTarget(params.student);
 
   // 1. One running request per Student. A stalled one reads `failed`, so it
   //    does not count.
-  const running = await inProgressRequest(student.studentId);
-  if (running && isInsightRequestInProgress(running)) return { outcome: "already_running", request: running };
+  const running = await inProgressRequest(target.studentId);
+  if (running && isInsightRequestInProgress(running.view)) return runningResult(running, source);
 
   // 2. The same tests already have a Summary: show it, unless asked again.
   if (generateAgain !== true) {
-    const existing = await completedRequestOfTests(student.studentId, selectedTestIds);
+    const existing = await completedRequestOfTests(target.studentId, selectedTestIds, source);
     if (existing) return { outcome: "existing", request: existing };
   }
 
@@ -228,8 +327,16 @@ export async function createRequest(params: {
   const delivery = aiTestInsightsDeliverySettings();
   if (!delivery) return { outcome: "not_configured" };
 
-  // 4. Close a stalled request, then insert.
+  // 4. Close a stalled request, then insert. Physical centres omit `source`
+  //    so the column default applies and pre-migration databases stay working.
   const requestKey = randomUUID();
+  const snapshotExpr = notesSnapshotSql
+    ? notesSnapshotSql("$2", "$5")
+    : source === "blended_learning"
+      ? "'[]'::jsonb"
+      : notesCopySql("$2", "$5");
+  const sourceColumn = source === "blended_learning" ? ", source" : "";
+  const sourceValue = source === "blended_learning" ? ", 'blended_learning'" : "";
   let inserted: RequestRow;
   try {
     inserted = await withTransaction(async (client) => {
@@ -239,14 +346,14 @@ export async function createRequest(params: {
          WHERE student_id = $1
            AND state IN ('queued', 'running')
            AND ${STALLED}`,
-        [student.studentId],
+        [target.studentId],
       );
       const result = await client.query<RequestRow>(
         `WITH r AS (
            INSERT INTO ai_test_insight_requests
              (request_key, student_id, school_id, program_id, academic_year, requested_by_user_id,
-              selected_test_ids, notes_snapshot, state, requested_at, inserted_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, ${notesCopySql("$2", "$5")}, 'queued', ${UTC_NOW}, ${UTC_NOW}, ${UTC_NOW})
+              selected_test_ids, notes_snapshot, state, requested_at, inserted_at, updated_at${sourceColumn})
+           VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, ${snapshotExpr}, 'queued', ${UTC_NOW}, ${UTC_NOW}, ${UTC_NOW}${sourceValue})
            RETURNING *
          )
          SELECT ${VIEW_COLUMNS}
@@ -254,9 +361,9 @@ export async function createRequest(params: {
          JOIN "user" u ON u.id = r.requested_by_user_id`,
         [
           requestKey,
-          student.studentId,
-          student.school.id,
-          student.programId,
+          target.studentId,
+          target.schoolId,
+          target.programId,
           CURRENT_ACADEMIC_YEAR,
           actorUserId,
           JSON.stringify(selectedTestIds),
@@ -266,16 +373,22 @@ export async function createRequest(params: {
     });
   } catch (error) {
     if (!isActiveStudentConflict(error)) throw error;
-    const winner = await inProgressRequest(student.studentId);
+    const winner = await inProgressRequest(target.studentId);
     if (!winner) throw error;
-    return { outcome: "already_running", request: winner };
+    return runningResult(winner, source);
   }
 
   // 5. Deliver. A rejected request will never run, so it ends `failed`.
   const outcome = await deliverInsightRequest(delivery, requestKey, GENERATE_DELIVERY_TIMEOUT_MS);
   if (outcome === "rejected") await markEnqueueRejected(requestKey);
-  const current = await requestByKey(student.studentId, requestKey);
-  return { outcome: "created", request: current ?? toView(inserted) };
+  const current = await query<RequestRow>(
+    `SELECT ${VIEW_COLUMNS}
+     FROM ai_test_insight_requests r
+     JOIN "user" u ON u.id = r.requested_by_user_id
+     WHERE r.student_id = $1 AND r.request_key = $2`,
+    [target.studentId, requestKey],
+  );
+  return { outcome: "created", request: toView(current[0] ?? inserted) };
 }
 
 /**

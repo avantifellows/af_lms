@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 
 import { withTransaction } from "./db";
+import { INSIGHT_REQUEST_STALLED_SQL, USABLE_BLENDED_INSIGHT_SQL } from "./ai-test-insights-requests";
 import {
   canBlendedLearning,
   lockMappingInScope,
@@ -20,6 +21,7 @@ import {
 import { JEE_REMINDER_TICK_REFUSED, jeeReminderItemIds } from "./blended-learning-jee-reminder";
 import { listMentees, type MenteeRow } from "./blended-learning-mentees";
 import { uploadedPhotoSizes } from "./blended-learning-photos";
+import { isMissingTestInsightColumnError } from "./blended-learning-test-insights";
 import { notifyWellbeingFlag } from "./blended-learning-wellbeing-notifier";
 
 // Conversation write use case (server-only): logEntry saves one Conversation
@@ -41,7 +43,7 @@ export type LoggedEntry = { id: number; kind: "conversation" | "attempt"; occurr
 export type LogEntryResult =
   // `mentee` is the Mentee's row as the Mentee list now reads it.
   | { ok: true; entry: LoggedEntry; mentee: MenteeRow | null }
-  | { ok: false; status: 403 | 404 | 409 | 422; error: string; fieldErrors?: Record<string, string> };
+  | { ok: false; status: 403 | 404 | 409 | 422 | 503; error: string; fieldErrors?: Record<string, string> };
 
 type ReadyDraft = { id: number; callRecordingS3Key: string; transcriptS3Key: string | null };
 
@@ -97,33 +99,43 @@ async function insertEntry(
   studentId: number,
   mapping: MappingSnapshot,
   input: EntryInput,
-  draft: ReadyDraft | null
+  draft: ReadyDraft | null,
+  insightRequestId: number | null
 ): Promise<LoggedEntry> {
   const conversation = input.kind === "conversation" ? input : NO_CONVERSATION;
+  const baseValues = [
+    studentId,
+    Number(mapping.program_id),
+    mapping.academic_year,
+    Number(mapping.mentor_user_id),
+    access.actorEmail,
+    input.kind,
+    input.occurredOn,
+    conversation.mode,
+    conversation.spokeWith,
+    conversation.durationMinutes,
+    conversation.summary,
+    conversation.notesHtml,
+    input.kind === "attempt" ? input.note : null,
+    draft?.callRecordingS3Key ?? null,
+    draft?.transcriptS3Key ?? null,
+    draft?.id ?? null,
+    // Conversations are append-only, so the answer is set here or never.
+    conversation.screenerUsed,
+  ];
+  // Omit `insight_request_id` when none is attached so saves keep working
+  // before the Test Insights migration is applied.
+  const sql =
+    insightRequestId === null
+      ? `INSERT INTO blended_learning_conversations (student_id, program_id, academic_year, mentor_user_id, logged_by_email, kind, occurred_on, mode, spoke_with, duration_minutes, summary, notes_html, attempt_note, call_recording_s3_key, transcript_s3_key, source_draft_id, screener_used)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+         RETURNING id, occurred_on::text AS occurred_on`
+      : `INSERT INTO blended_learning_conversations (student_id, program_id, academic_year, mentor_user_id, logged_by_email, kind, occurred_on, mode, spoke_with, duration_minutes, summary, notes_html, attempt_note, call_recording_s3_key, transcript_s3_key, source_draft_id, screener_used, insight_request_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+         RETURNING id, occurred_on::text AS occurred_on`;
   const result = await client.query<{ id: number | string; occurred_on: string }>(
-    `INSERT INTO blended_learning_conversations (student_id, program_id, academic_year, mentor_user_id, logged_by_email, kind, occurred_on, mode, spoke_with, duration_minutes, summary, notes_html, attempt_note, call_recording_s3_key, transcript_s3_key, source_draft_id, screener_used)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-     RETURNING id, occurred_on::text AS occurred_on`,
-    [
-      studentId,
-      Number(mapping.program_id),
-      mapping.academic_year,
-      Number(mapping.mentor_user_id),
-      access.actorEmail,
-      input.kind,
-      input.occurredOn,
-      conversation.mode,
-      conversation.spokeWith,
-      conversation.durationMinutes,
-      conversation.summary,
-      conversation.notesHtml,
-      input.kind === "attempt" ? input.note : null,
-      draft?.callRecordingS3Key ?? null,
-      draft?.transcriptS3Key ?? null,
-      draft?.id ?? null,
-      // Conversations are append-only, so the answer is set here or never.
-      conversation.screenerUsed,
-    ]
+    sql,
+    insightRequestId === null ? baseValues : [...baseValues, insightRequestId]
   );
   const row = result.rows[0];
   return { id: Number(row.id), kind: input.kind, occurredOn: row.occurred_on };
@@ -216,6 +228,73 @@ class ReminderTick extends Error {}
 class DraftConflict extends Error {}
 class ScreenerFeedbackGiven extends Error {}
 class ScreenerRatingsMissing extends Error {}
+class TestInsightGenerating extends Error {}
+class TestInsightConflict extends Error {}
+class TestInsightSchemaUnavailable extends Error {}
+
+function isMissingTestInsightSchema(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return isMissingTestInsightColumnError(error) || code === "42P01";
+}
+
+// Refuse saving a Conversation while a Blended Learning Test Insight is still
+// generating (non-stalled `queued`/`running`), so a second tab cannot save an
+// unlinked Conversation and strand the finishing Test Insight on the next one.
+async function checkNoGeneratingTestInsight(client: PoolClient, studentId: number): Promise<void> {
+  let result;
+  try {
+    result = await client.query(
+      `SELECT 1
+       FROM ai_test_insight_requests
+       WHERE student_id = $1
+         AND source = 'blended_learning'
+         AND state IN ('queued', 'running')
+         AND NOT (${INSIGHT_REQUEST_STALLED_SQL})
+       LIMIT 1`,
+      [studentId]
+    );
+  } catch (error) {
+    if (isMissingTestInsightSchema(error)) throw new TestInsightSchemaUnavailable();
+    throw error;
+  }
+  if (result.rows.length > 0) throw new TestInsightGenerating();
+}
+
+// Lock the Test Insight this Conversation is saved with, after checking that
+// the Mentor's page shows the current one. A page left open, or brought back by
+// the browser, can be behind: saving it as it is would leave a finished Test
+// Insight without its Conversation, for good (Conversations are append-only).
+// So any difference, in either direction, is a 409 the form recovers from.
+async function lockShownTestInsight(
+  client: PoolClient,
+  studentId: number,
+  shownKey: string | null
+): Promise<number | null> {
+  let result;
+  try {
+    result = await client.query<{ id: number | string; request_key: string }>(
+      `SELECT r.id, r.request_key
+       FROM ai_test_insight_requests r
+       WHERE r.student_id = $1
+         AND ${USABLE_BLENDED_INSIGHT_SQL}
+       ORDER BY r.requested_at DESC, r.id DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [studentId]
+    );
+  } catch (error) {
+    if (isMissingTestInsightSchema(error)) throw new TestInsightSchemaUnavailable();
+    throw error;
+  }
+  const usable = result.rows[0];
+  if ((usable?.request_key ?? null) !== shownKey) throw new TestInsightConflict();
+  return usable ? Number(usable.id) : null;
+}
+
+function isTestInsightLinkRace(error: unknown): boolean {
+  const pg = error as { code?: unknown; constraint?: unknown } | null;
+  return pg?.code === "23505" && pg.constraint === "bl_conversations_insight_request_unique";
+}
 
 type ScreenerState = { hasLink: boolean; feedbackGiven: boolean };
 
@@ -331,16 +410,24 @@ function saveEntry(
   access: BlendedLearningAccess,
   studentId: number,
   input: EntryInput,
-  photos: StoredPhoto[]
+  photos: StoredPhoto[],
+  skipTestInsightCheck = false
 ): Promise<Committed> {
   return withTransaction(async (client) => {
     const mapping = await lockMappingInScope(client, access, studentId);
     if (!mapping) throw new OutOfScope();
+    let insightRequestId: number | null = null;
+    if (input.kind === "conversation" && !skipTestInsightCheck) {
+      await checkNoGeneratingTestInsight(client, studentId);
+      if (input.insightRequestKey !== undefined) {
+        insightRequestId = await lockShownTestInsight(client, studentId, input.insightRequestKey);
+      }
+    }
     const draftId = input.kind === "conversation" ? input.draftId : null;
     const draft = draftId ? await lockReadyDraft(client, studentId, draftId) : null;
     const conversation = input.kind === "conversation" ? await checkScreener(client, studentId, input) : null;
     const mentorUserId = Number(mapping.mentor_user_id);
-    const saved = await insertEntry(client, access, studentId, mapping, conversation ?? input, draft);
+    const saved = await insertEntry(client, access, studentId, mapping, conversation ?? input, draft, insightRequestId);
     const wellbeingFlagIds = conversation
       ? await insertConversationParts(client, access, studentId, saved.id, conversation, photos, draft)
       : [];
@@ -358,6 +445,12 @@ function conflictMessage(error: unknown): string | null {
   }
   if (error instanceof ReminderTick) return JEE_REMINDER_TICK_REFUSED;
   if (error instanceof DraftConflict) return "This Conversation Draft is no longer ready to save. Reload and try again.";
+  if (error instanceof TestInsightGenerating) {
+    return "A Test Insight is still generating for this student. Wait for it to finish before saving.";
+  }
+  if (error instanceof TestInsightConflict || isTestInsightLinkRace(error)) {
+    return "The Test Insight for this student has changed. Check it at the top of the page, then save again.";
+  }
   if (isConflict(error)) return "This entry conflicts with what is already saved. Reload and try again.";
   return null;
 }
@@ -403,7 +496,20 @@ export async function logEntry(
   try {
     committed = await saveEntry(access, studentId, validated.input, photos.photos);
   } catch (error) {
-    return failedSave(error);
+    if (error instanceof TestInsightSchemaUnavailable) {
+      if (validated.input.kind === "conversation" && validated.input.insightRequestKey) {
+        return { ok: false, status: 503, error: "Test Insights are not available yet." };
+      }
+      // Migration not yet applied and no Test Insight was attached: retry
+      // without touching the Test Insights columns so saves work as today.
+      try {
+        committed = await saveEntry(access, studentId, validated.input, photos.photos, true);
+      } catch (retryError) {
+        return failedSave(retryError);
+      }
+    } else {
+      return failedSave(error);
+    }
   }
 
   // After commit, best-effort: the notifier never throws, so the save stands.

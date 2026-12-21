@@ -291,3 +291,33 @@ export function formatInsightRequestTime(iso: string): string {
 
 /** The quiet line by a Summary saying it is machine-written (PM ask, 11 Dec 2026): no warning banner. */
 export const AI_GENERATED_NOTE = "AI-generated from test results and Session Notes";
+
+/** The quiet line under a Blended Learning Test Insight (DECISION #6). */
+export const BLENDED_TEST_INSIGHT_AI_NOTE = "AI-generated from test results and past conversations";
+
+/** 409 code when a physical-centre run already holds the Student's active generation slot. */
+export const ALREADY_RUNNING_OTHER_SOURCE_CODE = "already_running_other_source";
+
+/** 422 code when a Blended Learning Student has no current batch in a current Program. */
+export const NO_CURRENT_PROGRAM_CODE = "no_current_program";
+
+const MAX_INSIGHT_REQUEST_TESTS = 50;
+const INSIGHT_REQUEST_TEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Validated POST body for creating an Insight Request. */
+export interface InsightRequestCreateBody {
+  selectedTestIds: string[];
+  generateAgain: boolean;
+}
+
+/** 1 to 50 distinct ids of 1 to 64 letters, digits, `_` and `-`; `generateAgain` a boolean if present. */
+export function parseInsightRequestCreateBody(raw: unknown): InsightRequestCreateBody | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const { selectedTestIds, generateAgain } = raw as Record<string, unknown>;
+  if (!Array.isArray(selectedTestIds)) return null;
+  if (selectedTestIds.length < 1 || selectedTestIds.length > MAX_INSIGHT_REQUEST_TESTS) return null;
+  if (!selectedTestIds.every((id) => typeof id === "string" && INSIGHT_REQUEST_TEST_ID.test(id))) return null;
+  if (new Set(selectedTestIds).size !== selectedTestIds.length) return null;
+  if (generateAgain !== undefined && typeof generateAgain !== "boolean") return null;
+  return { selectedTestIds: selectedTestIds as string[], generateAgain: generateAgain === true };
+}

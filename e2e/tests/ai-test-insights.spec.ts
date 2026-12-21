@@ -1435,6 +1435,26 @@ test.describe("AI Test Insights tab", () => {
             await expectFixedPdfDownload(page, entry, `ai-summary-${ids.studentIds.esha}-2026-11-20.pdf`);
           });
 
+          test("never shows, counts or reuses a Blended Learning request of the same Student", async ({ page }) => {
+            await steerFakeAiMentorshipGuide({ enqueue: "accept", run: "complete" });
+            const summary = await generateForEsha(page);
+            await expectFixedText(summary, POLLED);
+            const [blended] = await readInsightRequests(pool, ids.studentIds.esha);
+            await pool.query(`UPDATE ai_test_insight_requests SET source = 'blended_learning' WHERE request_key = $1`, [
+              blended.requestKey,
+            ]);
+
+            await page.reload();
+            await expect(summary.getByRole("button", { name: "Generate", exact: true })).toBeVisible();
+            expect(await historyEntries(page)).toEqual([]);
+            const route = `/api/ai-test-insights/students/${ids.studentIds.esha}/requests`;
+            for (const path of ["", "/summary", "/pdf"]) {
+              expect((await page.request.get(`${route}/${blended.requestKey}${path}`)).status()).toBe(404);
+            }
+            const again = await page.request.post(route, { data: { selectedTestIds: blended.selectedTestIds } });
+            expect(again.status()).toBe(201);
+          });
+
           test("reads and downloads the Test Insight a submitted session records, for the Teacher and a viewer", async ({
             page,
             pmPage,

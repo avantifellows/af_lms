@@ -173,7 +173,9 @@ beforeEach(() => {
   mockClientQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
     if (/SELECT[\s\S]*FROM ai_test_insight_requests/.test(sql)) {
       // A completed request of this Student by its key: student_id $1, request_key $2.
-      expect(sql).toMatch(/student_id = \$1 AND request_key = \$2 AND state = 'completed'/);
+      expect(sql).toMatch(/r\.student_id = \$1 AND r\.request_key = \$2 AND r\.state = 'completed'/);
+      // Never a Blended Learning request of the same Student.
+      expect(sql).toContain("= 'ai_test_insights'");
       return {
         rows: requests
           .filter((r) => r.student_id === params[0] && r.request_key === params[1] && r.state === "completed")

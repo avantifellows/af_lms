@@ -351,6 +351,17 @@ describe("AiTestInsightsSummaryCard", () => {
       expect(within(card()).getByRole("button", { name: "Try again" })).toBeEnabled();
     });
 
+    it("says one is already being made when a Blended Learning run holds the Student's slot", async () => {
+      const user = userEvent.setup();
+      const error = "A Summary is already being generated for this student. Try again in a few minutes.";
+      answerPost(409, { error, code: "already_running_other_source" });
+      render(<AiTestInsightsSummaryCard tests={LOADED} canEdit onRetry={() => {}} requestsUrl={URL} />);
+
+      await user.click(generate()!);
+
+      expect(await within(card()).findByRole("alert")).toHaveTextContent(error);
+    });
+
     it("says the request failed when the server cannot record it, and Generate stays", async () => {
       const user = userEvent.setup();
       answerPost(500, { error: "The Summary could not be requested" });
