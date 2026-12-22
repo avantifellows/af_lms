@@ -502,6 +502,24 @@ _Avoid_: Mentorship session, Holistic Phase, Conversation, Quiz Session
 The draft-to-submitted record of one Insight Session, written by the Teacher who held it: Areas of concern, Immediate actions, and optional Other notes.
 _Avoid_: Post-Session Notes, Teacher Feedback, Follow-up Note, mentor notes
 
+### Environments
+
+**Production**:
+The live environment (`lms.avantifellows.org` and `db.avantifellows.org`) that runs the `release` branch of the LMS and the DB Service, deployed when `main` is merged into `release`.
+_Avoid_: `main` (as the production branch)
+
+**Staging**:
+The shared pre-production environment that runs `main` of the LMS and the DB Service on `staging_af_db`, and that other Avanti services depend on (quiz, portal, ETLs).
+_Avoid_: Preview, Staging Slot
+
+**Staging Slot**:
+One of a fixed set of named test environments deployed manually via GitHub Actions — either an LMS slot (Amplify branch `slot-1`..`slot-3`, which points at Staging by default or a DB slot) or a DB slot (`slot-1-db` / `slot-2-db`, picked in the workflows as `db-slot-1` / `db-slot-2`; a small Fargate Spot DB Service with its own `staging_slot_N` database on the existing staging database server).
+_Avoid_: Preview, PR environment, sandbox
+
+**Slot Reset**:
+Replacing a DB slot's database (`staging_slot_N`) with a fresh copy of `staging_af_db` inside AWS (excluding `oban_jobs`, `oban_peers`, and `imports` data, draining the slot service, and swapping the fresh copy in); runs by default on every DB slot deploy unless skipped with `keep_data`.
+_Avoid_: Slot refresh, wipe
+
 ## Relationships
 
 - A **School** has many **Students** (via `group` → `group_user`)
@@ -888,6 +906,11 @@ _Avoid_: Post-Session Notes, Teacher Feedback, Follow-up Note, mentor notes
 - Only the author can edit submitted **Session Notes**, and each edit is audited
 - Submitted **Session Notes** from a Student's earlier **Insight Sessions** are given to the next **Test Insight** as input: each new **Insight Request** carries a copy of the Student's submitted **Session Notes** of the current academic year, by any Teacher, newest first (by session date, then submit time), at most 5. Drafts and earlier years are never copied. The copy is written with the request and never updated, so a later edit of those **Session Notes** does not change a request already made
 - **AI Test Insights** has no Pending or Completed status; the **AI Test Insights Tab** shows each Student's count of **Insight Sessions** and of **Test Insights**
+- **Staging** runs `main` (deployed automatically on merge in both `af_lms` and `db-service`), and **Production** runs `release` (deployed when `main` is merged into `release`, matching `db-service`); PR pushes never deploy to **Staging** or a **Staging Slot**
+- An LMS **Staging Slot** runs one LMS branch and chooses its backend (`staging` by default, or a DB **Staging Slot**)
+- A DB **Staging Slot** runs one DB Service branch against its own `staging_slot_N` database on the existing staging database server, so its migrations never touch **Staging**
+- Every DB **Staging Slot** deploy starts with a **Slot Reset** by default (skipping it is an explicit `keep_data` opt-out), so a branch never inherits another branch's migrations or edited-migration conflicts
+- LMS flows that finish through external services / ETL (Holistic profiles, Blended Learning drafts, AI Test Insights) write to **Staging**; LMS-only PRs can test them pre-merge in an LMS **Staging Slot** pointed at `staging`, whereas an LMS **Staging Slot** pointed at a DB **Staging Slot** disables external Staging writes (`APP_ENV=testing`), and PRs needing both a DB migration and an external service test after merge on **Staging**
 
 ## Example dialogue
 
