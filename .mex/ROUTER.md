@@ -26,7 +26,7 @@ edges:
     condition: when working on teacher feedback setup, the feedback form, or its report
   - target: patterns/INDEX.md
     condition: when starting a task — check the pattern index for a matching pattern file
-last_updated: 2026-12-16
+last_updated: 2026-12-23
 ---
 
 # Session Bootstrap
@@ -38,6 +38,11 @@ Then read this file fully before doing anything else in this session.
 ## Current Project State
 
 **Working:**
+- **School LMS sign-in for JNV Schools, tab order, Google account chooser: built on `feat/school-lms-signin-and-nvs-tab-order`, not released** (23 Dec 2026; asked for by the NVS product owner ahead of the LMS tutorial videos).
+  - **Audience:** the "School LMS" sign-in and sign-out screens are for JNV NVS Schools arriving through `/school-lms`; everyone else keeps the Avanti Fellows screens. The tab order changes on JNV School pages only. The Google account chooser is for every user.
+  - `/school-lms` marks the browser with the `lms_signin_brand` cookie and goes to `/`; details in `context/architecture.md` (System Overview). The Lakshya website's "Access LMS" button must point to `/school-lms` when this is released, or Schools keep seeing the Avanti Fellows screens.
+  - JNV School pages list Enrollment, Test Attendance, Performance, Exam Data (Test Attendance moved before Performance in `ROSTER_TAB_IDS`).
+  - Not changed: the browser tab title ("LMS - Avanti Fellows") and the wording of the dashboard's no-access message.
 - **Issue #645, NVS Enrollment missing details: built on the feature branch, not released** (15 Dec 2026).
   - **Audience: JNV NVS Schools only.** Physical centres (CoE / Nodal) see no change, for any role. Put this line in the PR.
   - **Release order:** avantifellows/db-service#921 to staging, then to `release`, **then** the LMS PR, on staging as well as production. LMS reads `g10_boards`, so without that table a School page with the JNV NVS card, Download List, Add Student and an NVS board edit all fail; DB Service would also refuse the new fields. The LMS now in production keeps working against the new DB Service. LMS has no migration.

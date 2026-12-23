@@ -97,7 +97,7 @@ test.describe("Test Attendance tab", () => {
     const tabs = page.getByRole("tablist", { name: "School sections" });
     const tabNames = await tabs.getByRole("tab").allTextContents();
     // The fixture's Grade 12 Student is also listed on the Exam Data Tab (#613).
-    expect(tabNames).toEqual(["Enrollment", "Performance", "Test Attendance", "Exam Data"]);
+    expect(tabNames).toEqual(["Enrollment", "Test Attendance", "Performance", "Exam Data"]);
 
     await tabs.getByRole("tab", { name: "Test Attendance" }).click();
     const enrolled = page.getByRole("region", { name: "Enrolled" });

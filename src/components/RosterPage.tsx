@@ -1080,19 +1080,19 @@ function visibleRosterTabs({
       content: programScoped(content.curriculum),
       show: access.curriculum.canView,
     },
-    {
-      id: "performance",
-      label: "Performance",
-      content: programScoped(content.performance),
-      // Hidden when RosterPage passes no content (see performanceContent).
-      show: access.performance.canView && content.performance != null,
-    },
     // Shown only when RosterPage passes content (see testAttendanceContent).
     {
       id: "test_attendance",
       label: "Test Attendance",
       content: content.testAttendance,
       show: Boolean(content.testAttendance),
+    },
+    {
+      id: "performance",
+      label: "Performance",
+      content: programScoped(content.performance),
+      // Hidden when RosterPage passes no content (see performanceContent).
+      show: access.performance.canView && content.performance != null,
     },
     // Shown only when RosterPage passes content (see examDataContent).
     {

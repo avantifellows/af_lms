@@ -52,8 +52,8 @@ test.describe("Exam Data tab", () => {
     await expect(tabs.getByRole("tab", { name: "Exam Data" })).toBeVisible();
     expect(await tabs.getByRole("tab").allTextContents()).toEqual([
       "Enrollment",
-      "Performance",
       "Test Attendance",
+      "Performance",
       "Exam Data",
     ]);
 
