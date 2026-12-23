@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import {
   SCHOOL_BRAND_VALUE,
   SIGNIN_BRAND_COOKIE,
@@ -11,8 +11,15 @@ export const dynamic = "force-dynamic";
 // browser so the sign-in and sign-out screens read "School LMS" (see
 // src/lib/signin-brand.ts), then goes to the usual sign-in page. Public: it
 // reads and returns no data.
-export function GET(request: NextRequest) {
-  const response = NextResponse.redirect(new URL("/", request.url));
+//
+// The redirect is the relative path "/", never built from the request URL: a
+// route handler's request URL carries the server's own host (behind Amplify an
+// internal one), so an absolute redirect would send the browser off the site.
+export function GET() {
+  const response = new NextResponse(null, {
+    status: 307,
+    headers: { Location: "/", "Cache-Control": "no-store" },
+  });
   response.cookies.set(SIGNIN_BRAND_COOKIE, SCHOOL_BRAND_VALUE, {
     path: "/",
     maxAge: SIGNIN_BRAND_MAX_AGE_SECONDS,

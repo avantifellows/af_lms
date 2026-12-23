@@ -53,7 +53,7 @@ async function screenRows(table: Locator) {
 }
 
 // Test Attendance tab (#517): NVS Schools only. A PMU Govt School User at a
-// JNV School with listed NVS Students sees the tab right after Performance;
+// JNV School with listed NVS Students sees the tab right before Performance;
 // the e2e teacher opens the same School page without it. Monthly Tests come
 // from the local e2e Postgres `session` table (ADR 0014); the e2e database has
 // no matching NVS mandated sessions, so `getNvsTestSets()` returns [], the

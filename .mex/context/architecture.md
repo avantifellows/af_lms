@@ -32,9 +32,13 @@ session cookies are cleared.
 **Sign-in and sign-out screens, two wordings (23 Dec 2026):** `/` and `/signout` are
 Server Components that read the `lms_signin_brand` cookie (`src/lib/signin-brand.ts`)
 and pass a `brand` to their client halves (`src/app/LoginForm.tsx`,
-`src/app/signout/SignOutCard.tsx`). The cookie is set only by `GET /school-lms`
-(`src/app/school-lms/route.ts`), the link the Lakshya website's "Access LMS" button
-opens for JNV Schools; it then redirects to `/`. With the cookie the sign-in screen
+`src/app/signout/SignOutCard.tsx`). The cookie is set only by `/school-lms`
+(`src/app/school-lms/route.ts`; GET, and HEAD since Next answers it with GET), the
+link the Lakshya website's "Access LMS" button opens for JNV Schools. It then
+redirects with the relative `Location: /` and `Cache-Control: no-store`. Never build
+that redirect from `request.url`: in a route handler it carries the server's own
+host, so behind Amplify the browser would be sent to an internal address
+(`publicOrigin` in `src/lib/mcp/oauth.ts` exists for the same reason). With the cookie the sign-in screen
 reads "School LMS / Learning Management System" and the sign-out screen has no logo;
 without it both are the Avanti Fellows screens. The cookie lasts 180 days, is renewed
 on each visit through the link, says nothing about the person and grants nothing.

@@ -13,7 +13,7 @@ edges:
     condition: when the role's own section needs API routes
   - target: patterns/debug-access-denied.md
     condition: when the new role is wrongly granted or denied
-last_updated: 2026-10-22
+last_updated: 2026-12-23
 ---
 
 # Add a User Role
@@ -46,7 +46,7 @@ shared lookup denies them (the ADR 0008 deny-point shape).
    list label and colour.
 7. **Staff Management:** add the role to `rejectIneligibleSeatUser` (409) and
    `PROGRAM_SYNC_SKIPPED_ROLES`.
-8. **Dev Login + fixtures:** persona in `DEV_LOGIN_PERSONAS` and `src/app/page.tsx`,
+8. **Dev Login + fixtures:** persona in `DEV_LOGIN_PERSONAS` and `src/app/LoginForm.tsx`,
    rows in `seedHolisticFixtures` (also used by the e2e reset), manifest entry.
 9. **Docs:** `docs/permissions.md` (role column, Roles table, a section if the
    role has its own rules), `context/permissions.md`, `context/setup.md`
