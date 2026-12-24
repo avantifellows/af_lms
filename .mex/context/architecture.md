@@ -18,7 +18,7 @@ edges:
     condition: when a route or page needs to gate access
   - target: context/visits.md
     condition: when working on PM school visits or visit action types
-last_updated: 2026-11-27
+last_updated: 2026-12-23
 ---
 
 # Architecture
@@ -28,6 +28,23 @@ Next.js 16 App Router monolith. A request hits `src/proxy.ts` (middleware) first
 redirects unauthenticated users to `/` and logged-in users away from the login page.
 Retired passcode JWTs (`src/lib/retired-session.ts`) count as no token, and their
 session cookies are cleared.
+
+**Sign-in and sign-out screens, two wordings (23 Dec 2026):** `/` and `/signout` are
+Server Components that read the `lms_signin_brand` cookie (`src/lib/signin-brand.ts`)
+and pass a `brand` to their client halves (`src/app/LoginForm.tsx`,
+`src/app/signout/SignOutCard.tsx`). The cookie is set only by `/school-lms`
+(`src/app/school-lms/route.ts`; GET, and HEAD since Next answers it with GET), the
+link the Lakshya website's "Access LMS" button opens for JNV Schools. It then
+redirects with the relative `Location: /` and `Cache-Control: no-store`. Never build
+that redirect from `request.url`: in a route handler it carries the server's own
+host, so behind Amplify the browser would be sent to an internal address
+(`publicOrigin` in `src/lib/mcp/oauth.ts` exists for the same reason). With the cookie the sign-in screen
+reads "School LMS / Learning Management System" and the sign-out screen has no logo;
+without it both are the Avanti Fellows screens. The cookie lasts 180 days, is renewed
+on each visit through the link, says nothing about the person and grants nothing.
+`/school-lms` is public and outside the proxy matcher. Google sign-in always asks
+`prompt=select_account` (`src/lib/auth.ts`), for every user, so someone on the wrong
+Google account can pick the right one.
 The request then lands on a Server Component page (`src/app/**/page.tsx`) or a route
 handler (`src/app/api/**/route.ts`).
 
@@ -193,7 +210,9 @@ Tests: the page seam's `popup › search/keyboard/dismissal` blocks and the 390p
 Playwright journey (search by School code → select → Delta loads).
 
 **Tab carry, history, and pending (#399):** `src/lib/roster-tabs.ts` (client-safe)
-owns `ROSTER_TAB_IDS` (the eight outer tab ids in display order; `RosterPage`'s
+owns `ROSTER_TAB_IDS` (the outer tab ids in display order; Test Attendance sits
+before Performance since 23 Dec 2026, which only moves tabs on JNV School pages, the
+only pages with a Test Attendance tab; `RosterPage`'s
 `visibleRosterTabs` is typed by it), `DEFAULT_ROSTER_TAB` (`enrollment`), and
 `resolveVisibleTab(rawTab, visibleTabIds, defaultTab)` — raw tab if visible, else
 the default if visible, else the first visible tab. `SchoolTabs` and the switcher

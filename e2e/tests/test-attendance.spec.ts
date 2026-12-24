@@ -53,7 +53,7 @@ async function screenRows(table: Locator) {
 }
 
 // Test Attendance tab (#517): NVS Schools only. A PMU Govt School User at a
-// JNV School with listed NVS Students sees the tab right after Performance;
+// JNV School with listed NVS Students sees the tab right before Performance;
 // the e2e teacher opens the same School page without it. Monthly Tests come
 // from the local e2e Postgres `session` table (ADR 0014); the e2e database has
 // no matching NVS mandated sessions, so `getNvsTestSets()` returns [], the
@@ -97,7 +97,7 @@ test.describe("Test Attendance tab", () => {
     const tabs = page.getByRole("tablist", { name: "School sections" });
     const tabNames = await tabs.getByRole("tab").allTextContents();
     // The fixture's Grade 12 Student is also listed on the Exam Data Tab (#613).
-    expect(tabNames).toEqual(["Enrollment", "Performance", "Test Attendance", "Exam Data"]);
+    expect(tabNames).toEqual(["Enrollment", "Test Attendance", "Performance", "Exam Data"]);
 
     await tabs.getByRole("tab", { name: "Test Attendance" }).click();
     const enrolled = page.getByRole("region", { name: "Enrolled" });

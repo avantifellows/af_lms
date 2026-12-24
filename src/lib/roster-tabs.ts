@@ -8,8 +8,11 @@
 export const ROSTER_TAB_IDS = [
   "enrollment",
   "curriculum",
-  "performance",
+  // Test Attendance sits before Performance (asked for by the NVS product owner,
+  // 23 Dec 2026). The tab exists only on JNV School pages, so no other
+  // Program's order changes.
   "test_attendance",
+  "performance",
   "exam_data",
   "quiz_sessions",
   "teacher_feedback",

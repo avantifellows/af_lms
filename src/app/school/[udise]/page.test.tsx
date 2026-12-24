@@ -940,9 +940,9 @@ describe("SchoolPage (server component)", () => {
       ["teacher", ["enrollment", "curriculum", "quiz_sessions"]],
       ["program_manager", ["enrollment", "curriculum", "quiz_sessions", "teacher_feedback", "visits"]],
       ["program_admin", ["enrollment", "curriculum", "quiz_sessions", "teacher_feedback", "visits"]],
-      ["admin", ["enrollment", "curriculum", "performance", "test_attendance", "quiz_sessions", "teacher_feedback", "visits"]],
-      ["pmu_manager", ["enrollment", "performance", "test_attendance"]],
-      ["pmu_govt_school_user", ["enrollment", "performance", "test_attendance"]],
+      ["admin", ["enrollment", "curriculum", "test_attendance", "performance", "quiz_sessions", "teacher_feedback", "visits"]],
+      ["pmu_manager", ["enrollment", "test_attendance", "performance"]],
+      ["pmu_govt_school_user", ["enrollment", "test_attendance", "performance"]],
     ] as const)("NVS-only School: %s", async (role, expected) => {
       await setupRolePage(role, { nvsOnly: true });
 
@@ -1334,14 +1334,14 @@ describe("SchoolPage (server component)", () => {
     ] as const)("%s", (label, permissionOverrides) => {
       const role = label.replace("read_only ", "");
 
-      it("shows Test Attendance right after Performance at a JNV School with NVS Students", async () => {
+      it("shows Test Attendance right before Performance at a JNV School with NVS Students", async () => {
         await setupViewer(role, { permissionOverrides });
 
         await renderPage();
 
         expect(screen.getByTestId("tab-test_attendance")).toHaveTextContent("Test Attendance");
         const order = tabOrder();
-        expect(order[order.indexOf("performance") + 1]).toBe("test_attendance");
+        expect(order[order.indexOf("test_attendance") + 1]).toBe("performance");
         expect(screen.getByTestId("test-attendance-tab")).toHaveAttribute(
           "data-school-udise",
           "24120100101",
@@ -1412,26 +1412,30 @@ describe("SchoolPage (server component)", () => {
     ] as const)("%s", (label, permissionOverrides) => {
       const role = label.replace("read_only ", "");
 
-      it("shows Exam Data directly after Test Attendance at a JNV School with a listed Grade 12 Student", async () => {
+      it("shows Exam Data directly after Test Attendance and Performance at a JNV School with a listed Grade 12 Student", async () => {
         await setupViewer(role, { permissionOverrides });
 
         await renderPage();
 
         expect(screen.getByTestId("tab-exam_data")).toHaveTextContent("Exam Data");
         const order = tabOrder();
-        expect(order[order.indexOf("test_attendance") + 1]).toBe("exam_data");
+        expect(order.slice(order.indexOf("test_attendance"), order.indexOf("exam_data") + 1)).toEqual([
+          "test_attendance",
+          "performance",
+          "exam_data",
+        ]);
         expect(screen.getByTestId("exam-data-tab")).toHaveAttribute("data-school-udise", "24120100101");
       });
     });
 
     it.each(["pmu_manager", "pmu_govt_school_user"])(
-      "gives a %s Enrollment, Performance, Test Attendance, Exam Data in that order",
+      "gives a %s Enrollment, Test Attendance, Performance, Exam Data in that order",
       async (role) => {
         await setupViewer(role);
 
         await renderPage();
 
-        expect(tabOrder()).toEqual(["enrollment", "performance", "test_attendance", "exam_data"]);
+        expect(tabOrder()).toEqual(["enrollment", "test_attendance", "performance", "exam_data"]);
       },
     );
 

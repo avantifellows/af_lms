@@ -14,6 +14,13 @@ describe("providers", () => {
   it("does not register a passcode provider", () => {
     expect(findProvider("passcode")).toBeUndefined();
   });
+
+  // Without this a browser signed in to one Google account goes straight back
+  // in with it, and someone on the wrong account can never pick the right one.
+  it("asks Google to show the account chooser on every sign-in", () => {
+    const google = authOptions.providers.find((p: any) => p.id === "google") as any;
+    expect(google.options.authorization.params.prompt).toBe("select_account");
+  });
 });
 
 describe("jwt callback", () => {

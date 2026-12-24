@@ -34,6 +34,10 @@ const providers: Provider[] = [
   GoogleProvider({
     clientId: process.env.GOOGLE_CLIENT_ID!,
     clientSecret: process.env.GOOGLE_CLIENT_SECRET!,
+    // Always show Google's "Choose an account" screen. Without it a browser
+    // signed in to one Google account goes straight back in with that account,
+    // so someone on the wrong account can never pick the right one.
+    authorization: { params: { prompt: "select_account" } },
   }),
 ];
 
