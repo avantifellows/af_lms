@@ -41,6 +41,10 @@ export type ConversationInput = {
   // link). Whether it should have been is checked against the database.
   screenerUsed: boolean | null;
   screenerFeedback: ScreenerFeedbackInput | null;
+  // The completed Test Insight the Mentor's page shows, saved with this
+  // Conversation; null when it shows none, and undefined when the page has no
+  // Test Insight card, so there is nothing to check.
+  insightRequestKey: string | null | undefined;
 };
 type AttemptInput = { kind: "attempt"; occurredOn: string; note: string | null };
 export type EntryInput = ConversationInput | AttemptInput;
@@ -95,6 +99,9 @@ function validateAttempt(body: Record<string, unknown>, today: string): Validate
     if (body[field] !== undefined) errors[field] = message;
   }
   if (!isNullish(body.draftId)) errors.draftId = "A Conversation Draft can only be saved as a Conversation.";
+  if (!isNullish(body.insightRequestKey)) {
+    errors.insightRequestKey = "A Test Insight can only be attached to a Conversation.";
+  }
   return outcome(errors, { kind: "attempt", occurredOn: body.occurredOn as string, note: optionalText(body.note) });
 }
 
@@ -117,6 +124,7 @@ function validateConversation(body: Record<string, unknown>, today: string, stud
     completeActionItemIds: validateCompleteActionItemIds(body.completeActionItemIds, errors),
     draftId: validateDraftId(body.draftId, errors),
     ...validateScreener(body.screenerUsed, body.screenerFeedback, errors),
+    insightRequestKey: validateInsightRequestKey(body.insightRequestKey, errors),
   });
 }
 
@@ -175,6 +183,18 @@ function validateDraftId(raw: unknown, errors: FieldErrors): number | null {
     errors.draftId = "This Conversation Draft isn't valid. Reload and try again.";
   }
   return raw as number;
+}
+
+const INSIGHT_REQUEST_KEY = /^[A-Za-z0-9_-]{1,64}$/;
+
+// Optional completed Blended Learning Test Insight being attached to this Conversation.
+function validateInsightRequestKey(raw: unknown, errors: FieldErrors): string | null | undefined {
+  if (raw === undefined || raw === null) return raw;
+  if (typeof raw !== "string" || !INSIGHT_REQUEST_KEY.test(raw)) {
+    errors.insightRequestKey = "This Test Insight isn't valid. Reload and try again.";
+    return null;
+  }
+  return raw;
 }
 
 // Ids of earlier Action Items to tick done, de-duplicated.

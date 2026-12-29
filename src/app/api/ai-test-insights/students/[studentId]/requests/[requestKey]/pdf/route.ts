@@ -14,7 +14,7 @@ import type { AiTestInsightsPdfResponse } from "@/lib/ai-test-insights-shared";
 // 404 -> 503 -> 502. Download filename uses `student.id` and IST date only,
 // never the Student's name; never log S3 keys or presigned URLs.
 export const GET = withInsightRequestAccess(async (requestKey, student, request) => {
-  const signed = await presignTestInsightPdf(student.studentId, requestKey);
+  const signed = await presignTestInsightPdf(student.studentId, requestKey, "ai_test_insights");
   switch (signed.status) {
     case "signed":
       if (request.headers.get("Accept")?.includes("application/json")) {

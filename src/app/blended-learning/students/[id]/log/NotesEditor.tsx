@@ -3,6 +3,7 @@
 import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { TableKit } from "@tiptap/extension-table";
+import { useEffect } from "react";
 
 // The Conversation notes editor: headings, bold, italic, lists and tables
 // only. Its HTML is untrusted input; the server sanitises it before saving.
@@ -32,18 +33,21 @@ function ToolbarButton({
   label,
   text,
   active,
+  disabled,
   onClick,
   className = "",
 }: {
   label: string;
   text: string;
   active?: boolean;
+  disabled?: boolean;
   onClick: () => void;
   className?: string;
 }) {
   return (
     <button
       type="button"
+      disabled={disabled}
       aria-label={label}
       aria-pressed={active}
       // Keep focus and the selection in the editor.
@@ -58,7 +62,7 @@ function ToolbarButton({
   );
 }
 
-function Toolbar({ editor }: { editor: Editor }) {
+function Toolbar({ editor, disabled }: { editor: Editor; disabled: boolean }) {
   const state = useEditorState({
     editor,
     selector: ({ editor: current }) => ({
@@ -73,24 +77,25 @@ function Toolbar({ editor }: { editor: Editor }) {
   const run = () => editor.chain().focus();
   return (
     <div role="toolbar" aria-label="Notes formatting" className="flex flex-wrap gap-1 border-b border-border p-1">
-      <ToolbarButton label="Heading" text="H" active={state.heading} onClick={() => run().toggleHeading({ level: 3 }).run()} />
-      <ToolbarButton label="Bold" text="B" active={state.bold} onClick={() => run().toggleBold().run()} />
-      <ToolbarButton label="Italic" text="I" active={state.italic} onClick={() => run().toggleItalic().run()} className="italic" />
-      <ToolbarButton label="Bulleted list" text="•" active={state.bulletList} onClick={() => run().toggleBulletList().run()} />
-      <ToolbarButton label="Numbered list" text="1." active={state.orderedList} onClick={() => run().toggleOrderedList().run()} />
+      <ToolbarButton label="Heading" text="H" active={state.heading} disabled={disabled} onClick={() => run().toggleHeading({ level: 3 }).run()} />
+      <ToolbarButton label="Bold" text="B" active={state.bold} disabled={disabled} onClick={() => run().toggleBold().run()} />
+      <ToolbarButton label="Italic" text="I" active={state.italic} disabled={disabled} onClick={() => run().toggleItalic().run()} className="italic" />
+      <ToolbarButton label="Bulleted list" text="•" active={state.bulletList} disabled={disabled} onClick={() => run().toggleBulletList().run()} />
+      <ToolbarButton label="Numbered list" text="1." active={state.orderedList} disabled={disabled} onClick={() => run().toggleOrderedList().run()} />
       <span className="hidden gap-1 lg:flex">
         <ToolbarButton
           label="Insert table"
           text="Table"
+          disabled={disabled}
           onClick={() => run().insertTable({ rows: 2, cols: 2, withHeaderRow: true }).run()}
         />
         {state.inTable && (
           <>
-            <ToolbarButton label="Add row" text="+ Row" onClick={() => run().addRowAfter().run()} />
-            <ToolbarButton label="Remove row" text="− Row" onClick={() => run().deleteRow().run()} />
-            <ToolbarButton label="Add column" text="+ Column" onClick={() => run().addColumnAfter().run()} />
-            <ToolbarButton label="Remove column" text="− Column" onClick={() => run().deleteColumn().run()} />
-            <ToolbarButton label="Delete table" text="Delete table" onClick={() => run().deleteTable().run()} />
+            <ToolbarButton label="Add row" text="+ Row" disabled={disabled} onClick={() => run().addRowAfter().run()} />
+            <ToolbarButton label="Remove row" text="− Row" disabled={disabled} onClick={() => run().deleteRow().run()} />
+            <ToolbarButton label="Add column" text="+ Column" disabled={disabled} onClick={() => run().addColumnAfter().run()} />
+            <ToolbarButton label="Remove column" text="− Column" disabled={disabled} onClick={() => run().deleteColumn().run()} />
+            <ToolbarButton label="Delete table" text="Delete table" disabled={disabled} onClick={() => run().deleteTable().run()} />
           </>
         )}
       </span>
@@ -101,6 +106,7 @@ function Toolbar({ editor }: { editor: Editor }) {
 export function NotesEditor({
   labelId,
   initialHtml,
+  disabled = false,
   onChange,
   onEdit,
 }: {
@@ -108,6 +114,7 @@ export function NotesEditor({
   // Notes to start from: a Conversation Draft's (text already escaped), or the
   // editor's own HTML from before the form unmounted it.
   initialHtml?: string;
+  disabled?: boolean;
   onChange: (html: string) => void;
   // Called on each edit by the Mentor, not for the starting notes.
   onEdit?: () => void;
@@ -115,6 +122,7 @@ export function NotesEditor({
   const editor = useEditor({
     extensions: EXTENSIONS,
     immediatelyRender: false,
+    editable: !disabled,
     content: initialHtml || "",
     // Report the starting notes as the editor holds them.
     onCreate: ({ editor: current }) => {
@@ -134,9 +142,18 @@ export function NotesEditor({
     },
   });
 
+  // `<fieldset disabled>` does not stop TipTap's contenteditable surface. No
+  // update event: it would read as an edit by the Mentor.
+  useEffect(() => {
+    if (editor) editor.setEditable(!disabled, false);
+  }, [editor, disabled]);
+
   return (
-    <div className="max-w-full overflow-hidden rounded-lg border-2 border-border bg-bg-card focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
-      {editor && <Toolbar editor={editor} />}
+    <div
+      aria-disabled={disabled || undefined}
+      className="max-w-full overflow-hidden rounded-lg border-2 border-border bg-bg-card focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20"
+    >
+      {editor && <Toolbar editor={editor} disabled={disabled} />}
       <EditorContent editor={editor} />
     </div>
   );

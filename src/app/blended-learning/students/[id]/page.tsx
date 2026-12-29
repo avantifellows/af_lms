@@ -28,6 +28,7 @@ import { ACTION_ITEM_ROW_CLASSES, ActionItemMeta, OwnerPill } from "./ActionItem
 import { ConversationNotes } from "./ConversationNotes";
 import { ConversationPhotos } from "./ConversationPhotos";
 import { ConversationRecording } from "./ConversationRecording";
+import { ConversationTestInsight } from "./ConversationTestInsight";
 import { DraftStatus } from "./DraftStatus";
 import { FLAG_HISTORY } from "./flagRecipients";
 import { JeeFormStatusLine, JeeTabLink } from "./JeeFormStatusLine";
@@ -260,7 +261,15 @@ function ConversationMedia({ entry, canPlayRecording }: { entry: Conversation; c
   );
 }
 
-function ConversationEntry({ entry, canPlayRecording }: { entry: Conversation; canPlayRecording: boolean }) {
+function ConversationEntry({
+  studentId,
+  entry,
+  canPlayRecording,
+}: {
+  studentId: number;
+  entry: Conversation;
+  canPlayRecording: boolean;
+}) {
   return (
     <>
       <EntryHeader date={entry.occurredOn} meta={describeSession(entry)} chips={<FlagChips flags={entry.flags} />} />
@@ -269,6 +278,13 @@ function ConversationEntry({ entry, canPlayRecording }: { entry: Conversation; c
           <p className="whitespace-pre-line break-words text-sm text-text-primary">{entry.summary}</p>
         </EntrySection>
         <ActionItems items={entry.actionItems} />
+        {entry.testInsight && (
+          <ConversationTestInsight
+            studentId={studentId}
+            conversationId={entry.id}
+            testInsight={entry.testInsight}
+          />
+        )}
         {entry.photoCount > 0 && (
           <EntrySection label="Photos">
             <ConversationPhotos conversationId={entry.id} count={entry.photoCount} />
@@ -357,19 +373,29 @@ function EmptyHistory({ canLog }: { canLog: boolean }) {
   );
 }
 
-function HistoryArticle({ entry, canPlayRecording }: { entry: HistoryEntry; canPlayRecording: boolean }) {
+function HistoryArticle({
+  studentId,
+  entry,
+  canPlayRecording,
+}: {
+  studentId: number;
+  entry: HistoryEntry;
+  canPlayRecording: boolean;
+}) {
   if (entry.kind === "attempt") return <AttemptEntry entry={entry} />;
   if (entry.kind === "profile_doc") return <ProfileDocEntry entry={entry} />;
-  return <ConversationEntry entry={entry} canPlayRecording={canPlayRecording} />;
+  return <ConversationEntry studentId={studentId} entry={entry} canPlayRecording={canPlayRecording} />;
 }
 
 // Conversations count only those logged in the app: never Attempts or the
 // Profile Doc entry.
 function History({
+  studentId,
   history,
   canPlayRecording,
   canLog,
 }: {
+  studentId: number;
   history: HistoryEntry[];
   canPlayRecording: boolean;
   canLog: boolean;
@@ -385,7 +411,7 @@ function History({
           {history.map((entry) => (
             <li key={`${entry.kind}-${entry.id}`}>
               <article className="rounded-lg border border-border bg-bg-card p-4 shadow-sm sm:p-6">
-                <HistoryArticle entry={entry} canPlayRecording={canPlayRecording} />
+                <HistoryArticle studentId={studentId} entry={entry} canPlayRecording={canPlayRecording} />
               </article>
             </li>
           ))}
@@ -484,6 +510,7 @@ export default async function MenteeDetailPage({
       )}
       <JeeFormStatusLine studentId={mentee.studentId} form={jeeForm} canRecord={canRecordJee} />
       <History
+        studentId={mentee.studentId}
         history={mentee.history}
         canPlayRecording={canBlendedLearning(access, "play_recording")}
         canLog={canLog}

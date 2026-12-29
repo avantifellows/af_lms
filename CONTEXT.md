@@ -871,7 +871,7 @@ _Avoid_: Post-Session Notes, Teacher Feedback, Follow-up Note, mentor notes
 - *In To record* can be switched by an Admin only while the **NVS Exam** is visible and its registration has opened; switching it sets `to_record_off` to the opposite
 - Hiding an **NVS Exam** keeps all saved **Exam Applications**, turns *In To record* off, and removes the exam everywhere on the **Exam Data Tab** (including "Other exams applied"); `to_record_off` itself is left as it was
 - Making an **NVS Exam** visible again after its registration opened leaves *In To record* off until an Admin turns it on (`to_record_off` becomes true); making it visible before it opens lets it turn on by itself at the opening date
-- **AI Test Insights** is for physical-centre Programs only and never appears on JNV NVS pages; it is independent of **Holistic Mentorship** and **Blended Learning Mentoring**
+- **AI Test Insights** is for physical-centre Programs only and never appears on JNV NVS pages; it is independent of **Holistic Mentorship** and **Blended Learning Mentoring**. Blended Learning Mentors separately generate optional **Test Insights** on the Blended Learning Log Conversation page (isolated by `ai_test_insight_requests.source = 'blended_learning'`, snapshotting up to 5 past Conversations instead of Session Notes, and optionally attached to one Conversation via `blended_learning_conversations.insight_request_id`)
 - **AI Test Insights** has no mentor-mentee mapping: a Teacher with access to a School can open any listed Student of that School
 - The **AI Test Insights Tab** lists JEE Students only; a NEET Student is not listed
 - A JEE Student is one whose stream is engineering (`engineering`, `engg` or `pcm`, any case); a Student with a blank stream is not a JEE Student

@@ -77,6 +77,7 @@ const viewRow = (overrides: Record<string, unknown> = {}) => ({
   requested_by_name: "Asha Teacher",
   finished_at: null,
   read_at: "2026-11-27T05:31:00Z",
+  source: "ai_test_insights",
   ...overrides,
 });
 

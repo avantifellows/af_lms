@@ -101,6 +101,7 @@ describe("validateEntry: Conversation", () => {
         draftId: null,
         screenerUsed: null,
         screenerFeedback: null,
+        insightRequestKey: undefined,
       },
     });
   });
@@ -118,6 +119,7 @@ describe("validateEntry: Conversation", () => {
         flags: [{ recipient: "physics", comment: " Weak on optics " }, { recipient: "emotional_wellbeing" }],
         completeActionItemIds: [7, 7, 9],
         draftId: 12,
+        insightRequestKey: "6f1c2a3e-9b4d-4c8e-a1f2-3b4c5d6e7f80",
       },
       TODAY,
       STUDENT
@@ -140,6 +142,7 @@ describe("validateEntry: Conversation", () => {
         ],
         completeActionItemIds: [7, 9],
         draftId: 12,
+        insightRequestKey: "6f1c2a3e-9b4d-4c8e-a1f2-3b4c5d6e7f80",
       }),
     });
   });
@@ -306,6 +309,31 @@ describe("validateEntry: the screener answer", () => {
         screenerUsed: "Only a Conversation records whether the screener form was used.",
         screenerFeedback: "Only a Conversation can give screener feedback.",
       },
+    });
+  });
+
+  describe("insightRequestKey", () => {
+    it("allows null or omitted on both Conversation and Attempt", () => {
+      expect(validateEntry({ ...CONVERSATION, insightRequestKey: null }, TODAY, STUDENT).ok).toBe(true);
+      expect(validateEntry({ kind: "attempt", occurredOn: TODAY, insightRequestKey: null }, TODAY, STUDENT).ok).toBe(true);
+    });
+
+    it("refuses insightRequestKey on an Attempt", () => {
+      expect(
+        validateEntry({ kind: "attempt", occurredOn: TODAY, insightRequestKey: "req-1" }, TODAY, STUDENT)
+      ).toEqual({
+        ok: false,
+        fieldErrors: { insightRequestKey: "A Test Insight can only be attached to a Conversation." },
+      });
+    });
+
+    it.each([["", 42, "bad key", "k".repeat(65), "req.1"]])("refuses invalid insightRequestKey on a Conversation", () => {
+      for (const bad of ["", 42, "bad key", "k".repeat(65), "req.1"]) {
+        expect(validateEntry({ ...CONVERSATION, insightRequestKey: bad }, TODAY, STUDENT)).toEqual({
+          ok: false,
+          fieldErrors: { insightRequestKey: "This Test Insight isn't valid. Reload and try again." },
+        });
+      }
     });
   });
 });

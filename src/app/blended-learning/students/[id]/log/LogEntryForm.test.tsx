@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { waitFor, render, screen, within } from "@testing-library/react";
 import userEventLib from "@testing-library/user-event";
 import type { Dispatch, SetStateAction } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,16 +12,19 @@ import type { PickedPhoto } from "./PhotoPicker";
 vi.mock("./NotesEditor", () => ({
   NotesEditor: ({
     initialHtml,
+    disabled,
     onChange,
     onEdit,
   }: {
     initialHtml?: string;
+    disabled?: boolean;
     onChange: (html: string) => void;
     onEdit?: () => void;
   }) => (
     <textarea
       aria-label="Notes"
       defaultValue={initialHtml}
+      disabled={disabled}
       onChange={(event) => {
         onChange(event.target.value);
         onEdit?.();
@@ -800,5 +803,217 @@ describe("LogEntryForm: Screener", () => {
     expect(
       await within(screen.getByRole("group", { name: COMFORTABLE })).findByText("Choose a rating from 1 (not at all) to 5 (a lot).")
     ).toBeInTheDocument();
+  });
+});
+
+describe("Test Insight card integration on LogEntryForm", () => {
+  const TESTS = [{ id: "T9", name: "Major Test 9", date: "2026-12-06", format: "major_test" as const }];
+  const COMPLETED_A = {
+    requestKey: "req-a",
+    state: "completed" as const,
+    outcomeCode: null,
+    selectedTestIds: ["T9"],
+    requestedAt: "2026-12-16T05:30:00Z",
+    requestedByName: "Faizan Mentor",
+    finishedAt: "2026-12-16T05:33:00Z",
+  };
+  const FAILED_B = {
+    requestKey: "req-b",
+    state: "failed" as const,
+    outcomeCode: "timed_out",
+    selectedTestIds: ["T9"],
+    requestedAt: "2026-12-16T06:00:00Z",
+    requestedByName: "Faizan Mentor",
+    finishedAt: "2026-12-16T06:20:00Z",
+  };
+
+  function jsonRes(body: unknown, status = 200) {
+    return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  }
+
+  it("disables the rest of the form (fieldset, NotesEditor, Open Action Items ticks, Save) immediately on Generate while keeping Cancel usable and preserving typed values", async () => {
+    let resolveGenerate!: (res: Response) => void;
+    mockFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.endsWith("/test-insights/tests")) return Promise.resolve(jsonRes({ tests: TESTS }));
+      if (url.endsWith("/test-insights/requests") && init?.method === "POST") {
+        return new Promise<Response>((resolve) => {
+          resolveGenerate = resolve;
+        });
+      }
+      if (url.endsWith("/requests/req-a/summary")) return Promise.resolve(jsonRes({ markdown: "Ready insight" }));
+      return Promise.resolve(jsonRes({ entry: { id: 99 }, mentee: MENTEE }, 201));
+    });
+
+    renderForm({ testInsight: { available: true, request: null, previous: null } });
+
+    // Type values and tick an Open Action Item before clicking Generate.
+    await userEvent.type(screen.getByLabelText("Duration (minutes)"), "25");
+    await userEvent.type(screen.getByLabelText("Summary"), "Typed before generating");
+    await userEvent.type(screen.getByLabelText("Notes"), "Notes before generating");
+    const openItemCheckbox = within(screen.getByRole("region", { name: "Open Action Items" })).getByRole("checkbox");
+    await userEvent.click(openItemCheckbox);
+    expect(openItemCheckbox).toBeChecked();
+
+    const generateBtn = await screen.findByRole("button", { name: "Generate Test Insight" });
+    await userEvent.click(generateBtn);
+
+    // Immediately disabled before POST resolves; no "locked" wording anywhere; Cancel stays usable.
+    expect(screen.getByLabelText("Duration (minutes)")).toBeDisabled();
+    expect(screen.getByLabelText("Summary")).toBeDisabled();
+    expect(screen.getByLabelText("Notes")).toBeDisabled();
+    expect(openItemCheckbox).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save conversation" })).toBeDisabled();
+    expect(screen.getByRole("link", { name: "Cancel" })).toBeInTheDocument();
+    expect(screen.queryByText(/locked/i)).not.toBeInTheDocument();
+
+    // Resolve POST with completed existing insight -> form unlocks with all typed values intact.
+    resolveGenerate(jsonRes({ outcome: "existing", request: COMPLETED_A }, 200));
+
+    expect(await screen.findByText("Ready insight")).toBeInTheDocument();
+    expect(screen.getByLabelText("Duration (minutes)")).toBeEnabled();
+    expect(screen.getByLabelText("Duration (minutes)")).toHaveValue(25);
+    expect(screen.getByLabelText("Summary")).toHaveValue("Typed before generating");
+    expect(screen.getByLabelText("Notes")).toHaveValue("Notes before generating");
+    expect(openItemCheckbox).toBeEnabled();
+    expect(openItemCheckbox).toBeChecked();
+
+    // Save sends insightRequestKey along with the typed values.
+    await userEvent.click(screen.getByRole("button", { name: "Save conversation" }));
+    const entryCall = mockFetch.mock.calls.find(([url]) => String(url).endsWith("/entries")) as [string, RequestInit];
+    expect(JSON.parse(String(entryCall[1].body))).toMatchObject({
+      summary: "Typed before generating",
+      insightRequestKey: "req-a",
+      completeActionItemIds: [7],
+    });
+  });
+
+  it("keeps what was typed when the server says the Test Insight changed, then saves with the current one", async () => {
+    const saves: Array<Record<string, unknown>> = [];
+    let current: unknown = { available: true, request: null, previous: null };
+    mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/tests")) return jsonRes({ tests: [] });
+      if (url.endsWith("/summary")) return jsonRes({ markdown: "Ready insight" });
+      if (url.endsWith("/requests")) return jsonRes(current);
+      saves.push(JSON.parse(String(init?.body)));
+      if (saves.length > 1) return jsonRes({ entry: { id: 99 }, mentee: MENTEE }, 201);
+      current = { available: true, request: COMPLETED_A, previous: null };
+      return jsonRes({ error: "The Test Insight for this student has changed." }, 409);
+    });
+    renderForm({ testInsight: { available: true, request: null, previous: null } });
+    await userEvent.type(screen.getByLabelText("Duration (minutes)"), "25");
+    await userEvent.type(screen.getByLabelText("Summary"), "Typed once");
+
+    await userEvent.click(screen.getByRole("button", { name: "Save conversation" }));
+    expect(await screen.findByText("Ready insight")).toBeInTheDocument();
+    expect(screen.getByText("The Test Insight for this student has changed.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Summary")).toHaveValue("Typed once");
+
+    await userEvent.click(screen.getByRole("button", { name: "Save conversation" }));
+    await waitFor(() => expect(saves).toHaveLength(2));
+    expect(saves).toEqual([
+      expect.objectContaining({ summary: "Typed once", insightRequestKey: null }),
+      expect.objectContaining({ summary: "Typed once", insightRequestKey: "req-a" }),
+    ]);
+  });
+
+  it("attaches the previous completed Test Insight when Generate again failed, and never sends insightRequestKey for an Attempt", async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.endsWith("/test-insights/tests")) return jsonRes({ tests: TESTS });
+      if (url.endsWith("/requests/req-a/summary")) return jsonRes({ markdown: "Previous insight" });
+      return jsonRes({ entry: { id: 100 }, mentee: MENTEE }, 201);
+    });
+
+    const { unmount } = renderForm({
+      testInsight: { available: true, request: FAILED_B, previous: COMPLETED_A },
+    });
+
+    expect(await screen.findByText("Previous insight")).toBeInTheDocument();
+    expect(screen.getByText("The Test Insight took too long and was stopped.")).toBeInTheDocument();
+
+    await userEvent.type(screen.getByLabelText("Duration (minutes)"), "20");
+    await userEvent.type(screen.getByLabelText("Summary"), "Used previous insight");
+    await userEvent.click(screen.getByRole("button", { name: "Save conversation" }));
+
+    const convCall = mockFetch.mock.calls.find(([url]) => String(url).endsWith("/entries")) as [string, RequestInit];
+    expect(JSON.parse(String(convCall[1].body))).toMatchObject({ insightRequestKey: "req-a" });
+    unmount();
+
+    // Switching to Attempt hides "Saved with this conversation" and never sends insightRequestKey.
+    mockFetch.mockClear();
+    renderForm({ testInsight: { available: true, request: COMPLETED_A, previous: null } });
+    await screen.findByText("Previous insight");
+    await userEvent.click(screen.getByRole("radio", { name: "Attempt" }));
+    expect(screen.queryByText("Saved with this conversation")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Log attempt" }));
+
+    const attemptCall = mockFetch.mock.calls.find(([url]) => String(url).endsWith("/entries")) as [string, RequestInit];
+    expect(JSON.parse(String(attemptCall[1].body))).not.toHaveProperty("insightRequestKey");
+  });
+
+  it("keeps the Test Insight across a draft-review remount and sends both draftId and insightRequestKey", async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.endsWith("/test-insights/tests")) return jsonRes({ tests: TESTS });
+      if (url.endsWith("/requests/req-a/summary")) return jsonRes({ markdown: "Survives remount" });
+      return jsonRes({ entry: { id: 101 }, mentee: MENTEE }, 201);
+    });
+
+    const testInsight = { available: true as const, request: COMPLETED_A, previous: null };
+    const { rerender } = render(
+      <LogEntryForm
+        key="entry"
+        studentId={501}
+        name="Asha Rao"
+        firstName="Asha"
+        today={TODAY}
+        lastConversationPanel={<div />}
+        openActionItems={OPEN_ITEMS}
+        hasOpenDraft={false}
+        testInsight={testInsight}
+      />,
+    );
+    expect(await screen.findByText("Survives remount")).toBeInTheDocument();
+
+    // Remount with key="review-44" as LogEntryPage does when a draft turns ready.
+    rerender(
+      <LogEntryForm
+        key="review-44"
+        studentId={501}
+        name="Asha Rao"
+        firstName="Asha"
+        today={TODAY}
+        lastConversationPanel={<div />}
+        openActionItems={OPEN_ITEMS}
+        hasOpenDraft={true}
+        draft={DRAFT}
+        testInsight={testInsight}
+      />,
+    );
+    expect(await screen.findByText("Survives remount")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Save conversation" }));
+    const entryCall = mockFetch.mock.calls.find(([url]) => String(url).endsWith("/entries")) as [string, RequestInit];
+    expect(JSON.parse(String(entryCall[1].body))).toMatchObject({
+      draftId: 44,
+      insightRequestKey: "req-a",
+    });
+  });
+
+  it("shows the 409 error in the save bar when another tab started generating a Test Insight", async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.endsWith("/test-insights/tests")) return jsonRes({ tests: TESTS });
+      return jsonRes(
+        { error: "A Test Insight is still generating for this student. Wait for it to finish before saving." },
+        409,
+      );
+    });
+
+    renderForm({ testInsight: { available: true, request: null, previous: null } });
+    await userEvent.type(screen.getByLabelText("Duration (minutes)"), "20");
+    await userEvent.type(screen.getByLabelText("Summary"), "Saved from tab 2");
+    await userEvent.click(screen.getByRole("button", { name: "Save conversation" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "A Test Insight is still generating for this student. Wait for it to finish before saving.",
+    );
   });
 });

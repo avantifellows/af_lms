@@ -1,7 +1,13 @@
 import { NextResponse } from "next/server";
 
 import { createRequest } from "@/lib/ai-test-insights-requests";
-import { NOT_CONFIGURED_CODE, type AiTestInsightsCreateRequestResponse } from "@/lib/ai-test-insights-shared";
+import {
+  ALREADY_RUNNING_OTHER_SOURCE_CODE,
+  NOT_CONFIGURED_CODE,
+  parseInsightRequestCreateBody,
+  type AiTestInsightsCreateRequestResponse,
+  type InsightRequestCreateBody,
+} from "@/lib/ai-test-insights-shared";
 import { withAiTestInsightsStudentWrite, type ParsedBody } from "@/lib/ai-test-insights-student-routes";
 
 // Creates and delivers an Insight Request (physical centres only). Gates on
@@ -9,27 +15,10 @@ import { withAiTestInsightsStudentWrite, type ParsedBody } from "@/lib/ai-test-i
 // precedes 404), then validates the body (422) and linked User (409). Optional
 // `?centre=` selects the centre whose School and Program are recorded.
 
-const MAX_TESTS = 50;
-const TEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
-
-type Body = { selectedTestIds: string[]; generateAgain: boolean };
-
-/** 1 to 50 distinct ids of 1 to 64 letters, digits, `_` and `-`; `generateAgain` a boolean if present. */
-function parseBody(raw: unknown): Body | null {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
-  const { selectedTestIds, generateAgain } = raw as Record<string, unknown>;
-  if (!Array.isArray(selectedTestIds)) return null;
-  if (selectedTestIds.length < 1 || selectedTestIds.length > MAX_TESTS) return null;
-  if (!selectedTestIds.every((id) => typeof id === "string" && TEST_ID.test(id))) return null;
-  if (new Set(selectedTestIds).size !== selectedTestIds.length) return null;
-  if (generateAgain !== undefined && typeof generateAgain !== "boolean") return null;
-  return { selectedTestIds: selectedTestIds as string[], generateAgain: generateAgain === true };
-}
-
 export const POST = withAiTestInsightsStudentWrite(
   { log: "AI Test Insights request create failed", message: "The Summary could not be requested" },
-  (raw): ParsedBody<Body> => {
-    const body = parseBody(raw);
+  (raw): ParsedBody<InsightRequestCreateBody> => {
+    const body = parseInsightRequestCreateBody(raw);
     return body ? { ok: true, value: body } : { ok: false };
   },
   async ({ student, actorUserId, body }) => {
@@ -38,6 +27,15 @@ export const POST = withAiTestInsightsStudentWrite(
       return NextResponse.json(
         { error: "Summary generation is not set up in this environment.", code: NOT_CONFIGURED_CODE },
         { status: 503 },
+      );
+    }
+    if (result.outcome === "other_source_running") {
+      return NextResponse.json(
+        {
+          error: "A Summary is already being generated for this student. Try again in a few minutes.",
+          code: ALREADY_RUNNING_OTHER_SOURCE_CODE,
+        },
+        { status: 409 },
       );
     }
     const response: AiTestInsightsCreateRequestResponse = result;

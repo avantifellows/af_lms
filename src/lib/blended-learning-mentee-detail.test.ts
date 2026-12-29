@@ -303,6 +303,7 @@ describe("getMenteeDetail", () => {
         ],
         screenerUsed: null,
         screenerFeedback: null,
+        testInsight: null,
       },
       { kind: "attempt", id: 11, occurredOn: "2026-10-18", note: "No answer" },
       {
@@ -322,6 +323,7 @@ describe("getMenteeDetail", () => {
         flags: [],
         screenerUsed: null,
         screenerFeedback: null,
+        testInsight: null,
       },
     ]);
     // Only open items, newest Conversation first, dated by the Conversation.
@@ -378,5 +380,53 @@ describe("getMenteeDetail", () => {
     const actionItemsCall = mockQuery.mock.calls.find(([sql]) => sql.includes("FROM blended_learning_action_items"));
     expect(actionItemsCall?.[1]).toEqual([501, "jee_form_reminder"]);
     expect(actionItemsSql).toMatch(/WHERE common\.id = item\.common_action_item_id AND common\.key = \$2\)\s+AS jee_reminder/);
+  });
+
+  describe("linked Test Insight on Conversation history", () => {
+    it("reads requestKey, requestedAt and testCount when a Conversation has a linked Test Insight", async () => {
+      givenRows({
+        profile: [PROFILE],
+        entries: [
+          entry({
+            id: "12",
+            insight_request_key: "bl-req-1",
+            insight_requested_at: "2026-12-16T05:30:00Z",
+            insight_test_count: "3",
+          }),
+          entry({ id: "11", insight_request_key: null, insight_requested_at: null, insight_test_count: null }),
+        ],
+      });
+
+      const detail = await getMenteeDetail(MENTOR, 501);
+      expect(detail?.history.map((item) => (item.kind === "conversation" ? item.testInsight : null))).toEqual([
+        { requestKey: "bl-req-1", requestedAt: "2026-12-16T05:30:00Z", testCount: 3 },
+        null,
+      ]);
+      const entriesSql = mockQuery.mock.calls.map(([sql]) => sql).find((sql) => sql.includes("FROM blended_learning_conversations"));
+      expect(entriesSql).toContain("LEFT JOIN ai_test_insight_requests insight ON insight.id = c.insight_request_id");
+      expect(entriesSql).toContain("jsonb_array_length(insight.selected_test_ids)");
+    });
+
+    it("falls back to reading Conversations without the Test Insight join on Postgres 42703", async () => {
+      let entriesCalls = 0;
+      mockQuery.mockImplementation(async (sql: string) => {
+        if (sql.includes("FROM blended_learning_mentor_mentee_mappings")) return [PROFILE];
+        if (sql.includes("FROM blended_learning_conversations")) {
+          entriesCalls += 1;
+          if (entriesCalls === 1) {
+            throw Object.assign(new Error("column c.insight_request_id does not exist"), { code: "42703" });
+          }
+          expect(sql).not.toContain("ai_test_insight_requests");
+          return [entry({ id: "12" })];
+        }
+        if (sql.includes("FROM blended_learning_action_items")) return [];
+        if (sql.includes("FROM blended_learning_mentor_flags")) return [];
+        throw new Error(`Unexpected query: ${sql}`);
+      });
+
+      const detail = await getMenteeDetail(MENTOR, 501);
+      expect(entriesCalls).toBe(2);
+      expect(detail?.history[0]).toMatchObject({ kind: "conversation", id: 12, testInsight: null });
+    });
   });
 });

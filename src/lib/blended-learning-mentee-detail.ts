@@ -8,6 +8,7 @@ import {
 } from "./blended-learning-access";
 import { JEE_FORM_REMINDER_KEY, jeeReminderMatchSql } from "./blended-learning-jee-reminder";
 import type { OpenDraftState } from "./blended-learning-mentees";
+import { isMissingTestInsightColumnError } from "./blended-learning-test-insights";
 import { getObjectText, headObject, presignDocumentPage } from "./s3";
 
 const PHOTO_URL_TTL_SECONDS = 300; // 5 minutes
@@ -46,6 +47,13 @@ export type FlagRecipient = "emotional_wellbeing" | "physics" | "chemistry" | "m
 export type MentorFlag = { recipient: FlagRecipient; comment: string | null };
 // The Mentor's once-per-Student ratings of the Screener, each 1 to 5.
 export type ScreenerFeedback = { helpedUnderstand: number; moreComfortable: number };
+// The completed Test Insight attached to a saved Conversation, if any.
+export type ConversationTestInsightSummary = {
+  requestKey: string;
+  /** UTC ISO 8601 (`2026-11-27T05:30:00Z`). */
+  requestedAt: string;
+  testCount: number;
+};
 
 export type HistoryEntry =
   | { kind: "attempt"; id: number; occurredOn: string; note: string | null }
@@ -71,6 +79,7 @@ export type HistoryEntry =
       // Conversation that gave it.
       screenerUsed: boolean | null;
       screenerFeedback: ScreenerFeedback | null;
+      testInsight?: ConversationTestInsightSummary | null;
     }
   // The latest entry in the Student's legacy Google Profile Doc, at its date
   // (legacy_last_contact_on): its summary and its Profile Doc Action Items.
@@ -147,6 +156,9 @@ type EntryRow = {
   screener_used: boolean | null;
   helped_understand: number | null;
   more_comfortable: number | null;
+  insight_request_key?: string | null;
+  insight_requested_at?: string | null;
+  insight_test_count?: number | string | null;
 };
 
 // Two numbers are the same contact when their last ten digits match, so a
@@ -312,10 +324,60 @@ function historyEntry(
       entry.helped_understand === null || entry.more_comfortable === null
         ? null
         : { helpedUnderstand: Number(entry.helped_understand), moreComfortable: Number(entry.more_comfortable) },
+    testInsight:
+      entry.insight_request_key && entry.insight_requested_at
+        ? {
+            requestKey: entry.insight_request_key,
+            requestedAt: entry.insight_requested_at,
+            testCount: Number(entry.insight_test_count ?? 0),
+          }
+        : null,
   };
 }
 
 type FlagRow = { conversation_id: number | string; recipient: FlagRecipient; comment: string | null };
+
+// Reads a Student's Conversations and Attempts with any linked Test Insight.
+// Falls back cleanly without the Test Insight join when Postgres raises 42703
+// (migration not yet applied).
+async function readMenteeEntries(studentId: number): Promise<EntryRow[]> {
+  try {
+    return await query<EntryRow>(
+      `SELECT c.id, c.kind, c.occurred_on::text AS occurred_on, c.mode, c.spoke_with, c.duration_minutes,
+              c.summary, c.attempt_note, (c.notes_html IS NOT NULL) AS has_notes,
+              (c.call_recording_s3_key IS NOT NULL) AS has_recording,
+              (c.transcript_s3_key IS NOT NULL) AS has_transcript,
+              (SELECT count(*) FROM blended_learning_conversation_photos photo
+               WHERE photo.conversation_id = c.id) AS photo_count,
+              c.screener_used, feedback.helped_understand, feedback.more_comfortable,
+              insight.request_key AS insight_request_key,
+              to_char(insight.requested_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS insight_requested_at,
+              jsonb_array_length(insight.selected_test_ids) AS insight_test_count
+       FROM blended_learning_conversations c
+       LEFT JOIN blended_learning_screener_feedback feedback ON feedback.conversation_id = c.id
+       LEFT JOIN ai_test_insight_requests insight ON insight.id = c.insight_request_id
+       WHERE c.student_id = $1
+       ORDER BY c.occurred_on DESC, c.id DESC`,
+      [studentId]
+    );
+  } catch (error) {
+    if (!isMissingTestInsightColumnError(error)) throw error;
+    return query<EntryRow>(
+      `SELECT c.id, c.kind, c.occurred_on::text AS occurred_on, c.mode, c.spoke_with, c.duration_minutes,
+              c.summary, c.attempt_note, (c.notes_html IS NOT NULL) AS has_notes,
+              (c.call_recording_s3_key IS NOT NULL) AS has_recording,
+              (c.transcript_s3_key IS NOT NULL) AS has_transcript,
+              (SELECT count(*) FROM blended_learning_conversation_photos photo
+               WHERE photo.conversation_id = c.id) AS photo_count,
+              c.screener_used, feedback.helped_understand, feedback.more_comfortable
+       FROM blended_learning_conversations c
+       LEFT JOIN blended_learning_screener_feedback feedback ON feedback.conversation_id = c.id
+       WHERE c.student_id = $1
+       ORDER BY c.occurred_on DESC, c.id DESC`,
+      [studentId]
+    );
+  }
+}
 
 // One Mentee's profile, contact, links, open draft and history. Null when
 // the Student is out of the actor's scope or has no active Mapping.
@@ -360,20 +422,7 @@ export async function getMenteeDetail(
   if (!profile) return null;
 
   const [entries, actionItems, flags] = await Promise.all([
-    query<EntryRow>(
-      `SELECT c.id, c.kind, c.occurred_on::text AS occurred_on, c.mode, c.spoke_with, c.duration_minutes,
-              c.summary, c.attempt_note, (c.notes_html IS NOT NULL) AS has_notes,
-              (c.call_recording_s3_key IS NOT NULL) AS has_recording,
-              (c.transcript_s3_key IS NOT NULL) AS has_transcript,
-              (SELECT count(*) FROM blended_learning_conversation_photos photo
-               WHERE photo.conversation_id = c.id) AS photo_count,
-              c.screener_used, feedback.helped_understand, feedback.more_comfortable
-       FROM blended_learning_conversations c
-       LEFT JOIN blended_learning_screener_feedback feedback ON feedback.conversation_id = c.id
-       WHERE c.student_id = $1
-       ORDER BY c.occurred_on DESC, c.id DESC`,
-      [studentId]
-    ),
+    readMenteeEntries(studentId),
     query<ActionItemRow>(
       `SELECT item.conversation_id, item.completed_by_conversation_id, item.from_profile_doc, item.id, item.text,
               item.owner, item.status,

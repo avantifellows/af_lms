@@ -4,6 +4,7 @@
 import { query } from "@/lib/db";
 import { readSubmittedSessionCounts } from "@/lib/ai-test-insights-session-notes";
 import type { AiTestInsightsCounts } from "@/lib/ai-test-insights-shared";
+import { physicalCentreRequestSql } from "@/lib/ai-test-insights-source";
 
 const NO_INSIGHTS: AiTestInsightsCounts = {
   insightSessionsCompleted: 0,
@@ -17,7 +18,8 @@ const NO_INSIGHTS: AiTestInsightsCounts = {
  * - `insightSessionsCompleted`: the Student's `submitted` Insight Sessions;
  * - `lastInsightSessionDate`: the newest `session_date` among them
  *   (`YYYY-MM-DD`), or null;
- * - `testInsightsGenerated`: the Student's `completed` Insight Requests.
+ * - `testInsightsGenerated`: the Student's `completed` physical-centre Insight
+ *   Requests (Blended Learning's are not this tab's).
  *
  * Draft sessions and requests in any other state are not counted. A Student
  * with no rows gets 0, 0 and null. A failed read throws; callers never turn a
@@ -30,11 +32,12 @@ export async function readAiTestInsightsCounts(studentIds: number[]): Promise<Ma
   const [sessions, requests] = await Promise.all([
     readSubmittedSessionCounts(studentIds),
     query<{ student_id: string | number; tests_generated: string | number }>(
-      `SELECT student_id, COUNT(*)::int AS tests_generated
-       FROM ai_test_insight_requests
-       WHERE student_id = ANY($1::bigint[])
-         AND state = 'completed'
-       GROUP BY student_id`,
+      `SELECT r.student_id, COUNT(*)::int AS tests_generated
+       FROM ai_test_insight_requests r
+       WHERE r.student_id = ANY($1::bigint[])
+         AND r.state = 'completed'
+         AND ${physicalCentreRequestSql("r")}
+       GROUP BY r.student_id`,
       [studentIds],
     ),
   ]);
